@@ -114,7 +114,12 @@ def test_special_status_and_failure_kind_must_match(
     )
     retryability = (
         Retryability.NEVER
-        if kind in {FailureKind.INVALID_INPUT, FailureKind.CAPABILITY_UNAVAILABLE}
+        if kind
+        in {
+            FailureKind.INVALID_INPUT,
+            FailureKind.CAPABILITY_UNAVAILABLE,
+            FailureKind.CANCELLED,
+        }
         else Retryability.AFTER_RECONCILIATION
     )
     failure = OperationFailure(

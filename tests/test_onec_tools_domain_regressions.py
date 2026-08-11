@@ -75,7 +75,11 @@ def test_operation_result_rejects_mismatched_domain_failure_kind(
             failure=OperationFailure(
                 kind=failure_kind,
                 message="mismatched domain failure",
-                retryability=Retryability.SAFE,
+                retryability=(
+                    Retryability.NEVER
+                    if failure_kind is FailureKind.ACCEPTANCE_TEST
+                    else Retryability.SAFE
+                ),
             ),
         )
 
@@ -93,6 +97,11 @@ def test_operation_result_rejects_mismatched_domain_failure_kind(
 def test_operation_result_accepts_matching_domain_failure_kind(
     operation: CapabilityName, failure_kind: FailureKind
 ) -> None:
+    retryability = (
+        Retryability.NEVER
+        if failure_kind in {FailureKind.CONFIGURATION_CHECK, FailureKind.ACCEPTANCE_TEST}
+        else Retryability.SAFE
+    )
     result = OperationResult[None](
         operation=operation,
         status=OperationStatus.FAILED,
@@ -101,7 +110,7 @@ def test_operation_result_accepts_matching_domain_failure_kind(
         failure=OperationFailure(
             kind=failure_kind,
             message="matching domain failure",
-            retryability=Retryability.SAFE,
+            retryability=retryability,
         ),
     )
     assert result.failure is not None
