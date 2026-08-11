@@ -38,12 +38,30 @@ if ([string]::IsNullOrWhiteSpace($RunRoot)) {
     $RunRoot = Join-Path $baseRoot ("onec-fixture-" + [guid]::NewGuid().ToString("N"))
 }
 $RunRoot = [System.IO.Path]::GetFullPath($RunRoot)
+$separator = [System.IO.Path]::DirectorySeparatorChar
+$runComparable = $RunRoot.TrimEnd($separator)
+$filesystemRoot = [System.IO.Path]::GetPathRoot($RunRoot)
+$filesystemRootComparable = $filesystemRoot.TrimEnd($separator)
+if (
+    [string]::Equals(
+        $runComparable,
+        $filesystemRootComparable,
+        [System.StringComparison]::OrdinalIgnoreCase
+    )
+) {
+    throw "RunRoot must not be a filesystem root."
+}
+if (Test-Path -LiteralPath $RunRoot) {
+    throw "RunRoot must not already exist; cleanup only owns directories created by this run."
+}
+$runParent = Split-Path -Parent $RunRoot
+if ([string]::IsNullOrWhiteSpace($runParent) -or -not (Test-Path -LiteralPath $runParent -PathType Container)) {
+    throw "RunRoot parent directory must already exist: $runParent"
+}
 $infobaseDir = Join-Path $RunRoot "infobase"
 
 if (-not [string]::IsNullOrWhiteSpace($DiagnosticsDir)) {
     $DiagnosticsDir = [System.IO.Path]::GetFullPath($DiagnosticsDir)
-    $separator = [System.IO.Path]::DirectorySeparatorChar
-    $runComparable = $RunRoot.TrimEnd($separator)
     $diagnosticsComparable = $DiagnosticsDir.TrimEnd($separator)
     $runPrefix = $runComparable + $separator
     if (
@@ -67,7 +85,7 @@ $oneCExe = $resolved.OneCExe
 if (-not [string]::IsNullOrWhiteSpace($DiagnosticsDir)) {
     New-Item -ItemType Directory -Force -Path $DiagnosticsDir | Out-Null
 }
-New-Item -ItemType Directory -Force -Path $RunRoot | Out-Null
+New-Item -ItemType Directory -Path $RunRoot -ErrorAction Stop | Out-Null
 
 $timings = [ordered]@{}
 $failure = $null
