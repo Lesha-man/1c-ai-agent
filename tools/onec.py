@@ -4,6 +4,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import Enum
+from math import isfinite
 from pathlib import PurePosixPath
 from typing import Generic, Protocol, TypeVar
 
@@ -102,12 +103,12 @@ class SourcePath:
     def __post_init__(self) -> None:
         normalized = self.value.strip().replace("\\", "/")
         path = PurePosixPath(normalized)
-        drive_like = bool(path.parts) and ":" in path.parts[0]
+        has_colon = any(":" in part for part in path.parts)
         if (
             not normalized
             or "\x00" in normalized
             or path.is_absolute()
-            or drive_like
+            or has_colon
             or str(path) == "."
             or ".." in path.parts
         ):
@@ -208,8 +209,10 @@ class OperationControls:
     cancellation: CancellationToken | None = field(default=None, compare=False, repr=False)
 
     def __post_init__(self) -> None:
-        if self.timeout_seconds is not None and self.timeout_seconds <= 0:
-            raise ValueError("timeout_seconds must be positive")
+        if self.timeout_seconds is not None and (
+            not isfinite(self.timeout_seconds) or self.timeout_seconds <= 0
+        ):
+            raise ValueError("timeout_seconds must be finite and positive")
         if self.deadline is not None and self.deadline.tzinfo is None:
             raise ValueError("deadline must be timezone-aware")
 
@@ -281,6 +284,8 @@ class OperationFailure:
             and self.mutation_state is not MutationState.UNKNOWN
         ):
             raise ValueError("UNKNOWN_STATE failure requires unknown mutation state")
+        if self.mutation_state is MutationState.UNKNOWN and self.retryability is Retryability.SAFE:
+            raise ValueError("unknown mutation state cannot be safely retried before reconciliation")
 
 
 T = TypeVar("T")
@@ -309,6 +314,9 @@ class OperationResult(Generic[T]):
             raise ValueError("non-success result must carry a structured failure")
         if self.status is not OperationStatus.SUCCEEDED and self.value is not None:
             raise ValueError("non-success result cannot carry a success value")
+        if self.failure is not None and self.failure.mutation_state is MutationState.UNKNOWN:
+            if self.status is not OperationStatus.UNKNOWN:
+                raise ValueError("unknown mutation state requires UNKNOWN operation status")
         if self.status is OperationStatus.UNKNOWN and (
             self.failure is None or self.failure.mutation_state is not MutationState.UNKNOWN
         ):
