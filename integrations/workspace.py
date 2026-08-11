@@ -673,8 +673,18 @@ class FilesystemWorkspace:
         current = self._root
         for index, part in enumerate(path.parts):
             current = current / part
-            if current.exists() or current.is_symlink():
-                if self._is_link_like(current):
+            try:
+                info = current.lstat()
+            except FileNotFoundError:
+                info = None
+            except OSError as exc:
+                raise WorkspaceError(
+                    WorkspaceErrorKind.READ_FAILED,
+                    f"failed to inspect workspace path {path}: {exc}",
+                    path=path,
+                ) from exc
+            if info is not None:
+                if self._stat_is_link_like(info):
                     raise WorkspaceError(
                         WorkspaceErrorKind.LINK_ESCAPE,
                         f"link/reparse point is not allowed in workspace path: {path}",
@@ -761,10 +771,35 @@ class FilesystemWorkspace:
             else:
                 current.mkdir()
 
+    def _snapshot_blob_info(
+        self,
+        blob: Path,
+        digest: str,
+        *,
+        path: WorkspacePath | None = None,
+    ) -> os.stat_result | None:
+        try:
+            info = blob.lstat()
+        except FileNotFoundError:
+            return None
+        except OSError as exc:
+            raise WorkspaceError(
+                WorkspaceErrorKind.SNAPSHOT_CORRUPT,
+                f"snapshot blob cannot be inspected: {digest}: {exc}",
+                path=path,
+            ) from exc
+        if self._stat_is_link_like(info) or not stat.S_ISREG(info.st_mode):
+            raise WorkspaceError(
+                WorkspaceErrorKind.SNAPSHOT_CORRUPT,
+                f"snapshot blob is not a regular owned file: {digest}",
+                path=path,
+            )
+        return info
+
     def _store_blob(self, digest: str, content: bytes) -> None:
         self._validate_state_root_identity()
         blob = self._blob_root / digest
-        if blob.exists():
+        if self._snapshot_blob_info(blob, digest) is not None:
             try:
                 existing_content = blob.read_bytes()
             except OSError as exc:
@@ -812,6 +847,12 @@ class FilesystemWorkspace:
     def _read_blob(self, digest: str, path: WorkspacePath) -> bytes:
         self._validate_state_root_identity()
         blob = self._blob_root / digest
+        if self._snapshot_blob_info(blob, digest, path=path) is None:
+            raise WorkspaceError(
+                WorkspaceErrorKind.SNAPSHOT_CORRUPT,
+                f"snapshot blob is missing for {path}: {digest}",
+                path=path,
+            )
         try:
             content = blob.read_bytes()
         except OSError as exc:
