@@ -46,6 +46,9 @@ _WINDOWS_RESERVED_BASENAMES = frozenset(
         "COM7",
         "COM8",
         "COM9",
+        "COM¹",
+        "COM²",
+        "COM³",
         "CON",
         "CONIN$",
         "CONOUT$",
@@ -58,6 +61,9 @@ _WINDOWS_RESERVED_BASENAMES = frozenset(
         "LPT7",
         "LPT8",
         "LPT9",
+        "LPT¹",
+        "LPT²",
+        "LPT³",
         "NUL",
         "PRN",
     }
@@ -90,6 +96,14 @@ class FailureKind(str, Enum):
     ACCEPTANCE_TEST = "acceptance_test"
     UNKNOWN_STATE = "unknown_state"
     INTERNAL = "internal"
+
+
+_SPECIAL_STATUS_FAILURE_KIND = {
+    OperationStatus.UNAVAILABLE: FailureKind.CAPABILITY_UNAVAILABLE,
+    OperationStatus.CANCELLED: FailureKind.CANCELLED,
+    OperationStatus.UNKNOWN: FailureKind.UNKNOWN_STATE,
+}
+_SPECIAL_FAILURE_KINDS = frozenset(_SPECIAL_STATUS_FAILURE_KIND.values())
 
 
 class Retryability(str, Enum):
@@ -203,6 +217,13 @@ class TestScenarioId:
         if not value:
             raise ValueError("test scenario id must not be empty")
         object.__setattr__(self, "value", value)
+
+
+@dataclass(frozen=True, slots=True)
+class TestObservation:
+    scenario: TestScenarioId
+    passed: bool
+    summary: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -327,11 +348,10 @@ class OperationFailure:
             raise ValueError("failure message must not be empty")
         if len(self.message) > MAX_FAILURE_MESSAGE_CHARS:
             raise ValueError("failure message exceeds the contract bound")
-        if (
-            self.kind is FailureKind.UNKNOWN_STATE
-            and self.mutation_state is not MutationState.UNKNOWN
-        ):
+        if self.kind is FailureKind.UNKNOWN_STATE and self.mutation_state is not MutationState.UNKNOWN:
             raise ValueError("UNKNOWN_STATE failure requires unknown mutation state")
+        if self.mutation_state is MutationState.UNKNOWN and self.kind is not FailureKind.UNKNOWN_STATE:
+            raise ValueError("unknown mutation state requires UNKNOWN_STATE failure kind")
         if self.mutation_state is MutationState.UNKNOWN and self.retryability is Retryability.SAFE:
             raise ValueError(
                 "unknown mutation state cannot be safely retried before reconciliation"
@@ -366,10 +386,26 @@ class OperationResult(Generic[T]):
             and self.value is None
         ):
             raise ValueError(f"successful {self.operation.value} result requires a value")
+        if (
+            self.status is OperationStatus.SUCCEEDED
+            and self.operation is CapabilityName.RUN_TEST
+            and (not isinstance(self.value, TestObservation) or not self.value.passed)
+        ):
+            raise ValueError("successful run_test result requires a passed TestObservation")
         if self.status is not OperationStatus.SUCCEEDED and self.failure is None:
             raise ValueError("non-success result must carry a structured failure")
         if self.status is not OperationStatus.SUCCEEDED and self.value is not None:
             raise ValueError("non-success result cannot carry a success value")
+        if self.failure is not None:
+            expected_kind = _SPECIAL_STATUS_FAILURE_KIND.get(self.status)
+            if expected_kind is not None and self.failure.kind is not expected_kind:
+                raise ValueError(
+                    f"{self.status.value} status requires {expected_kind.value} failure kind"
+                )
+            if self.status is OperationStatus.FAILED and self.failure.kind in _SPECIAL_FAILURE_KINDS:
+                raise ValueError(
+                    f"{self.failure.kind.value} failure kind requires its dedicated operation status"
+                )
         if (
             self.failure is not None
             and self.failure.mutation_state is MutationState.UNKNOWN
@@ -449,13 +485,6 @@ class TextSnapshot:
     path: SourcePath
     content: str
     sha256: str | None = None
-
-
-@dataclass(frozen=True, slots=True)
-class TestObservation:
-    scenario: TestScenarioId
-    passed: bool
-    summary: str = ""
 
 
 class OneCTools(Protocol):
