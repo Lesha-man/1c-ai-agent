@@ -14,7 +14,7 @@ This path is the CI default, not a core-runtime dependency. Set `ONEC_BIN` to ov
 
 ### Unit tests
 
-Run everywhere and must not require 1C:
+Must not require a real 1C installation:
 
 ```powershell
 python -m pytest -m "not integration"
@@ -44,10 +44,12 @@ These tests will be added as the fixture/tool adapters land. They must create or
 
 ## GitHub Actions
 
-- `.github/workflows/ci.yml`: Python formatting/lint/type/unit tests on GitHub-hosted runners.
-- `.github/workflows/onec-smoke.yml`: real 1C checks on the labelled Windows self-hosted runner.
+The verified bootstrap currently uses one Windows self-hosted runner for both workflows, so Python and real 1C jobs may queue behind each other:
 
-Required self-hosted labels:
+- `.github/workflows/ci.yml`: install + Ruff lint/format + mypy + unit tests;
+- `.github/workflows/onec-smoke.yml`: real 1C checks on the labelled Windows runner.
+
+Required 1C labels:
 
 ```text
 self-hosted
@@ -57,7 +59,11 @@ onec
 integration
 ```
 
-Only the 1C workflow should depend on that machine.
+Python CI uploads `python-ci-results` on both PASS and FAIL. It contains raw check output, environment/version information, a Markdown/text summary, and JUnit XML. When Ruff linting or formatting fails it also includes reviewable fix artifacts such as `ruff-autofix.patch`, `ruff-lint-fixes.patch`, `ruff-format.patch`, `ruff-autofix-stat.txt`, and `AUTOFIX.md`.
+
+Real 1C smoke uploads `onec-smoke-results`, including platform resolution and native create-infobase diagnostics.
+
+Coding agents should inspect these artifacts before requesting manual logs or blindly retrying deterministic failures.
 
 ## Temporary infobases
 
