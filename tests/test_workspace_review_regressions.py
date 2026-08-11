@@ -94,7 +94,7 @@ def test_diff_preserves_missing_final_newline_markers(tmp_path: Path) -> None:
     assert "+after\n\\ No newline at end of file\n" in change.patch
 
 
-def test_rollback_restores_file_replaced_by_directory(tmp_path: Path) -> None:
+def test_rollback_restores_file_replaced_by_nested_directory_tree(tmp_path: Path) -> None:
     root = tmp_path / "source"
     root.mkdir()
     target = root / "node"
@@ -104,7 +104,7 @@ def test_rollback_restores_file_replaced_by_directory(tmp_path: Path) -> None:
     snapshot = workspace.create_attempt_snapshot()
     target.unlink()
     target.mkdir()
-    _write(target / "nested.bsl", b"attempt\n")
+    _write(target / "nested" / "deeper" / "attempt.bsl", b"attempt\n")
 
     workspace.rollback_attempt(snapshot)
     assert target.is_file()
