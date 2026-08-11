@@ -396,7 +396,10 @@ class FilesystemWorkspace:
                 candidate.unlink()
             for path, item in sorted(target.items(), key=lambda pair: pair[0].value):
                 candidate = self._resolve_workspace_path(path, allow_missing=True)
+                if candidate.is_dir():
+                    candidate.rmdir()
                 self._write_atomic(candidate, restore_bytes[path], path)
+            restored = self._scan_current(include_bytes=False)
         except WorkspaceError as exc:
             if exc.kind is WorkspaceErrorKind.SNAPSHOT_CORRUPT:
                 raise
@@ -411,7 +414,6 @@ class FilesystemWorkspace:
                 f"failed restoring snapshot {snapshot.snapshot_id}: {exc}",
             ) from exc
 
-        restored = self._scan_current(include_bytes=False)
         expected = {path: (item.sha256, item.size) for path, item in target.items()}
         actual = {path: (digest, size) for path, (digest, size, _) in restored.items()}
         if actual != expected:
@@ -709,6 +711,18 @@ class FilesystemWorkspace:
                 n=context_lines,
             )
         )
+        if not diff_lines:
+            before_digest = hashlib.sha256(before).hexdigest()
+            after_digest = hashlib.sha256(after).hexdigest()
+            return (
+                f"--- {fromfile}\n"
+                f"+++ {tofile}\n"
+                f"Byte/state change ({kind.value}): "
+                f"before_sha256={before_digest} after_sha256={after_digest}\n",
+                0,
+                0,
+            )
+
         content_lines = diff_lines[2:] if len(diff_lines) >= 2 else diff_lines
         added = sum(1 for line in content_lines if line.startswith("+"))
         removed = sum(1 for line in content_lines if line.startswith("-"))
