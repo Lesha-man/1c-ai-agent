@@ -37,4 +37,17 @@ A zero process exit is not accepted by itself: each batch phase must also produc
 
 ## Timing evidence
 
-Observed phase timings are intentionally emitted by the exact real-1C run rather than guessed in documentation. Use `fixture/fixture-timings.json` from the current PR/head artifact when sizing later retry/deadline policies. Once the first exact-head run is green, its observed values should be recorded here as the bootstrap reference while retaining the artifact as authoritative evidence.
+The first green real-1C run on the configured Windows runner (`onec-ci`, 1C 8.3.27.1644) recorded these batch timings on PR #36 head `310b8ade74d8ae477fe2c9bc83114b06eac0bffb`:
+
+| Phase | Seconds |
+| --- | ---: |
+| create infobase | 3.042 |
+| full fixture load | 4.036 |
+| initial `UpdateDBCfg` | 4.045 |
+| partial dump before edit | 4.038 |
+| partial BSL load | 4.036 |
+| `/CheckConfig -ConfigLogIntegrity -Server` | 4.060 |
+| partial re-dump | 4.057 |
+| **batch total** | **27.314** |
+
+These are bootstrap observations, not timeout guarantees. Later retry/deadline policies should use current `fixture/fixture-timings.json` artifacts and leave margin for runner/platform variance.
