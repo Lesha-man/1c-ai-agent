@@ -14,15 +14,90 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
           cache: pip
+
+      - name: Prepare diagnostics directory
+        shell: bash
+        run: mkdir -p ci-results
+
       - name: Install
-        run: python -m pip install -e ".[dev]"
+        id: install
+        continue-on-error: true
+        shell: bash
+        run: |
+          set -o pipefail
+          python -m pip install -e ".[dev]" 2>&1 | tee ci-results/install.txt
+
       - name: Ruff
-        run: ruff check .
+        id: ruff
+        if: steps.install.outcome == 'success'
+        continue-on-error: true
+        shell: bash
+        run: |
+          set -o pipefail
+          ruff check . 2>&1 | tee ci-results/ruff.txt
+
       - name: Mypy
-        run: mypy .
+        id: mypy
+        if: steps.install.outcome == 'success'
+        continue-on-error: true
+        shell: bash
+        run: |
+          set -o pipefail
+          mypy . 2>&1 | tee ci-results/mypy.txt
+
       - name: Pytest
-        run: pytest -m "not integration" -q
+        id: pytest
+        if: steps.install.outcome == 'success'
+        continue-on-error: true
+        shell: bash
+        run: |
+          set -o pipefail
+          pytest -m "not integration" -q 2>&1 | tee ci-results/pytest.txt
+
+      - name: Write CI summary
+        if: always()
+        shell: bash
+        env:
+          INSTALL_OUTCOME: ${{ steps.install.outcome }}
+          RUFF_OUTCOME: ${{ steps.ruff.outcome }}
+          MYPY_OUTCOME: ${{ steps.mypy.outcome }}
+          PYTEST_OUTCOME: ${{ steps.pytest.outcome }}
+        run: |
+          cat > ci-results/summary.txt <<EOF
+          install=$INSTALL_OUTCOME
+          ruff=$RUFF_OUTCOME
+          mypy=$MYPY_OUTCOME
+          pytest=$PYTEST_OUTCOME
+          EOF
+          cat ci-results/summary.txt
+
+      - name: Upload CI diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: python-ci-results
+          path: ci-results/
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Enforce CI result
+        if: always()
+        shell: bash
+        env:
+          INSTALL_OUTCOME: ${{ steps.install.outcome }}
+          RUFF_OUTCOME: ${{ steps.ruff.outcome }}
+          MYPY_OUTCOME: ${{ steps.mypy.outcome }}
+          PYTEST_OUTCOME: ${{ steps.pytest.outcome }}
+        run: |
+          if [[ "$INSTALL_OUTCOME" != "success" || \
+                "$RUFF_OUTCOME" != "success" || \
+                "$MYPY_OUTCOME" != "success" || \
+                "$PYTEST_OUTCOME" != "success" ]]; then
+            echo "One or more Python CI checks failed. See python-ci-results artifact."
+            exit 1
+          fi
