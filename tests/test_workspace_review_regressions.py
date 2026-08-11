@@ -1,12 +1,12 @@
 from __future__ import annotations
 
 import os
+import stat
 from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
 
-import integrations.workspace as workspace_module
 from integrations.workspace import FilesystemWorkspace
 from tools.workspace import WorkspaceError, WorkspaceErrorKind, WorkspacePath
 
@@ -16,9 +16,7 @@ def _write(path: Path, content: bytes) -> None:
     path.write_bytes(content)
 
 
-def test_scan_propagates_walk_errors(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_scan_propagates_walk_errors(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     root = tmp_path / "source"
     root.mkdir()
     _write(root / "module.bsl", b"content\n")
@@ -33,7 +31,7 @@ def test_scan_propagates_walk_errors(
         onerror(PermissionError(13, "denied", str(Path(top) / "blocked")))
         yield from ()
 
-    monkeypatch.setattr(workspace_module.os, "walk", failing_walk)
+    monkeypatch.setattr("integrations.workspace.os.walk", failing_walk)
     workspace = FilesystemWorkspace(root)
 
     with pytest.raises(WorkspaceError) as captured:
@@ -50,10 +48,9 @@ def test_scan_rejects_non_regular_entries_before_read(
     target = root / "fifo-like.bsl"
     target.write_bytes(b"ordinary bytes used to simulate a non-regular entry")
 
-    original = workspace_module.stat.S_ISREG
+    original = stat.S_ISREG
     monkeypatch.setattr(
-        workspace_module.stat,
-        "S_ISREG",
+        "integrations.workspace.stat.S_ISREG",
         lambda mode: False if target.lstat().st_mode == mode else original(mode),
     )
 
