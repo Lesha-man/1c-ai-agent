@@ -168,6 +168,7 @@ _INTRINSIC_CAPABILITY_EFFECT = {
     CapabilityName.LOAD_CHANGES: MutationEffect.INFOBASE,
     CapabilityName.CHECK_CONFIGURATION: MutationEffect.READ_ONLY,
     CapabilityName.UPDATE_DATABASE: MutationEffect.INFOBASE,
+    CapabilityName.RUN_TEST: MutationEffect.INFOBASE,
 }
 
 

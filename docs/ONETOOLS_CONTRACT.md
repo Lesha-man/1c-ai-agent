@@ -85,7 +85,7 @@ Use `ConfigurationTarget`, `SourcePath`, `TestScenarioId`, and `ResourceRef` ins
 - cancellation support;
 - limitations and an explicit reason when unavailable.
 
-Intrinsic semantic effects cannot be downgraded by an adapter manifest: `search_code`, `read_text`, and `check_configuration` are `READ_ONLY`; `write_text` and `dump_objects` mutate the workspace; `load_changes` and `update_database` mutate the infobase. The manifest may still report operation-specific partial support, baseline requirements, cancellation support, and limitations, but it cannot label a mutating semantic operation as read-only.
+Intrinsic semantic effects cannot be downgraded by an adapter manifest: `search_code`, `read_text`, and `check_configuration` are `READ_ONLY`; `write_text` and `dump_objects` mutate the workspace; `load_changes`, `update_database`, and `run_test` mutate the infobase. `run_test` is conservatively classified as infobase-mutating because the current protocol has no scenario-level effect declaration and acceptance scenarios may create or update fixture data. The manifest may still report operation-specific partial support, baseline requirements, cancellation support, and limitations, but it cannot label a mutating semantic operation as read-only.
 
 Installed-but-unusable integrations must report `available=False`; they must not simulate success or silently fall back to a broader/destructive operation.
 
