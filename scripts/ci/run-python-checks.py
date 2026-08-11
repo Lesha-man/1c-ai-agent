@@ -4,7 +4,6 @@ import subprocess
 import sys
 from pathlib import Path
 
-
 RESULTS_DIR = Path("ci-results")
 
 
