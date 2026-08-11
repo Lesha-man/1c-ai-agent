@@ -321,9 +321,7 @@ async def test_protocol_fake_exercises_all_required_failure_classes() -> None:
     )
 
     outcomes = [await fake.check_configuration() for _ in scripted_check_results]
-    outcomes.append(
-        await fake.load_changes((SourcePath("module.bsl"),), OperationScope.full())
-    )
+    outcomes.append(await fake.load_changes((SourcePath("module.bsl"),), OperationScope.full()))
     assert [result.status for result in outcomes] == [
         OperationStatus.SUCCEEDED,
         OperationStatus.FAILED,
