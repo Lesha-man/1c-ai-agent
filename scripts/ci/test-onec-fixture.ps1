@@ -2,11 +2,23 @@ param(
     [string]$OneCBin = $env:ONEC_BIN,
     [string]$FixtureDir = "",
     [string]$RunRoot = "",
-    [string]$DiagnosticsDir = $env:CI_RESULTS_DIR
+    [string]$DiagnosticsDir = $env:CI_RESULTS_DIR,
+    [string]$ExpectedBaselineValue = "baseline",
+    [string]$ReplacementValue = "changed"
 )
 
 $ErrorActionPreference = "Stop"
 Set-StrictMode -Version Latest
+
+if ([string]::IsNullOrWhiteSpace($ExpectedBaselineValue)) {
+    throw "ExpectedBaselineValue must not be empty."
+}
+if ([string]::IsNullOrWhiteSpace($ReplacementValue)) {
+    throw "ReplacementValue must not be empty."
+}
+if ($ExpectedBaselineValue -eq $ReplacementValue) {
+    throw "ExpectedBaselineValue and ReplacementValue must differ."
+}
 
 $repoRoot = [System.IO.Path]::GetFullPath((Join-Path $PSScriptRoot "..\.."))
 if ([string]::IsNullOrWhiteSpace($FixtureDir)) {
@@ -42,8 +54,8 @@ $targetName = [string][char]0x041C
 $targetObject = "CommonModule.$targetName"
 $targetRelativeModule = "CommonModules\$targetName\Ext\Module.bsl"
 $targetLoadModule = "CommonModules/$targetName/Ext/Module.bsl"
-$baselineMarker = '"baseline"'
-$changedMarker = '"changed"'
+$baselineMarker = '"' + $ExpectedBaselineValue + '"'
+$changedMarker = '"' + $ReplacementValue + '"'
 
 function Write-Utf8Bom {
     param([string]$Path, [string]$Text)
