@@ -30,7 +30,7 @@ task baseline
 
 All product-facing paths use `WorkspacePath` and must be portable workspace-relative paths. Traversal, absolute/drive paths, NUL/control characters, NTFS alternate-data-stream syntax, Windows-forbidden filename characters, reserved DOS device basenames (`CON`, `AUX`, `NUL`, `COM1`...`LPT9`, including `COM¹`/`LPT³` aliases), and path components ending in a dot or space are rejected before filesystem access. If a platform nevertheless allows such a non-portable name to appear on disk, scanning reports structured `INVALID_PATH` rather than leaking a raw path-validation exception.
 
-The filesystem implementation rejects symlinks and Windows reparse points inside the approved source scope instead of following them. `allowed_roots` limits the mutable/scanned task scope; `excluded_roots` removes generated/cache subtrees from snapshots and diffs.
+The filesystem implementation rejects symlinks and Windows reparse points inside the approved source scope instead of following them. `allowed_roots` limits the mutable/scanned task scope; ancestors of a nested allowed root may be traversed or created only as directories needed to reach that root, but they do not become writable targets themselves. `excluded_roots` removes generated/cache subtrees from snapshots and diffs.
 
 The source root must be a dedicated real directory, not a filesystem root or link/reparse point. Its filesystem identity is recorded at construction and revalidated before operations so replacing the path with another real directory fails closed.
 
@@ -79,7 +79,7 @@ Unit tests use temporary directories only and require neither Git nor 1C. They c
 - rollback after an injected partial write failure;
 - structured rollback-failure diagnostics;
 - corrupt/unreadable/unpersistable blob handling and preflight proving no rollback mutation occurs before integrity passes;
-- allowed/excluded roots;
+- allowed/excluded roots, including nested-directory and single-file roots whose ancestors remain traversal-only;
 - traversal/drive/ADS and Windows reserved/aliased-name rejection plus structured classification of non-portable on-disk names;
 - deterministic simulated link/reparse-point rejection without relying on OS symlink privileges;
 - source-root, state-root, and blob-store replacement detection, including fail-closed cleanup preservation;

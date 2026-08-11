@@ -709,6 +709,11 @@ class FilesystemWorkspace:
             return True
         return any(path.is_within(root) for root in self._allowed_roots)
 
+    def _is_traversable(self, path: WorkspacePath) -> bool:
+        if self._allowed_roots is None:
+            return True
+        return self._is_approved(path) or any(root.is_within(path) for root in self._allowed_roots)
+
     def _is_excluded(self, path: WorkspacePath) -> bool:
         return any(path.is_within(root) for root in self._excluded_roots)
 
@@ -740,10 +745,10 @@ class FilesystemWorkspace:
         for part in path.parts[:-1]:
             current = current / part
             relative = self._relative_path(current)
-            if not self._is_approved(relative) or self._is_excluded(relative):
+            if not self._is_traversable(relative) or self._is_excluded(relative):
                 raise WorkspaceError(
                     WorkspaceErrorKind.OUTSIDE_WORKSPACE,
-                    f"parent is outside approved workspace scope: {relative}",
+                    f"parent is outside approved workspace traversal scope: {relative}",
                     path=path,
                 )
             if current.exists():
