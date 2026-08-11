@@ -2,13 +2,13 @@
 
 ## Purpose
 
-This repository uses a Windows self-hosted GitHub Actions runner for tests that must execute a real local 1C:Enterprise installation.
+This repository currently uses one Windows self-hosted GitHub Actions runner for both ordinary Python CI and tests that must execute a real local 1C:Enterprise installation.
 
-Ordinary Python checks stay on GitHub-hosted runners.
+This is the bootstrap topology that has been verified end to end. Python CI can be moved back to GitHub-hosted runners later if that path is reliable and worth the extra parallel capacity.
 
 ## Current bootstrap machine contract
 
-Required runner labels:
+Required 1C runner labels:
 
 ```text
 self-hosted
@@ -36,22 +36,59 @@ The workflow passes this as `ONEC_BIN`. A different Windows machine can override
 
 Interactive `run.cmd` is acceptable during the MVP while real 1C/Enterprise test requirements are still being discovered. If the final integration suite is fully non-interactive, the runner can later be converted to a Windows service.
 
-## Current smoke workflow
+## Python CI diagnostics
 
-`.github/workflows/onec-smoke.yml` targets only this runner and executes:
+`.github/workflows/ci.yml` runs Python checks on the Windows self-hosted runner and always uploads the `python-ci-results` artifact.
+
+The artifact contains raw check output plus useful structured diagnostics such as:
+
+```text
+summary.txt
+summary.md
+environment.txt
+ruff.txt
+format.txt
+mypy.txt
+pytest.txt
+pytest-junit.xml
+```
+
+When Ruff linting or formatting fails, CI also emits:
+
+```text
+ruff-lint-fixes.patch
+ruff-format.patch
+ruff-autofix.patch
+ruff-autofix-stat.txt
+AUTOFIX.md
+```
+
+`ruff-autofix.patch` is generated from safe Ruff fixes followed by Ruff formatting. The patch generator does not require Git to be installed on the runner and restores the checkout after capturing the diff.
+
+## Current 1C smoke workflow
+
+`.github/workflows/onec-smoke.yml` targets the labelled 1C runner and executes:
 
 ```powershell
 .\scripts\ci\resolve-onec.ps1
 .\scripts\ci\smoke-onec-platform.ps1
 ```
 
-The smoke test creates a brand-new temporary file infobase with the installed platform and removes it after verification.
+The smoke test creates a brand-new temporary file infobase with the installed platform and removes it after verification. The workflow uploads `onec-smoke-results` even when the smoke test fails.
 
 ## Concurrency
 
-Real 1C jobs use a repository-level `concurrency` group with `cancel-in-progress: false` so two PRs cannot run destructive 1C integration work at the same time on this machine.
+There is currently one runner process, so Python and real 1C jobs share runner capacity and execute one job at a time on that machine.
 
-Parallel coding agents may still work and run ordinary unit CI concurrently; their real 1C jobs queue.
+Real 1C jobs additionally use a repository-level `concurrency` group with `cancel-in-progress: false` so destructive integration jobs are explicitly serialized.
+
+A queued CI job does not prevent coding agents from working on independent ready Issues, but agents should expect Python and 1C checks to queue behind each other until additional runner capacity is introduced.
+
+## Git availability
+
+Git is not required for the current bootstrap CI diagnostics. `actions/checkout` can fall back to archive download, and the Ruff autofix patch is generated in Python.
+
+Future product features that intentionally depend on a Git-backed workspace should declare and verify that dependency explicitly rather than assuming the CI runner has Git in `PATH`.
 
 ## Troubleshooting
 

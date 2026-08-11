@@ -57,11 +57,44 @@ Priority order:
 
 An Issue is not ready merely because its files can be edited. Its declared architectural dependencies must be merged.
 
-## Waiting on real 1C CI
+## Current CI capacity
 
-The Windows 1C integration runner is intentionally serialized. A queued real-1C job does not block other agents from running GitHub-hosted unit CI or working on independent Issues.
+The bootstrap setup currently uses one Windows self-hosted runner for both Python CI and real 1C integration jobs. That machine executes one job at a time, so Python and 1C checks may queue behind each other.
 
-Do not duplicate/desynchronize the 1C fixture to gain parallel integration capacity. Queue real integration runs until a future architecture explicitly introduces isolated runner capacity.
+A queued job does not prevent an agent from working on another independent ready Issue. Do not duplicate or desynchronize the 1C fixture merely to gain parallel CI capacity.
+
+Real 1C jobs also keep explicit repository-level serialization. Additional runner capacity can be introduced later without changing the claim/dependency rules in this document.
+
+## CI failure workflow
+
+Do not stop at a red check or ask the user for raw logs if the workflow already produced diagnostics.
+
+For Python CI, inspect the `python-ci-results` artifact first. It includes:
+
+```text
+summary.txt
+summary.md
+environment.txt
+ruff.txt
+format.txt
+mypy.txt
+pytest.txt
+pytest-junit.xml
+```
+
+If Ruff linting or formatting failed, also inspect:
+
+```text
+ruff-lint-fixes.patch
+ruff-format.patch
+ruff-autofix.patch
+ruff-autofix-stat.txt
+AUTOFIX.md
+```
+
+Prefer the combined `ruff-autofix.patch` when it cleanly addresses the failure. Review the patch before applying it, apply the equivalent changes to the PR branch, and rerun CI. Do not blindly retry a deterministic formatting failure.
+
+For real 1C smoke/integration failures, inspect the `onec-smoke-results` artifact and preserve the platform/native diagnostic output when reasoning about the failure.
 
 ## Main branch changes
 
