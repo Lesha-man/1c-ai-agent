@@ -40,6 +40,7 @@ $beforeHash = ""
 $afterHash = ""
 $targetObject = "CommonModule.М"
 $targetRelativeModule = "CommonModules\М\Ext\Module.bsl"
+$targetLoadModule = "CommonModules/М/Ext/Module.bsl"
 
 function Write-Utf8Bom {
     param([string]$Path, [string]$Text)
@@ -204,7 +205,7 @@ try {
     Write-Utf8Bom $beforeModule $changedText
 
     $loadList = Join-Path $RunRoot "load-files.txt"
-    Write-Utf8Bom $loadList (($targetRelativeModule -replace "\\", "/") + "`r`n")
+    Write-Utf8Bom $loadList ($targetLoadModule + "`r`n")
     Invoke-DesignerPhase "30-partial-load" @(
         "/LoadConfigFromFiles", "`"$dumpBefore`"",
         "-listFile", "`"$loadList`"",
