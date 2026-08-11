@@ -34,12 +34,12 @@ class WorkspacePath:
     def __post_init__(self) -> None:
         normalized = self.value.strip().replace("\\", "/")
         path = PurePosixPath(normalized)
-        drive_like = bool(path.parts) and ":" in path.parts[0]
+        has_colon = any(":" in part for part in path.parts)
         if (
             not normalized
             or "\x00" in normalized
             or path.is_absolute()
-            or drive_like
+            or has_colon
             or str(path) == "."
             or ".." in path.parts
         ):
