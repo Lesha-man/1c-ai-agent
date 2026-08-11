@@ -5,6 +5,51 @@ from enum import Enum
 from pathlib import PurePosixPath
 from typing import Protocol
 
+_WINDOWS_RESERVED_BASENAMES = frozenset(
+    {
+        "AUX",
+        "CLOCK$",
+        "COM1",
+        "COM2",
+        "COM3",
+        "COM4",
+        "COM5",
+        "COM6",
+        "COM7",
+        "COM8",
+        "COM9",
+        "COM¹",
+        "COM²",
+        "COM³",
+        "CON",
+        "CONIN$",
+        "CONOUT$",
+        "LPT1",
+        "LPT2",
+        "LPT3",
+        "LPT4",
+        "LPT5",
+        "LPT6",
+        "LPT7",
+        "LPT8",
+        "LPT9",
+        "LPT¹",
+        "LPT²",
+        "LPT³",
+        "NUL",
+        "PRN",
+    }
+)
+_WINDOWS_FORBIDDEN_PATH_CHARS = frozenset('<>:"|?*')
+
+
+def _is_invalid_windows_component(component: str) -> bool:
+    if component.endswith((" ", ".")):
+        return True
+    if any(ord(char) < 32 or char in _WINDOWS_FORBIDDEN_PATH_CHARS for char in component):
+        return True
+    return component.split(".", 1)[0].upper() in _WINDOWS_RESERVED_BASENAMES
+
 
 class WorkspaceErrorKind(str, Enum):
     INVALID_PATH = "invalid_path"
@@ -27,23 +72,22 @@ class ChangeKind(str, Enum):
 
 @dataclass(frozen=True, slots=True)
 class WorkspacePath:
-    """Canonical workspace-relative file or directory identity."""
+    """Canonical portable workspace-relative file or directory identity."""
 
     value: str
 
     def __post_init__(self) -> None:
-        normalized = self.value.strip().replace("\\", "/")
+        normalized = self.value.replace("\\", "/")
         path = PurePosixPath(normalized)
-        has_colon = any(":" in part for part in path.parts)
         if (
             not normalized
             or "\x00" in normalized
             or path.is_absolute()
-            or has_colon
             or str(path) == "."
             or ".." in path.parts
+            or any(_is_invalid_windows_component(part) for part in path.parts)
         ):
-            raise ValueError(f"workspace path must be a safe relative path: {self.value!r}")
+            raise ValueError(f"workspace path must be a safe portable relative path: {self.value!r}")
         object.__setattr__(self, "value", path.as_posix())
 
     @property
