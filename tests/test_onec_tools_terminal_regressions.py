@@ -4,6 +4,7 @@ import pytest
 
 from tools.onec import (
     FailureKind,
+    MutationState,
     OperationControls,
     OperationFailure,
     Retryability,
@@ -29,12 +30,20 @@ class UndefinedOffsetTimezone(tzinfo):
         FailureKind.SOURCE_VALIDATION,
     ],
 )
-def test_terminal_failure_kinds_require_never_retryability(kind: FailureKind) -> None:
+def test_terminal_failure_kinds_are_non_retryable_and_non_mutating(kind: FailureKind) -> None:
     with pytest.raises(ValueError):
         OperationFailure(
             kind=kind,
             message="terminal failure",
             retryability=Retryability.SAFE,
+        )
+
+    with pytest.raises(ValueError):
+        OperationFailure(
+            kind=kind,
+            message="terminal failure",
+            retryability=Retryability.NEVER,
+            mutation_state=MutationState.MUTATED,
         )
 
     failure = OperationFailure(
@@ -43,6 +52,7 @@ def test_terminal_failure_kinds_require_never_retryability(kind: FailureKind) ->
         retryability=Retryability.NEVER,
     )
     assert failure.retryability is Retryability.NEVER
+    assert failure.mutation_state is MutationState.NOT_MUTATED
 
 
 def test_deadline_requires_defined_utc_offset() -> None:

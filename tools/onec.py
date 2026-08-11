@@ -357,8 +357,11 @@ class OperationFailure:
             raise ValueError("failure message must not be empty")
         if len(self.message) > MAX_FAILURE_MESSAGE_CHARS:
             raise ValueError("failure message exceeds the contract bound")
-        if self.kind in _TERMINAL_FAILURE_KINDS and self.retryability is not Retryability.NEVER:
-            raise ValueError(f"{self.kind.value} failure must use Retryability.NEVER")
+        if self.kind in _TERMINAL_FAILURE_KINDS:
+            if self.retryability is not Retryability.NEVER:
+                raise ValueError(f"{self.kind.value} failure must use Retryability.NEVER")
+            if self.mutation_state is not MutationState.NOT_MUTATED:
+                raise ValueError(f"{self.kind.value} failure must be non-mutating")
         if (
             self.kind is FailureKind.UNKNOWN_STATE
             and self.mutation_state is not MutationState.UNKNOWN
