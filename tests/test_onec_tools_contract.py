@@ -5,6 +5,7 @@ from datetime import UTC, datetime
 
 import pytest
 
+import tools.onec as onec_tools
 from tools.onec import (
     DEFAULT_CONTROLS,
     MAX_DIAGNOSTIC_MESSAGE_CHARS,
@@ -29,8 +30,6 @@ from tools.onec import (
     ScopeKind,
     SearchMatch,
     SourcePath,
-    TestObservation as OneCTestObservation,
-    TestScenarioId as OneCTestScenarioId,
     TextSnapshot,
 )
 
@@ -117,9 +116,9 @@ class ScriptedOneCTools:
 
     async def run_test(
         self,
-        scenario: OneCTestScenarioId,
+        scenario: onec_tools.TestScenarioId,
         controls: OperationControls = DEFAULT_CONTROLS,
-    ) -> OperationResult[OneCTestObservation]:
+    ) -> OperationResult[onec_tools.TestObservation]:
         raise AssertionError("unexpected run_test call")
 
 
