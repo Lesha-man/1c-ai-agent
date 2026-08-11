@@ -164,6 +164,7 @@ _INTRINSIC_CAPABILITY_EFFECT = {
     CapabilityName.SEARCH_CODE: MutationEffect.READ_ONLY,
     CapabilityName.READ_TEXT: MutationEffect.READ_ONLY,
     CapabilityName.WRITE_TEXT: MutationEffect.WORKSPACE,
+    CapabilityName.DUMP_OBJECTS: MutationEffect.WORKSPACE,
     CapabilityName.LOAD_CHANGES: MutationEffect.INFOBASE,
     CapabilityName.CHECK_CONFIGURATION: MutationEffect.READ_ONLY,
     CapabilityName.UPDATE_DATABASE: MutationEffect.INFOBASE,
