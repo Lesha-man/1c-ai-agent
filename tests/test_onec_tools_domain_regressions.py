@@ -34,6 +34,28 @@ def test_source_resource_ref_canonicalizes_portable_path() -> None:
 
 
 @pytest.mark.parametrize(
+    "identifier",
+    [
+        "Document..Order",
+        "Document/Order",
+        r"Document\Order",
+        "Document.Order.Child/Path",
+        "Document.Order.",
+    ],
+)
+def test_metadata_resource_ref_reuses_configuration_target_validation(
+    identifier: str,
+) -> None:
+    with pytest.raises(ValueError):
+        ResourceRef(ResourceKind.METADATA_OBJECT, identifier)
+
+
+def test_metadata_resource_ref_canonicalizes_segments() -> None:
+    resource = ResourceRef(ResourceKind.METADATA_OBJECT, " Document . Order . Form ")
+    assert resource.identifier == "Document.Order.Form"
+
+
+@pytest.mark.parametrize(
     ("operation", "failure_kind"),
     [
         (CapabilityName.READ_TEXT, FailureKind.DATABASE_UPDATE),
