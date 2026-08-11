@@ -22,7 +22,11 @@ A successful native process exit alone is not sufficient evidence. Adapters shou
 
 A successful value-returning operation (`search_code`, `read_text`, `dump_objects`, `run_test`) must contain its typed value; an empty collection is a valid value, while `None` means the adapter failed to provide the requested result and cannot be labelled successful.
 
-`UNKNOWN` is intentionally different from `FAILED`: it means the adapter cannot prove the final mutation state. Unknown mutation state is a bidirectional invariant: it requires `OperationStatus.UNKNOWN`, and such a failure cannot be marked `Retryability.SAFE`; later orchestration must reconcile authoritative state before any retry.
+For `run_test`, transport/execution success is still not acceptance success: `OperationStatus.SUCCEEDED` requires a `TestObservation` whose `passed` field is true. A completed scenario whose assertion failed must be represented as an `ACCEPTANCE_TEST` failure, not as a successful operation carrying `passed=False`.
+
+`UNKNOWN` is intentionally different from `FAILED`: it means the adapter cannot prove the final mutation state. Unknown mutation state is a bidirectional invariant: it requires both `FailureKind.UNKNOWN_STATE` and `OperationStatus.UNKNOWN`, and such a failure cannot be marked `Retryability.SAFE`; later orchestration must reconcile authoritative state before any retry.
+
+Dedicated statuses are also semantic, not decoration: `UNAVAILABLE` pairs only with `CAPABILITY_UNAVAILABLE`, `CANCELLED` only with `CANCELLED`, and `UNKNOWN` only with `UNKNOWN_STATE`. Those special failure kinds must not be hidden under generic `FAILED`.
 
 ## Failure mapping
 
@@ -31,11 +35,11 @@ Concrete adapters map native failures once, at the integration boundary. Agent/o
 | Native condition | Contract representation |
 | --- | --- |
 | invalid semantic target/arguments | `INVALID_INPUT` |
-| tool configured but unavailable/missing prerequisite | `CAPABILITY_UNAVAILABLE` + manifest reason |
+| tool configured but unavailable/missing prerequisite | `UNAVAILABLE` + `CAPABILITY_UNAVAILABLE` + manifest reason |
 | `1cv8.exe`/platform startup failure | `PLATFORM_STARTUP` |
 | adapter/MCP process startup failure | `TOOL_STARTUP` |
 | bounded operation deadline exceeded | `TIMEOUT` |
-| requested cancellation | `CANCELLED` |
+| requested cancellation | `CANCELLED` status + `CANCELLED` failure |
 | Configurator/file/storage lock | `LOCK_CONFLICT` |
 | incompatible active session | `SESSION_CONFLICT` |
 | invalid BSL/XML/source before load | `SOURCE_VALIDATION` |
@@ -44,7 +48,7 @@ Concrete adapters map native failures once, at the integration boundary. Agent/o
 | Designer/configuration check failure | `CONFIGURATION_CHECK` |
 | `UpdateDBCfg` failure | `DATABASE_UPDATE` |
 | Enterprise scenario/assertion failure | `ACCEPTANCE_TEST` |
-| response lost/ambiguous after mutation may have started | `UNKNOWN_STATE` + `MutationState.UNKNOWN` |
+| response lost/ambiguous after mutation may have started | `UNKNOWN` + `UNKNOWN_STATE` + `MutationState.UNKNOWN` |
 
 `Retryability` reports what the adapter can know locally (`SAFE`, `NEVER`, `AFTER_RECONCILIATION`, `UNKNOWN`). It is evidence for the later retry policy, not permission for the adapter to implement autonomous retry loops.
 
@@ -58,7 +62,7 @@ Adapters must sanitize secrets before constructing diagnostics or artifacts.
 
 Use `ConfigurationTarget`, `SourcePath`, `TestScenarioId`, and `ResourceRef` instead of passing ambiguous native strings through the product-agent layer.
 
-`SourcePath` is canonical portable repository/workspace-relative source identity. Concrete Windows paths belong inside adapters. Portable source paths reject traversal, absolute/drive paths, NUL/control characters, NTFS alternate-data-stream syntax, Windows-forbidden filename characters, reserved DOS device basenames (`CON`, `AUX`, `NUL`, `COM1`...`LPT9`, etc.), and components ending in a dot or space. This prevents a semantic path from resolving to a different or hidden Windows object.
+`SourcePath` is canonical portable repository/workspace-relative source identity. Concrete Windows paths belong inside adapters. Portable source paths reject traversal, absolute/drive paths, NUL/control characters, NTFS alternate-data-stream syntax, Windows-forbidden filename characters, reserved DOS device basenames (`CON`, `AUX`, `NUL`, `COM1`...`LPT9`, including Win32 superscript-digit aliases such as `COM¹`/`LPT³`), and components ending in a dot or space. This prevents a semantic path from resolving to a different or hidden Windows object.
 
 `OperationScope.partial(...)` names the exact affected resources. `OperationScope.full()` is explicit and intentionally cannot carry a misleading partial resource list. Later planning/execution code can therefore reject an unnecessary full round-trip when a capability advertises `supports_partial=True`.
 
