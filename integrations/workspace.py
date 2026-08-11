@@ -420,9 +420,7 @@ class FilesystemWorkspace:
                 f"restored bytes do not match snapshot {snapshot.snapshot_id}",
             )
 
-    def _remove_empty_directory_tree(
-        self, candidate: Path, logical_path: WorkspacePath
-    ) -> None:
+    def _remove_empty_directory_tree(self, candidate: Path, logical_path: WorkspacePath) -> None:
         for directory, dir_names, _ in os.walk(
             candidate,
             topdown=False,
@@ -739,10 +737,12 @@ class FilesystemWorkspace:
             before_digest = hashlib.sha256(before).hexdigest()
             after_digest = hashlib.sha256(after).hexdigest()
             return (
-                f"--- {fromfile}\n"
-                f"+++ {tofile}\n"
-                f"Byte/state change ({kind.value}): "
-                f"before_sha256={before_digest} after_sha256={after_digest}\n",
+                (
+                    f"--- {fromfile}\n"
+                    f"+++ {tofile}\n"
+                    f"Byte/state change ({kind.value}): "
+                    f"before_sha256={before_digest} after_sha256={after_digest}\n"
+                ),
                 0,
                 0,
             )
