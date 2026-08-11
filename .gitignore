@@ -17,3 +17,13 @@ artifacts/
 logs/
 .vscode/
 .idea/
+
+# Generated 1C runtime/test artifacts
+*.1CD
+*.dt
+*.cf
+*.cfe
+*.log
+*.result
+onec-runs/
+.tmp-onec/
