@@ -1,11 +1,12 @@
 from __future__ import annotations
 
+from collections.abc import Sequence
 from datetime import UTC, datetime
-from typing import Sequence
 
 import pytest
 
 from tools.onec import (
+    DEFAULT_CONTROLS,
     MAX_DIAGNOSTIC_MESSAGE_CHARS,
     MAX_DIAGNOSTIC_RAW_CHARS,
     Capability,
@@ -28,8 +29,8 @@ from tools.onec import (
     ScopeKind,
     SearchMatch,
     SourcePath,
-    TestObservation,
-    TestScenarioId,
+    TestObservation as OneCTestObservation,
+    TestScenarioId as OneCTestScenarioId,
     TextSnapshot,
 )
 
@@ -69,12 +70,12 @@ class ScriptedOneCTools:
         )
 
     async def search_code(
-        self, query: str, controls: OperationControls = OperationControls()
+        self, query: str, controls: OperationControls = DEFAULT_CONTROLS
     ) -> OperationResult[tuple[SearchMatch, ...]]:
         raise AssertionError("unexpected search_code call")
 
     async def read_text(
-        self, path: SourcePath, controls: OperationControls = OperationControls()
+        self, path: SourcePath, controls: OperationControls = DEFAULT_CONTROLS
     ) -> OperationResult[TextSnapshot]:
         raise AssertionError("unexpected read_text call")
 
@@ -82,7 +83,7 @@ class ScriptedOneCTools:
         self,
         path: SourcePath,
         content: str,
-        controls: OperationControls = OperationControls(),
+        controls: OperationControls = DEFAULT_CONTROLS,
     ) -> OperationResult[None]:
         raise AssertionError("unexpected write_text call")
 
@@ -90,7 +91,7 @@ class ScriptedOneCTools:
         self,
         targets: Sequence[ConfigurationTarget],
         scope: OperationScope,
-        controls: OperationControls = OperationControls(),
+        controls: OperationControls = DEFAULT_CONTROLS,
     ) -> OperationResult[tuple[SourcePath, ...]]:
         raise AssertionError("unexpected dump_objects call")
 
@@ -98,34 +99,32 @@ class ScriptedOneCTools:
         self,
         paths: Sequence[SourcePath],
         scope: OperationScope,
-        controls: OperationControls = OperationControls(),
+        controls: OperationControls = DEFAULT_CONTROLS,
     ) -> OperationResult[None]:
         raise AssertionError("unexpected load_changes call")
 
     async def check_configuration(
-        self, controls: OperationControls = OperationControls()
+        self, controls: OperationControls = DEFAULT_CONTROLS
     ) -> OperationResult[None]:
         if not self._check_results:
             raise AssertionError("scripted check results exhausted")
         return self._check_results.pop(0)
 
     async def update_database(
-        self, controls: OperationControls = OperationControls()
+        self, controls: OperationControls = DEFAULT_CONTROLS
     ) -> OperationResult[None]:
         raise AssertionError("unexpected update_database call")
 
     async def run_test(
         self,
-        scenario: TestScenarioId,
-        controls: OperationControls = OperationControls(),
-    ) -> OperationResult[TestObservation]:
+        scenario: OneCTestScenarioId,
+        controls: OperationControls = DEFAULT_CONTROLS,
+    ) -> OperationResult[OneCTestObservation]:
         raise AssertionError("unexpected run_test call")
 
 
 def test_source_path_is_canonical_and_safe() -> None:
-    assert SourcePath(r"CommonModules\М\Ext\Module.bsl").value == (
-        "CommonModules/М/Ext/Module.bsl"
-    )
+    assert SourcePath(r"CommonModules\М\Ext\Module.bsl").value == "CommonModules/М/Ext/Module.bsl"
 
     for invalid in ("", ".", "../secret", "/absolute/path"):
         with pytest.raises(ValueError):
@@ -133,7 +132,7 @@ def test_source_path_is_canonical_and_safe() -> None:
 
 
 def test_configuration_target_and_resource_reference_are_semantic() -> None:
-    target = ConfigurationTarget("Document", "Order", ("Form", "Main"))
+    target = ConfigurationTarget(" Document ", " Order ", (" Form ", " Main "))
     assert target.reference == "Document.Order.Form.Main"
     assert ResourceRef.from_target(target).identifier == target.reference
 
@@ -218,11 +217,12 @@ def test_operation_controls_validate_timeout_and_deadline() -> None:
         deadline=datetime(2026, 8, 11, 12, 0, tzinfo=UTC),
     )
     assert controls.timeout_seconds == 30
+    assert DEFAULT_CONTROLS == OperationControls()
 
     with pytest.raises(ValueError):
         OperationControls(timeout_seconds=0)
     with pytest.raises(ValueError):
-        OperationControls(deadline=datetime(2026, 8, 11, 12, 0))
+        OperationControls(deadline=datetime.fromisoformat("2026-08-11T12:00:00"))
 
 
 def test_operation_result_enforces_structured_failure_invariants() -> None:
@@ -241,6 +241,15 @@ def test_operation_result_enforces_structured_failure_invariants() -> None:
         _full_result(status=OperationStatus.FAILED)
     with pytest.raises(ValueError):
         _full_result(status=OperationStatus.SUCCEEDED, failure=failure)
+    with pytest.raises(ValueError):
+        OperationResult(
+            operation=CapabilityName.READ_TEXT,
+            status=OperationStatus.FAILED,
+            duration_seconds=0,
+            scope=OperationScope.full(),
+            value=TextSnapshot(SourcePath("module.bsl"), "stale"),
+            failure=failure,
+        )
     with pytest.raises(ValueError):
         OperationFailure(
             FailureKind.UNKNOWN_STATE,
