@@ -1,10 +1,11 @@
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import Enum
 from pathlib import PurePosixPath
-from typing import Generic, Protocol, Sequence, TypeVar
+from typing import Generic, Protocol, TypeVar
 
 MAX_DIAGNOSTICS = 32
 MAX_DIAGNOSTIC_MESSAGE_CHARS = 2048
@@ -126,12 +127,18 @@ class ConfigurationTarget:
     child_path: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
-        for label, value in (("object_type", self.object_type), ("name", self.name)):
-            if not value.strip() or "." in value or "/" in value or "\\" in value:
+        object_type = self.object_type.strip()
+        name = self.name.strip()
+        child_path = tuple(segment.strip() for segment in self.child_path)
+        for label, value in (("object_type", object_type), ("name", name)):
+            if not value or "." in value or "/" in value or "\\" in value:
                 raise ValueError(f"{label} must be one non-empty metadata segment")
-        for segment in self.child_path:
-            if not segment.strip() or "." in segment or "/" in segment or "\\" in segment:
+        for segment in child_path:
+            if not segment or "." in segment or "/" in segment or "\\" in segment:
                 raise ValueError("child_path entries must be non-empty metadata segments")
+        object.__setattr__(self, "object_type", object_type)
+        object.__setattr__(self, "name", name)
+        object.__setattr__(self, "child_path", child_path)
 
     @property
     def reference(self) -> str:
@@ -143,8 +150,10 @@ class TestScenarioId:
     value: str
 
     def __post_init__(self) -> None:
-        if not self.value.strip():
+        value = self.value.strip()
+        if not value:
             raise ValueError("test scenario id must not be empty")
+        object.__setattr__(self, "value", value)
 
 
 @dataclass(frozen=True, slots=True)
@@ -153,8 +162,10 @@ class ResourceRef:
     identifier: str
 
     def __post_init__(self) -> None:
-        if not self.identifier.strip():
+        identifier = self.identifier.strip()
+        if not identifier:
             raise ValueError("resource identifier must not be empty")
+        object.__setattr__(self, "identifier", identifier)
 
     @classmethod
     def from_target(cls, target: ConfigurationTarget) -> ResourceRef:
@@ -201,6 +212,9 @@ class OperationControls:
             raise ValueError("timeout_seconds must be positive")
         if self.deadline is not None and self.deadline.tzinfo is None:
             raise ValueError("deadline must be timezone-aware")
+
+
+DEFAULT_CONTROLS = OperationControls()
 
 
 @dataclass(frozen=True, slots=True)
@@ -262,7 +276,10 @@ class OperationFailure:
             raise ValueError("failure message must not be empty")
         if len(self.message) > MAX_FAILURE_MESSAGE_CHARS:
             raise ValueError("failure message exceeds the contract bound")
-        if self.kind is FailureKind.UNKNOWN_STATE and self.mutation_state is not MutationState.UNKNOWN:
+        if (
+            self.kind is FailureKind.UNKNOWN_STATE
+            and self.mutation_state is not MutationState.UNKNOWN
+        ):
             raise ValueError("UNKNOWN_STATE failure requires unknown mutation state")
 
 
@@ -290,9 +307,16 @@ class OperationResult(Generic[T]):
             raise ValueError("successful result cannot carry a failure")
         if self.status is not OperationStatus.SUCCEEDED and self.failure is None:
             raise ValueError("non-success result must carry a structured failure")
-        if self.status is OperationStatus.UNKNOWN:
-            if self.failure is None or self.failure.mutation_state is not MutationState.UNKNOWN:
-                raise ValueError("unknown result requires unknown mutation state")
+        if self.status is not OperationStatus.SUCCEEDED and self.value is not None:
+            raise ValueError("non-success result cannot carry a success value")
+        if (
+            self.status is OperationStatus.UNKNOWN
+            and (
+                self.failure is None
+                or self.failure.mutation_state is not MutationState.UNKNOWN
+            )
+        ):
+            raise ValueError("unknown result requires unknown mutation state")
 
     @property
     def succeeded(self) -> bool:
@@ -377,44 +401,44 @@ class OneCTools(Protocol):
     def capabilities(self) -> CapabilityManifest: ...
 
     async def search_code(
-        self, query: str, controls: OperationControls = OperationControls()
+        self, query: str, controls: OperationControls = DEFAULT_CONTROLS
     ) -> OperationResult[tuple[SearchMatch, ...]]: ...
 
     async def read_text(
-        self, path: SourcePath, controls: OperationControls = OperationControls()
+        self, path: SourcePath, controls: OperationControls = DEFAULT_CONTROLS
     ) -> OperationResult[TextSnapshot]: ...
 
     async def write_text(
         self,
         path: SourcePath,
         content: str,
-        controls: OperationControls = OperationControls(),
+        controls: OperationControls = DEFAULT_CONTROLS,
     ) -> OperationResult[None]: ...
 
     async def dump_objects(
         self,
         targets: Sequence[ConfigurationTarget],
         scope: OperationScope,
-        controls: OperationControls = OperationControls(),
+        controls: OperationControls = DEFAULT_CONTROLS,
     ) -> OperationResult[tuple[SourcePath, ...]]: ...
 
     async def load_changes(
         self,
         paths: Sequence[SourcePath],
         scope: OperationScope,
-        controls: OperationControls = OperationControls(),
+        controls: OperationControls = DEFAULT_CONTROLS,
     ) -> OperationResult[None]: ...
 
     async def check_configuration(
-        self, controls: OperationControls = OperationControls()
+        self, controls: OperationControls = DEFAULT_CONTROLS
     ) -> OperationResult[None]: ...
 
     async def update_database(
-        self, controls: OperationControls = OperationControls()
+        self, controls: OperationControls = DEFAULT_CONTROLS
     ) -> OperationResult[None]: ...
 
     async def run_test(
         self,
         scenario: TestScenarioId,
-        controls: OperationControls = OperationControls(),
+        controls: OperationControls = DEFAULT_CONTROLS,
     ) -> OperationResult[TestObservation]: ...
