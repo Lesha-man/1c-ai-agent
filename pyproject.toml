@@ -18,11 +18,18 @@ dev = [
   "mypy>=1.11",
 ]
 
+[tool.hatch.build.targets.wheel]
+packages = ["agent", "tools", "integrations"]
+
 [tool.ruff]
 line-length = 100
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+markers = [
+  "integration: tests that require a local 1C:Enterprise installation",
+  "onec: tests that execute against a temporary 1C infobase",
+]
 
 [tool.mypy]
 python_version = "3.11"
