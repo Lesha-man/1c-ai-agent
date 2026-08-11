@@ -248,6 +248,17 @@ class ResourceRef:
     def __post_init__(self) -> None:
         if self.kind is ResourceKind.SOURCE_PATH:
             identifier = SourcePath(self.identifier).value
+        elif self.kind is ResourceKind.METADATA_OBJECT:
+            segments = self.identifier.split(".")
+            if len(segments) < 2:
+                raise ValueError("metadata resource identifier requires object type and name")
+            identifier = ConfigurationTarget(
+                object_type=segments[0],
+                name=segments[1],
+                child_path=tuple(segments[2:]),
+            ).reference
+        elif self.kind is ResourceKind.TEST_SCENARIO:
+            identifier = TestScenarioId(self.identifier).value
         else:
             identifier = self.identifier.strip()
             if not identifier:
