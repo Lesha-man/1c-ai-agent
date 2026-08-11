@@ -8,6 +8,7 @@ on:
       - "scripts/ci/**"
       - "fixtures/onec/**"
       - "tests/integration/**"
+      - "docs/ONEC_FIXTURE.md"
       - "pyproject.toml"
   pull_request:
     paths:
@@ -15,6 +16,7 @@ on:
       - "scripts/ci/**"
       - "fixtures/onec/**"
       - "tests/integration/**"
+      - "docs/ONEC_FIXTURE.md"
       - "pyproject.toml"
   workflow_dispatch:
 
