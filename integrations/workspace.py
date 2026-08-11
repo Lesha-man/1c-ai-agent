@@ -46,18 +46,20 @@ class FilesystemWorkspace:
             )
         try:
             root = input_root.resolve(strict=True)
+            root_info = root.lstat()
         except OSError as exc:
             raise WorkspaceError(
                 WorkspaceErrorKind.INVALID_PATH,
                 f"workspace root is unavailable: {workspace_root}: {exc}",
             ) from exc
-        if not root.is_dir() or root == Path(root.anchor):
+        if not stat.S_ISDIR(root_info.st_mode) or root == Path(root.anchor):
             raise WorkspaceError(
                 WorkspaceErrorKind.INVALID_PATH,
                 f"workspace root must be a dedicated real directory: {root}",
             )
 
         self._root = root
+        self._root_identity = (root_info.st_dev, root_info.st_ino)
         self._allowed_roots = tuple(allowed_roots) if allowed_roots is not None else None
         self._excluded_roots = tuple(excluded_roots)
         self._workspace_id = uuid.uuid4().hex
@@ -292,6 +294,25 @@ class FilesystemWorkspace:
             raise WorkspaceError(
                 WorkspaceErrorKind.CLEANUP_FAILED,
                 "workspace state has already been cleaned up",
+            )
+        self._validate_root_identity()
+
+    def _validate_root_identity(self) -> None:
+        try:
+            info = self._root.lstat()
+        except OSError as exc:
+            raise WorkspaceError(
+                WorkspaceErrorKind.LINK_ESCAPE,
+                f"workspace root is no longer available: {self._root}: {exc}",
+            ) from exc
+        if (
+            self._is_link_like(self._root)
+            or not stat.S_ISDIR(info.st_mode)
+            or (info.st_dev, info.st_ino) != self._root_identity
+        ):
+            raise WorkspaceError(
+                WorkspaceErrorKind.LINK_ESCAPE,
+                f"workspace root changed after initialization: {self._root}",
             )
 
     def _validate_scope_configuration(self) -> None:
@@ -642,7 +663,14 @@ class FilesystemWorkspace:
     def _store_blob(self, digest: str, content: bytes) -> None:
         blob = self._blob_root / digest
         if blob.exists():
-            if hashlib.sha256(blob.read_bytes()).hexdigest() != digest:
+            try:
+                existing_content = blob.read_bytes()
+            except OSError as exc:
+                raise WorkspaceError(
+                    WorkspaceErrorKind.SNAPSHOT_CORRUPT,
+                    f"existing snapshot blob is unreadable: {digest}: {exc}",
+                ) from exc
+            if hashlib.sha256(existing_content).hexdigest() != digest:
                 raise WorkspaceError(
                     WorkspaceErrorKind.SNAPSHOT_CORRUPT,
                     f"existing snapshot blob is corrupt: {digest}",
