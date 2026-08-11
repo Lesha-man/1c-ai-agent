@@ -246,11 +246,12 @@ class ResourceRef:
     identifier: str
 
     def __post_init__(self) -> None:
-        identifier = self.identifier.strip()
-        if not identifier:
-            raise ValueError("resource identifier must not be empty")
         if self.kind is ResourceKind.SOURCE_PATH:
-            identifier = SourcePath(identifier).value
+            identifier = SourcePath(self.identifier).value
+        else:
+            identifier = self.identifier.strip()
+            if not identifier:
+                raise ValueError("resource identifier must not be empty")
         object.__setattr__(self, "identifier", identifier)
 
     @classmethod
