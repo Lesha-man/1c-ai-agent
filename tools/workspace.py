@@ -87,7 +87,9 @@ class WorkspacePath:
             or ".." in path.parts
             or any(_is_invalid_windows_component(part) for part in path.parts)
         ):
-            raise ValueError(f"workspace path must be a safe portable relative path: {self.value!r}")
+            raise ValueError(
+                f"workspace path must be a safe portable relative path: {self.value!r}"
+            )
         object.__setattr__(self, "value", path.as_posix())
 
     @property
