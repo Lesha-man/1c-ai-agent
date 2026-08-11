@@ -46,6 +46,19 @@ jobs:
               Set-Content -Path .\ci-results\python-not-found.txt -Encoding UTF8
           throw "Python runtime not found on self-hosted runner."
 
+      - name: Publish CI summary
+        if: always()
+        shell: powershell
+        run: |
+          if (Test-Path -LiteralPath .\ci-results\summary.md) {
+              Get-Content -LiteralPath .\ci-results\summary.md -Raw |
+                  Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
+          }
+          if (Test-Path -LiteralPath .\ci-results\AUTOFIX.md) {
+              Get-Content -LiteralPath .\ci-results\AUTOFIX.md -Raw |
+                  Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
+          }
+
       - name: Upload CI diagnostics
         if: always()
         uses: actions/upload-artifact@v4
@@ -62,5 +75,5 @@ jobs:
           CHECKS_OUTCOME: ${{ steps.checks.outcome }}
         run: |
           if ($env:CHECKS_OUTCOME -ne "success") {
-              throw "One or more Python CI checks failed. See python-ci-results artifact."
+              throw "Python CI failed. See Job Summary and python-ci-results artifact."
           }
