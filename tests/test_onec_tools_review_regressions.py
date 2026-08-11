@@ -2,6 +2,7 @@ import math
 
 import pytest
 
+import tools.onec as onec_tools
 from tools.onec import (
     CapabilityName,
     FailureKind,
@@ -13,8 +14,6 @@ from tools.onec import (
     OperationStatus,
     Retryability,
     SourcePath,
-    TestObservation,
-    TestScenarioId,
 )
 
 
@@ -83,7 +82,9 @@ def test_value_returning_success_requires_value(operation: CapabilityName) -> No
 
 
 def test_failed_test_observation_cannot_be_successful_operation() -> None:
-    observation = TestObservation(TestScenarioId("fixture.acceptance"), passed=False)
+    observation = onec_tools.TestObservation(
+        onec_tools.TestScenarioId("fixture.acceptance"), passed=False
+    )
     with pytest.raises(ValueError):
         OperationResult(
             operation=CapabilityName.RUN_TEST,
