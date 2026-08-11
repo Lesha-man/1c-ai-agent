@@ -36,12 +36,16 @@ def _require_windows() -> None:
         pytest.skip("real 1C integration requires the configured Windows runner")
 
 
+def _diagnostics_root(tmp_path: Path) -> Path:
+    return Path(os.environ.get("CI_RESULTS_DIR", str(tmp_path / "onec-fixture-results")))
+
+
 @pytest.mark.integration
 @pytest.mark.onec
 def test_onec_fixture_round_trip(tmp_path: Path) -> None:
     _require_windows()
 
-    diagnostics = Path(os.environ.get("CI_RESULTS_DIR", str(tmp_path / "onec-fixture-results")))
+    diagnostics = _diagnostics_root(tmp_path)
     diagnostics.mkdir(parents=True, exist_ok=True)
 
     completed = _run_harness("-DiagnosticsDir", str(diagnostics))
@@ -66,10 +70,7 @@ def test_onec_fixture_round_trip(tmp_path: Path) -> None:
 def test_onec_fixture_cleans_up_after_assertion_failure(tmp_path: Path) -> None:
     _require_windows()
 
-    diagnostics_root = Path(
-        os.environ.get("CI_RESULTS_DIR", str(tmp_path / "onec-fixture-results"))
-    )
-    diagnostics = diagnostics_root / "forced-failure"
+    diagnostics = _diagnostics_root(tmp_path) / "forced-failure"
     run_root = tmp_path / "forced-failure-run"
     diagnostics.mkdir(parents=True, exist_ok=True)
 
@@ -91,3 +92,54 @@ def test_onec_fixture_cleans_up_after_assertion_failure(tmp_path: Path) -> None:
     assert "expected baseline marker" in failure.read_text(encoding="utf-8-sig")
     assert cleanup.is_file(), "failed fixture run did not preserve cleanup evidence"
     assert "cleanup=success" in cleanup.read_text(encoding="utf-8-sig")
+
+
+@pytest.mark.integration
+@pytest.mark.onec
+def test_onec_fixture_timeout_terminates_owned_process_and_cleans_up(tmp_path: Path) -> None:
+    _require_windows()
+
+    diagnostics = _diagnostics_root(tmp_path) / "forced-timeout"
+    run_root = tmp_path / "forced-timeout-run"
+    diagnostics.mkdir(parents=True, exist_ok=True)
+
+    completed = _run_harness(
+        "-DiagnosticsDir",
+        str(diagnostics),
+        "-RunRoot",
+        str(run_root),
+        "-PhaseTimeoutMilliseconds",
+        "1",
+    )
+
+    assert completed.returncode != 0, "controlled 1C timeout unexpectedly succeeded"
+    assert not run_root.exists(), "temporary 1C run directory survived a phase timeout"
+
+    failure = diagnostics / "fixture-failure.txt"
+    cleanup = diagnostics / "fixture-cleanup.txt"
+    assert failure.is_file(), "timed-out fixture run did not preserve diagnostics"
+    failure_text = failure.read_text(encoding="utf-8-sig")
+    assert "timed out" in failure_text
+    assert "was terminated" in failure_text
+    assert cleanup.is_file(), "timed-out fixture run did not preserve cleanup evidence"
+    assert "cleanup=success" in cleanup.read_text(encoding="utf-8-sig")
+
+
+@pytest.mark.integration
+@pytest.mark.onec
+def test_onec_fixture_rejects_diagnostics_inside_run_root(tmp_path: Path) -> None:
+    _require_windows()
+
+    run_root = tmp_path / "overlap-run"
+    diagnostics = run_root / "diagnostics"
+
+    completed = _run_harness(
+        "-DiagnosticsDir",
+        str(diagnostics),
+        "-RunRoot",
+        str(run_root),
+    )
+
+    assert completed.returncode != 0, "overlapping diagnostic/run paths were accepted"
+    assert not run_root.exists(), "overlap rejection unexpectedly created the run directory"
+    assert "DiagnosticsDir must be outside RunRoot" in completed.stderr
