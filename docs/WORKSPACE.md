@@ -12,7 +12,7 @@ The workspace owns source bytes, snapshots, diffs, and source rollback only. It 
 
 A task baseline and every attempt snapshot contain a sorted manifest of workspace-relative paths, byte sizes, and SHA-256 digests. Snapshot IDs are SHA-256 digests of the canonical manifest.
 
-Snapshot bytes are stored once in an external content-addressed blob directory. Before restore, **all** blobs referenced by the target snapshot are read and re-hashed before the first workspace mutation. Missing or changed blob content is reported as `SNAPSHOT_CORRUPT`; current workspace bytes and extra files remain untouched when that preflight fails.
+Snapshot bytes are stored once in an external content-addressed blob directory. Before restore, **all** blobs referenced by the target snapshot are read and re-hashed before the first workspace mutation. Missing, unreadable, changed, or unpersistable blob content is reported as `SNAPSHOT_CORRUPT`; current workspace bytes and extra files remain untouched when that preflight fails.
 
 The original task baseline is retained separately from later attempt snapshots:
 
@@ -28,13 +28,13 @@ task baseline
 
 ## Path and ownership safety
 
-All product-facing paths use `WorkspacePath` and must be portable workspace-relative paths. Traversal, absolute/drive paths, NUL/control characters, NTFS alternate-data-stream syntax, Windows-forbidden filename characters, reserved DOS device basenames (`CON`, `AUX`, `NUL`, `COM1`...`LPT9`, including `COM¹`/`LPT³` aliases), and path components ending in a dot or space are rejected before filesystem access.
+All product-facing paths use `WorkspacePath` and must be portable workspace-relative paths. Traversal, absolute/drive paths, NUL/control characters, NTFS alternate-data-stream syntax, Windows-forbidden filename characters, reserved DOS device basenames (`CON`, `AUX`, `NUL`, `COM1`...`LPT9`, including `COM¹`/`LPT³` aliases), and path components ending in a dot or space are rejected before filesystem access. If a platform nevertheless allows such a non-portable name to appear on disk, scanning reports structured `INVALID_PATH` rather than leaking a raw path-validation exception.
 
 The filesystem implementation rejects symlinks and Windows reparse points inside the approved source scope instead of following them. `allowed_roots` limits the mutable/scanned task scope; `excluded_roots` removes generated/cache subtrees from snapshots and diffs.
 
-The source root must be a dedicated real directory, not a filesystem root or link/reparse point.
+The source root must be a dedicated real directory, not a filesystem root or link/reparse point. Its filesystem identity is recorded at construction and revalidated before operations so replacing the path with another real directory fails closed.
 
-Snapshot state is stored outside the source workspace. A caller-supplied state directory must not exist before construction and must not overlap the source tree. The implementation creates an ownership marker and verifies it before recursive cleanup; if the state path is replaced, linked, or loses its marker, cleanup fails closed rather than deleting ambiguous caller-owned data.
+Snapshot state is stored outside the source workspace. A caller-supplied state directory must not exist before construction and must not overlap the source tree. The implementation records the created state directory's filesystem identity and creates an ownership marker. Snapshot blob reads/writes revalidate that identity, and recursive cleanup requires both the original directory identity and the exact ownership marker. If the state path is replaced, linked, loses its marker, or has an unreadable/undecodable marker, operations fail with repository-owned structured errors rather than touching ambiguous caller-owned data.
 
 ## Writes and rollback
 
@@ -59,28 +59,30 @@ A restore failure returns structured `RESTORE_FAILED` diagnostics and does not p
 - stable sorted `DiffStat` entries for added/modified/deleted files;
 - deterministic `a/...` / `b/...` unified text diffs;
 - a deterministic binary-change marker for undecodable files;
+- a deterministic byte/state record when bytes changed but decoded text has no unified-diff hunk (for example empty-file presence or encoding-only changes);
 - a bounded patch and explicit `truncated=True` when `max_patch_chars` is exceeded.
 
 UTF-8, UTF-8 BOM, and BOM-marked UTF-16 are decoded for readable diffs. Snapshot/rollback correctness remains byte-based regardless of text decoding.
 
 ## Cleanup
 
-`cleanup()` removes only the owned external state directory after ownership verification. It is idempotent. It never deletes the source workspace. After cleanup, further snapshot/read/write/diff operations fail rather than recreating hidden state.
+`cleanup()` removes only the originally created external state directory after filesystem-identity and ownership-marker verification. It is idempotent. It never deletes the source workspace. After cleanup, further snapshot/read/write/diff operations fail rather than recreating hidden state.
 
 ## Verification
 
 Unit tests use temporary directories only and require neither Git nor 1C. They cover:
 
 - content-addressed task/attempt snapshots;
-- added/modified/deleted deterministic diffs;
+- added/modified/deleted deterministic diffs, including empty-file and encoding-only byte changes;
 - Unicode and CRLF byte preservation;
-- attempt and full-task rollback;
+- attempt and full-task rollback, including file/directory shape conflicts;
 - rollback after an injected partial write failure;
 - structured rollback-failure diagnostics;
-- corrupt-blob preflight proving no rollback mutation occurs before integrity passes;
+- corrupt/unreadable/unpersistable blob handling and preflight proving no rollback mutation occurs before integrity passes;
 - allowed/excluded roots;
-- traversal/drive/ADS and Windows reserved/aliased-name rejection;
+- traversal/drive/ADS and Windows reserved/aliased-name rejection plus structured classification of non-portable on-disk names;
 - deterministic simulated link/reparse-point rejection without relying on OS symlink privileges;
-- caller-owned state safety and ownership-marker mismatch;
+- source-root and state-root replacement detection;
+- caller-owned state safety, ownership-marker mismatch, and undecodable-marker cleanup failure;
 - repeated cleanup;
 - bounded patches and binary changes.
