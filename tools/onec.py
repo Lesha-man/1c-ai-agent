@@ -309,12 +309,8 @@ class OperationResult(Generic[T]):
             raise ValueError("non-success result must carry a structured failure")
         if self.status is not OperationStatus.SUCCEEDED and self.value is not None:
             raise ValueError("non-success result cannot carry a success value")
-        if (
-            self.status is OperationStatus.UNKNOWN
-            and (
-                self.failure is None
-                or self.failure.mutation_state is not MutationState.UNKNOWN
-            )
+        if self.status is OperationStatus.UNKNOWN and (
+            self.failure is None or self.failure.mutation_state is not MutationState.UNKNOWN
         ):
             raise ValueError("unknown result requires unknown mutation state")
 
