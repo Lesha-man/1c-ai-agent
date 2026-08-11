@@ -4,7 +4,8 @@ param(
     [string]$RunRoot = "",
     [string]$DiagnosticsDir = $env:CI_RESULTS_DIR,
     [string]$ExpectedBaselineValue = "baseline",
-    [string]$ReplacementValue = "changed"
+    [string]$ReplacementValue = "changed",
+    [int]$PhaseTimeoutMilliseconds = 60000
 )
 
 $ErrorActionPreference = "Stop"
@@ -19,6 +20,9 @@ if ([string]::IsNullOrWhiteSpace($ReplacementValue)) {
 if ($ExpectedBaselineValue -eq $ReplacementValue) {
     throw "ExpectedBaselineValue and ReplacementValue must differ."
 }
+if ($PhaseTimeoutMilliseconds -lt 1 -or $PhaseTimeoutMilliseconds -gt 1800000) {
+    throw "PhaseTimeoutMilliseconds must be between 1 and 1800000."
+}
 
 $repoRoot = [System.IO.Path]::GetFullPath((Join-Path $PSScriptRoot "..\.."))
 if ([string]::IsNullOrWhiteSpace($FixtureDir)) {
@@ -29,9 +33,6 @@ if (-not (Test-Path -LiteralPath (Join-Path $FixtureDir "Configuration.xml") -Pa
     throw "1C fixture Configuration.xml not found: $FixtureDir"
 }
 
-$resolved = & "$PSScriptRoot\resolve-onec.ps1" -OneCBin $OneCBin
-$oneCExe = $resolved.OneCExe
-
 if ([string]::IsNullOrWhiteSpace($RunRoot)) {
     $baseRoot = if ($env:RUNNER_TEMP) { $env:RUNNER_TEMP } else { [System.IO.Path]::GetTempPath() }
     $RunRoot = Join-Path $baseRoot ("onec-fixture-" + [guid]::NewGuid().ToString("N"))
@@ -41,6 +42,29 @@ $infobaseDir = Join-Path $RunRoot "infobase"
 
 if (-not [string]::IsNullOrWhiteSpace($DiagnosticsDir)) {
     $DiagnosticsDir = [System.IO.Path]::GetFullPath($DiagnosticsDir)
+    $separator = [System.IO.Path]::DirectorySeparatorChar
+    $runComparable = $RunRoot.TrimEnd($separator)
+    $diagnosticsComparable = $DiagnosticsDir.TrimEnd($separator)
+    $runPrefix = $runComparable + $separator
+    if (
+        [string]::Equals(
+            $diagnosticsComparable,
+            $runComparable,
+            [System.StringComparison]::OrdinalIgnoreCase
+        ) -or
+        $diagnosticsComparable.StartsWith(
+            $runPrefix,
+            [System.StringComparison]::OrdinalIgnoreCase
+        )
+    ) {
+        throw "DiagnosticsDir must be outside RunRoot so cleanup cannot delete diagnostics."
+    }
+}
+
+$resolved = & "$PSScriptRoot\resolve-onec.ps1" -OneCBin $OneCBin
+$oneCExe = $resolved.OneCExe
+
+if (-not [string]::IsNullOrWhiteSpace($DiagnosticsDir)) {
     New-Item -ItemType Directory -Force -Path $DiagnosticsDir | Out-Null
 }
 New-Item -ItemType Directory -Force -Path $RunRoot | Out-Null
@@ -89,6 +113,42 @@ function Get-LogTail {
     return (($lines | Select-Object -Last 80) -join [Environment]::NewLine)
 }
 
+function Invoke-OwnedProcess {
+    param(
+        [string]$Phase,
+        [string]$FilePath,
+        [string[]]$Arguments
+    )
+
+    $process = $null
+    try {
+        $process = Start-Process -FilePath $FilePath -ArgumentList $Arguments -PassThru -NoNewWindow
+        if (-not $process.WaitForExit($PhaseTimeoutMilliseconds)) {
+            $ownedPid = $process.Id
+            if (-not $process.HasExited) {
+                try {
+                    Stop-Process -Id $ownedPid -Force -ErrorAction Stop
+                }
+                catch {
+                    if (-not $process.HasExited) {
+                        throw "$Phase timed out and owned 1C PID $ownedPid could not be terminated: $($_.Exception.Message)"
+                    }
+                }
+            }
+            if (-not $process.WaitForExit(5000)) {
+                throw "$Phase timed out and owned 1C PID $ownedPid did not exit after termination."
+            }
+            throw "$Phase timed out after $PhaseTimeoutMilliseconds ms. Owned 1C PID $ownedPid was terminated."
+        }
+        return $process.ExitCode
+    }
+    finally {
+        if ($null -ne $process) {
+            $process.Dispose()
+        }
+    }
+}
+
 function Assert-BatchResult {
     param(
         [string]$Phase,
@@ -116,8 +176,7 @@ function Invoke-CreateInfobase {
     $processExitCode = -1
     try {
         Write-Host "[$phase] creating $infobaseDir"
-        $process = Start-Process -FilePath $oneCExe -ArgumentList $arguments -Wait -PassThru -NoNewWindow
-        $processExitCode = $process.ExitCode
+        $processExitCode = Invoke-OwnedProcess $phase $oneCExe $arguments
     }
     finally {
         $watch.Stop()
@@ -150,8 +209,7 @@ function Invoke-DesignerPhase {
     $processExitCode = -1
     try {
         Write-Host "[$Phase] 1cv8 DESIGNER"
-        $process = Start-Process -FilePath $oneCExe -ArgumentList $arguments -Wait -PassThru -NoNewWindow
-        $processExitCode = $process.ExitCode
+        $processExitCode = Invoke-OwnedProcess $Phase $oneCExe $arguments
     }
     finally {
         $watch.Stop()
