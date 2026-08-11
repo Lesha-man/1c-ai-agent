@@ -41,9 +41,7 @@ def _require_windows() -> None:
 def test_onec_fixture_round_trip(tmp_path: Path) -> None:
     _require_windows()
 
-    diagnostics = Path(
-        os.environ.get("CI_RESULTS_DIR", str(tmp_path / "onec-fixture-results"))
-    )
+    diagnostics = Path(os.environ.get("CI_RESULTS_DIR", str(tmp_path / "onec-fixture-results")))
     diagnostics.mkdir(parents=True, exist_ok=True)
 
     completed = _run_harness("-DiagnosticsDir", str(diagnostics))
