@@ -33,9 +33,71 @@ jobs:
       ONEC_BIN: 'C:\Program Files\1cv8\8.3.27.1644\bin'
     steps:
       - uses: actions/checkout@v4
+
+      - name: Prepare diagnostics directory
+        shell: powershell
+        run: New-Item -ItemType Directory -Force -Path .\ci-results | Out-Null
+
       - name: Resolve local 1C installation
+        id: resolve
+        continue-on-error: true
         shell: powershell
-        run: .\scripts\ci\resolve-onec.ps1
+        run: |
+          $ErrorActionPreference = "Stop"
+          try {
+              & .\scripts\ci\resolve-onec.ps1 *>&1 | Tee-Object -FilePath .\ci-results\onec-resolve.txt
+          }
+          catch {
+              $_ | Out-String | Tee-Object -FilePath .\ci-results\onec-resolve.txt -Append
+              throw
+          }
+
       - name: Create and destroy a temporary infobase
+        id: smoke
+        if: steps.resolve.outcome == 'success'
+        continue-on-error: true
         shell: powershell
-        run: .\scripts\ci\smoke-onec-platform.ps1
+        run: |
+          $ErrorActionPreference = "Stop"
+          try {
+              & .\scripts\ci\smoke-onec-platform.ps1 *>&1 | Tee-Object -FilePath .\ci-results\onec-smoke.txt
+          }
+          catch {
+              $_ | Out-String | Tee-Object -FilePath .\ci-results\onec-smoke.txt -Append
+              throw
+          }
+
+      - name: Write 1C smoke summary
+        if: always()
+        shell: powershell
+        env:
+          RESOLVE_OUTCOME: ${{ steps.resolve.outcome }}
+          SMOKE_OUTCOME: ${{ steps.smoke.outcome }}
+        run: |
+          @"
+          resolve=$env:RESOLVE_OUTCOME
+          smoke=$env:SMOKE_OUTCOME
+          onec_bin=$env:ONEC_BIN
+          runner=$env:RUNNER_NAME
+          "@ | Set-Content -Path .\ci-results\summary.txt -Encoding UTF8
+          Get-Content .\ci-results\summary.txt
+
+      - name: Upload 1C diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: onec-smoke-results
+          path: ci-results/
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Enforce 1C smoke result
+        if: always()
+        shell: powershell
+        env:
+          RESOLVE_OUTCOME: ${{ steps.resolve.outcome }}
+          SMOKE_OUTCOME: ${{ steps.smoke.outcome }}
+        run: |
+          if ($env:RESOLVE_OUTCOME -ne "success" -or $env:SMOKE_OUTCOME -ne "success") {
+              throw "1C smoke failed. See onec-smoke-results artifact."
+          }
