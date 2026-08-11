@@ -1,6 +1,7 @@
 param(
     [string]$OneCBin = $env:ONEC_BIN,
-    [string]$RunRoot = ""
+    [string]$RunRoot = "",
+    [string]$DiagnosticsDir = $env:CI_RESULTS_DIR
 )
 
 $ErrorActionPreference = "Stop"
@@ -19,6 +20,10 @@ $logPath = Join-Path $RunRoot "create-infobase.log"
 $resultPath = Join-Path $RunRoot "create-infobase.result"
 
 New-Item -ItemType Directory -Force -Path $RunRoot | Out-Null
+if (-not [string]::IsNullOrWhiteSpace($DiagnosticsDir)) {
+    $DiagnosticsDir = [System.IO.Path]::GetFullPath($DiagnosticsDir)
+    New-Item -ItemType Directory -Force -Path $DiagnosticsDir | Out-Null
+}
 
 try {
     Write-Host "Creating temporary 1C infobase: $infobaseDir"
@@ -30,16 +35,32 @@ try {
         "/DumpResult", $resultPath
     )
 
-    & $oneCExe @arguments
-    $processExitCode = $LASTEXITCODE
+    # 1cv8.exe is a Windows GUI executable. Invoke it through Start-Process so
+    # PowerShell waits for CREATEINFOBASE to finish before inspecting result files.
+    $process = Start-Process `
+        -FilePath $oneCExe `
+        -ArgumentList $arguments `
+        -Wait `
+        -PassThru `
+        -NoNewWindow
+    $processExitCode = $process.ExitCode
 
     if (-not (Test-Path -LiteralPath $resultPath -PathType Leaf)) {
-        throw "1C did not produce /DumpResult file. Process exit code: $processExitCode. See $logPath"
+        $log = if (Test-Path -LiteralPath $logPath -PathType Leaf) {
+            Get-Content -LiteralPath $logPath -Raw
+        } else {
+            "<1C /Out log was not created>"
+        }
+        throw "1C did not produce /DumpResult file. Process exit code: $processExitCode.`n$log"
     }
 
     $result = (Get-Content -LiteralPath $resultPath -Raw).Trim()
     if ($result -ne "0") {
-        $log = if (Test-Path -LiteralPath $logPath) { Get-Content -LiteralPath $logPath -Raw } else { "" }
+        $log = if (Test-Path -LiteralPath $logPath -PathType Leaf) {
+            Get-Content -LiteralPath $logPath -Raw
+        } else {
+            "<1C /Out log was not created>"
+        }
         throw "CREATEINFOBASE failed with result '$result' (process exit $processExitCode).`n$log"
     }
 
@@ -51,6 +72,15 @@ try {
     Write-Host "1C platform smoke test passed. Temporary infobase was created successfully."
 }
 finally {
+    if (-not [string]::IsNullOrWhiteSpace($DiagnosticsDir)) {
+        if (Test-Path -LiteralPath $logPath -PathType Leaf) {
+            Copy-Item -LiteralPath $logPath -Destination (Join-Path $DiagnosticsDir "create-infobase.log") -Force
+        }
+        if (Test-Path -LiteralPath $resultPath -PathType Leaf) {
+            Copy-Item -LiteralPath $resultPath -Destination (Join-Path $DiagnosticsDir "create-infobase.result") -Force
+        }
+    }
+
     if (Test-Path -LiteralPath $RunRoot) {
         Write-Host "Cleaning temporary test directory: $RunRoot"
         Remove-Item -LiteralPath $RunRoot -Recurse -Force -ErrorAction SilentlyContinue
