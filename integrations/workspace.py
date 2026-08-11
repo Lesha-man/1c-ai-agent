@@ -85,12 +85,20 @@ class FilesystemWorkspace:
             self._ownership_marker.write_text(self._workspace_id + "\n", encoding="ascii")
             self._blob_root = self._state_root / "blobs"
             self._blob_root.mkdir()
+            blob_info = self._blob_root.lstat()
         except OSError as exc:
             self._remove_new_state_best_effort()
             raise WorkspaceError(
                 WorkspaceErrorKind.INVALID_PATH,
                 f"failed to initialize owned workspace state {self._state_root}: {exc}",
             ) from exc
+        if self._stat_is_link_like(blob_info) or not stat.S_ISDIR(blob_info.st_mode):
+            self._remove_new_state_best_effort()
+            raise WorkspaceError(
+                WorkspaceErrorKind.INVALID_PATH,
+                f"snapshot blob store must be a real directory: {self._blob_root}",
+            )
+        self._blob_root_identity = (blob_info.st_dev, blob_info.st_ino)
 
         self._known_snapshots: dict[SnapshotId, WorkspaceSnapshot] = {}
         self._task_baseline: WorkspaceSnapshot | None = None
@@ -352,20 +360,36 @@ class FilesystemWorkspace:
 
     def _validate_state_root_identity(self) -> None:
         try:
-            info = self._state_root.lstat()
+            state_info = self._state_root.lstat()
         except OSError as exc:
             raise WorkspaceError(
                 WorkspaceErrorKind.SNAPSHOT_CORRUPT,
                 f"workspace snapshot state is unavailable: {self._state_root}: {exc}",
             ) from exc
         if (
-            self._stat_is_link_like(info)
-            or not stat.S_ISDIR(info.st_mode)
-            or (info.st_dev, info.st_ino) != self._state_root_identity
+            self._stat_is_link_like(state_info)
+            or not stat.S_ISDIR(state_info.st_mode)
+            or (state_info.st_dev, state_info.st_ino) != self._state_root_identity
         ):
             raise WorkspaceError(
                 WorkspaceErrorKind.SNAPSHOT_CORRUPT,
                 f"workspace snapshot state changed after initialization: {self._state_root}",
+            )
+        try:
+            blob_info = self._blob_root.lstat()
+        except OSError as exc:
+            raise WorkspaceError(
+                WorkspaceErrorKind.SNAPSHOT_CORRUPT,
+                f"snapshot blob store is unavailable: {self._blob_root}: {exc}",
+            ) from exc
+        if (
+            self._stat_is_link_like(blob_info)
+            or not stat.S_ISDIR(blob_info.st_mode)
+            or (blob_info.st_dev, blob_info.st_ino) != self._blob_root_identity
+        ):
+            raise WorkspaceError(
+                WorkspaceErrorKind.SNAPSHOT_CORRUPT,
+                f"snapshot blob store changed after initialization: {self._blob_root}",
             )
 
     def _validate_scope_configuration(self) -> None:
@@ -827,17 +851,18 @@ class FilesystemWorkspace:
         after: bytes,
         context_lines: int,
     ) -> tuple[str, int, int]:
-        before_text = self._decode_text(before)
-        after_text = self._decode_text(after)
-        if before_text is None or after_text is None:
-            return f"Binary files a/{path.value} and b/{path.value} differ\n", 0, 0
-
         if kind is ChangeKind.ADDED:
             fromfile, tofile = "/dev/null", f"b/{path.value}"
         elif kind is ChangeKind.DELETED:
             fromfile, tofile = f"a/{path.value}", "/dev/null"
         else:
             fromfile, tofile = f"a/{path.value}", f"b/{path.value}"
+
+        before_text = self._decode_text(before)
+        after_text = self._decode_text(after)
+        if before_text is None or after_text is None:
+            return f"Binary files {fromfile} and {tofile} differ\n", 0, 0
+
         diff_lines = list(
             difflib.unified_diff(
                 before_text.splitlines(keepends=True),
