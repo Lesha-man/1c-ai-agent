@@ -174,3 +174,49 @@ def test_diff_emits_fallback_record_for_encoding_only_change(tmp_path: Path) -> 
     change = workspace.diff(baseline)
     assert "Byte/state change (modified):" in change.patch
     assert "--- a/module.bsl\n+++ b/module.bsl\n" in change.patch
+
+
+def test_file_operations_reject_replaced_workspace_root(tmp_path: Path) -> None:
+    root = tmp_path / "source"
+    root.mkdir()
+    _write(root / "module.bsl", b"baseline\n")
+    workspace = FilesystemWorkspace(root)
+
+    original_root = tmp_path / "original-source"
+    root.rename(original_root)
+    root.mkdir()
+    _write(root / "module.bsl", b"replacement\n")
+
+    with pytest.raises(WorkspaceError) as read_error:
+        workspace.read_bytes(WorkspacePath("module.bsl"))
+    assert read_error.value.kind is WorkspaceErrorKind.LINK_ESCAPE
+
+    with pytest.raises(WorkspaceError) as write_error:
+        workspace.write_bytes(WorkspacePath("module.bsl"), b"overwritten\n")
+    assert write_error.value.kind is WorkspaceErrorKind.LINK_ESCAPE
+
+    with pytest.raises(WorkspaceError) as delete_error:
+        workspace.delete(WorkspacePath("module.bsl"))
+    assert delete_error.value.kind is WorkspaceErrorKind.LINK_ESCAPE
+
+    with pytest.raises(WorkspaceError) as snapshot_error:
+        workspace.create_attempt_snapshot()
+    assert snapshot_error.value.kind is WorkspaceErrorKind.LINK_ESCAPE
+    assert (root / "module.bsl").read_bytes() == b"replacement\n"
+
+
+def test_reused_blob_read_failure_is_snapshot_corruption(tmp_path: Path) -> None:
+    root = tmp_path / "source"
+    root.mkdir()
+    _write(root / "module.bsl", b"content\n")
+    workspace = FilesystemWorkspace(root)
+    baseline = workspace.create_task_baseline()
+    digest = baseline.files[0].sha256
+    blob = workspace.state_root / "blobs" / digest
+    blob.unlink()
+    blob.mkdir()
+
+    with pytest.raises(WorkspaceError) as captured:
+        workspace.create_attempt_snapshot()
+    assert captured.value.kind is WorkspaceErrorKind.SNAPSHOT_CORRUPT
+    assert digest in str(captured.value)
