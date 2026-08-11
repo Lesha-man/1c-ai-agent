@@ -10,7 +10,7 @@ Every operation returns a typed `OperationResult[T]` with:
 
 - semantic `CapabilityName`;
 - `OperationStatus`;
-- measured duration;
+- finite non-negative measured duration;
 - explicit partial/full `OperationScope`;
 - typed value where the operation has one;
 - affected semantic resources;
@@ -19,6 +19,8 @@ Every operation returns a typed `OperationResult[T]` with:
 - one normalized `OperationFailure` for every non-success result.
 
 A successful native process exit alone is not sufficient evidence. Adapters should attach authoritative evidence such as native result files, source dumps, configuration-check output, diffs, or acceptance-test results when the operation contract requires them.
+
+A successful value-returning operation (`search_code`, `read_text`, `dump_objects`, `run_test`) must contain its typed value; an empty collection is a valid value, while `None` means the adapter failed to provide the requested result and cannot be labelled successful.
 
 `UNKNOWN` is intentionally different from `FAILED`: it means the adapter cannot prove the final mutation state. Unknown mutation state is a bidirectional invariant: it requires `OperationStatus.UNKNOWN`, and such a failure cannot be marked `Retryability.SAFE`; later orchestration must reconcile authoritative state before any retry.
 
@@ -56,7 +58,7 @@ Adapters must sanitize secrets before constructing diagnostics or artifacts.
 
 Use `ConfigurationTarget`, `SourcePath`, `TestScenarioId`, and `ResourceRef` instead of passing ambiguous native strings through the product-agent layer.
 
-`SourcePath` is canonical repository/workspace-relative source identity. Concrete Windows paths belong inside adapters. Portable source paths reject traversal, absolute/drive paths, NULs, and `:` in every component so Windows alternate data streams cannot masquerade as normal source changes.
+`SourcePath` is canonical portable repository/workspace-relative source identity. Concrete Windows paths belong inside adapters. Portable source paths reject traversal, absolute/drive paths, NUL/control characters, NTFS alternate-data-stream syntax, Windows-forbidden filename characters, reserved DOS device basenames (`CON`, `AUX`, `NUL`, `COM1`...`LPT9`, etc.), and components ending in a dot or space. This prevents a semantic path from resolving to a different or hidden Windows object.
 
 `OperationScope.partial(...)` names the exact affected resources. `OperationScope.full()` is explicit and intentionally cannot carry a misleading partial resource list. Later planning/execution code can therefore reject an unnecessary full round-trip when a capability advertises `supports_partial=True`.
 
@@ -75,7 +77,7 @@ Installed-but-unusable integrations must report `available=False`; they must not
 
 ## Timeout, deadline, and cancellation
 
-Every long-running semantic operation accepts `OperationControls` with optional timeout, absolute timezone-aware deadline, and a provider-neutral `CancellationToken`. A timeout must be finite and strictly positive; NaN and infinite values are invalid because they cannot provide a reliable lifetime bound.
+Every long-running semantic operation accepts `OperationControls` with optional timeout, absolute timezone-aware deadline, and a provider-neutral `CancellationToken`. A timeout must be finite and strictly positive; NaN and infinite values are invalid because they cannot provide a reliable lifetime bound. Measured operation durations are likewise required to be finite and non-negative so persisted/aggregated result records remain meaningful.
 
 The contract does not prescribe process handling. A concrete adapter owns correct propagation to its process/protocol and must report whether mutation is known, absent, completed, or ambiguous. This keeps cancellation explicit without coupling `agent/` to PowerShell, asyncio subprocesses, MCP, or a model provider.
 
