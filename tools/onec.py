@@ -104,6 +104,13 @@ _SPECIAL_STATUS_FAILURE_KIND = {
     OperationStatus.UNKNOWN: FailureKind.UNKNOWN_STATE,
 }
 _SPECIAL_FAILURE_KINDS = frozenset(_SPECIAL_STATUS_FAILURE_KIND.values())
+_TERMINAL_FAILURE_KINDS = frozenset(
+    {
+        FailureKind.INVALID_INPUT,
+        FailureKind.CAPABILITY_UNAVAILABLE,
+        FailureKind.SOURCE_VALIDATION,
+    }
+)
 
 
 class Retryability(str, Enum):
@@ -282,8 +289,10 @@ class OperationControls:
             not isfinite(self.timeout_seconds) or self.timeout_seconds <= 0
         ):
             raise ValueError("timeout_seconds must be finite and positive")
-        if self.deadline is not None and self.deadline.tzinfo is None:
-            raise ValueError("deadline must be timezone-aware")
+        if self.deadline is not None and (
+            self.deadline.tzinfo is None or self.deadline.utcoffset() is None
+        ):
+            raise ValueError("deadline must have a defined UTC offset")
 
 
 DEFAULT_CONTROLS = OperationControls()
@@ -348,6 +357,8 @@ class OperationFailure:
             raise ValueError("failure message must not be empty")
         if len(self.message) > MAX_FAILURE_MESSAGE_CHARS:
             raise ValueError("failure message exceeds the contract bound")
+        if self.kind in _TERMINAL_FAILURE_KINDS and self.retryability is not Retryability.NEVER:
+            raise ValueError(f"{self.kind.value} failure must use Retryability.NEVER")
         if (
             self.kind is FailureKind.UNKNOWN_STATE
             and self.mutation_state is not MutationState.UNKNOWN
