@@ -436,7 +436,12 @@ class FilesystemWorkspace:
             if base.is_file():
                 self._add_scanned_file(base, found, include_bytes)
                 continue
-            for directory, dir_names, file_names in os.walk(base, topdown=True, followlinks=False):
+            for directory, dir_names, file_names in os.walk(
+                base,
+                topdown=True,
+                onerror=self._raise_walk_error,
+                followlinks=False,
+            ):
                 directory_path = Path(directory)
                 safe_dirs: list[str] = []
                 for name in sorted(dir_names):
@@ -466,6 +471,13 @@ class FilesystemWorkspace:
                     self._add_scanned_file(child, found, include_bytes)
         return found
 
+    @staticmethod
+    def _raise_walk_error(exc: OSError) -> None:
+        raise WorkspaceError(
+            WorkspaceErrorKind.READ_FAILED,
+            f"workspace traversal failed: {exc}",
+        ) from exc
+
     def _scan_bases(self) -> tuple[Path, ...]:
         if self._allowed_roots is None:
             return (self._root,)
@@ -484,6 +496,20 @@ class FilesystemWorkspace:
         path = self._relative_path(candidate)
         if not self._is_approved(path) or self._is_excluded(path):
             return
+        try:
+            info = candidate.lstat()
+        except OSError as exc:
+            raise WorkspaceError(
+                WorkspaceErrorKind.READ_FAILED,
+                f"failed to inspect {path}: {exc}",
+                path=path,
+            ) from exc
+        if not stat.S_ISREG(info.st_mode):
+            raise WorkspaceError(
+                WorkspaceErrorKind.INVALID_PATH,
+                f"workspace scan entry is non-regular: {path}",
+                path=path,
+            )
         try:
             content = candidate.read_bytes()
         except OSError as exc:
@@ -683,12 +709,17 @@ class FilesystemWorkspace:
                 n=context_lines,
             )
         )
-        added = sum(1 for line in diff_lines if line.startswith("+") and not line.startswith("+++"))
-        removed = sum(
-            1 for line in diff_lines if line.startswith("-") and not line.startswith("---")
-        )
-        patch = "".join(line if line.endswith(("\n", "\r")) else line + "\n" for line in diff_lines)
-        return patch, added, removed
+        content_lines = diff_lines[2:] if len(diff_lines) >= 2 else diff_lines
+        added = sum(1 for line in content_lines if line.startswith("+"))
+        removed = sum(1 for line in content_lines if line.startswith("-"))
+
+        patch_lines: list[str] = []
+        for line in diff_lines:
+            has_line_ending = line.endswith(("\n", "\r"))
+            patch_lines.append(line if has_line_ending else line + "\n")
+            if not has_line_ending and line.startswith(("+", "-", " ")):
+                patch_lines.append("\\ No newline at end of file\n")
+        return "".join(patch_lines), added, removed
 
     @staticmethod
     def _is_link_like(path: Path) -> bool:
