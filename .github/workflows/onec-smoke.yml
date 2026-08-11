@@ -45,10 +45,14 @@ jobs:
         run: |
           $ErrorActionPreference = "Stop"
           try {
-              & .\scripts\ci\resolve-onec.ps1 *>&1 | Tee-Object -FilePath .\ci-results\onec-resolve.txt
+              $output = (& .\scripts\ci\resolve-onec.ps1 *>&1 | Out-String)
+              Write-Host $output
+              $output | Set-Content -Path .\ci-results\onec-resolve.txt -Encoding UTF8
           }
           catch {
-              $_ | Out-String | Tee-Object -FilePath .\ci-results\onec-resolve.txt -Append
+              $details = ($_ | Out-String)
+              Write-Host $details
+              $details | Set-Content -Path .\ci-results\onec-resolve.txt -Encoding UTF8
               throw
           }
 
@@ -60,10 +64,14 @@ jobs:
         run: |
           $ErrorActionPreference = "Stop"
           try {
-              & .\scripts\ci\smoke-onec-platform.ps1 *>&1 | Tee-Object -FilePath .\ci-results\onec-smoke.txt
+              $output = (& .\scripts\ci\smoke-onec-platform.ps1 -DiagnosticsDir .\ci-results *>&1 | Out-String)
+              Write-Host $output
+              $output | Set-Content -Path .\ci-results\onec-smoke.txt -Encoding UTF8
           }
           catch {
-              $_ | Out-String | Tee-Object -FilePath .\ci-results\onec-smoke.txt -Append
+              $details = ($_ | Out-String)
+              Write-Host $details
+              $details | Set-Content -Path .\ci-results\onec-smoke.txt -Encoding UTF8
               throw
           }
 
