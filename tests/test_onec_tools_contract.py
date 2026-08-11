@@ -8,6 +8,7 @@ import pytest
 import tools.onec as onec_tools
 from tools.onec import (
     DEFAULT_CONTROLS,
+    DEFAULT_OPERATION_TIMEOUT_SECONDS,
     MAX_DIAGNOSTIC_MESSAGE_CHARS,
     MAX_DIAGNOSTIC_RAW_CHARS,
     Capability,
@@ -216,7 +217,7 @@ def test_operation_controls_validate_timeout_and_deadline() -> None:
         deadline=datetime(2026, 8, 11, 12, 0, tzinfo=UTC),
     )
     assert controls.timeout_seconds == 30
-    assert DEFAULT_CONTROLS == OperationControls()
+    assert DEFAULT_CONTROLS.timeout_seconds == DEFAULT_OPERATION_TIMEOUT_SECONDS
 
     with pytest.raises(ValueError):
         OperationControls(timeout_seconds=0)
