@@ -348,9 +348,15 @@ class OperationFailure:
             raise ValueError("failure message must not be empty")
         if len(self.message) > MAX_FAILURE_MESSAGE_CHARS:
             raise ValueError("failure message exceeds the contract bound")
-        if self.kind is FailureKind.UNKNOWN_STATE and self.mutation_state is not MutationState.UNKNOWN:
+        if (
+            self.kind is FailureKind.UNKNOWN_STATE
+            and self.mutation_state is not MutationState.UNKNOWN
+        ):
             raise ValueError("UNKNOWN_STATE failure requires unknown mutation state")
-        if self.mutation_state is MutationState.UNKNOWN and self.kind is not FailureKind.UNKNOWN_STATE:
+        if (
+            self.mutation_state is MutationState.UNKNOWN
+            and self.kind is not FailureKind.UNKNOWN_STATE
+        ):
             raise ValueError("unknown mutation state requires UNKNOWN_STATE failure kind")
         if self.mutation_state is MutationState.UNKNOWN and self.retryability is Retryability.SAFE:
             raise ValueError(
@@ -402,7 +408,10 @@ class OperationResult(Generic[T]):
                 raise ValueError(
                     f"{self.status.value} status requires {expected_kind.value} failure kind"
                 )
-            if self.status is OperationStatus.FAILED and self.failure.kind in _SPECIAL_FAILURE_KINDS:
+            if (
+                self.status is OperationStatus.FAILED
+                and self.failure.kind in _SPECIAL_FAILURE_KINDS
+            ):
                 raise ValueError(
                     f"{self.failure.kind.value} failure kind requires its dedicated operation status"
                 )
