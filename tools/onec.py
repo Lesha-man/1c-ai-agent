@@ -101,7 +101,15 @@ class SourcePath:
     def __post_init__(self) -> None:
         normalized = self.value.strip().replace("\\", "/")
         path = PurePosixPath(normalized)
-        if not normalized or path.is_absolute() or str(path) == "." or ".." in path.parts:
+        drive_like = bool(path.parts) and ":" in path.parts[0]
+        if (
+            not normalized
+            or "\x00" in normalized
+            or path.is_absolute()
+            or drive_like
+            or str(path) == "."
+            or ".." in path.parts
+        ):
             raise ValueError(f"source path must be a safe relative path: {self.value!r}")
         object.__setattr__(self, "value", path.as_posix())
 
