@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import stat
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -205,15 +207,16 @@ def test_link_like_workspace_entry_is_rejected_without_os_privilege(
     root.mkdir()
     link_like = root / "link.bsl"
     link_like.write_bytes(b"ordinary file used to simulate a reparse point")
-
-    original = FilesystemWorkspace._is_link_like
-    monkeypatch.setattr(
-        FilesystemWorkspace,
-        "_is_link_like",
-        staticmethod(lambda path: path == link_like or original(path)),
-    )
-
     workspace = FilesystemWorkspace(root)
+    original_lstat = Path.lstat
+
+    def fake_link_lstat(candidate: Path) -> object:
+        if candidate == link_like:
+            return SimpleNamespace(st_mode=stat.S_IFLNK, st_file_attributes=0)
+        return original_lstat(candidate)
+
+    monkeypatch.setattr(Path, "lstat", fake_link_lstat)
+
     with pytest.raises(WorkspaceError) as captured:
         workspace.read_bytes(WorkspacePath("link.bsl"))
     assert captured.value.kind is WorkspaceErrorKind.LINK_ESCAPE
