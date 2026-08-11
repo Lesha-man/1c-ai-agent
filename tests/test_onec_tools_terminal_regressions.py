@@ -17,6 +17,9 @@ class UndefinedOffsetTimezone(tzinfo):
     def dst(self, dt: datetime | None) -> timedelta | None:
         return None
 
+    def tzname(self, dt: datetime | None) -> str | None:
+        return "undefined-offset"
+
 
 @pytest.mark.parametrize(
     "kind",
