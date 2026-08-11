@@ -44,7 +44,7 @@ Unified 1C Tools API
    +--> cc-1c-skills
    +--> 1C_mcp
    +--> 1C CLI / Designer
-   +--> Git workspace
+   +--> Git/workspace
    |
    v
 Disposable 1C TEST infobase
@@ -66,14 +66,16 @@ This is a CI default only. Other machines can override it with `ONEC_BIN`; produ
 
 ## CI
 
-Two test tiers are intentionally separated:
+The verified bootstrap currently uses the same Windows self-hosted runner for ordinary Python CI and real 1C checks:
 
-- `.github/workflows/ci.yml` — Python lint/type/unit tests on GitHub-hosted runners;
-- `.github/workflows/onec-smoke.yml` — real 1C platform checks on the labelled Windows self-hosted runner.
+- `.github/workflows/ci.yml` — install, Ruff lint/format, mypy and unit tests; always uploads `python-ci-results` diagnostics;
+- `.github/workflows/onec-smoke.yml` — real 1C platform checks on the labelled `onec,integration` runner and uploads `onec-smoke-results`.
 
 The first platform smoke test requires no manually created database. It creates a temporary empty file infobase with 1C, verifies it exists, and removes it.
 
-Local command:
+When Ruff lint/format fails, Python CI also emits a reviewable `ruff-autofix.patch` plus individual lint/format diffs and instructions. Coding agents should inspect CI artifacts before asking for manual logs or retrying deterministic failures.
+
+Local platform smoke command:
 
 ```powershell
 .\scripts\ci\smoke-onec-platform.ps1
@@ -87,12 +89,12 @@ See [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md).
 
 ```text
 agent/              product-agent planning/orchestration/state/verification
- tools/              stable internal 1C capability interfaces
- integrations/       concrete 1C/open-source adapters
- fixtures/onec/      deterministic integration configuration sources
- scripts/ci/         Windows/1C CI lifecycle helpers
- tests/              unit and real-platform integration tests
- docs/               architecture and development contracts
+tools/              stable internal 1C capability interfaces
+integrations/       concrete 1C/open-source adapters
+fixtures/onec/      deterministic integration configuration sources
+scripts/ci/         Windows/1C CI lifecycle helpers
+tests/              unit and real-platform integration tests
+docs/               architecture and development contracts
 ```
 
 ## MVP non-goals
