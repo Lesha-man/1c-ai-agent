@@ -1,0 +1,41 @@
+name: 1C Smoke
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/onec-smoke.yml"
+      - "scripts/ci/**"
+      - "fixtures/onec/**"
+      - "tests/integration/**"
+      - "pyproject.toml"
+  pull_request:
+    paths:
+      - ".github/workflows/onec-smoke.yml"
+      - "scripts/ci/**"
+      - "fixtures/onec/**"
+      - "tests/integration/**"
+      - "pyproject.toml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: onec-integration-${{ github.repository }}
+  cancel-in-progress: false
+
+jobs:
+  platform-smoke:
+    runs-on: [self-hosted, Windows, X64, onec, integration]
+    timeout-minutes: 15
+    env:
+      ONEC_BIN: 'C:\Program Files\1cv8\8.3.27.1644\bin'
+    steps:
+      - uses: actions/checkout@v4
+      - name: Resolve local 1C installation
+        shell: powershell
+        run: .\scripts\ci\resolve-onec.ps1
+      - name: Create and destroy a temporary infobase
+        shell: powershell
+        run: .\scripts\ci\smoke-onec-platform.ps1
