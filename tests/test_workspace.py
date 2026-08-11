@@ -143,20 +143,25 @@ def test_rollback_failure_preserves_structured_path_diagnostic(
     assert "injected restore failure" in str(captured.value)
 
 
-def test_corrupt_blob_is_detected_before_restore(tmp_path: Path) -> None:
+def test_corrupt_blob_is_detected_before_restore_mutates_workspace(tmp_path: Path) -> None:
     root = tmp_path / "source"
     root.mkdir()
-    _write(root / "module.bsl", b"before\n")
+    _write(root / "a.bsl", b"A0\n")
+    _write(root / "b.bsl", b"B0\n")
 
     workspace = FilesystemWorkspace(root)
     snapshot = workspace.create_task_baseline()
-    blob = workspace.state_root / "blobs" / snapshot.files[0].sha256
-    blob.write_bytes(b"corrupt")
-    workspace.write_bytes(WorkspacePath("module.bsl"), b"after\n")
+    corrupt = next(item for item in snapshot.files if item.path == WorkspacePath("b.bsl"))
+    (workspace.state_root / "blobs" / corrupt.sha256).write_bytes(b"corrupt")
+
+    workspace.write_bytes(WorkspacePath("a.bsl"), b"A1\n")
+    workspace.write_bytes(WorkspacePath("extra.bsl"), b"keep until preflight passes\n")
 
     with pytest.raises(WorkspaceError) as captured:
         workspace.rollback_task()
     assert captured.value.kind is WorkspaceErrorKind.SNAPSHOT_CORRUPT
+    assert (root / "a.bsl").read_bytes() == b"A1\n"
+    assert (root / "extra.bsl").read_bytes() == b"keep until preflight passes\n"
 
 
 def test_allowed_and_excluded_roots_are_enforced(tmp_path: Path) -> None:
@@ -193,16 +198,20 @@ def test_workspace_path_rejects_traversal_absolute_drive_and_ads() -> None:
             WorkspacePath(invalid)
 
 
-def test_symlink_escape_is_rejected(tmp_path: Path) -> None:
+def test_link_like_workspace_entry_is_rejected_without_os_privilege(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     root = tmp_path / "source"
-    outside = tmp_path / "outside.txt"
     root.mkdir()
-    outside.write_bytes(b"outside")
-    link = root / "link.bsl"
-    try:
-        link.symlink_to(outside)
-    except OSError as exc:
-        pytest.skip(f"symlink creation is unavailable: {exc}")
+    link_like = root / "link.bsl"
+    link_like.write_bytes(b"ordinary file used to simulate a reparse point")
+
+    original = FilesystemWorkspace._is_link_like
+    monkeypatch.setattr(
+        FilesystemWorkspace,
+        "_is_link_like",
+        staticmethod(lambda path: path == link_like or original(path)),
+    )
 
     workspace = FilesystemWorkspace(root)
     with pytest.raises(WorkspaceError) as captured:
@@ -210,17 +219,21 @@ def test_symlink_escape_is_rejected(tmp_path: Path) -> None:
     assert captured.value.kind is WorkspaceErrorKind.LINK_ESCAPE
 
 
-def test_symlink_workspace_root_is_rejected(tmp_path: Path) -> None:
-    real_root = tmp_path / "real"
-    real_root.mkdir()
-    link_root = tmp_path / "linked"
-    try:
-        link_root.symlink_to(real_root, target_is_directory=True)
-    except OSError as exc:
-        pytest.skip(f"directory symlink creation is unavailable: {exc}")
+def test_link_like_workspace_root_is_rejected_without_os_privilege(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = (tmp_path / "source").absolute()
+    root.mkdir()
+
+    original = FilesystemWorkspace._is_link_like
+    monkeypatch.setattr(
+        FilesystemWorkspace,
+        "_is_link_like",
+        staticmethod(lambda path: path == root or original(path)),
+    )
 
     with pytest.raises(WorkspaceError) as captured:
-        FilesystemWorkspace(link_root)
+        FilesystemWorkspace(root)
     assert captured.value.kind is WorkspaceErrorKind.INVALID_PATH
 
 
@@ -242,6 +255,19 @@ def test_state_root_must_be_new_and_outside_workspace(tmp_path: Path) -> None:
     workspace.cleanup()
     assert not requested.exists()
     workspace.cleanup()
+
+
+def test_cleanup_refuses_ownership_marker_mismatch(tmp_path: Path) -> None:
+    root = tmp_path / "source"
+    root.mkdir()
+    workspace = FilesystemWorkspace(root)
+    marker = workspace.state_root / ".onec-agent-workspace-owned"
+    marker.write_text("someone-else\n", encoding="ascii")
+
+    with pytest.raises(WorkspaceError) as captured:
+        workspace.cleanup()
+    assert captured.value.kind is WorkspaceErrorKind.CLEANUP_FAILED
+    assert workspace.state_root.exists()
 
 
 def test_cleanup_is_idempotent_and_post_cleanup_use_fails(tmp_path: Path) -> None:
