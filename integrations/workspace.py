@@ -383,6 +383,10 @@ class FilesystemWorkspace:
     def _restore_snapshot(self, snapshot: WorkspaceSnapshot) -> None:
         self._ensure_active()
         target = snapshot.by_path()
+        restore_bytes = {
+            path: self._read_blob(item.sha256, path)
+            for path, item in sorted(target.items(), key=lambda pair: pair[0].value)
+        }
         current = self._scan_current(include_bytes=False)
         try:
             for path in sorted(
@@ -391,9 +395,8 @@ class FilesystemWorkspace:
                 candidate = self._resolve_workspace_path(path)
                 candidate.unlink()
             for path, item in sorted(target.items(), key=lambda pair: pair[0].value):
-                content = self._read_blob(item.sha256, path)
                 candidate = self._resolve_workspace_path(path, allow_missing=True)
-                self._write_atomic(candidate, content, path)
+                self._write_atomic(candidate, restore_bytes[path], path)
         except WorkspaceError as exc:
             if exc.kind is WorkspaceErrorKind.SNAPSHOT_CORRUPT:
                 raise
