@@ -67,6 +67,19 @@ class FilesystemWorkspace:
         self._validate_scope_configuration()
 
         self._state_root = self._create_state_root(state_root)
+        try:
+            state_info = self._state_root.lstat()
+        except OSError as exc:
+            raise WorkspaceError(
+                WorkspaceErrorKind.INVALID_PATH,
+                f"failed to inspect owned workspace state {self._state_root}: {exc}",
+            ) from exc
+        if self._stat_is_link_like(state_info) or not stat.S_ISDIR(state_info.st_mode):
+            raise WorkspaceError(
+                WorkspaceErrorKind.INVALID_PATH,
+                f"owned workspace state must be a real directory: {self._state_root}",
+            )
+        self._state_root_identity = (state_info.st_dev, state_info.st_ino)
         self._ownership_marker = self._state_root / _OWNERSHIP_MARKER
         try:
             self._ownership_marker.write_text(self._workspace_id + "\n", encoding="ascii")
@@ -248,17 +261,28 @@ class FilesystemWorkspace:
     def cleanup(self) -> None:
         if self._cleaned:
             return
-        if not self._state_root.exists():
+        try:
+            state_info = self._state_root.lstat()
+        except FileNotFoundError:
             self._finish_cleanup_state()
             return
-        if self._is_link_like(self._state_root):
+        except OSError as exc:
             raise WorkspaceError(
                 WorkspaceErrorKind.CLEANUP_FAILED,
-                f"owned state path became a link/reparse point: {self._state_root}",
+                f"cannot inspect owned workspace state before cleanup: {exc}",
+            ) from exc
+        if (
+            self._stat_is_link_like(state_info)
+            or not stat.S_ISDIR(state_info.st_mode)
+            or (state_info.st_dev, state_info.st_ino) != self._state_root_identity
+        ):
+            raise WorkspaceError(
+                WorkspaceErrorKind.CLEANUP_FAILED,
+                "workspace-state directory identity changed; refusing recursive delete",
             )
         try:
             marker = self._ownership_marker.read_text(encoding="ascii")
-        except OSError as exc:
+        except (OSError, UnicodeError) as exc:
             raise WorkspaceError(
                 WorkspaceErrorKind.CLEANUP_FAILED,
                 f"cannot verify workspace-state ownership marker: {exc}",
@@ -284,8 +308,19 @@ class FilesystemWorkspace:
 
     def _remove_new_state_best_effort(self) -> None:
         try:
-            if self._state_root.exists() and not self._is_link_like(self._state_root):
-                shutil.rmtree(self._state_root)
+            info = self._state_root.lstat()
+        except OSError:
+            return
+        identity = getattr(self, "_state_root_identity", None)
+        if (
+            identity is None
+            or self._stat_is_link_like(info)
+            or not stat.S_ISDIR(info.st_mode)
+            or (info.st_dev, info.st_ino) != identity
+        ):
+            return
+        try:
+            shutil.rmtree(self._state_root)
         except OSError:
             pass
 
@@ -306,13 +341,31 @@ class FilesystemWorkspace:
                 f"workspace root is no longer available: {self._root}: {exc}",
             ) from exc
         if (
-            self._is_link_like(self._root)
+            self._stat_is_link_like(info)
             or not stat.S_ISDIR(info.st_mode)
             or (info.st_dev, info.st_ino) != self._root_identity
         ):
             raise WorkspaceError(
                 WorkspaceErrorKind.LINK_ESCAPE,
                 f"workspace root changed after initialization: {self._root}",
+            )
+
+    def _validate_state_root_identity(self) -> None:
+        try:
+            info = self._state_root.lstat()
+        except OSError as exc:
+            raise WorkspaceError(
+                WorkspaceErrorKind.SNAPSHOT_CORRUPT,
+                f"workspace snapshot state is unavailable: {self._state_root}: {exc}",
+            ) from exc
+        if (
+            self._stat_is_link_like(info)
+            or not stat.S_ISDIR(info.st_mode)
+            or (info.st_dev, info.st_ino) != self._state_root_identity
+        ):
+            raise WorkspaceError(
+                WorkspaceErrorKind.SNAPSHOT_CORRUPT,
+                f"workspace snapshot state changed after initialization: {self._state_root}",
             )
 
     def _validate_scope_configuration(self) -> None:
@@ -326,7 +379,13 @@ class FilesystemWorkspace:
         if requested is None:
             candidate = Path(tempfile.mkdtemp(prefix="onec-agent-workspace-")).resolve(strict=True)
             if self._paths_overlap(candidate, self._root):
-                shutil.rmtree(candidate)
+                try:
+                    candidate.rmdir()
+                except OSError as exc:
+                    raise WorkspaceError(
+                        WorkspaceErrorKind.INVALID_PATH,
+                        f"automatic state_root overlaps source workspace and cannot be removed: {exc}",
+                    ) from exc
                 raise WorkspaceError(
                     WorkspaceErrorKind.OUTSIDE_WORKSPACE,
                     "automatic state_root overlaps source workspace; supply an external state_root",
@@ -606,7 +665,13 @@ class FilesystemWorkspace:
                 WorkspaceErrorKind.OUTSIDE_WORKSPACE,
                 f"path escaped workspace root: {path}",
             ) from exc
-        return WorkspacePath(relative)
+        try:
+            return WorkspacePath(relative)
+        except ValueError as exc:
+            raise WorkspaceError(
+                WorkspaceErrorKind.INVALID_PATH,
+                f"workspace contains a non-portable path: {relative!r}",
+            ) from exc
 
     def _is_approved(self, path: WorkspacePath) -> bool:
         if self._allowed_roots is None:
@@ -661,6 +726,7 @@ class FilesystemWorkspace:
                 current.mkdir()
 
     def _store_blob(self, digest: str, content: bytes) -> None:
+        self._validate_state_root_identity()
         blob = self._blob_root / digest
         if blob.exists():
             try:
@@ -676,19 +742,39 @@ class FilesystemWorkspace:
                     f"existing snapshot blob is corrupt: {digest}",
                 )
             return
-        fd, temp_name = tempfile.mkstemp(prefix="blob-", dir=self._blob_root)
-        temp_path = Path(temp_name)
+
+        fd: int | None = None
+        temp_path: Path | None = None
         try:
-            with os.fdopen(fd, "wb") as handle:
+            fd, temp_name = tempfile.mkstemp(prefix="blob-", dir=self._blob_root)
+            temp_path = Path(temp_name)
+            handle = os.fdopen(fd, "wb")
+            fd = None
+            with handle:
                 handle.write(content)
                 handle.flush()
                 os.fsync(handle.fileno())
             os.replace(temp_path, blob)
+        except OSError as exc:
+            raise WorkspaceError(
+                WorkspaceErrorKind.SNAPSHOT_CORRUPT,
+                f"failed to persist snapshot blob {digest}: {exc}",
+            ) from exc
         finally:
-            if temp_path.exists():
-                temp_path.unlink()
+            if fd is not None:
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
+            if temp_path is not None:
+                try:
+                    if temp_path.exists():
+                        temp_path.unlink()
+                except OSError:
+                    pass
 
     def _read_blob(self, digest: str, path: WorkspacePath) -> bytes:
+        self._validate_state_root_identity()
         blob = self._blob_root / digest
         try:
             content = blob.read_bytes()
@@ -788,13 +874,17 @@ class FilesystemWorkspace:
         return "".join(patch_lines), added, removed
 
     @staticmethod
-    def _is_link_like(path: Path) -> bool:
+    def _stat_is_link_like(info: os.stat_result) -> bool:
+        attributes = getattr(info, "st_file_attributes", 0)
+        return stat.S_ISLNK(info.st_mode) or bool(attributes & _REPARSE_POINT)
+
+    @classmethod
+    def _is_link_like(cls, path: Path) -> bool:
         try:
             info = path.lstat()
         except OSError:
             return False
-        attributes = getattr(info, "st_file_attributes", 0)
-        return path.is_symlink() or bool(attributes & _REPARSE_POINT)
+        return cls._stat_is_link_like(info)
 
     @classmethod
     def _paths_overlap(cls, first: Path, second: Path) -> bool:
