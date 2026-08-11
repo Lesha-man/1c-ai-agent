@@ -111,6 +111,13 @@ _TERMINAL_FAILURE_KINDS = frozenset(
         FailureKind.SOURCE_VALIDATION,
     }
 )
+_DOMAIN_FAILURE_OPERATION = {
+    FailureKind.DUMP: CapabilityName.DUMP_OBJECTS,
+    FailureKind.LOAD: CapabilityName.LOAD_CHANGES,
+    FailureKind.CONFIGURATION_CHECK: CapabilityName.CHECK_CONFIGURATION,
+    FailureKind.DATABASE_UPDATE: CapabilityName.UPDATE_DATABASE,
+    FailureKind.ACCEPTANCE_TEST: CapabilityName.RUN_TEST,
+}
 
 
 class Retryability(str, Enum):
@@ -242,6 +249,8 @@ class ResourceRef:
         identifier = self.identifier.strip()
         if not identifier:
             raise ValueError("resource identifier must not be empty")
+        if self.kind is ResourceKind.SOURCE_PATH:
+            identifier = SourcePath(identifier).value
         object.__setattr__(self, "identifier", identifier)
 
     @classmethod
@@ -428,6 +437,12 @@ class OperationResult(Generic[T]):
             ):
                 raise ValueError(
                     f"{self.failure.kind.value} failure kind requires its dedicated operation status"
+                )
+            expected_operation = _DOMAIN_FAILURE_OPERATION.get(self.failure.kind)
+            if expected_operation is not None and self.operation is not expected_operation:
+                raise ValueError(
+                    f"{self.failure.kind.value} failure kind requires "
+                    f"{expected_operation.value} operation"
                 )
         if (
             self.failure is not None
