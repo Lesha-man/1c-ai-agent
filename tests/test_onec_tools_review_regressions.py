@@ -13,6 +13,8 @@ from tools.onec import (
     OperationStatus,
     Retryability,
     SourcePath,
+    TestObservation,
+    TestScenarioId,
 )
 
 
@@ -29,6 +31,12 @@ def test_source_path_rejects_windows_alternate_data_stream() -> None:
         "dir./module.bsl",
         "dir/module.bsl ",
         "LPT9.log",
+        "COM¹.txt",
+        "COM².txt",
+        "COM³.txt",
+        "LPT¹.bsl",
+        "LPT².bsl",
+        "LPT³.bsl",
         "bad?.bsl",
     ],
 )
@@ -74,10 +82,65 @@ def test_value_returning_success_requires_value(operation: CapabilityName) -> No
         )
 
 
-def test_unknown_mutation_state_cannot_be_safe_retry() -> None:
+def test_failed_test_observation_cannot_be_successful_operation() -> None:
+    observation = TestObservation(TestScenarioId("fixture.acceptance"), passed=False)
+    with pytest.raises(ValueError):
+        OperationResult(
+            operation=CapabilityName.RUN_TEST,
+            status=OperationStatus.SUCCEEDED,
+            duration_seconds=0.1,
+            scope=OperationScope.full(),
+            value=observation,
+        )
+
+
+@pytest.mark.parametrize(
+    ("status", "kind"),
+    [
+        (OperationStatus.CANCELLED, FailureKind.LOAD),
+        (OperationStatus.UNAVAILABLE, FailureKind.INVALID_INPUT),
+        (OperationStatus.UNKNOWN, FailureKind.LOAD),
+        (OperationStatus.FAILED, FailureKind.CANCELLED),
+        (OperationStatus.FAILED, FailureKind.CAPABILITY_UNAVAILABLE),
+        (OperationStatus.FAILED, FailureKind.UNKNOWN_STATE),
+    ],
+)
+def test_special_status_and_failure_kind_must_match(
+    status: OperationStatus, kind: FailureKind
+) -> None:
+    mutation_state = (
+        MutationState.UNKNOWN if kind is FailureKind.UNKNOWN_STATE else MutationState.NOT_MUTATED
+    )
+    failure = OperationFailure(
+        kind=kind,
+        message="inconsistent classification",
+        retryability=Retryability.AFTER_RECONCILIATION,
+        mutation_state=mutation_state,
+    )
+    with pytest.raises(ValueError):
+        OperationResult[None](
+            operation=CapabilityName.LOAD_CHANGES,
+            status=status,
+            duration_seconds=0.1,
+            scope=OperationScope.full(),
+            failure=failure,
+        )
+
+
+def test_unknown_mutation_state_requires_unknown_state_kind() -> None:
     with pytest.raises(ValueError):
         OperationFailure(
             kind=FailureKind.LOAD,
+            message="load response was lost",
+            retryability=Retryability.AFTER_RECONCILIATION,
+            mutation_state=MutationState.UNKNOWN,
+        )
+
+
+def test_unknown_mutation_state_cannot_be_safe_retry() -> None:
+    with pytest.raises(ValueError):
+        OperationFailure(
+            kind=FailureKind.UNKNOWN_STATE,
             message="load response was lost",
             retryability=Retryability.SAFE,
             mutation_state=MutationState.UNKNOWN,
@@ -86,7 +149,7 @@ def test_unknown_mutation_state_cannot_be_safe_retry() -> None:
 
 def test_unknown_mutation_state_requires_unknown_result_status() -> None:
     failure = OperationFailure(
-        kind=FailureKind.LOAD,
+        kind=FailureKind.UNKNOWN_STATE,
         message="load response was lost",
         retryability=Retryability.AFTER_RECONCILIATION,
         mutation_state=MutationState.UNKNOWN,
