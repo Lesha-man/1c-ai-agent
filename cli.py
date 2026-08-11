@@ -12,7 +12,7 @@ def build_parser() -> argparse.ArgumentParser:
 def main() -> None:
     args = build_parser().parse_args()
     if not args.task:
-        raise SystemExit("Provide a task. Example: python cli.py \"Add validation to Order\"")
+        raise SystemExit('Provide a task. Example: python cli.py "Add validation to Order"')
     raise SystemExit("Agent runtime is not implemented yet. See GitHub Issues for the MVP plan.")
 
 

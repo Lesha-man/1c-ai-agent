@@ -9,20 +9,71 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: python-ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   python:
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, Windows, X64]
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+
+      - name: Prepare diagnostics directory
+        shell: powershell
+        run: New-Item -ItemType Directory -Force -Path .\ci-results | Out-Null
+
+      - name: Run Python checks
+        id: checks
+        continue-on-error: true
+        shell: powershell
+        run: |
+          $ErrorActionPreference = "Stop"
+          $python = Get-Command python -ErrorAction SilentlyContinue
+          if ($python) {
+              & $python.Source .\scripts\ci\run-python-checks.py
+              exit $LASTEXITCODE
+          }
+
+          $py = Get-Command py -ErrorAction SilentlyContinue
+          if ($py) {
+              & $py.Source -3 .\scripts\ci\run-python-checks.py
+              exit $LASTEXITCODE
+          }
+
+          "Neither python nor py is available on the self-hosted runner." |
+              Set-Content -Path .\ci-results\python-not-found.txt -Encoding UTF8
+          throw "Python runtime not found on self-hosted runner."
+
+      - name: Publish CI summary
+        if: always()
+        shell: powershell
+        run: |
+          if (Test-Path -LiteralPath .\ci-results\summary.md) {
+              Get-Content -LiteralPath .\ci-results\summary.md -Raw |
+                  Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
+          }
+          if (Test-Path -LiteralPath .\ci-results\AUTOFIX.md) {
+              Get-Content -LiteralPath .\ci-results\AUTOFIX.md -Raw |
+                  Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
+          }
+
+      - name: Upload CI diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
         with:
-          python-version: "3.11"
-          cache: pip
-      - name: Install
-        run: python -m pip install -e ".[dev]"
-      - name: Ruff
-        run: ruff check .
-      - name: Mypy
-        run: mypy .
-      - name: Pytest
-        run: pytest -m "not integration" -q
+          name: python-ci-results
+          path: ci-results/
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Enforce CI result
+        if: always()
+        shell: powershell
+        env:
+          CHECKS_OUTCOME: ${{ steps.checks.outcome }}
+        run: |
+          if ($env:CHECKS_OUTCOME -ne "success") {
+              throw "Python CI failed. See Job Summary and python-ci-results artifact."
+          }
