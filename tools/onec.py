@@ -285,7 +285,9 @@ class OperationFailure:
         ):
             raise ValueError("UNKNOWN_STATE failure requires unknown mutation state")
         if self.mutation_state is MutationState.UNKNOWN and self.retryability is Retryability.SAFE:
-            raise ValueError("unknown mutation state cannot be safely retried before reconciliation")
+            raise ValueError(
+                "unknown mutation state cannot be safely retried before reconciliation"
+            )
 
 
 T = TypeVar("T")
@@ -314,9 +316,12 @@ class OperationResult(Generic[T]):
             raise ValueError("non-success result must carry a structured failure")
         if self.status is not OperationStatus.SUCCEEDED and self.value is not None:
             raise ValueError("non-success result cannot carry a success value")
-        if self.failure is not None and self.failure.mutation_state is MutationState.UNKNOWN:
-            if self.status is not OperationStatus.UNKNOWN:
-                raise ValueError("unknown mutation state requires UNKNOWN operation status")
+        if (
+            self.failure is not None
+            and self.failure.mutation_state is MutationState.UNKNOWN
+            and self.status is not OperationStatus.UNKNOWN
+        ):
+            raise ValueError("unknown mutation state requires UNKNOWN operation status")
         if self.status is OperationStatus.UNKNOWN and (
             self.failure is None or self.failure.mutation_state is not MutationState.UNKNOWN
         ):
