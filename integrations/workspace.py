@@ -24,6 +24,7 @@ from tools.workspace import (
 
 _REPARSE_POINT = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
 _PATCH_TRUNCATION_MARKER = "\n... [patch truncated]\n"
+_OWNERSHIP_MARKER = ".onec-agent-workspace-owned"
 
 
 class FilesystemWorkspace:
@@ -37,31 +38,47 @@ class FilesystemWorkspace:
         allowed_roots: Sequence[WorkspacePath] | None = None,
         excluded_roots: Sequence[WorkspacePath] = (),
     ) -> None:
+        input_root = workspace_root.absolute()
+        if self._is_link_like(input_root):
+            raise WorkspaceError(
+                WorkspaceErrorKind.INVALID_PATH,
+                f"workspace root must not be a link/reparse point: {input_root}",
+            )
         try:
-            root = workspace_root.resolve(strict=True)
+            root = input_root.resolve(strict=True)
         except OSError as exc:
             raise WorkspaceError(
                 WorkspaceErrorKind.INVALID_PATH,
                 f"workspace root is unavailable: {workspace_root}: {exc}",
             ) from exc
-        if not root.is_dir() or self._is_link_like(root):
+        if not root.is_dir() or root == Path(root.anchor):
             raise WorkspaceError(
                 WorkspaceErrorKind.INVALID_PATH,
-                f"workspace root must be a real directory, not a link/reparse point: {root}",
+                f"workspace root must be a dedicated real directory: {root}",
             )
 
         self._root = root
         self._allowed_roots = tuple(allowed_roots) if allowed_roots is not None else None
         self._excluded_roots = tuple(excluded_roots)
+        self._workspace_id = uuid.uuid4().hex
+        self._cleaned = False
         self._validate_scope_configuration()
 
         self._state_root = self._create_state_root(state_root)
-        self._blob_root = self._state_root / "blobs"
-        self._blob_root.mkdir()
-        self._workspace_id = uuid.uuid4().hex
+        self._ownership_marker = self._state_root / _OWNERSHIP_MARKER
+        try:
+            self._ownership_marker.write_text(self._workspace_id + "\n", encoding="ascii")
+            self._blob_root = self._state_root / "blobs"
+            self._blob_root.mkdir()
+        except OSError as exc:
+            self._remove_new_state_best_effort()
+            raise WorkspaceError(
+                WorkspaceErrorKind.INVALID_PATH,
+                f"failed to initialize owned workspace state {self._state_root}: {exc}",
+            ) from exc
+
         self._known_snapshots: dict[SnapshotId, WorkspaceSnapshot] = {}
         self._task_baseline: WorkspaceSnapshot | None = None
-        self._cleaned = False
 
     @property
     def workspace_root(self) -> Path:
@@ -72,6 +89,7 @@ class FilesystemWorkspace:
         return self._state_root
 
     def create_task_baseline(self) -> WorkspaceSnapshot:
+        self._ensure_active()
         if self._task_baseline is not None:
             return self._task_baseline
         baseline = self._create_snapshot()
@@ -83,6 +101,7 @@ class FilesystemWorkspace:
         return self._create_snapshot()
 
     def read_bytes(self, path: WorkspacePath) -> bytes:
+        self._ensure_active()
         candidate = self._resolve_workspace_path(path)
         try:
             if not candidate.is_file():
@@ -201,8 +220,9 @@ class FilesystemWorkspace:
         full_patch = "".join(patch_parts)
         truncated = len(full_patch) > max_patch_chars
         if truncated:
-            keep = max(0, max_patch_chars - len(_PATCH_TRUNCATION_MARKER))
-            full_patch = full_patch[:keep] + _PATCH_TRUNCATION_MARKER
+            marker = _PATCH_TRUNCATION_MARKER[:max_patch_chars]
+            keep = max_patch_chars - len(marker)
+            full_patch = full_patch[:keep] + marker
 
         return WorkspaceDiff(
             base_snapshot=base.snapshot_id,
@@ -226,17 +246,46 @@ class FilesystemWorkspace:
     def cleanup(self) -> None:
         if self._cleaned:
             return
+        if not self._state_root.exists():
+            self._finish_cleanup_state()
+            return
+        if self._is_link_like(self._state_root):
+            raise WorkspaceError(
+                WorkspaceErrorKind.CLEANUP_FAILED,
+                f"owned state path became a link/reparse point: {self._state_root}",
+            )
         try:
-            if self._state_root.exists():
-                shutil.rmtree(self._state_root)
+            marker = self._ownership_marker.read_text(encoding="ascii")
+        except OSError as exc:
+            raise WorkspaceError(
+                WorkspaceErrorKind.CLEANUP_FAILED,
+                f"cannot verify workspace-state ownership marker: {exc}",
+            ) from exc
+        if marker != self._workspace_id + "\n":
+            raise WorkspaceError(
+                WorkspaceErrorKind.CLEANUP_FAILED,
+                "workspace-state ownership marker does not match; refusing recursive delete",
+            )
+        try:
+            shutil.rmtree(self._state_root)
         except OSError as exc:
             raise WorkspaceError(
                 WorkspaceErrorKind.CLEANUP_FAILED,
                 f"failed to remove owned workspace state {self._state_root}: {exc}",
             ) from exc
+        self._finish_cleanup_state()
+
+    def _finish_cleanup_state(self) -> None:
         self._cleaned = True
         self._known_snapshots.clear()
         self._task_baseline = None
+
+    def _remove_new_state_best_effort(self) -> None:
+        try:
+            if self._state_root.exists() and not self._is_link_like(self._state_root):
+                shutil.rmtree(self._state_root)
+        except OSError:
+            pass
 
     def _ensure_active(self) -> None:
         if self._cleaned:
@@ -248,18 +297,23 @@ class FilesystemWorkspace:
     def _validate_scope_configuration(self) -> None:
         if self._allowed_roots is not None:
             for root in self._allowed_roots:
-                if any(root.is_within(other) and root != other for other in self._excluded_roots):
-                    continue
                 self._resolve_workspace_path(root, allow_missing=True, check_scope=False)
         for root in self._excluded_roots:
             self._resolve_workspace_path(root, allow_missing=True, check_scope=False)
 
     def _create_state_root(self, requested: Path | None) -> Path:
         if requested is None:
-            return Path(tempfile.mkdtemp(prefix="onec-agent-workspace-")).resolve(strict=True)
+            candidate = Path(tempfile.mkdtemp(prefix="onec-agent-workspace-")).resolve(strict=True)
+            if self._paths_overlap(candidate, self._root):
+                shutil.rmtree(candidate)
+                raise WorkspaceError(
+                    WorkspaceErrorKind.OUTSIDE_WORKSPACE,
+                    "automatic state_root overlaps source workspace; supply an external state_root",
+                )
+            return candidate
 
         candidate = requested.absolute()
-        if candidate.exists():
+        if candidate.exists() or candidate.is_symlink():
             raise WorkspaceError(
                 WorkspaceErrorKind.INVALID_PATH,
                 f"state_root must not already exist: {candidate}",
@@ -278,7 +332,7 @@ class FilesystemWorkspace:
                 WorkspaceErrorKind.INVALID_PATH,
                 "state_root cannot be a filesystem root",
             )
-        if self._is_relative_to(candidate, self._root) or self._is_relative_to(self._root, candidate):
+        if self._paths_overlap(candidate, self._root):
             raise WorkspaceError(
                 WorkspaceErrorKind.OUTSIDE_WORKSPACE,
                 "state_root must be outside and must not contain the source workspace",
@@ -583,13 +637,11 @@ class FilesystemWorkspace:
 
     @staticmethod
     def _decode_text(content: bytes) -> str | None:
-        encodings = []
-        if content.startswith(b"\xef\xbb\xbf"):
+        encodings: list[str] = []
+        if content.startswith((b"\xff\xfe", b"\xfe\xff")):
+            encodings.append("utf-16")
+        elif content.startswith(b"\xef\xbb\xbf"):
             encodings.append("utf-8-sig")
-        elif content.startswith(b"\xff\xfe"):
-            encodings.append("utf-16-le")
-        elif content.startswith(b"\xfe\xff"):
-            encodings.append("utf-16-be")
         encodings.append("utf-8")
         for encoding in encodings:
             try:
@@ -632,7 +684,8 @@ class FilesystemWorkspace:
         removed = sum(
             1 for line in diff_lines if line.startswith("-") and not line.startswith("---")
         )
-        return "".join(diff_lines), added, removed
+        patch = "".join(line if line.endswith(("\n", "\r")) else line + "\n" for line in diff_lines)
+        return patch, added, removed
 
     @staticmethod
     def _is_link_like(path: Path) -> bool:
@@ -642,6 +695,10 @@ class FilesystemWorkspace:
             return False
         attributes = getattr(info, "st_file_attributes", 0)
         return path.is_symlink() or bool(attributes & _REPARSE_POINT)
+
+    @classmethod
+    def _paths_overlap(cls, first: Path, second: Path) -> bool:
+        return cls._is_relative_to(first, second) or cls._is_relative_to(second, first)
 
     @staticmethod
     def _is_relative_to(path: Path, parent: Path) -> bool:
