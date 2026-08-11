@@ -289,6 +289,13 @@ class FilesystemWorkspace:
                 "workspace-state directory identity changed; refusing recursive delete",
             )
         try:
+            self._validate_state_root_identity()
+        except WorkspaceError as exc:
+            raise WorkspaceError(
+                WorkspaceErrorKind.CLEANUP_FAILED,
+                f"workspace snapshot state is unsafe for cleanup: {exc}",
+            ) from exc
+        try:
             marker = self._ownership_marker.read_text(encoding="ascii")
         except (OSError, UnicodeError) as exc:
             raise WorkspaceError(

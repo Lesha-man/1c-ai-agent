@@ -298,3 +298,56 @@ def test_cleanup_classifies_undecodable_ownership_marker(tmp_path: Path) -> None
         workspace.cleanup()
     assert captured.value.kind is WorkspaceErrorKind.CLEANUP_FAILED
     assert state.exists()
+
+
+def test_snapshot_rejects_replaced_blob_store_before_persisting(tmp_path: Path) -> None:
+    root = tmp_path / "source"
+    root.mkdir()
+    _write(root / "module.bsl", b"content\n")
+    state = tmp_path / "state"
+    workspace = FilesystemWorkspace(root, state_root=state)
+
+    blob_root = state / "blobs"
+    original_blob_root = state / "original-blobs"
+    blob_root.rename(original_blob_root)
+    blob_root.mkdir()
+    _write(blob_root / "caller-owned.txt", b"keep\n")
+
+    with pytest.raises(WorkspaceError) as captured:
+        workspace.create_task_baseline()
+    assert captured.value.kind is WorkspaceErrorKind.SNAPSHOT_CORRUPT
+    assert (blob_root / "caller-owned.txt").read_bytes() == b"keep\n"
+
+
+def test_cleanup_rejects_replaced_blob_store_and_preserves_contents(tmp_path: Path) -> None:
+    root = tmp_path / "source"
+    root.mkdir()
+    state = tmp_path / "state"
+    workspace = FilesystemWorkspace(root, state_root=state)
+
+    blob_root = state / "blobs"
+    original_blob_root = state / "original-blobs"
+    blob_root.rename(original_blob_root)
+    blob_root.mkdir()
+    _write(blob_root / "caller-owned.txt", b"keep\n")
+
+    with pytest.raises(WorkspaceError) as captured:
+        workspace.cleanup()
+    assert captured.value.kind is WorkspaceErrorKind.CLEANUP_FAILED
+    assert state.exists()
+    assert (blob_root / "caller-owned.txt").read_bytes() == b"keep\n"
+
+
+def test_binary_added_and_deleted_patches_use_dev_null_endpoints(tmp_path: Path) -> None:
+    root = tmp_path / "source"
+    root.mkdir()
+    _write(root / "deleted.bin", b"\xff")
+
+    workspace = FilesystemWorkspace(root)
+    baseline = workspace.create_task_baseline()
+    workspace.delete(WorkspacePath("deleted.bin"))
+    workspace.write_bytes(WorkspacePath("added.bin"), b"\xfe")
+
+    change = workspace.diff(baseline)
+    assert "Binary files /dev/null and b/added.bin differ\n" in change.patch
+    assert "Binary files a/deleted.bin and /dev/null differ\n" in change.patch

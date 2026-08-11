@@ -34,7 +34,7 @@ The filesystem implementation rejects symlinks and Windows reparse points inside
 
 The source root must be a dedicated real directory, not a filesystem root or link/reparse point. Its filesystem identity is recorded at construction and revalidated before operations so replacing the path with another real directory fails closed.
 
-Snapshot state is stored outside the source workspace. A caller-supplied state directory must not exist before construction and must not overlap the source tree. The implementation records the created state directory's filesystem identity and creates an ownership marker. Snapshot blob reads/writes revalidate that identity, and recursive cleanup requires both the original directory identity and the exact ownership marker. If the state path is replaced, linked, loses its marker, or has an unreadable/undecodable marker, operations fail with repository-owned structured errors rather than touching ambiguous caller-owned data.
+Snapshot state is stored outside the source workspace. A caller-supplied state directory must not exist before construction and must not overlap the source tree. The implementation records both the created state directory's filesystem identity and the content-addressed `blobs/` directory identity, and creates an ownership marker. Snapshot blob reads/writes revalidate both identities, while recursive cleanup requires the original state/blob identities plus the exact ownership marker. If either state path or blob-store path is replaced, linked, loses its marker, or the marker is unreadable/undecodable, operations fail with repository-owned structured errors rather than touching ambiguous caller-owned data.
 
 ## Writes and rollback
 
@@ -58,7 +58,7 @@ A restore failure returns structured `RESTORE_FAILED` diagnostics and does not p
 
 - stable sorted `DiffStat` entries for added/modified/deleted files;
 - deterministic `a/...` / `b/...` unified text diffs;
-- a deterministic binary-change marker for undecodable files;
+- a deterministic binary-change marker for undecodable files, using `/dev/null` for the missing side of binary additions/deletions;
 - a deterministic byte/state record when bytes changed but decoded text has no unified-diff hunk (for example empty-file presence or encoding-only changes);
 - a bounded patch and explicit `truncated=True` when `max_patch_chars` is exceeded.
 
@@ -66,7 +66,7 @@ UTF-8, UTF-8 BOM, and BOM-marked UTF-16 are decoded for readable diffs. Snapshot
 
 ## Cleanup
 
-`cleanup()` removes only the originally created external state directory after filesystem-identity and ownership-marker verification. It is idempotent. It never deletes the source workspace. After cleanup, further snapshot/read/write/diff operations fail rather than recreating hidden state.
+`cleanup()` removes only the originally created external state directory after state/blob filesystem-identity and ownership-marker verification. It is idempotent. It never deletes the source workspace. After cleanup, further snapshot/read/write/diff operations fail rather than recreating hidden state.
 
 ## Verification
 
@@ -82,7 +82,7 @@ Unit tests use temporary directories only and require neither Git nor 1C. They c
 - allowed/excluded roots;
 - traversal/drive/ADS and Windows reserved/aliased-name rejection plus structured classification of non-portable on-disk names;
 - deterministic simulated link/reparse-point rejection without relying on OS symlink privileges;
-- source-root and state-root replacement detection;
+- source-root, state-root, and blob-store replacement detection, including fail-closed cleanup preservation;
 - caller-owned state safety, ownership-marker mismatch, and undecodable-marker cleanup failure;
 - repeated cleanup;
-- bounded patches and binary changes.
+- bounded patches and binary changes, including `/dev/null` endpoints for binary additions/deletions.
