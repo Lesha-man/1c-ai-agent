@@ -9,23 +9,42 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: python-ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   python:
     runs-on: [self-hosted, Windows, X64]
-    timeout-minutes: 20
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
 
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.11"
-          cache: pip
+      - name: Prepare diagnostics directory
+        shell: powershell
+        run: New-Item -ItemType Directory -Force -Path .\ci-results | Out-Null
 
       - name: Run Python checks
         id: checks
         continue-on-error: true
         shell: powershell
-        run: python .\scripts\ci\run-python-checks.py
+        run: |
+          $ErrorActionPreference = "Stop"
+          $python = Get-Command python -ErrorAction SilentlyContinue
+          if ($python) {
+              & $python.Source .\scripts\ci\run-python-checks.py
+              exit $LASTEXITCODE
+          }
+
+          $py = Get-Command py -ErrorAction SilentlyContinue
+          if ($py) {
+              & $py.Source -3 .\scripts\ci\run-python-checks.py
+              exit $LASTEXITCODE
+          }
+
+          "Neither python nor py is available on the self-hosted runner." |
+              Set-Content -Path .\ci-results\python-not-found.txt -Encoding UTF8
+          throw "Python runtime not found on self-hosted runner."
 
       - name: Upload CI diagnostics
         if: always()
