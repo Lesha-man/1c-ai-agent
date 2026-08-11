@@ -52,8 +52,13 @@ def _full_result(
 class ScriptedOneCTools:
     """Minimal deterministic protocol fake used to prove orchestration-facing outcomes."""
 
-    def __init__(self, check_results: Sequence[OperationResult[None]]) -> None:
+    def __init__(
+        self,
+        check_results: Sequence[OperationResult[None]],
+        load_results: Sequence[OperationResult[None]] = (),
+    ) -> None:
         self._check_results = list(check_results)
+        self._load_results = list(load_results)
 
     def capabilities(self) -> CapabilityManifest:
         return CapabilityManifest(
@@ -64,6 +69,14 @@ class ScriptedOneCTools:
                     mutation_effect=MutationEffect.READ_ONLY,
                     supports_partial=False,
                     requires_baseline=False,
+                    supports_cancellation=True,
+                ),
+                Capability(
+                    name=CapabilityName.LOAD_CHANGES,
+                    available=True,
+                    mutation_effect=MutationEffect.INFOBASE,
+                    supports_partial=True,
+                    requires_baseline=True,
                     supports_cancellation=True,
                 ),
             )
@@ -101,7 +114,9 @@ class ScriptedOneCTools:
         scope: OperationScope,
         controls: OperationControls = DEFAULT_CONTROLS,
     ) -> OperationResult[None]:
-        raise AssertionError("unexpected load_changes call")
+        if not self._load_results:
+            raise AssertionError("scripted load results exhausted")
+        return self._load_results.pop(0)
 
     async def check_configuration(
         self, controls: OperationControls = DEFAULT_CONTROLS
@@ -261,7 +276,7 @@ def test_operation_result_enforces_structured_failure_invariants() -> None:
 
 @pytest.mark.asyncio
 async def test_protocol_fake_exercises_all_required_failure_classes() -> None:
-    scripted_results = [
+    scripted_check_results = [
         _full_result(status=OperationStatus.SUCCEEDED),
         _full_result(
             status=OperationStatus.FAILED,
@@ -287,19 +302,28 @@ async def test_protocol_fake_exercises_all_required_failure_classes() -> None:
                 Retryability.SAFE,
             ),
         ),
-        _full_result(
-            status=OperationStatus.UNKNOWN,
-            failure=OperationFailure(
-                FailureKind.UNKNOWN_STATE,
-                "tool response was lost after mutation started",
-                Retryability.AFTER_RECONCILIATION,
-                MutationState.UNKNOWN,
-            ),
-        ),
     ]
-    fake: OneCTools = ScriptedOneCTools(scripted_results)
+    unknown_load_result = OperationResult[None](
+        operation=CapabilityName.LOAD_CHANGES,
+        status=OperationStatus.UNKNOWN,
+        duration_seconds=0.01,
+        scope=OperationScope.full(),
+        failure=OperationFailure(
+            FailureKind.UNKNOWN_STATE,
+            "tool response was lost after mutation started",
+            Retryability.AFTER_RECONCILIATION,
+            MutationState.UNKNOWN,
+        ),
+    )
+    fake: OneCTools = ScriptedOneCTools(
+        scripted_check_results,
+        load_results=(unknown_load_result,),
+    )
 
-    outcomes = [await fake.check_configuration() for _ in scripted_results]
+    outcomes = [await fake.check_configuration() for _ in scripted_check_results]
+    outcomes.append(
+        await fake.load_changes((SourcePath("module.bsl"),), OperationScope.full())
+    )
     assert [result.status for result in outcomes] == [
         OperationStatus.SUCCEEDED,
         OperationStatus.FAILED,
