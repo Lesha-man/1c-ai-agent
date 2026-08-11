@@ -8,6 +8,7 @@ on:
       - "scripts/ci/**"
       - "fixtures/onec/**"
       - "tests/integration/**"
+      - "docs/ONEC_FIXTURE.md"
       - "pyproject.toml"
   pull_request:
     paths:
@@ -15,6 +16,7 @@ on:
       - "scripts/ci/**"
       - "fixtures/onec/**"
       - "tests/integration/**"
+      - "docs/ONEC_FIXTURE.md"
       - "pyproject.toml"
   workflow_dispatch:
 
@@ -28,7 +30,7 @@ concurrency:
 jobs:
   platform-smoke:
     runs-on: [self-hosted, Windows, X64, onec, integration]
-    timeout-minutes: 15
+    timeout-minutes: 20
     env:
       ONEC_BIN: 'C:\Program Files\1cv8\8.3.27.1644\bin'
     steps:
@@ -75,16 +77,68 @@ jobs:
               throw
           }
 
+      - name: Install integration test dependencies
+        id: install
+        if: steps.resolve.outcome == 'success' && steps.smoke.outcome == 'success'
+        continue-on-error: true
+        shell: powershell
+        run: |
+          $ErrorActionPreference = "Stop"
+          try {
+              $output = (& python -m pip install -e ".[dev]" *>&1 | Out-String)
+              $exitCode = $LASTEXITCODE
+              Write-Host $output
+              $output | Set-Content -Path .\ci-results\onec-install.txt -Encoding UTF8
+              if ($exitCode -ne 0) {
+                  throw "pip install failed with exit code $exitCode"
+              }
+          }
+          catch {
+              $details = ($_ | Out-String)
+              Write-Host $details
+              $details | Add-Content -Path .\ci-results\onec-install.txt -Encoding UTF8
+              throw
+          }
+
+      - name: Run real 1C fixture round-trip
+        id: integration
+        if: steps.install.outcome == 'success'
+        continue-on-error: true
+        shell: powershell
+        env:
+          CI_RESULTS_DIR: ${{ github.workspace }}\ci-results\fixture
+        run: |
+          $ErrorActionPreference = "Stop"
+          try {
+              $output = (& python -m pytest -m "integration and onec" -v *>&1 | Out-String)
+              $exitCode = $LASTEXITCODE
+              Write-Host $output
+              $output | Set-Content -Path .\ci-results\onec-integration.txt -Encoding UTF8
+              if ($exitCode -ne 0) {
+                  throw "real 1C pytest failed with exit code $exitCode"
+              }
+          }
+          catch {
+              $details = ($_ | Out-String)
+              Write-Host $details
+              $details | Add-Content -Path .\ci-results\onec-integration.txt -Encoding UTF8
+              throw
+          }
+
       - name: Write 1C smoke summary
         if: always()
         shell: powershell
         env:
           RESOLVE_OUTCOME: ${{ steps.resolve.outcome }}
           SMOKE_OUTCOME: ${{ steps.smoke.outcome }}
+          INSTALL_OUTCOME: ${{ steps.install.outcome }}
+          INTEGRATION_OUTCOME: ${{ steps.integration.outcome }}
         run: |
           @"
           resolve=$env:RESOLVE_OUTCOME
           smoke=$env:SMOKE_OUTCOME
+          install=$env:INSTALL_OUTCOME
+          integration=$env:INTEGRATION_OUTCOME
           onec_bin=$env:ONEC_BIN
           runner=$env:RUNNER_NAME
           "@ | Set-Content -Path .\ci-results\summary.txt -Encoding UTF8
@@ -105,7 +159,14 @@ jobs:
         env:
           RESOLVE_OUTCOME: ${{ steps.resolve.outcome }}
           SMOKE_OUTCOME: ${{ steps.smoke.outcome }}
+          INSTALL_OUTCOME: ${{ steps.install.outcome }}
+          INTEGRATION_OUTCOME: ${{ steps.integration.outcome }}
         run: |
-          if ($env:RESOLVE_OUTCOME -ne "success" -or $env:SMOKE_OUTCOME -ne "success") {
-              throw "1C smoke failed. See onec-smoke-results artifact."
+          if (
+              $env:RESOLVE_OUTCOME -ne "success" -or
+              $env:SMOKE_OUTCOME -ne "success" -or
+              $env:INSTALL_OUTCOME -ne "success" -or
+              $env:INTEGRATION_OUTCOME -ne "success"
+          ) {
+              throw "1C smoke/integration failed. See onec-smoke-results artifact."
           }
