@@ -1,0 +1,48 @@
+from datetime import datetime, timedelta, tzinfo
+
+import pytest
+
+from tools.onec import (
+    FailureKind,
+    OperationControls,
+    OperationFailure,
+    Retryability,
+)
+
+
+class UndefinedOffsetTimezone(tzinfo):
+    def utcoffset(self, dt: datetime | None) -> timedelta | None:
+        return None
+
+    def dst(self, dt: datetime | None) -> timedelta | None:
+        return None
+
+
+@pytest.mark.parametrize(
+    "kind",
+    [
+        FailureKind.INVALID_INPUT,
+        FailureKind.CAPABILITY_UNAVAILABLE,
+        FailureKind.SOURCE_VALIDATION,
+    ],
+)
+def test_terminal_failure_kinds_require_never_retryability(kind: FailureKind) -> None:
+    with pytest.raises(ValueError):
+        OperationFailure(
+            kind=kind,
+            message="terminal failure",
+            retryability=Retryability.SAFE,
+        )
+
+    failure = OperationFailure(
+        kind=kind,
+        message="terminal failure",
+        retryability=Retryability.NEVER,
+    )
+    assert failure.retryability is Retryability.NEVER
+
+
+def test_deadline_requires_defined_utc_offset() -> None:
+    deadline = datetime(2026, 8, 11, 12, 0, tzinfo=UndefinedOffsetTimezone())
+    with pytest.raises(ValueError):
+        OperationControls(deadline=deadline)
