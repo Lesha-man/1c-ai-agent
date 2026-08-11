@@ -1,8 +1,11 @@
 from datetime import datetime, timedelta, tzinfo
+from math import isfinite
 
 import pytest
 
 from tools.onec import (
+    DEFAULT_CONTROLS,
+    DEFAULT_OPERATION_TIMEOUT_SECONDS,
     FailureKind,
     MutationState,
     OperationControls,
@@ -53,6 +56,35 @@ def test_terminal_failure_kinds_are_non_retryable_and_non_mutating(kind: Failure
     )
     assert failure.retryability is Retryability.NEVER
     assert failure.mutation_state is MutationState.NOT_MUTATED
+
+
+@pytest.mark.parametrize(
+    "kind",
+    [FailureKind.PLATFORM_STARTUP, FailureKind.TOOL_STARTUP],
+)
+def test_startup_failures_are_non_mutating_but_may_be_retryable(kind: FailureKind) -> None:
+    with pytest.raises(ValueError):
+        OperationFailure(
+            kind=kind,
+            message="startup failure",
+            retryability=Retryability.SAFE,
+            mutation_state=MutationState.MUTATED,
+        )
+
+    failure = OperationFailure(
+        kind=kind,
+        message="startup failure",
+        retryability=Retryability.SAFE,
+    )
+    assert failure.retryability is Retryability.SAFE
+    assert failure.mutation_state is MutationState.NOT_MUTATED
+
+
+def test_default_controls_bound_operation_lifetime() -> None:
+    assert DEFAULT_CONTROLS.timeout_seconds == DEFAULT_OPERATION_TIMEOUT_SECONDS
+    assert DEFAULT_CONTROLS.timeout_seconds is not None
+    assert isfinite(DEFAULT_CONTROLS.timeout_seconds)
+    assert DEFAULT_CONTROLS.timeout_seconds > 0
 
 
 def test_deadline_requires_defined_utc_offset() -> None:
