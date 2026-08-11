@@ -84,13 +84,17 @@ jobs:
           $ErrorActionPreference = "Stop"
           try {
               $output = (& python -m pip install -e ".[dev]" *>&1 | Out-String)
+              $exitCode = $LASTEXITCODE
               Write-Host $output
               $output | Set-Content -Path .\ci-results\onec-install.txt -Encoding UTF8
+              if ($exitCode -ne 0) {
+                  throw "pip install failed with exit code $exitCode"
+              }
           }
           catch {
               $details = ($_ | Out-String)
               Write-Host $details
-              $details | Set-Content -Path .\ci-results\onec-install.txt -Encoding UTF8
+              $details | Add-Content -Path .\ci-results\onec-install.txt -Encoding UTF8
               throw
           }
 
@@ -105,13 +109,17 @@ jobs:
           $ErrorActionPreference = "Stop"
           try {
               $output = (& python -m pytest -m "integration and onec" -v *>&1 | Out-String)
+              $exitCode = $LASTEXITCODE
               Write-Host $output
               $output | Set-Content -Path .\ci-results\onec-integration.txt -Encoding UTF8
+              if ($exitCode -ne 0) {
+                  throw "real 1C pytest failed with exit code $exitCode"
+              }
           }
           catch {
               $details = ($_ | Out-String)
               Write-Host $details
-              $details | Set-Content -Path .\ci-results\onec-integration.txt -Encoding UTF8
+              $details | Add-Content -Path .\ci-results\onec-integration.txt -Encoding UTF8
               throw
           }
 
