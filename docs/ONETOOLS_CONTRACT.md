@@ -20,6 +20,8 @@ Every operation returns a typed `OperationResult[T]` with:
 
 A successful native process exit alone is not sufficient evidence. Adapters should attach authoritative evidence such as native result files, source dumps, configuration-check output, diffs, or acceptance-test results when the operation contract requires them.
 
+A successful `load_changes` result must include at least a repository-owned `NATIVE_RESULT` or `SOURCE_DUMP` evidence reference. An adapter therefore cannot map a zero native exit directly to `SUCCEEDED` when it has no authoritative load/result or post-load source evidence.
+
 A successful value-returning operation (`search_code`, `read_text`, `dump_objects`, `run_test`) must contain its typed value; an empty collection is a valid value, while `None` means the adapter failed to provide the requested result and cannot be labelled successful.
 
 For `run_test`, transport/execution success is still not acceptance success: `OperationStatus.SUCCEEDED` requires a `TestObservation` whose `passed` field is true. A completed scenario whose assertion failed must be represented as an `ACCEPTANCE_TEST` failure, not as a successful operation carrying `passed=False`.
@@ -27,6 +29,8 @@ For `run_test`, transport/execution success is still not acceptance success: `Op
 `UNKNOWN` is intentionally different from `FAILED`: it means the adapter cannot prove the final mutation state. Unknown mutation state is a bidirectional invariant: it requires both `FailureKind.UNKNOWN_STATE` and `OperationStatus.UNKNOWN`, and such a failure cannot be marked `Retryability.SAFE`; later orchestration must reconcile authoritative state before any retry.
 
 Dedicated statuses are also semantic, not decoration: `UNAVAILABLE` pairs only with `CAPABILITY_UNAVAILABLE`, `CANCELLED` only with `CANCELLED`, and `UNKNOWN` only with `UNKNOWN_STATE`. Those special failure kinds must not be hidden under generic `FAILED`.
+
+Semantic read-only operations (`search_code`, `read_text`, `check_configuration`) cannot report `MUTATED` or `UNKNOWN` mutation state on failure. A contradictory result is rejected at the contract boundary instead of forcing later recovery code to reconcile a mutation that the operation cannot perform.
 
 ## Failure mapping
 
@@ -56,7 +60,9 @@ Concrete adapters map native failures once, at the integration boundary. Agent/o
 
 ## Diagnostics and evidence
 
-Raw native output is diagnostic evidence, not an API. `Diagnostic.bounded(...)` caps message/raw excerpts before they enter durable task context. Large logs/dumps belong in `EvidenceRef` artifacts with a stable ID/location and optional SHA-256 rather than in unbounded strings.
+Raw native output is diagnostic evidence, not an API. `Diagnostic.bounded(...)` caps code/message/raw excerpts before they enter durable task context. Large logs/dumps belong in `EvidenceRef` artifacts with a stable ID/location and optional SHA-256 rather than in unbounded strings.
+
+SHA-256 content identities are strict wherever exposed: both `EvidenceRef.sha256` and `TextSnapshot.sha256` must be exactly 64 hexadecimal characters when present and are normalized to lowercase.
 
 Adapters must sanitize secrets before constructing diagnostics or artifacts.
 
@@ -79,13 +85,15 @@ Use `ConfigurationTarget`, `SourcePath`, `TestScenarioId`, and `ResourceRef` ins
 - cancellation support;
 - limitations and an explicit reason when unavailable.
 
+Intrinsic semantic effects cannot be downgraded by an adapter manifest: `search_code`, `read_text`, and `check_configuration` are `READ_ONLY`; `write_text` mutates the workspace; `load_changes` and `update_database` mutate the infobase. The manifest may still report operation-specific partial support, baseline requirements, cancellation support, and limitations, but it cannot label a mutating semantic operation as read-only.
+
 Installed-but-unusable integrations must report `available=False`; they must not simulate success or silently fall back to a broader/destructive operation.
 
 ## Timeout, deadline, and cancellation
 
 Every long-running semantic operation accepts `OperationControls` with optional timeout, absolute timezone-aware deadline, and a provider-neutral `CancellationToken`. A timeout must be finite and strictly positive; NaN and infinite values are invalid because they cannot provide a reliable lifetime bound. Measured operation durations are likewise required to be finite and non-negative so persisted/aggregated result records remain meaningful.
 
-The protocol's shared `DEFAULT_CONTROLS` uses the finite `DEFAULT_OPERATION_TIMEOUT_SECONDS` value of 300 seconds, so callers that omit explicit controls still have a bounded operation lifetime. Callers may supply a different finite timeout/deadline when an operation has a documented need for another bound; an adapter must not silently turn absent or expired controls into an unbounded native process.
+The protocol's shared `DEFAULT_CONTROLS` uses the finite `DEFAULT_OPERATION_TIMEOUT_SECONDS` value of 300 seconds, so callers that omit explicit controls still have a bounded operation lifetime. Freshly constructed `OperationControls()` uses the same finite default, and explicitly removing the timeout is allowed only when a timezone-aware deadline supplies the remaining lifetime bound. Callers may supply a different finite timeout/deadline when an operation has a documented need for another bound; an adapter must not silently turn absent or expired controls into an unbounded native process.
 
 The contract does not prescribe process handling. A concrete adapter owns correct propagation to its process/protocol and must report whether mutation is known, absent, completed, or ambiguous. This keeps cancellation explicit without coupling `agent/` to PowerShell, asyncio subprocesses, MCP, or a model provider.
 

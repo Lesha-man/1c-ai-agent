@@ -126,6 +126,13 @@ _DOMAIN_FAILURE_OPERATION = {
     FailureKind.DATABASE_UPDATE: CapabilityName.UPDATE_DATABASE,
     FailureKind.ACCEPTANCE_TEST: CapabilityName.RUN_TEST,
 }
+_READ_ONLY_CAPABILITIES = frozenset(
+    {
+        CapabilityName.SEARCH_CODE,
+        CapabilityName.READ_TEXT,
+        CapabilityName.CHECK_CONFIGURATION,
+    }
+)
 
 
 class Retryability(str, Enum):
@@ -153,6 +160,16 @@ class MutationEffect(str, Enum):
     WORKSPACE_AND_INFOBASE = "workspace_and_infobase"
 
 
+_INTRINSIC_CAPABILITY_EFFECT = {
+    CapabilityName.SEARCH_CODE: MutationEffect.READ_ONLY,
+    CapabilityName.READ_TEXT: MutationEffect.READ_ONLY,
+    CapabilityName.WRITE_TEXT: MutationEffect.WORKSPACE,
+    CapabilityName.LOAD_CHANGES: MutationEffect.INFOBASE,
+    CapabilityName.CHECK_CONFIGURATION: MutationEffect.READ_ONLY,
+    CapabilityName.UPDATE_DATABASE: MutationEffect.INFOBASE,
+}
+
+
 class ResourceKind(str, Enum):
     CONFIGURATION = "configuration"
     METADATA_OBJECT = "metadata_object"
@@ -168,6 +185,21 @@ class EvidenceKind(str, Enum):
     TEST_RESULT = "test_result"
     SCREENSHOT = "screenshot"
     OTHER = "other"
+
+
+_LOAD_SUCCESS_EVIDENCE_KINDS = frozenset(
+    {
+        EvidenceKind.NATIVE_RESULT,
+        EvidenceKind.SOURCE_DUMP,
+    }
+)
+
+
+def _normalize_sha256(value: str) -> str:
+    digest = value.lower()
+    if len(digest) != 64 or any(char not in "0123456789abcdef" for char in digest):
+        raise ValueError("sha256 must contain exactly 64 hexadecimal characters")
+    return digest
 
 
 def _is_invalid_windows_component(component: str) -> bool:
@@ -377,10 +409,7 @@ class EvidenceRef:
         if not self.location.strip():
             raise ValueError("evidence location must not be empty")
         if self.sha256 is not None:
-            digest = self.sha256.lower()
-            if len(digest) != 64 or any(char not in "0123456789abcdef" for char in digest):
-                raise ValueError("sha256 must contain exactly 64 hexadecimal characters")
-            object.__setattr__(self, "sha256", digest)
+            object.__setattr__(self, "sha256", _normalize_sha256(self.sha256))
 
 
 @dataclass(frozen=True, slots=True)
@@ -455,6 +484,14 @@ class OperationResult(Generic[T]):
             and (not isinstance(self.value, TestObservation) or not self.value.passed)
         ):
             raise ValueError("successful run_test result requires a passed TestObservation")
+        if (
+            self.status is OperationStatus.SUCCEEDED
+            and self.operation is CapabilityName.LOAD_CHANGES
+            and not any(item.kind in _LOAD_SUCCESS_EVIDENCE_KINDS for item in self.evidence)
+        ):
+            raise ValueError(
+                "successful load_changes requires native-result or source-verification evidence"
+            )
         if self.status is not OperationStatus.SUCCEEDED and self.failure is None:
             raise ValueError("non-success result must carry a structured failure")
         if self.status is not OperationStatus.SUCCEEDED and self.value is not None:
@@ -477,6 +514,13 @@ class OperationResult(Generic[T]):
                 raise ValueError(
                     f"{self.failure.kind.value} failure kind requires "
                     f"{expected_operation.value} operation"
+                )
+            if (
+                self.operation in _READ_ONLY_CAPABILITIES
+                and self.failure.mutation_state is not MutationState.NOT_MUTATED
+            ):
+                raise ValueError(
+                    f"{self.operation.value} is read-only and cannot report mutated/unknown state"
                 )
         if (
             self.failure is not None
@@ -510,6 +554,11 @@ class Capability:
             raise ValueError("available capability cannot have unavailable_reason")
         if not self.available and not (self.unavailable_reason or "").strip():
             raise ValueError("unavailable capability requires a reason")
+        expected_effect = _INTRINSIC_CAPABILITY_EFFECT.get(self.name)
+        if expected_effect is not None and self.mutation_effect is not expected_effect:
+            raise ValueError(
+                f"{self.name.value} requires intrinsic mutation effect {expected_effect.value}"
+            )
         if self.mutation_effect is MutationEffect.READ_ONLY and self.requires_baseline:
             raise ValueError("read-only capability cannot require a mutation baseline")
 
@@ -557,6 +606,10 @@ class TextSnapshot:
     path: SourcePath
     content: str
     sha256: str | None = None
+
+    def __post_init__(self) -> None:
+        if self.sha256 is not None:
+            object.__setattr__(self, "sha256", _normalize_sha256(self.sha256))
 
 
 class OneCTools(Protocol):
