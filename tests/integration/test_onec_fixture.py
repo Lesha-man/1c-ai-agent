@@ -143,3 +143,45 @@ def test_onec_fixture_rejects_diagnostics_inside_run_root(tmp_path: Path) -> Non
     assert completed.returncode != 0, "overlapping diagnostic/run paths were accepted"
     assert not run_root.exists(), "overlap rejection unexpectedly created the run directory"
     assert "DiagnosticsDir must be outside RunRoot" in completed.stderr
+
+
+@pytest.mark.integration
+@pytest.mark.onec
+def test_onec_fixture_refuses_existing_run_root_without_deleting_it(tmp_path: Path) -> None:
+    _require_windows()
+
+    run_root = tmp_path / "existing-run"
+    run_root.mkdir()
+    sentinel = run_root / "keep.txt"
+    sentinel.write_text("keep", encoding="utf-8")
+    diagnostics = tmp_path / "existing-run-diagnostics"
+
+    completed = _run_harness(
+        "-DiagnosticsDir",
+        str(diagnostics),
+        "-RunRoot",
+        str(run_root),
+    )
+
+    assert completed.returncode != 0, "pre-existing run root was accepted"
+    assert sentinel.read_text(encoding="utf-8") == "keep"
+    assert "RunRoot must not already exist" in completed.stderr
+
+
+@pytest.mark.integration
+@pytest.mark.onec
+def test_onec_fixture_rejects_filesystem_root(tmp_path: Path) -> None:
+    _require_windows()
+
+    filesystem_root = Path(tmp_path.anchor)
+    diagnostics = tmp_path / "filesystem-root-diagnostics"
+
+    completed = _run_harness(
+        "-DiagnosticsDir",
+        str(diagnostics),
+        "-RunRoot",
+        str(filesystem_root),
+    )
+
+    assert completed.returncode != 0, "filesystem root was accepted as RunRoot"
+    assert "RunRoot must not be a filesystem root" in completed.stderr
