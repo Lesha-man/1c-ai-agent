@@ -27,3 +27,7 @@ logs/
 *.result
 onec-runs/
 .tmp-onec/
+
+# Intentional fixture templates may be versioned if the chosen test strategy needs them.
+!fixtures/onec/**/*.cf
+!fixtures/onec/**/*.cfe
