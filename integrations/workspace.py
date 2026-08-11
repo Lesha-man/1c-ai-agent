@@ -385,7 +385,9 @@ class FilesystemWorkspace:
         target = snapshot.by_path()
         current = self._scan_current(include_bytes=False)
         try:
-            for path in sorted(set(current) - set(target), key=lambda item: item.value, reverse=True):
+            for path in sorted(
+                set(current) - set(target), key=lambda item: item.value, reverse=True
+            ):
                 candidate = self._resolve_workspace_path(path)
                 candidate.unlink()
             for path, item in sorted(target.items(), key=lambda pair: pair[0].value):
@@ -678,9 +680,7 @@ class FilesystemWorkspace:
                 n=context_lines,
             )
         )
-        added = sum(
-            1 for line in diff_lines if line.startswith("+") and not line.startswith("+++")
-        )
+        added = sum(1 for line in diff_lines if line.startswith("+") and not line.startswith("+++"))
         removed = sum(
             1 for line in diff_lines if line.startswith("-") and not line.startswith("---")
         )
