@@ -25,6 +25,46 @@ class CapabilityName(str, Enum):
     RUN_TEST = "run_test"
 
 
+_VALUE_REQUIRED_CAPABILITIES = frozenset(
+    {
+        CapabilityName.SEARCH_CODE,
+        CapabilityName.READ_TEXT,
+        CapabilityName.DUMP_OBJECTS,
+        CapabilityName.RUN_TEST,
+    }
+)
+_WINDOWS_RESERVED_BASENAMES = frozenset(
+    {
+        "AUX",
+        "CLOCK$",
+        "COM1",
+        "COM2",
+        "COM3",
+        "COM4",
+        "COM5",
+        "COM6",
+        "COM7",
+        "COM8",
+        "COM9",
+        "CON",
+        "CONIN$",
+        "CONOUT$",
+        "LPT1",
+        "LPT2",
+        "LPT3",
+        "LPT4",
+        "LPT5",
+        "LPT6",
+        "LPT7",
+        "LPT8",
+        "LPT9",
+        "NUL",
+        "PRN",
+    }
+)
+_WINDOWS_FORBIDDEN_PATH_CHARS = frozenset('<>:"|?*')
+
+
 class OperationStatus(str, Enum):
     SUCCEEDED = "succeeded"
     FAILED = "failed"
@@ -94,25 +134,33 @@ class EvidenceKind(str, Enum):
     OTHER = "other"
 
 
+def _is_invalid_windows_component(component: str) -> bool:
+    if component.endswith((" ", ".")):
+        return True
+    if any(ord(char) < 32 or char in _WINDOWS_FORBIDDEN_PATH_CHARS for char in component):
+        return True
+    basename = component.split(".", 1)[0].upper()
+    return basename in _WINDOWS_RESERVED_BASENAMES
+
+
 @dataclass(frozen=True, slots=True)
 class SourcePath:
-    """Canonical repository/workspace-relative source path."""
+    """Canonical portable repository/workspace-relative source path."""
 
     value: str
 
     def __post_init__(self) -> None:
-        normalized = self.value.strip().replace("\\", "/")
+        normalized = self.value.replace("\\", "/")
         path = PurePosixPath(normalized)
-        has_colon = any(":" in part for part in path.parts)
         if (
             not normalized
             or "\x00" in normalized
             or path.is_absolute()
-            or has_colon
             or str(path) == "."
             or ".." in path.parts
+            or any(_is_invalid_windows_component(part) for part in path.parts)
         ):
-            raise ValueError(f"source path must be a safe relative path: {self.value!r}")
+            raise ValueError(f"source path must be a safe portable relative path: {self.value!r}")
         object.__setattr__(self, "value", path.as_posix())
 
     def __str__(self) -> str:
@@ -306,12 +354,18 @@ class OperationResult(Generic[T]):
     failure: OperationFailure | None = None
 
     def __post_init__(self) -> None:
-        if self.duration_seconds < 0:
-            raise ValueError("duration_seconds must not be negative")
+        if not isfinite(self.duration_seconds) or self.duration_seconds < 0:
+            raise ValueError("duration_seconds must be finite and non-negative")
         if len(self.diagnostics) > MAX_DIAGNOSTICS:
             raise ValueError("too many diagnostics for one operation result")
         if self.status is OperationStatus.SUCCEEDED and self.failure is not None:
             raise ValueError("successful result cannot carry a failure")
+        if (
+            self.status is OperationStatus.SUCCEEDED
+            and self.operation in _VALUE_REQUIRED_CAPABILITIES
+            and self.value is None
+        ):
+            raise ValueError(f"successful {self.operation.value} result requires a value")
         if self.status is not OperationStatus.SUCCEEDED and self.failure is None:
             raise ValueError("non-success result must carry a structured failure")
         if self.status is not OperationStatus.SUCCEEDED and self.value is not None:
