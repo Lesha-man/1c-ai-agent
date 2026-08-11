@@ -50,6 +50,8 @@ Concrete adapters map native failures once, at the integration boundary. Agent/o
 | Enterprise scenario/assertion failure | `ACCEPTANCE_TEST` |
 | response lost/ambiguous after mutation may have started | `UNKNOWN` + `UNKNOWN_STATE` + `MutationState.UNKNOWN` |
 
+`INVALID_INPUT`, `CAPABILITY_UNAVAILABLE`, and `SOURCE_VALIDATION` are terminal pre-execution classifications: they are non-retryable and non-mutating. `PLATFORM_STARTUP` and `TOOL_STARTUP` are also necessarily non-mutating because semantic execution has not begun, although a concrete adapter may classify a transient startup problem as safely retryable.
+
 `Retryability` reports what the adapter can know locally (`SAFE`, `NEVER`, `AFTER_RECONCILIATION`, `UNKNOWN`). It is evidence for the later retry policy, not permission for the adapter to implement autonomous retry loops.
 
 ## Diagnostics and evidence
@@ -82,6 +84,8 @@ Installed-but-unusable integrations must report `available=False`; they must not
 ## Timeout, deadline, and cancellation
 
 Every long-running semantic operation accepts `OperationControls` with optional timeout, absolute timezone-aware deadline, and a provider-neutral `CancellationToken`. A timeout must be finite and strictly positive; NaN and infinite values are invalid because they cannot provide a reliable lifetime bound. Measured operation durations are likewise required to be finite and non-negative so persisted/aggregated result records remain meaningful.
+
+The protocol's shared `DEFAULT_CONTROLS` uses the finite `DEFAULT_OPERATION_TIMEOUT_SECONDS` value of 300 seconds, so callers that omit explicit controls still have a bounded operation lifetime. Callers may supply a different finite timeout/deadline when an operation has a documented need for another bound; an adapter must not silently turn absent or expired controls into an unbounded native process.
 
 The contract does not prescribe process handling. A concrete adapter owns correct propagation to its process/protocol and must report whether mutation is known, absent, completed, or ambiguous. This keeps cancellation explicit without coupling `agent/` to PowerShell, asyncio subprocesses, MCP, or a model provider.
 
