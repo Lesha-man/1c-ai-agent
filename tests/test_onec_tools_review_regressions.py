@@ -21,10 +21,57 @@ def test_source_path_rejects_windows_alternate_data_stream() -> None:
         SourcePath("dir/module.bsl:payload")
 
 
+@pytest.mark.parametrize(
+    "path",
+    [
+        "CON.txt",
+        "dir/AUX.bsl",
+        "dir./module.bsl",
+        "dir/module.bsl ",
+        "LPT9.log",
+        "bad?.bsl",
+    ],
+)
+def test_source_path_rejects_windows_reserved_or_aliased_components(path: str) -> None:
+    with pytest.raises(ValueError):
+        SourcePath(path)
+
+
 @pytest.mark.parametrize("timeout", [math.inf, -math.inf, math.nan])
 def test_operation_controls_reject_non_finite_timeout(timeout: float) -> None:
     with pytest.raises(ValueError):
         OperationControls(timeout_seconds=timeout)
+
+
+@pytest.mark.parametrize("duration", [math.inf, -math.inf, math.nan])
+def test_operation_result_rejects_non_finite_duration(duration: float) -> None:
+    with pytest.raises(ValueError):
+        OperationResult[None](
+            operation=CapabilityName.CHECK_CONFIGURATION,
+            status=OperationStatus.SUCCEEDED,
+            duration_seconds=duration,
+            scope=OperationScope.full(),
+        )
+
+
+@pytest.mark.parametrize(
+    "operation",
+    [
+        CapabilityName.SEARCH_CODE,
+        CapabilityName.READ_TEXT,
+        CapabilityName.DUMP_OBJECTS,
+        CapabilityName.RUN_TEST,
+    ],
+)
+def test_value_returning_success_requires_value(operation: CapabilityName) -> None:
+    with pytest.raises(ValueError):
+        OperationResult[object](
+            operation=operation,
+            status=OperationStatus.SUCCEEDED,
+            duration_seconds=0.1,
+            scope=OperationScope.full(),
+            value=None,
+        )
 
 
 def test_unknown_mutation_state_cannot_be_safe_retry() -> None:
