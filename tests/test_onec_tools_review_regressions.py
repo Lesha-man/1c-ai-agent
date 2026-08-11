@@ -54,7 +54,7 @@ def test_unknown_mutation_state_requires_unknown_result_status() -> None:
             failure=failure,
         )
 
-    result = OperationResult(
+    result: OperationResult[None] = OperationResult(
         operation=CapabilityName.LOAD_CHANGES,
         status=OperationStatus.UNKNOWN,
         duration_seconds=1.0,
