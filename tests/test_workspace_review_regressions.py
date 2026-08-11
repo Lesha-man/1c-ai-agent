@@ -220,3 +220,81 @@ def test_reused_blob_read_failure_is_snapshot_corruption(tmp_path: Path) -> None
         workspace.create_attempt_snapshot()
     assert captured.value.kind is WorkspaceErrorKind.SNAPSHOT_CORRUPT
     assert digest in str(captured.value)
+
+
+def test_cleanup_rejects_replaced_state_root_even_with_copied_marker(tmp_path: Path) -> None:
+    root = tmp_path / "source"
+    root.mkdir()
+    state = tmp_path / "state"
+    workspace = FilesystemWorkspace(root, state_root=state)
+    marker_name = workspace._ownership_marker.name
+
+    original_state = tmp_path / "original-state"
+    state.rename(original_state)
+    state.mkdir()
+    _write(state / marker_name, (original_state / marker_name).read_bytes())
+    _write(state / "caller-owned.txt", b"keep\n")
+
+    with pytest.raises(WorkspaceError) as captured:
+        workspace.cleanup()
+    assert captured.value.kind is WorkspaceErrorKind.CLEANUP_FAILED
+    assert (state / "caller-owned.txt").read_bytes() == b"keep\n"
+
+
+def test_snapshot_rejects_replaced_state_root(tmp_path: Path) -> None:
+    root = tmp_path / "source"
+    root.mkdir()
+    _write(root / "module.bsl", b"content\n")
+    state = tmp_path / "state"
+    workspace = FilesystemWorkspace(root, state_root=state)
+
+    original_state = tmp_path / "original-state"
+    state.rename(original_state)
+    state.mkdir()
+    (state / "blobs").mkdir()
+
+    with pytest.raises(WorkspaceError) as captured:
+        workspace.create_attempt_snapshot()
+    assert captured.value.kind is WorkspaceErrorKind.SNAPSHOT_CORRUPT
+
+
+def test_new_blob_write_failure_is_snapshot_corruption(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "source"
+    root.mkdir()
+    _write(root / "module.bsl", b"content\n")
+    workspace = FilesystemWorkspace(root)
+
+    def fail_mkstemp(*_args: object, **_kwargs: object) -> tuple[int, str]:
+        raise OSError("disk full")
+
+    monkeypatch.setattr("integrations.workspace.tempfile.mkstemp", fail_mkstemp)
+    with pytest.raises(WorkspaceError) as captured:
+        workspace.create_task_baseline()
+    assert captured.value.kind is WorkspaceErrorKind.SNAPSHOT_CORRUPT
+    assert "persist snapshot blob" in str(captured.value)
+
+
+def test_relative_path_classifies_nonportable_on_disk_name(tmp_path: Path) -> None:
+    root = tmp_path / "source"
+    root.mkdir()
+    workspace = FilesystemWorkspace(root)
+
+    with pytest.raises(WorkspaceError) as captured:
+        workspace._relative_path(root / "bad:name")
+    assert captured.value.kind is WorkspaceErrorKind.INVALID_PATH
+    assert "non-portable path" in str(captured.value)
+
+
+def test_cleanup_classifies_undecodable_ownership_marker(tmp_path: Path) -> None:
+    root = tmp_path / "source"
+    root.mkdir()
+    state = tmp_path / "state"
+    workspace = FilesystemWorkspace(root, state_root=state)
+    workspace._ownership_marker.write_bytes(b"\xff")
+
+    with pytest.raises(WorkspaceError) as captured:
+        workspace.cleanup()
+    assert captured.value.kind is WorkspaceErrorKind.CLEANUP_FAILED
+    assert state.exists()
