@@ -17,6 +17,8 @@ from tools.onec import (
     CapabilityUnavailableError,
     ConfigurationTarget,
     Diagnostic,
+    EvidenceKind,
+    EvidenceRef,
     FailureKind,
     MutationEffect,
     MutationState,
@@ -40,11 +42,23 @@ def _full_result(
     status: OperationStatus,
     failure: OperationFailure | None = None,
 ) -> OperationResult[None]:
+    evidence = (
+        (
+            EvidenceRef(
+                evidence_id="configuration-check",
+                kind=EvidenceKind.NATIVE_RESULT,
+                location="artifacts/configuration-check.json",
+            ),
+        )
+        if status is OperationStatus.SUCCEEDED
+        else ()
+    )
     return OperationResult(
         operation=CapabilityName.CHECK_CONFIGURATION,
         status=status,
         duration_seconds=0.01,
         scope=OperationScope.full(),
+        evidence=evidence,
         failure=failure,
     )
 

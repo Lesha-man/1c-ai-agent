@@ -22,6 +22,8 @@ A successful native process exit alone is not sufficient evidence. Adapters shou
 
 A successful `load_changes` result must include at least a repository-owned `NATIVE_RESULT` or `SOURCE_DUMP` evidence reference. An adapter therefore cannot map a zero native exit directly to `SUCCEEDED` when it has no authoritative load/result or post-load source evidence.
 
+A successful `check_configuration` result must include repository-owned `NATIVE_RESULT` evidence for the authoritative configuration-check observation. A zero Designer/native exit without that observation cannot be labelled `SUCCEEDED`.
+
 A successful value-returning operation (`search_code`, `read_text`, `dump_objects`, `run_test`) must contain its typed value; an empty collection is a valid value, while `None` means the adapter failed to provide the requested result and cannot be labelled successful.
 
 For `run_test`, transport/execution success is still not acceptance success: `OperationStatus.SUCCEEDED` requires a `TestObservation` whose `passed` field is true. A completed scenario whose assertion failed must be represented as an `ACCEPTANCE_TEST` failure, not as a successful operation carrying `passed=False`.
@@ -56,6 +58,8 @@ Concrete adapters map native failures once, at the integration boundary. Agent/o
 
 `INVALID_INPUT`, `CAPABILITY_UNAVAILABLE`, and `SOURCE_VALIDATION` are terminal pre-execution classifications: they are non-retryable and non-mutating. `PLATFORM_STARTUP` and `TOOL_STARTUP` are also necessarily non-mutating because semantic execution has not begun, although a concrete adapter may classify a transient startup problem as safely retryable.
 
+Cancellation and completed verification failures (`CONFIGURATION_CHECK`, `ACCEPTANCE_TEST`) use `Retryability.NEVER`: repeating the unchanged operation cannot turn a cancellation or failed verification into a corrected result. Later orchestration may make a new corrective change and invoke verification again as a new step; it must not blindly retry the identical failure.
+
 `Retryability` reports what the adapter can know locally (`SAFE`, `NEVER`, `AFTER_RECONCILIATION`, `UNKNOWN`). It is evidence for the later retry policy, not permission for the adapter to implement autonomous retry loops.
 
 ## Diagnostics and evidence
@@ -85,7 +89,7 @@ Use `ConfigurationTarget`, `SourcePath`, `TestScenarioId`, and `ResourceRef` ins
 - cancellation support;
 - limitations and an explicit reason when unavailable.
 
-Intrinsic semantic effects cannot be downgraded by an adapter manifest: `search_code`, `read_text`, and `check_configuration` are `READ_ONLY`; `write_text` and `dump_objects` mutate the workspace; `load_changes`, `update_database`, and `run_test` mutate the infobase. `run_test` is conservatively classified as infobase-mutating because the current protocol has no scenario-level effect declaration and acceptance scenarios may create or update fixture data. The manifest may still report operation-specific partial support, baseline requirements, cancellation support, and limitations, but it cannot label a mutating semantic operation as read-only.
+`_INTRINSIC_CAPABILITY_EFFECT` is the single repository-owned source of truth for semantic mutation effects; read-only result invariants are derived from that mapping instead of maintaining a second independent list. Intrinsic semantic effects cannot be downgraded by an adapter manifest: `search_code`, `read_text`, and `check_configuration` are `READ_ONLY`; `write_text` and `dump_objects` mutate the workspace; `load_changes`, `update_database`, and `run_test` mutate the infobase. `run_test` is conservatively classified as infobase-mutating because the current protocol has no scenario-level effect declaration and acceptance scenarios may create or update fixture data. The manifest may still report operation-specific partial support, baseline requirements, cancellation support, and limitations, but it cannot label a mutating semantic operation as read-only.
 
 Installed-but-unusable integrations must report `available=False`; they must not simulate success or silently fall back to a broader/destructive operation.
 

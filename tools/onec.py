@@ -113,6 +113,13 @@ _TERMINAL_FAILURE_KINDS = frozenset(
         FailureKind.SOURCE_VALIDATION,
     }
 )
+_NON_RETRYABLE_FAILURE_KINDS = _TERMINAL_FAILURE_KINDS | frozenset(
+    {
+        FailureKind.CANCELLED,
+        FailureKind.CONFIGURATION_CHECK,
+        FailureKind.ACCEPTANCE_TEST,
+    }
+)
 _STARTUP_FAILURE_KINDS = frozenset(
     {
         FailureKind.PLATFORM_STARTUP,
@@ -126,13 +133,6 @@ _DOMAIN_FAILURE_OPERATION = {
     FailureKind.DATABASE_UPDATE: CapabilityName.UPDATE_DATABASE,
     FailureKind.ACCEPTANCE_TEST: CapabilityName.RUN_TEST,
 }
-_READ_ONLY_CAPABILITIES = frozenset(
-    {
-        CapabilityName.SEARCH_CODE,
-        CapabilityName.READ_TEXT,
-        CapabilityName.CHECK_CONFIGURATION,
-    }
-)
 
 
 class Retryability(str, Enum):
@@ -170,6 +170,11 @@ _INTRINSIC_CAPABILITY_EFFECT = {
     CapabilityName.UPDATE_DATABASE: MutationEffect.INFOBASE,
     CapabilityName.RUN_TEST: MutationEffect.INFOBASE,
 }
+_READ_ONLY_CAPABILITIES = frozenset(
+    name
+    for name, effect in _INTRINSIC_CAPABILITY_EFFECT.items()
+    if effect is MutationEffect.READ_ONLY
+)
 
 
 class ResourceKind(str, Enum):
@@ -195,6 +200,7 @@ _LOAD_SUCCESS_EVIDENCE_KINDS = frozenset(
         EvidenceKind.SOURCE_DUMP,
     }
 )
+_CHECK_SUCCESS_EVIDENCE_KINDS = frozenset({EvidenceKind.NATIVE_RESULT})
 
 
 def _normalize_sha256(value: str) -> str:
@@ -426,11 +432,16 @@ class OperationFailure:
             raise ValueError("failure message must not be empty")
         if len(self.message) > MAX_FAILURE_MESSAGE_CHARS:
             raise ValueError("failure message exceeds the contract bound")
-        if self.kind in _TERMINAL_FAILURE_KINDS:
-            if self.retryability is not Retryability.NEVER:
-                raise ValueError(f"{self.kind.value} failure must use Retryability.NEVER")
-            if self.mutation_state is not MutationState.NOT_MUTATED:
-                raise ValueError(f"{self.kind.value} failure must be non-mutating")
+        if (
+            self.kind in _NON_RETRYABLE_FAILURE_KINDS
+            and self.retryability is not Retryability.NEVER
+        ):
+            raise ValueError(f"{self.kind.value} failure must use Retryability.NEVER")
+        if (
+            self.kind in _TERMINAL_FAILURE_KINDS
+            and self.mutation_state is not MutationState.NOT_MUTATED
+        ):
+            raise ValueError(f"{self.kind.value} failure must be non-mutating")
         if (
             self.kind in _STARTUP_FAILURE_KINDS
             and self.mutation_state is not MutationState.NOT_MUTATED
@@ -493,6 +504,14 @@ class OperationResult(Generic[T]):
         ):
             raise ValueError(
                 "successful load_changes requires native-result or source-verification evidence"
+            )
+        if (
+            self.status is OperationStatus.SUCCEEDED
+            and self.operation is CapabilityName.CHECK_CONFIGURATION
+            and not any(item.kind in _CHECK_SUCCESS_EVIDENCE_KINDS for item in self.evidence)
+        ):
+            raise ValueError(
+                "successful check_configuration requires authoritative native-result evidence"
             )
         if self.status is not OperationStatus.SUCCEEDED and self.failure is None:
             raise ValueError("non-success result must carry a structured failure")
