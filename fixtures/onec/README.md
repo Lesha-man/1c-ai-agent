@@ -1,32 +1,32 @@
 # 1C integration fixture
 
-This directory will contain the smallest deterministic 1C configuration needed to test the product's real platform integrations.
+`TestConfiguration/` is the repository-controlled source of truth for the first real 1C integration fixture. CI never relies on a manually maintained `.1CD` database.
 
-## Contract
+## Current fixture
 
-The fixture must be repository-controlled source, reproducible on a clean Windows machine with supported 1C 8.3, and safe to destroy/recreate on every CI run.
+The fixture intentionally stays small and deterministic. It contains a Russian language, two common modules, and one tiny subsystem. The authoritative mutation target is `CommonModule.М`:
 
-Do not treat a manually maintained `.1CD` file as the source of truth.
+```bsl
+Функция ЗначениеФикстуры() Экспорт
+	Возврат "baseline";
+КонецФункции
+```
 
-## Initial object coverage
+The real integration harness edits only a run-specific dumped copy of that module from `"baseline"` to `"changed"`; the checked-in fixture remains untouched.
 
-The first useful fixture should contain only enough metadata to exercise the important adapter paths, for example:
+The XML scaffold is derived from the tested `cc-1c-skills` fixture `tests/skills/cases/subsystem-edit/fixtures/lf-subsystem` at commit `fddaca37e7ca1054be980e7438f2f71330540fd3`. The target common module is made server-available so the real `/CheckConfig -Server` gate compiles its BSL. See `THIRD_PARTY_LICENSES.md` for provenance/license information.
 
-- one catalog with a simple managed form;
-- one document with an object module and tabular section;
-- one common module with deterministic BSL logic;
-- one information register;
-- deterministic code that can be changed and asserted by integration tests.
+## Lifecycle
 
-Object names and exact XML layout should be chosen by the implementation Issue after validating the selected upstream tooling and 1C 8.3.27 import/export format.
+1. create a fresh run-specific file infobase;
+2. full-load this checked-in configuration source;
+3. update the database configuration for initial materialization;
+4. partially dump `CommonModule.М`;
+5. verify the baseline marker and hash;
+6. edit only the dumped BSL copy;
+7. partially load that one BSL file;
+8. run a real Designer logical-integrity/server-module check;
+9. partially re-dump the module and verify the changed state independently;
+10. destroy the complete run-specific infobase/work directory in `finally`.
 
-## Required lifecycle
-
-1. create a new temporary file infobase;
-2. import/load this fixture;
-3. run a known baseline assertion;
-4. perform the adapter operation under test;
-5. verify the changed state;
-6. destroy the run-specific infobase.
-
-No integration test may depend on state left by a previous test run.
+No integration test may depend on state left by a previous run. Never use this fixture as a customer/development infobase or commit a generated `1Cv8.1CD` as fixture truth.
