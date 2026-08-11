@@ -29,6 +29,14 @@ The project does not reimplement the 1C toolchain from scratch. The MVP integrat
 
 The proprietary/product value is primarily in orchestration, task state, acceptance criteria, verification, retry/recovery, and later the commercial runtime/UX.
 
+## Development roadmap and coding agents
+
+- [`docs/MVP_BACKLOG.md`](docs/MVP_BACKLOG.md) — Product Alpha dependency graph, execution waves, and release gate.
+- [`docs/CODING_AGENT_PROMPT.md`](docs/CODING_AGENT_PROMPT.md) — reusable autonomous coding-agent prompt; normally only `AGENT_ID` changes between agent chats.
+- [`docs/AGENT_OPERATIONS.md`](docs/AGENT_OPERATIONS.md) — claim/PR/CI coordination rules for multiple agents.
+
+GitHub Issue bodies remain authoritative for each task's scope, dependencies, parallel-safety rules, acceptance criteria, and validation.
+
 ## Architecture
 
 ```text
