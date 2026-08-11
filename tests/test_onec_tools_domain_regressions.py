@@ -20,6 +20,7 @@ from tools.onec import (
         "/absolute.txt",
         "CON.txt",
         "dir/module.bsl:payload",
+        "dir/module.bsl ",
     ],
 )
 def test_source_resource_ref_reuses_source_path_validation(identifier: str) -> None:
