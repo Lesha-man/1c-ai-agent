@@ -31,6 +31,8 @@ The PowerShell harness intentionally keeps its own source ASCII-only for Windows
 
 Each owned `1cv8.exe` phase has an internal timeout (60,000 ms by default). On timeout the harness terminates only the process it started, waits for that PID to exit, records the failure, and then reaches its normal `finally` cleanup. The outer pytest timeout remains only a last-resort harness guard rather than the normal way to stop a hung 1C phase.
 
+`RunRoot` is treated as owned disposable state. A caller-supplied run root must not already exist, must not be a filesystem root, and must have an existing parent. The harness creates that new leaf itself, so recursive cleanup can never intentionally target pre-existing content.
+
 `DiagnosticsDir` must be outside `RunRoot`. The harness rejects equal/nested diagnostic paths before creating the run directory, so cleanup cannot erase the evidence it is required to preserve.
 
 ## Diagnostics
@@ -39,7 +41,7 @@ The `onec-smoke-results` artifact contains the workflow summary plus fixture evi
 
 A zero process exit is not accepted by itself: each batch phase must also produce `/DumpResult=0`, the expected target object/module must actually dump, a real `/CheckConfig -ConfigLogIntegrity -Server` must pass, and the final independent re-dump must prove the changed BSL state. This gives stronger authoritative state evidence than relying on localized log text alone.
 
-Real integration coverage also exercises controlled assertion failure, forced owned-process timeout, and diagnostic/run-path overlap. Failure/timeout cases must preserve diagnostics and remove their run-specific directory; overlap is rejected before mutation.
+Real integration coverage also exercises controlled assertion failure, forced owned-process timeout, diagnostic/run-path overlap, pre-existing run-root refusal, and filesystem-root refusal. Failure/timeout cases must preserve diagnostics and remove their run-specific directory; unsafe paths are rejected before mutation.
 
 ## Timing evidence
 
