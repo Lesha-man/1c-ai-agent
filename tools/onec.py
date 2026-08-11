@@ -9,6 +9,7 @@ from pathlib import PurePosixPath
 from typing import Generic, Protocol, TypeVar
 
 MAX_DIAGNOSTICS = 32
+MAX_DIAGNOSTIC_CODE_CHARS = 128
 MAX_DIAGNOSTIC_MESSAGE_CHARS = 2048
 MAX_DIAGNOSTIC_RAW_CHARS = 8192
 MAX_FAILURE_MESSAGE_CHARS = 4096
@@ -308,11 +309,13 @@ class CancellationToken(Protocol):
 
 @dataclass(frozen=True, slots=True)
 class OperationControls:
-    timeout_seconds: float | None = None
+    timeout_seconds: float | None = DEFAULT_OPERATION_TIMEOUT_SECONDS
     deadline: datetime | None = None
     cancellation: CancellationToken | None = field(default=None, compare=False, repr=False)
 
     def __post_init__(self) -> None:
+        if self.timeout_seconds is None and self.deadline is None:
+            raise ValueError("operation controls require a timeout or deadline")
         if self.timeout_seconds is not None and (
             not isfinite(self.timeout_seconds) or self.timeout_seconds <= 0
         ):
@@ -323,7 +326,7 @@ class OperationControls:
             raise ValueError("deadline must have a defined UTC offset")
 
 
-DEFAULT_CONTROLS = OperationControls(timeout_seconds=DEFAULT_OPERATION_TIMEOUT_SECONDS)
+DEFAULT_CONTROLS = OperationControls()
 
 
 @dataclass(frozen=True, slots=True)
@@ -336,6 +339,8 @@ class Diagnostic:
     def __post_init__(self) -> None:
         if not self.code.strip():
             raise ValueError("diagnostic code must not be empty")
+        if len(self.code) > MAX_DIAGNOSTIC_CODE_CHARS:
+            raise ValueError("diagnostic code exceeds the contract bound")
         if len(self.message) > MAX_DIAGNOSTIC_MESSAGE_CHARS:
             raise ValueError("diagnostic message exceeds the contract bound")
         if len(self.raw_excerpt) > MAX_DIAGNOSTIC_RAW_CHARS:
@@ -343,13 +348,18 @@ class Diagnostic:
 
     @classmethod
     def bounded(cls, code: str, message: str, raw: str = "") -> Diagnostic:
+        bounded_code = code[:MAX_DIAGNOSTIC_CODE_CHARS]
         bounded_message = message[:MAX_DIAGNOSTIC_MESSAGE_CHARS]
         bounded_raw = raw[:MAX_DIAGNOSTIC_RAW_CHARS]
         return cls(
-            code=code,
+            code=bounded_code,
             message=bounded_message,
             raw_excerpt=bounded_raw,
-            truncated=len(message) > len(bounded_message) or len(raw) > len(bounded_raw),
+            truncated=(
+                len(code) > len(bounded_code)
+                or len(message) > len(bounded_message)
+                or len(raw) > len(bounded_raw)
+            ),
         )
 
 
