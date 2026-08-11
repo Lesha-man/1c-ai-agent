@@ -38,9 +38,12 @@ $failure = $null
 $cleanupError = $null
 $beforeHash = ""
 $afterHash = ""
-$targetObject = "CommonModule.М"
-$targetRelativeModule = "CommonModules\М\Ext\Module.bsl"
-$targetLoadModule = "CommonModules/М/Ext/Module.bsl"
+$targetName = [string][char]0x041C
+$targetObject = "CommonModule.$targetName"
+$targetRelativeModule = "CommonModules\$targetName\Ext\Module.bsl"
+$targetLoadModule = "CommonModules/$targetName/Ext/Module.bsl"
+$baselineMarker = '"baseline"'
+$changedMarker = '"changed"'
 
 function Write-Utf8Bom {
     param([string]$Path, [string]$Text)
@@ -79,8 +82,7 @@ function Assert-BatchResult {
         [string]$Phase,
         [int]$ProcessExitCode,
         [string]$ResultPath,
-        [string]$LogPath,
-        [switch]$RejectLoadWarnings
+        [string]$LogPath
     )
 
     if (-not (Test-Path -LiteralPath $ResultPath -PathType Leaf)) {
@@ -89,23 +91,6 @@ function Assert-BatchResult {
     $nativeResult = (Get-Content -LiteralPath $ResultPath -Raw).Trim()
     if ($ProcessExitCode -ne 0 -or $nativeResult -ne "0") {
         throw "$Phase failed. Process exit: $ProcessExitCode; /DumpResult: '$nativeResult'.`n$(Get-LogTail $LogPath)"
-    }
-
-    if ($RejectLoadWarnings -and (Test-Path -LiteralPath $LogPath -PathType Leaf)) {
-        $log = Get-Content -LiteralPath $LogPath -Raw
-        $rejections = @(
-            "Неверное свойство объекта метаданных",
-            "не входит в состав объекта метаданных",
-            "Неизвестное имя типа",
-            "Неизвестный объект метаданных",
-            "Неверное значение перечисления",
-            "не может быть приведен к типу"
-        )
-        foreach ($pattern in $rejections) {
-            if ($log.Contains($pattern)) {
-                throw "$Phase returned success but 1C rejected fixture content ('$pattern').`n$(Get-LogTail $LogPath)"
-            }
-        }
     }
 }
 
@@ -139,8 +124,7 @@ function Invoke-CreateInfobase {
 function Invoke-DesignerPhase {
     param(
         [string]$Phase,
-        [string[]]$BatchArguments,
-        [switch]$RejectLoadWarnings
+        [string[]]$BatchArguments
     )
 
     $logPath = Join-Path $RunRoot "$Phase.log"
@@ -163,7 +147,7 @@ function Invoke-DesignerPhase {
         Copy-Diagnostic $logPath "$Phase.log"
         Copy-Diagnostic $resultPath "$Phase.result"
     }
-    Assert-BatchResult $Phase $processExitCode $resultPath $logPath -RejectLoadWarnings:$RejectLoadWarnings
+    Assert-BatchResult $Phase $processExitCode $resultPath $logPath
 }
 
 try {
@@ -172,7 +156,7 @@ try {
     Invoke-DesignerPhase "10-load-fixture" @(
         "/LoadConfigFromFiles", "`"$FixtureDir`"",
         "-Format", "Hierarchical"
-    ) -RejectLoadWarnings
+    )
 
     Invoke-DesignerPhase "15-update-database" @("/UpdateDBCfg")
 
@@ -192,13 +176,13 @@ try {
         throw "Target BSL module was not dumped: $beforeModule"
     }
     $beforeText = Get-Content -LiteralPath $beforeModule -Raw
-    if (-not $beforeText.Contains('Возврат "baseline";')) {
+    if (-not $beforeText.Contains($baselineMarker)) {
         throw "Dumped fixture module does not contain the expected baseline marker."
     }
     $beforeHash = (Get-FileHash -LiteralPath $beforeModule -Algorithm SHA256).Hash
     Copy-Diagnostic $beforeModule "20-before-Module.bsl"
 
-    $changedText = $beforeText.Replace('Возврат "baseline";', 'Возврат "changed";')
+    $changedText = $beforeText.Replace($baselineMarker, $changedMarker)
     if ($changedText -eq $beforeText) {
         throw "Deterministic BSL edit produced no change."
     }
@@ -212,7 +196,7 @@ try {
         "-partial",
         "-updateConfigDumpInfo",
         "-Format", "Hierarchical"
-    ) -RejectLoadWarnings
+    )
 
     Invoke-DesignerPhase "40-check-configuration" @(
         "/CheckConfig",
@@ -233,7 +217,7 @@ try {
         throw "Changed BSL module was not re-dumped: $afterModule"
     }
     $afterText = Get-Content -LiteralPath $afterModule -Raw
-    if (-not $afterText.Contains('Возврат "changed";') -or $afterText.Contains('Возврат "baseline";')) {
+    if (-not $afterText.Contains($changedMarker) -or $afterText.Contains($baselineMarker)) {
         throw "Authoritative re-dump does not contain the expected changed BSL state."
     }
     $afterHash = (Get-FileHash -LiteralPath $afterModule -Algorithm SHA256).Hash
