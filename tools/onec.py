@@ -12,6 +12,7 @@ MAX_DIAGNOSTICS = 32
 MAX_DIAGNOSTIC_MESSAGE_CHARS = 2048
 MAX_DIAGNOSTIC_RAW_CHARS = 8192
 MAX_FAILURE_MESSAGE_CHARS = 4096
+DEFAULT_OPERATION_TIMEOUT_SECONDS = 300.0
 
 
 class CapabilityName(str, Enum):
@@ -109,6 +110,12 @@ _TERMINAL_FAILURE_KINDS = frozenset(
         FailureKind.INVALID_INPUT,
         FailureKind.CAPABILITY_UNAVAILABLE,
         FailureKind.SOURCE_VALIDATION,
+    }
+)
+_STARTUP_FAILURE_KINDS = frozenset(
+    {
+        FailureKind.PLATFORM_STARTUP,
+        FailureKind.TOOL_STARTUP,
     }
 )
 _DOMAIN_FAILURE_OPERATION = {
@@ -316,7 +323,7 @@ class OperationControls:
             raise ValueError("deadline must have a defined UTC offset")
 
 
-DEFAULT_CONTROLS = OperationControls()
+DEFAULT_CONTROLS = OperationControls(timeout_seconds=DEFAULT_OPERATION_TIMEOUT_SECONDS)
 
 
 @dataclass(frozen=True, slots=True)
@@ -383,6 +390,11 @@ class OperationFailure:
                 raise ValueError(f"{self.kind.value} failure must use Retryability.NEVER")
             if self.mutation_state is not MutationState.NOT_MUTATED:
                 raise ValueError(f"{self.kind.value} failure must be non-mutating")
+        if (
+            self.kind in _STARTUP_FAILURE_KINDS
+            and self.mutation_state is not MutationState.NOT_MUTATED
+        ):
+            raise ValueError(f"{self.kind.value} failure must be non-mutating")
         if (
             self.kind is FailureKind.UNKNOWN_STATE
             and self.mutation_state is not MutationState.UNKNOWN
