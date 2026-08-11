@@ -1,0 +1,652 @@
+from __future__ import annotations
+
+import difflib
+import hashlib
+import os
+import shutil
+import stat
+import tempfile
+import uuid
+from collections.abc import Iterable, Sequence
+from pathlib import Path
+
+from tools.workspace import (
+    ChangeKind,
+    DiffStat,
+    SnapshotFile,
+    SnapshotId,
+    WorkspaceDiff,
+    WorkspaceError,
+    WorkspaceErrorKind,
+    WorkspacePath,
+    WorkspaceSnapshot,
+)
+
+_REPARSE_POINT = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
+_PATCH_TRUNCATION_MARKER = "\n... [patch truncated]\n"
+
+
+class FilesystemWorkspace:
+    """Git-independent, content-addressed recoverable source workspace."""
+
+    def __init__(
+        self,
+        workspace_root: Path,
+        *,
+        state_root: Path | None = None,
+        allowed_roots: Sequence[WorkspacePath] | None = None,
+        excluded_roots: Sequence[WorkspacePath] = (),
+    ) -> None:
+        try:
+            root = workspace_root.resolve(strict=True)
+        except OSError as exc:
+            raise WorkspaceError(
+                WorkspaceErrorKind.INVALID_PATH,
+                f"workspace root is unavailable: {workspace_root}: {exc}",
+            ) from exc
+        if not root.is_dir() or self._is_link_like(root):
+            raise WorkspaceError(
+                WorkspaceErrorKind.INVALID_PATH,
+                f"workspace root must be a real directory, not a link/reparse point: {root}",
+            )
+
+        self._root = root
+        self._allowed_roots = tuple(allowed_roots) if allowed_roots is not None else None
+        self._excluded_roots = tuple(excluded_roots)
+        self._validate_scope_configuration()
+
+        self._state_root = self._create_state_root(state_root)
+        self._blob_root = self._state_root / "blobs"
+        self._blob_root.mkdir()
+        self._workspace_id = uuid.uuid4().hex
+        self._known_snapshots: dict[SnapshotId, WorkspaceSnapshot] = {}
+        self._task_baseline: WorkspaceSnapshot | None = None
+        self._cleaned = False
+
+    @property
+    def workspace_root(self) -> Path:
+        return self._root
+
+    @property
+    def state_root(self) -> Path:
+        return self._state_root
+
+    def create_task_baseline(self) -> WorkspaceSnapshot:
+        if self._task_baseline is not None:
+            return self._task_baseline
+        baseline = self._create_snapshot()
+        self._task_baseline = baseline
+        return baseline
+
+    def create_attempt_snapshot(self) -> WorkspaceSnapshot:
+        self._ensure_active()
+        return self._create_snapshot()
+
+    def read_bytes(self, path: WorkspacePath) -> bytes:
+        candidate = self._resolve_workspace_path(path)
+        try:
+            if not candidate.is_file():
+                raise FileNotFoundError(candidate)
+            return candidate.read_bytes()
+        except WorkspaceError:
+            raise
+        except OSError as exc:
+            raise WorkspaceError(
+                WorkspaceErrorKind.READ_FAILED,
+                f"failed to read {path}: {exc}",
+                path=path,
+            ) from exc
+
+    def write_bytes(self, path: WorkspacePath, content: bytes) -> None:
+        self._ensure_active()
+        candidate = self._resolve_workspace_path(path, allow_missing=True)
+        try:
+            self._write_atomic(candidate, content, path)
+        except WorkspaceError:
+            raise
+        except OSError as exc:
+            raise WorkspaceError(
+                WorkspaceErrorKind.WRITE_FAILED,
+                f"failed to write {path}: {exc}",
+                path=path,
+            ) from exc
+
+    def delete(self, path: WorkspacePath) -> None:
+        self._ensure_active()
+        candidate = self._resolve_workspace_path(path, allow_missing=True)
+        try:
+            if not candidate.exists():
+                return
+            if not candidate.is_file():
+                raise WorkspaceError(
+                    WorkspaceErrorKind.DELETE_FAILED,
+                    f"workspace delete only supports files: {path}",
+                    path=path,
+                )
+            candidate.unlink()
+        except WorkspaceError:
+            raise
+        except OSError as exc:
+            raise WorkspaceError(
+                WorkspaceErrorKind.DELETE_FAILED,
+                f"failed to delete {path}: {exc}",
+                path=path,
+            ) from exc
+
+    def diff(
+        self,
+        snapshot: WorkspaceSnapshot,
+        *,
+        context_lines: int = 3,
+        max_patch_chars: int = 200_000,
+    ) -> WorkspaceDiff:
+        self._ensure_active()
+        if context_lines < 0:
+            raise ValueError("context_lines must not be negative")
+        if max_patch_chars < 1:
+            raise ValueError("max_patch_chars must be positive")
+        base = self._require_snapshot(snapshot)
+        current = self._scan_current(include_bytes=True)
+        before = base.by_path()
+        paths = sorted(set(before) | set(current), key=lambda item: item.value)
+
+        stats: list[DiffStat] = []
+        patch_parts: list[str] = []
+        for path in paths:
+            before_file = before.get(path)
+            current_file = current.get(path)
+            if before_file is not None and current_file is not None:
+                current_digest, current_size, current_bytes = current_file
+                if before_file.sha256 == current_digest:
+                    continue
+                kind = ChangeKind.MODIFIED
+                before_bytes = self._read_blob(before_file.sha256, path)
+                after_bytes = current_bytes
+                before_size = before_file.size
+                after_size = current_size
+            elif before_file is not None:
+                kind = ChangeKind.DELETED
+                before_bytes = self._read_blob(before_file.sha256, path)
+                after_bytes = b""
+                before_size = before_file.size
+                after_size = 0
+            else:
+                assert current_file is not None
+                kind = ChangeKind.ADDED
+                _, current_size, current_bytes = current_file
+                before_bytes = b""
+                after_bytes = current_bytes
+                before_size = 0
+                after_size = current_size
+
+            patch, added, removed = self._file_patch(
+                path,
+                kind,
+                before_bytes,
+                after_bytes,
+                context_lines,
+            )
+            patch_parts.append(patch)
+            stats.append(
+                DiffStat(
+                    path=path,
+                    kind=kind,
+                    added_lines=added,
+                    removed_lines=removed,
+                    before_size=before_size,
+                    after_size=after_size,
+                )
+            )
+
+        full_patch = "".join(patch_parts)
+        truncated = len(full_patch) > max_patch_chars
+        if truncated:
+            keep = max(0, max_patch_chars - len(_PATCH_TRUNCATION_MARKER))
+            full_patch = full_patch[:keep] + _PATCH_TRUNCATION_MARKER
+
+        return WorkspaceDiff(
+            base_snapshot=base.snapshot_id,
+            stats=tuple(stats),
+            patch=full_patch,
+            truncated=truncated,
+        )
+
+    def rollback_attempt(self, snapshot: WorkspaceSnapshot) -> None:
+        self._restore_snapshot(self._require_snapshot(snapshot))
+
+    def rollback_task(self) -> None:
+        self._ensure_active()
+        if self._task_baseline is None:
+            raise WorkspaceError(
+                WorkspaceErrorKind.SNAPSHOT_UNKNOWN,
+                "task baseline has not been created",
+            )
+        self._restore_snapshot(self._task_baseline)
+
+    def cleanup(self) -> None:
+        if self._cleaned:
+            return
+        try:
+            if self._state_root.exists():
+                shutil.rmtree(self._state_root)
+        except OSError as exc:
+            raise WorkspaceError(
+                WorkspaceErrorKind.CLEANUP_FAILED,
+                f"failed to remove owned workspace state {self._state_root}: {exc}",
+            ) from exc
+        self._cleaned = True
+        self._known_snapshots.clear()
+        self._task_baseline = None
+
+    def _ensure_active(self) -> None:
+        if self._cleaned:
+            raise WorkspaceError(
+                WorkspaceErrorKind.CLEANUP_FAILED,
+                "workspace state has already been cleaned up",
+            )
+
+    def _validate_scope_configuration(self) -> None:
+        if self._allowed_roots is not None:
+            for root in self._allowed_roots:
+                if any(root.is_within(other) and root != other for other in self._excluded_roots):
+                    continue
+                self._resolve_workspace_path(root, allow_missing=True, check_scope=False)
+        for root in self._excluded_roots:
+            self._resolve_workspace_path(root, allow_missing=True, check_scope=False)
+
+    def _create_state_root(self, requested: Path | None) -> Path:
+        if requested is None:
+            return Path(tempfile.mkdtemp(prefix="onec-agent-workspace-")).resolve(strict=True)
+
+        candidate = requested.absolute()
+        if candidate.exists():
+            raise WorkspaceError(
+                WorkspaceErrorKind.INVALID_PATH,
+                f"state_root must not already exist: {candidate}",
+            )
+        parent = candidate.parent
+        try:
+            parent_resolved = parent.resolve(strict=True)
+        except OSError as exc:
+            raise WorkspaceError(
+                WorkspaceErrorKind.INVALID_PATH,
+                f"state_root parent is unavailable: {parent}: {exc}",
+            ) from exc
+        candidate = parent_resolved / candidate.name
+        if candidate == Path(candidate.anchor):
+            raise WorkspaceError(
+                WorkspaceErrorKind.INVALID_PATH,
+                "state_root cannot be a filesystem root",
+            )
+        if self._is_relative_to(candidate, self._root) or self._is_relative_to(self._root, candidate):
+            raise WorkspaceError(
+                WorkspaceErrorKind.OUTSIDE_WORKSPACE,
+                "state_root must be outside and must not contain the source workspace",
+            )
+        try:
+            candidate.mkdir()
+        except OSError as exc:
+            raise WorkspaceError(
+                WorkspaceErrorKind.INVALID_PATH,
+                f"failed to create state_root {candidate}: {exc}",
+            ) from exc
+        return candidate
+
+    def _create_snapshot(self) -> WorkspaceSnapshot:
+        self._ensure_active()
+        current = self._scan_current(include_bytes=True)
+        files: list[SnapshotFile] = []
+        for path in sorted(current, key=lambda item: item.value):
+            digest, size, content = current[path]
+            self._store_blob(digest, content)
+            files.append(SnapshotFile(path=path, sha256=digest, size=size))
+        file_tuple = tuple(files)
+        snapshot_id = SnapshotId(self._manifest_digest(file_tuple))
+        snapshot = WorkspaceSnapshot(snapshot_id, self._workspace_id, file_tuple)
+        self._known_snapshots[snapshot_id] = snapshot
+        return snapshot
+
+    def _require_snapshot(self, snapshot: WorkspaceSnapshot) -> WorkspaceSnapshot:
+        self._ensure_active()
+        if snapshot.workspace_id != self._workspace_id:
+            raise WorkspaceError(
+                WorkspaceErrorKind.SNAPSHOT_UNKNOWN,
+                "snapshot belongs to a different workspace",
+            )
+        known = self._known_snapshots.get(snapshot.snapshot_id)
+        if known is None or known != snapshot:
+            raise WorkspaceError(
+                WorkspaceErrorKind.SNAPSHOT_UNKNOWN,
+                f"snapshot is not known to this workspace: {snapshot.snapshot_id}",
+            )
+        if self._manifest_digest(snapshot.files) != snapshot.snapshot_id.value:
+            raise WorkspaceError(
+                WorkspaceErrorKind.SNAPSHOT_CORRUPT,
+                f"snapshot manifest failed integrity validation: {snapshot.snapshot_id}",
+            )
+        return snapshot
+
+    def _restore_snapshot(self, snapshot: WorkspaceSnapshot) -> None:
+        self._ensure_active()
+        target = snapshot.by_path()
+        current = self._scan_current(include_bytes=False)
+        try:
+            for path in sorted(set(current) - set(target), key=lambda item: item.value, reverse=True):
+                candidate = self._resolve_workspace_path(path)
+                candidate.unlink()
+            for path, item in sorted(target.items(), key=lambda pair: pair[0].value):
+                content = self._read_blob(item.sha256, path)
+                candidate = self._resolve_workspace_path(path, allow_missing=True)
+                self._write_atomic(candidate, content, path)
+        except WorkspaceError as exc:
+            if exc.kind is WorkspaceErrorKind.SNAPSHOT_CORRUPT:
+                raise
+            raise WorkspaceError(
+                WorkspaceErrorKind.RESTORE_FAILED,
+                f"failed restoring snapshot {snapshot.snapshot_id}: {exc}",
+                path=exc.path,
+            ) from exc
+        except OSError as exc:
+            raise WorkspaceError(
+                WorkspaceErrorKind.RESTORE_FAILED,
+                f"failed restoring snapshot {snapshot.snapshot_id}: {exc}",
+            ) from exc
+
+        restored = self._scan_current(include_bytes=False)
+        expected = {path: (item.sha256, item.size) for path, item in target.items()}
+        actual = {path: (digest, size) for path, (digest, size, _) in restored.items()}
+        if actual != expected:
+            raise WorkspaceError(
+                WorkspaceErrorKind.RESTORE_FAILED,
+                f"restored bytes do not match snapshot {snapshot.snapshot_id}",
+            )
+
+    def _scan_current(self, *, include_bytes: bool) -> dict[WorkspacePath, tuple[str, int, bytes]]:
+        self._ensure_active()
+        found: dict[WorkspacePath, tuple[str, int, bytes]] = {}
+        for base in self._scan_bases():
+            if not base.exists():
+                continue
+            if self._is_link_like(base):
+                relative = self._relative_path(base)
+                raise WorkspaceError(
+                    WorkspaceErrorKind.LINK_ESCAPE,
+                    f"link/reparse point is not allowed in workspace scan: {relative}",
+                    path=relative,
+                )
+            if base.is_file():
+                self._add_scanned_file(base, found, include_bytes)
+                continue
+            for directory, dir_names, file_names in os.walk(base, topdown=True, followlinks=False):
+                directory_path = Path(directory)
+                safe_dirs: list[str] = []
+                for name in sorted(dir_names):
+                    child = directory_path / name
+                    relative = self._relative_path(child)
+                    if self._is_excluded(relative):
+                        continue
+                    if self._is_link_like(child):
+                        raise WorkspaceError(
+                            WorkspaceErrorKind.LINK_ESCAPE,
+                            f"link/reparse directory is not allowed: {relative}",
+                            path=relative,
+                        )
+                    safe_dirs.append(name)
+                dir_names[:] = safe_dirs
+                for name in sorted(file_names):
+                    child = directory_path / name
+                    relative = self._relative_path(child)
+                    if self._is_excluded(relative):
+                        continue
+                    if self._is_link_like(child):
+                        raise WorkspaceError(
+                            WorkspaceErrorKind.LINK_ESCAPE,
+                            f"link/reparse file is not allowed: {relative}",
+                            path=relative,
+                        )
+                    self._add_scanned_file(child, found, include_bytes)
+        return found
+
+    def _scan_bases(self) -> tuple[Path, ...]:
+        if self._allowed_roots is None:
+            return (self._root,)
+        return tuple(
+            self._resolve_workspace_path(root, allow_missing=True, check_scope=False)
+            for root in self._allowed_roots
+            if not self._is_excluded(root)
+        )
+
+    def _add_scanned_file(
+        self,
+        candidate: Path,
+        found: dict[WorkspacePath, tuple[str, int, bytes]],
+        include_bytes: bool,
+    ) -> None:
+        path = self._relative_path(candidate)
+        if not self._is_approved(path) or self._is_excluded(path):
+            return
+        try:
+            content = candidate.read_bytes()
+        except OSError as exc:
+            raise WorkspaceError(
+                WorkspaceErrorKind.READ_FAILED,
+                f"failed to snapshot {path}: {exc}",
+                path=path,
+            ) from exc
+        digest = hashlib.sha256(content).hexdigest()
+        found[path] = (digest, len(content), content if include_bytes else b"")
+
+    def _resolve_workspace_path(
+        self,
+        path: WorkspacePath,
+        *,
+        allow_missing: bool = False,
+        check_scope: bool = True,
+    ) -> Path:
+        if check_scope and (not self._is_approved(path) or self._is_excluded(path)):
+            raise WorkspaceError(
+                WorkspaceErrorKind.OUTSIDE_WORKSPACE,
+                f"path is outside the approved workspace scope: {path}",
+                path=path,
+            )
+        candidate = self._root.joinpath(*path.parts)
+        current = self._root
+        for index, part in enumerate(path.parts):
+            current = current / part
+            if current.exists() or current.is_symlink():
+                if self._is_link_like(current):
+                    raise WorkspaceError(
+                        WorkspaceErrorKind.LINK_ESCAPE,
+                        f"link/reparse point is not allowed in workspace path: {path}",
+                        path=path,
+                    )
+            elif not allow_missing and index == len(path.parts) - 1:
+                raise WorkspaceError(
+                    WorkspaceErrorKind.INVALID_PATH,
+                    f"workspace path does not exist: {path}",
+                    path=path,
+                )
+        return candidate
+
+    def _relative_path(self, path: Path) -> WorkspacePath:
+        try:
+            relative = path.relative_to(self._root).as_posix()
+        except ValueError as exc:
+            raise WorkspaceError(
+                WorkspaceErrorKind.OUTSIDE_WORKSPACE,
+                f"path escaped workspace root: {path}",
+            ) from exc
+        return WorkspacePath(relative)
+
+    def _is_approved(self, path: WorkspacePath) -> bool:
+        if self._allowed_roots is None:
+            return True
+        return any(path.is_within(root) for root in self._allowed_roots)
+
+    def _is_excluded(self, path: WorkspacePath) -> bool:
+        return any(path.is_within(root) for root in self._excluded_roots)
+
+    def _write_atomic(self, candidate: Path, content: bytes, logical_path: WorkspacePath) -> None:
+        self._ensure_parent_dirs(logical_path)
+        if candidate.exists() and not candidate.is_file():
+            raise WorkspaceError(
+                WorkspaceErrorKind.WRITE_FAILED,
+                f"workspace write target is not a file: {logical_path}",
+                path=logical_path,
+            )
+        fd, temp_name = tempfile.mkstemp(prefix=".onec-agent-write-", dir=candidate.parent)
+        temp_path = Path(temp_name)
+        try:
+            with os.fdopen(fd, "wb") as handle:
+                handle.write(content)
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.replace(temp_path, candidate)
+        finally:
+            try:
+                if temp_path.exists():
+                    temp_path.unlink()
+            except OSError:
+                pass
+
+    def _ensure_parent_dirs(self, path: WorkspacePath) -> None:
+        current = self._root
+        for part in path.parts[:-1]:
+            current = current / part
+            relative = self._relative_path(current)
+            if not self._is_approved(relative) or self._is_excluded(relative):
+                raise WorkspaceError(
+                    WorkspaceErrorKind.OUTSIDE_WORKSPACE,
+                    f"parent is outside approved workspace scope: {relative}",
+                    path=path,
+                )
+            if current.exists():
+                if self._is_link_like(current) or not current.is_dir():
+                    raise WorkspaceError(
+                        WorkspaceErrorKind.LINK_ESCAPE,
+                        f"unsafe workspace parent: {relative}",
+                        path=path,
+                    )
+            else:
+                current.mkdir()
+
+    def _store_blob(self, digest: str, content: bytes) -> None:
+        blob = self._blob_root / digest
+        if blob.exists():
+            if hashlib.sha256(blob.read_bytes()).hexdigest() != digest:
+                raise WorkspaceError(
+                    WorkspaceErrorKind.SNAPSHOT_CORRUPT,
+                    f"existing snapshot blob is corrupt: {digest}",
+                )
+            return
+        fd, temp_name = tempfile.mkstemp(prefix="blob-", dir=self._blob_root)
+        temp_path = Path(temp_name)
+        try:
+            with os.fdopen(fd, "wb") as handle:
+                handle.write(content)
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.replace(temp_path, blob)
+        finally:
+            if temp_path.exists():
+                temp_path.unlink()
+
+    def _read_blob(self, digest: str, path: WorkspacePath) -> bytes:
+        blob = self._blob_root / digest
+        try:
+            content = blob.read_bytes()
+        except OSError as exc:
+            raise WorkspaceError(
+                WorkspaceErrorKind.SNAPSHOT_CORRUPT,
+                f"snapshot blob is missing/unreadable for {path}: {digest}: {exc}",
+                path=path,
+            ) from exc
+        if hashlib.sha256(content).hexdigest() != digest:
+            raise WorkspaceError(
+                WorkspaceErrorKind.SNAPSHOT_CORRUPT,
+                f"snapshot blob hash mismatch for {path}: {digest}",
+                path=path,
+            )
+        return content
+
+    @staticmethod
+    def _manifest_digest(files: Iterable[SnapshotFile]) -> str:
+        digest = hashlib.sha256()
+        for item in files:
+            digest.update(item.path.value.encode("utf-8"))
+            digest.update(b"\x00")
+            digest.update(item.sha256.encode("ascii"))
+            digest.update(b"\x00")
+            digest.update(str(item.size).encode("ascii"))
+            digest.update(b"\n")
+        return digest.hexdigest()
+
+    @staticmethod
+    def _decode_text(content: bytes) -> str | None:
+        encodings = []
+        if content.startswith(b"\xef\xbb\xbf"):
+            encodings.append("utf-8-sig")
+        elif content.startswith(b"\xff\xfe"):
+            encodings.append("utf-16-le")
+        elif content.startswith(b"\xfe\xff"):
+            encodings.append("utf-16-be")
+        encodings.append("utf-8")
+        for encoding in encodings:
+            try:
+                return content.decode(encoding)
+            except UnicodeDecodeError:
+                continue
+        return None
+
+    def _file_patch(
+        self,
+        path: WorkspacePath,
+        kind: ChangeKind,
+        before: bytes,
+        after: bytes,
+        context_lines: int,
+    ) -> tuple[str, int, int]:
+        before_text = self._decode_text(before)
+        after_text = self._decode_text(after)
+        if before_text is None or after_text is None:
+            return f"Binary files a/{path.value} and b/{path.value} differ\n", 0, 0
+
+        if kind is ChangeKind.ADDED:
+            fromfile, tofile = "/dev/null", f"b/{path.value}"
+        elif kind is ChangeKind.DELETED:
+            fromfile, tofile = f"a/{path.value}", "/dev/null"
+        else:
+            fromfile, tofile = f"a/{path.value}", f"b/{path.value}"
+        diff_lines = list(
+            difflib.unified_diff(
+                before_text.splitlines(keepends=True),
+                after_text.splitlines(keepends=True),
+                fromfile=fromfile,
+                tofile=tofile,
+                n=context_lines,
+            )
+        )
+        added = sum(
+            1 for line in diff_lines if line.startswith("+") and not line.startswith("+++")
+        )
+        removed = sum(
+            1 for line in diff_lines if line.startswith("-") and not line.startswith("---")
+        )
+        return "".join(diff_lines), added, removed
+
+    @staticmethod
+    def _is_link_like(path: Path) -> bool:
+        try:
+            info = path.lstat()
+        except OSError:
+            return False
+        attributes = getattr(info, "st_file_attributes", 0)
+        return path.is_symlink() or bool(attributes & _REPARSE_POINT)
+
+    @staticmethod
+    def _is_relative_to(path: Path, parent: Path) -> bool:
+        try:
+            path.relative_to(parent)
+        except ValueError:
+            return False
+        return True
