@@ -92,3 +92,85 @@ def test_diff_preserves_missing_final_newline_markers(tmp_path: Path) -> None:
     change = workspace.diff(baseline)
     assert "-before\n\\ No newline at end of file\n" in change.patch
     assert "+after\n\\ No newline at end of file\n" in change.patch
+
+
+def test_rollback_restores_file_replaced_by_directory(tmp_path: Path) -> None:
+    root = tmp_path / "source"
+    root.mkdir()
+    target = root / "node"
+    _write(target, b"baseline\n")
+
+    workspace = FilesystemWorkspace(root)
+    snapshot = workspace.create_attempt_snapshot()
+    target.unlink()
+    target.mkdir()
+    _write(target / "nested.bsl", b"attempt\n")
+
+    workspace.rollback_attempt(snapshot)
+    assert target.is_file()
+    assert target.read_bytes() == b"baseline\n"
+
+
+def test_post_restore_scan_failure_is_classified_as_restore_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "source"
+    root.mkdir()
+    _write(root / "module.bsl", b"before\n")
+
+    workspace = FilesystemWorkspace(root)
+    snapshot = workspace.create_attempt_snapshot()
+    workspace.write_bytes(WorkspacePath("module.bsl"), b"after\n")
+    original_scan = workspace._scan_current
+    scan_calls = 0
+
+    def fail_verification_scan(
+        *, include_bytes: bool
+    ) -> dict[WorkspacePath, tuple[str, int, bytes]]:
+        nonlocal scan_calls
+        scan_calls += 1
+        if scan_calls == 2:
+            raise WorkspaceError(
+                WorkspaceErrorKind.READ_FAILED,
+                "injected post-restore scan failure",
+                path=WorkspacePath("module.bsl"),
+            )
+        return original_scan(include_bytes=include_bytes)
+
+    monkeypatch.setattr(workspace, "_scan_current", fail_verification_scan)
+    with pytest.raises(WorkspaceError) as captured:
+        workspace.rollback_attempt(snapshot)
+    assert captured.value.kind is WorkspaceErrorKind.RESTORE_FAILED
+    assert captured.value.path == WorkspacePath("module.bsl")
+    assert "injected post-restore scan failure" in str(captured.value)
+
+
+def test_diff_emits_fallback_records_for_empty_file_presence_changes(tmp_path: Path) -> None:
+    root = tmp_path / "source"
+    root.mkdir()
+    _write(root / "deleted.txt", b"")
+
+    workspace = FilesystemWorkspace(root)
+    baseline = workspace.create_task_baseline()
+    workspace.delete(WorkspacePath("deleted.txt"))
+    workspace.write_bytes(WorkspacePath("added.txt"), b"")
+
+    change = workspace.diff(baseline)
+    assert "Byte/state change (added):" in change.patch
+    assert "Byte/state change (deleted):" in change.patch
+    assert "--- /dev/null\n+++ b/added.txt\n" in change.patch
+    assert "--- a/deleted.txt\n+++ /dev/null\n" in change.patch
+
+
+def test_diff_emits_fallback_record_for_encoding_only_change(tmp_path: Path) -> None:
+    root = tmp_path / "source"
+    root.mkdir()
+    _write(root / "module.bsl", b"\xef\xbb\xbfline\n")
+
+    workspace = FilesystemWorkspace(root)
+    baseline = workspace.create_task_baseline()
+    workspace.write_bytes(WorkspacePath("module.bsl"), b"line\n")
+
+    change = workspace.diff(baseline)
+    assert "Byte/state change (modified):" in change.patch
+    assert "--- a/module.bsl\n+++ b/module.bsl\n" in change.patch
