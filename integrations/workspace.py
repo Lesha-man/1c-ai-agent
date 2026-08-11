@@ -397,12 +397,10 @@ class FilesystemWorkspace:
             for path, item in sorted(target.items(), key=lambda pair: pair[0].value):
                 candidate = self._resolve_workspace_path(path, allow_missing=True)
                 if candidate.is_dir():
-                    candidate.rmdir()
+                    self._remove_empty_directory_tree(candidate, path)
                 self._write_atomic(candidate, restore_bytes[path], path)
             restored = self._scan_current(include_bytes=False)
         except WorkspaceError as exc:
-            if exc.kind is WorkspaceErrorKind.SNAPSHOT_CORRUPT:
-                raise
             raise WorkspaceError(
                 WorkspaceErrorKind.RESTORE_FAILED,
                 f"failed restoring snapshot {snapshot.snapshot_id}: {exc}",
@@ -421,6 +419,32 @@ class FilesystemWorkspace:
                 WorkspaceErrorKind.RESTORE_FAILED,
                 f"restored bytes do not match snapshot {snapshot.snapshot_id}",
             )
+
+    def _remove_empty_directory_tree(
+        self, candidate: Path, logical_path: WorkspacePath
+    ) -> None:
+        for directory, dir_names, _ in os.walk(
+            candidate,
+            topdown=False,
+            onerror=self._raise_walk_error,
+            followlinks=False,
+        ):
+            directory_path = Path(directory)
+            if self._is_link_like(directory_path):
+                raise WorkspaceError(
+                    WorkspaceErrorKind.LINK_ESCAPE,
+                    f"link/reparse directory blocks restore: {logical_path}",
+                    path=logical_path,
+                )
+            for name in dir_names:
+                child = directory_path / name
+                if self._is_link_like(child):
+                    raise WorkspaceError(
+                        WorkspaceErrorKind.LINK_ESCAPE,
+                        f"link/reparse directory blocks restore: {logical_path}",
+                        path=logical_path,
+                    )
+            directory_path.rmdir()
 
     def _scan_current(self, *, include_bytes: bool) -> dict[WorkspacePath, tuple[str, int, bytes]]:
         self._ensure_active()
