@@ -12,7 +12,7 @@ The workspace owns source bytes, snapshots, diffs, and source rollback only. It 
 
 A task baseline and every attempt snapshot contain a sorted manifest of workspace-relative paths, byte sizes, and SHA-256 digests. Snapshot IDs are SHA-256 digests of the canonical manifest.
 
-Snapshot bytes are stored once in an external content-addressed blob directory. Before restore, every blob is re-hashed; missing or changed blob content is reported as `SNAPSHOT_CORRUPT` rather than silently restored.
+Snapshot bytes are stored once in an external content-addressed blob directory. Before restore, **all** blobs referenced by the target snapshot are read and re-hashed before the first workspace mutation. Missing or changed blob content is reported as `SNAPSHOT_CORRUPT`; current workspace bytes and extra files remain untouched when that preflight fails.
 
 The original task baseline is retained separately from later attempt snapshots:
 
@@ -28,7 +28,7 @@ task baseline
 
 ## Path and ownership safety
 
-All product-facing paths use `WorkspacePath` and must be portable workspace-relative paths. Traversal, absolute paths, Windows drive syntax, NULs, and `:`/NTFS alternate-data-stream syntax are rejected before filesystem access.
+All product-facing paths use `WorkspacePath` and must be portable workspace-relative paths. Traversal, absolute/drive paths, NUL/control characters, NTFS alternate-data-stream syntax, Windows-forbidden filename characters, reserved DOS device basenames (`CON`, `AUX`, `NUL`, `COM1`...`LPT9`, including `COM¹`/`LPT³` aliases), and path components ending in a dot or space are rejected before filesystem access.
 
 The filesystem implementation rejects symlinks and Windows reparse points inside the approved source scope instead of following them. `allowed_roots` limits the mutable/scanned task scope; `excluded_roots` removes generated/cache subtrees from snapshots and diffs.
 
@@ -44,10 +44,11 @@ Rollback:
 
 1. validates that the snapshot belongs to this workspace;
 2. validates snapshot-manifest integrity;
-3. verifies every referenced content blob before use;
-4. removes files that should not exist in the target snapshot;
-5. atomically restores target bytes;
-6. re-scans and verifies SHA-256/size equality with the target manifest.
+3. preflights and re-hashes **every** referenced content blob before mutation;
+4. scans current approved source state;
+5. removes files that should not exist in the target snapshot;
+6. atomically restores target bytes;
+7. re-scans and verifies SHA-256/size equality with the target manifest.
 
 A restore failure returns structured `RESTORE_FAILED` diagnostics and does not pretend the workspace is back at baseline. Higher orchestration must treat such state as needing reconciliation.
 
@@ -76,9 +77,10 @@ Unit tests use temporary directories only and require neither Git nor 1C. They c
 - attempt and full-task rollback;
 - rollback after an injected partial write failure;
 - structured rollback-failure diagnostics;
-- corrupted snapshot blobs;
+- corrupt-blob preflight proving no rollback mutation occurs before integrity passes;
 - allowed/excluded roots;
-- traversal/drive/ADS rejection;
-- symlink escape rejection where the platform allows symlink creation;
-- caller-owned state safety and repeated cleanup;
+- traversal/drive/ADS and Windows reserved/aliased-name rejection;
+- deterministic simulated link/reparse-point rejection without relying on OS symlink privileges;
+- caller-owned state safety and ownership-marker mismatch;
+- repeated cleanup;
 - bounded patches and binary changes.
