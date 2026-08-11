@@ -2,6 +2,12 @@
 
 This document is the contract for generating GitHub Issues for coding agents.
 
+## Current backlog status
+
+Issues created before this repository bootstrap was stabilized are planning drafts, not an authoritative agent queue. Before multi-agent development starts, regenerate/rewrite the product backlog from the architecture and test contracts in this repository and close/supersede stale drafts.
+
+Infrastructure work that validates the fixture and Windows 1C CI may remain as active bootstrap work.
+
 ## Issue shape
 
 Every implementation Issue should include:
