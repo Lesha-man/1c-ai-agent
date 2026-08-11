@@ -20,7 +20,7 @@ Every operation returns a typed `OperationResult[T]` with:
 
 A successful native process exit alone is not sufficient evidence. Adapters should attach authoritative evidence such as native result files, source dumps, configuration-check output, diffs, or acceptance-test results when the operation contract requires them.
 
-`UNKNOWN` is intentionally different from `FAILED`: it means the adapter cannot prove the final mutation state. Such a result must carry `MutationState.UNKNOWN` and must not be blindly retried by later orchestration.
+`UNKNOWN` is intentionally different from `FAILED`: it means the adapter cannot prove the final mutation state. Unknown mutation state is a bidirectional invariant: it requires `OperationStatus.UNKNOWN`, and such a failure cannot be marked `Retryability.SAFE`; later orchestration must reconcile authoritative state before any retry.
 
 ## Failure mapping
 
@@ -56,7 +56,7 @@ Adapters must sanitize secrets before constructing diagnostics or artifacts.
 
 Use `ConfigurationTarget`, `SourcePath`, `TestScenarioId`, and `ResourceRef` instead of passing ambiguous native strings through the product-agent layer.
 
-`SourcePath` is canonical repository/workspace-relative source identity. Concrete Windows paths belong inside adapters.
+`SourcePath` is canonical repository/workspace-relative source identity. Concrete Windows paths belong inside adapters. Portable source paths reject traversal, absolute/drive paths, NULs, and `:` in every component so Windows alternate data streams cannot masquerade as normal source changes.
 
 `OperationScope.partial(...)` names the exact affected resources. `OperationScope.full()` is explicit and intentionally cannot carry a misleading partial resource list. Later planning/execution code can therefore reject an unnecessary full round-trip when a capability advertises `supports_partial=True`.
 
@@ -75,7 +75,7 @@ Installed-but-unusable integrations must report `available=False`; they must not
 
 ## Timeout, deadline, and cancellation
 
-Every long-running semantic operation accepts `OperationControls` with optional timeout, absolute timezone-aware deadline, and a provider-neutral `CancellationToken`.
+Every long-running semantic operation accepts `OperationControls` with optional timeout, absolute timezone-aware deadline, and a provider-neutral `CancellationToken`. A timeout must be finite and strictly positive; NaN and infinite values are invalid because they cannot provide a reliable lifetime bound.
 
 The contract does not prescribe process handling. A concrete adapter owns correct propagation to its process/protocol and must report whether mutation is known, absent, completed, or ambiguous. This keeps cancellation explicit without coupling `agent/` to PowerShell, asyncio subprocesses, MCP, or a model provider.
 
