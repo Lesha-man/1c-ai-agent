@@ -1,23 +1,33 @@
 from __future__ import annotations
 
+import difflib
 import platform
 import subprocess
 import sys
 from pathlib import Path
 
 RESULTS_DIR = Path("ci-results")
+SOURCE_SUFFIXES = {".py", ".pyi"}
+EXCLUDED_PARTS = {".git", ".venv", "venv", "build", "dist", "ci-results"}
 
 
 def run_process(command: list[str]) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(
-        command,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        check=False,
-    )
+    try:
+        return subprocess.run(
+            command,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            check=False,
+        )
+    except OSError as exc:
+        return subprocess.CompletedProcess(
+            command,
+            127,
+            stdout=f"{type(exc).__name__}: {exc}\n",
+        )
 
 
 def write_result(name: str, output: str) -> None:
@@ -48,14 +58,56 @@ def write_environment() -> None:
         "mypy": [sys.executable, "-m", "mypy", "--version"],
         "pytest": [sys.executable, "-m", "pytest", "--version"],
         "git": ["git", "--version"],
-        "commit": ["git", "rev-parse", "HEAD"],
     }
-    lines = [f"python={sys.version.replace(chr(10), ' ')}", f"platform={platform.platform()}"]
+    lines = [
+        f"python={sys.version.replace(chr(10), ' ')}",
+        f"platform={platform.platform()}",
+    ]
     for name, command in commands.items():
         completed = run_process(command)
         value = (completed.stdout or "").strip()
         lines.append(f"{name}={value or f'exit {completed.returncode}'}")
     write_result("environment.txt", "\n".join(lines) + "\n")
+
+
+def source_files() -> list[Path]:
+    files = []
+    for path in Path.cwd().rglob("*"):
+        if not path.is_file() or path.suffix not in SOURCE_SUFFIXES:
+            continue
+        if any(part in EXCLUDED_PARTS for part in path.parts):
+            continue
+        files.append(path)
+    return sorted(files)
+
+
+def make_unified_patch(before: dict[Path, bytes]) -> tuple[str, str]:
+    patch_parts: list[str] = []
+    stats: list[str] = []
+
+    for path, original_bytes in before.items():
+        current_bytes = path.read_bytes()
+        if current_bytes == original_bytes:
+            continue
+
+        original = original_bytes.decode("utf-8", errors="replace")
+        current = current_bytes.decode("utf-8", errors="replace")
+        relative = path.relative_to(Path.cwd()).as_posix()
+        diff = list(
+            difflib.unified_diff(
+                original.splitlines(keepends=True),
+                current.splitlines(keepends=True),
+                fromfile=f"a/{relative}",
+                tofile=f"b/{relative}",
+            )
+        )
+        patch_parts.extend(diff)
+
+        added = sum(1 for line in diff if line.startswith("+") and not line.startswith("+++"))
+        removed = sum(1 for line in diff if line.startswith("-") and not line.startswith("---"))
+        stats.append(f"{relative}: +{added} -{removed}")
+
+    return "".join(patch_parts), "\n".join(stats) + ("\n" if stats else "")
 
 
 def generate_ruff_fix_artifacts() -> None:
@@ -65,30 +117,28 @@ def generate_ruff_fix_artifacts() -> None:
         [sys.executable, "-m", "ruff", "check", ".", "--fix", "--diff"],
     )
     capture("ruff-format.patch", [sys.executable, "-m", "ruff", "format", "--diff", "."])
-    capture("git-status-before-autofix.txt", ["git", "status", "--short"])
 
-    run_process([sys.executable, "-m", "ruff", "check", ".", "--fix"])
-    run_process([sys.executable, "-m", "ruff", "format", "."])
+    files = source_files()
+    before = {path: path.read_bytes() for path in files}
+    try:
+        run_process([sys.executable, "-m", "ruff", "check", ".", "--fix"])
+        run_process([sys.executable, "-m", "ruff", "format", "."])
+        patch, stat = make_unified_patch(before)
+        write_result("ruff-autofix.patch", patch)
+        write_result("ruff-autofix-stat.txt", stat)
+    finally:
+        for path, original_bytes in before.items():
+            if path.exists() and path.read_bytes() != original_bytes:
+                path.write_bytes(original_bytes)
 
-    combined = capture("ruff-autofix.patch", ["git", "diff", "--binary", "--", "."])
-    capture("ruff-autofix-stat.txt", ["git", "diff", "--stat", "--", "."])
-    changed = run_process(["git", "diff", "--name-only", "--", "."])
-    changed_files = [line for line in (changed.stdout or "").splitlines() if line]
-
-    if changed_files:
-        restore = run_process(["git", "restore", "--worktree", "--", *changed_files])
-        if restore.returncode != 0:
-            write_result("autofix-restore-error.txt", restore.stdout or "git restore failed\n")
-
-    patch_has_changes = bool((combined.stdout or "").strip())
     instructions = [
         "# CI autofix patch",
         "",
-        "CI generated this patch from safe Ruff lint fixes followed by Ruff formatting.",
+        "CI generated `ruff-autofix.patch` from safe Ruff fixes followed by Ruff formatting.",
         "The CI checkout was restored after the patch was captured.",
         "",
     ]
-    if patch_has_changes:
+    if (RESULTS_DIR / "ruff-autofix.patch").read_text(encoding="utf-8").strip():
         instructions.extend(
             [
                 "Apply from the repository root:",
