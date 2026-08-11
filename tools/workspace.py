@@ -51,9 +51,7 @@ def _is_invalid_windows_component(component: str) -> bool:
     if component.endswith((" ", ".")):
         return True
     if any(
-        ord(char) < 32
-        or _is_surrogate(char)
-        or char in _WINDOWS_FORBIDDEN_PATH_CHARS
+        ord(char) < 32 or _is_surrogate(char) or char in _WINDOWS_FORBIDDEN_PATH_CHARS
         for char in component
     ):
         return True
