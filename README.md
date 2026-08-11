@@ -6,20 +6,30 @@ Autonomous AI development agent for 1C:Enterprise.
 
 Turn a natural-language 1C development task into a verified change in a TEST infobase:
 
-1. inspect the relevant configuration objects and BSL;
-2. plan the smallest safe change;
-3. edit BSL/XML using existing 1C tooling;
+1. inspect relevant configuration objects and BSL;
+2. plan the smallest correct change;
+3. edit BSL/XML through stable internal tools;
 4. load only the required changes;
-5. run Designer checks;
-6. run a 1C:Enterprise acceptance scenario;
+5. run Designer/configuration checks;
+6. run an acceptance scenario in 1C:Enterprise where required;
 7. analyze failures, fix, and retry;
 8. return a final diff and verification report.
 
+## Important: two kinds of agents
+
+**Coding agents** work on this GitHub repository through Issues/PRs.
+
+**The product agent** is what this repository is building. It will later perform autonomous 1C development for end users.
+
+The disposable 1C infobases used by CI are integration-test fixtures for the coding agents, not customer development databases.
+
 ## Strategy
 
-The project does **not** reimplement the 1C toolchain from scratch. The MVP will integrate existing open-source tooling such as `cc-1c-skills` and `1C_mcp` behind a small internal tools API. The original product code lives primarily in the orchestration, task state, verification, retry loop, and later the commercial UX/runtime.
+The project does not reimplement the 1C toolchain from scratch. The MVP integrates existing tooling such as `cc-1c-skills`, `1C_mcp`, and official 1C platform CLI/Designer capabilities behind a small internal `OneCTools` API.
 
-## Initial architecture
+The proprietary/product value is primarily in orchestration, task state, acceptance criteria, verification, retry/recovery, and later the commercial runtime/UX.
+
+## Architecture
 
 ```text
 User task
@@ -33,22 +43,68 @@ Unified 1C Tools API
    |
    +--> cc-1c-skills
    +--> 1C_mcp
-   +--> Git
+   +--> 1C CLI / Designer
+   +--> Git workspace
    |
    v
-1C Designer / 1C:Enterprise TEST base
+Disposable 1C TEST infobase
+```
+
+See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for boundaries and phases.
+
+## Current development environment
+
+Initial real-platform CI is Windows with 1C:Enterprise **8.3.27.1644**.
+
+Current bootstrap path:
+
+```text
+C:\Program Files\1cv8\8.3.27.1644\bin
+```
+
+This is a CI default only. Other machines can override it with `ONEC_BIN`; product code must not depend on this absolute path.
+
+## CI
+
+Two test tiers are intentionally separated:
+
+- `.github/workflows/ci.yml` — Python lint/type/unit tests on GitHub-hosted runners;
+- `.github/workflows/onec-smoke.yml` — real 1C platform checks on the labelled Windows self-hosted runner.
+
+The first platform smoke test requires no manually created database. It creates a temporary empty file infobase with 1C, verifies it exists, and removes it.
+
+Local command:
+
+```powershell
+.\scripts\ci\smoke-onec-platform.ps1
+```
+
+The next infrastructure milestone is to add a deterministic source fixture under `fixtures/onec/` and real dump/edit/load/check integration tests over fresh temporary infobases.
+
+See [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md).
+
+## Repository layout
+
+```text
+agent/              product-agent planning/orchestration/state/verification
+ tools/              stable internal 1C capability interfaces
+ integrations/       concrete 1C/open-source adapters
+ fixtures/onec/      deterministic integration configuration sources
+ scripts/ci/         Windows/1C CI lifecycle helpers
+ tests/              unit and real-platform integration tests
+ docs/               architecture and development contracts
 ```
 
 ## MVP non-goals
 
-For the first milestone we intentionally defer:
+Until the autonomous technical core is proven, defer:
 
 - SaaS backend and billing;
 - GUI and installer;
 - production-base automation;
-- enterprise/on-prem deployment;
+- customer deployment automation;
 - advanced privacy/DLP policies;
 - multi-user collaboration;
-- broad support for every 1C configuration and platform version.
+- broad support for every configuration/platform version.
 
-The first milestone is successful when the agent can autonomously complete several real tasks against a TEST base, including at least one failure -> fix -> retest cycle.
+The first milestone is successful when the product agent can autonomously complete several real tasks against disposable/controlled TEST environments, including at least one failure -> fix -> retest cycle.
