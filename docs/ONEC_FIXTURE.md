@@ -27,11 +27,13 @@ The XML scaffold is derived from the tested `cc-1c-skills` fixture at commit `fd
 
 The source fixture itself is never mutated.
 
+The PowerShell harness intentionally keeps its own source ASCII-only for Windows PowerShell 5.1 compatibility. Unicode fixture/object names are constructed at runtime, while the fixture XML/BSL files remain normal UTF-8 source files.
+
 ## Diagnostics
 
 The `onec-smoke-results` artifact contains the workflow summary plus fixture evidence, including phase `/Out` logs, `/DumpResult` values, before/after BSL copies, SHA-256 values, cleanup status, and `fixture-timings.json`.
 
-A zero process exit is not accepted by itself: each Designer phase must also produce `/DumpResult=0`, load phases are scanned for known silent metadata rejections, expected files/state must exist, and the final re-dump must independently prove the changed BSL state.
+A zero process exit is not accepted by itself: each batch phase must also produce `/DumpResult=0`, the expected target object/module must actually dump, a real `/CheckConfig -ConfigLogIntegrity -Server` must pass, and the final independent re-dump must prove the changed BSL state. This gives stronger authoritative state evidence than relying on localized log text alone.
 
 ## Timing evidence
 
