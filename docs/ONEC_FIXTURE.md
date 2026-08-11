@@ -29,11 +29,17 @@ The source fixture itself is never mutated.
 
 The PowerShell harness intentionally keeps its own source ASCII-only for Windows PowerShell 5.1 compatibility. Unicode fixture/object names are constructed at runtime, while the fixture XML/BSL files remain normal UTF-8 source files.
 
+Each owned `1cv8.exe` phase has an internal timeout (60,000 ms by default). On timeout the harness terminates only the process it started, waits for that PID to exit, records the failure, and then reaches its normal `finally` cleanup. The outer pytest timeout remains only a last-resort harness guard rather than the normal way to stop a hung 1C phase.
+
+`DiagnosticsDir` must be outside `RunRoot`. The harness rejects equal/nested diagnostic paths before creating the run directory, so cleanup cannot erase the evidence it is required to preserve.
+
 ## Diagnostics
 
 The `onec-smoke-results` artifact contains the workflow summary plus fixture evidence, including phase `/Out` logs, `/DumpResult` values, before/after BSL copies, SHA-256 values, cleanup status, and `fixture-timings.json`.
 
 A zero process exit is not accepted by itself: each batch phase must also produce `/DumpResult=0`, the expected target object/module must actually dump, a real `/CheckConfig -ConfigLogIntegrity -Server` must pass, and the final independent re-dump must prove the changed BSL state. This gives stronger authoritative state evidence than relying on localized log text alone.
+
+Real integration coverage also exercises controlled assertion failure, forced owned-process timeout, and diagnostic/run-path overlap. Failure/timeout cases must preserve diagnostics and remove their run-specific directory; overlap is rejected before mutation.
 
 ## Timing evidence
 
