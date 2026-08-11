@@ -112,10 +112,15 @@ def test_special_status_and_failure_kind_must_match(
     mutation_state = (
         MutationState.UNKNOWN if kind is FailureKind.UNKNOWN_STATE else MutationState.NOT_MUTATED
     )
+    retryability = (
+        Retryability.NEVER
+        if kind in {FailureKind.INVALID_INPUT, FailureKind.CAPABILITY_UNAVAILABLE}
+        else Retryability.AFTER_RECONCILIATION
+    )
     failure = OperationFailure(
         kind=kind,
         message="inconsistent classification",
-        retryability=Retryability.AFTER_RECONCILIATION,
+        retryability=retryability,
         mutation_state=mutation_state,
     )
     with pytest.raises(ValueError):
