@@ -7,7 +7,6 @@ from datetime import datetime
 from enum import StrEnum
 from typing import TypeVar
 
-
 TASK_STATE_SCHEMA_VERSION = 1
 
 
@@ -432,9 +431,7 @@ class TaskState:
         if status is self.status:
             raise TaskStateError(f"task is already in {status.value}")
         if status not in _ALLOWED_TRANSITIONS[self.status]:
-            raise TaskStateError(
-                f"illegal task transition: {self.status.value} -> {status.value}"
-            )
+            raise TaskStateError(f"illegal task transition: {self.status.value} -> {status.value}")
         return replace(self, status=status, updated_at=updated_at, blocker=blocker)
 
     def add_evidence(self, item: EvidenceRef, *, updated_at: str) -> TaskState:
@@ -666,7 +663,7 @@ class TaskState:
                     f"tool outcome {outcome.operation_id}",
                 )
             for verification in attempt.verification_results:
-                criterion = next(
+                referenced_criterion = next(
                     (
                         item
                         for item in self.acceptance_criteria
@@ -674,7 +671,10 @@ class TaskState:
                     ),
                     None,
                 )
-                if criterion is None or criterion.revision != verification.criterion_revision:
+                if (
+                    referenced_criterion is None
+                    or referenced_criterion.revision != verification.criterion_revision
+                ):
                     raise TaskStateError(
                         f"attempt verification references unknown criterion revision "
                         f"{verification.criterion_id}@{verification.criterion_revision}"
@@ -703,8 +703,7 @@ class TaskState:
             ]
             if incomplete:
                 raise TaskStateError(
-                    "completed task has required criteria without PASS: "
-                    + ", ".join(incomplete)
+                    "completed task has required criteria without PASS: " + ", ".join(incomplete)
                 )
             if any(
                 outcome.mutation_state is MutationState.UNKNOWN
@@ -1021,8 +1020,7 @@ def _attempt_from_dict(value: object) -> AttemptRecord:
             "attempt changed_resources",
         ),
         tool_outcomes=tuple(
-            _tool_outcome_from_dict(item)
-            for item in _list(data["tool_outcomes"], "tool_outcomes")
+            _tool_outcome_from_dict(item) for item in _list(data["tool_outcomes"], "tool_outcomes")
         ),
         diff_evidence_ids=_string_tuple(
             data["diff_evidence_ids"],

@@ -6,6 +6,7 @@ from dataclasses import FrozenInstanceError
 import pytest
 
 from agent.state import (
+    TASK_STATE_SCHEMA_VERSION,
     AcceptanceCriterion,
     AttemptRecord,
     AttemptStatus,
@@ -17,7 +18,6 @@ from agent.state import (
     EvidenceRef,
     MutationState,
     PlanRevision,
-    TASK_STATE_SCHEMA_VERSION,
     TaskState,
     TaskStateError,
     TaskStatus,
@@ -25,7 +25,6 @@ from agent.state import (
     ToolOutcomeStatus,
     VerificationKind,
 )
-
 
 T0 = "2026-08-12T17:00:00+00:00"
 T1 = "2026-08-12T17:01:00+00:00"
@@ -371,7 +370,7 @@ def test_failed_attempt_remains_immutable_after_later_retry_succeeds() -> None:
     assert state.attempts[0].failure_diagnosis == "Syntax validation failed"
     assert state.attempts[1].status is AttemptStatus.SUCCEEDED
     with pytest.raises(FrozenInstanceError):
-        setattr(state.attempts[0], "failure_diagnosis", "rewritten")
+        state.attempts[0].__setattr__("failure_diagnosis", "rewritten")
 
 
 def test_attempt_numbers_must_be_contiguous() -> None:
