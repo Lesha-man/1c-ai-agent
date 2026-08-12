@@ -408,7 +408,7 @@ def _win_api() -> Any:
     class FILE_DISPOSITION_INFO(ctypes.Structure):
         _fields_ = [("DeleteFile", wintypes.BYTE)]
 
-    win_dll = getattr(ctypes, "WinDLL")
+    win_dll = vars(ctypes)["WinDLL"]
     kernel32 = win_dll("kernel32", use_last_error=True)
     ntdll = win_dll("ntdll", use_last_error=True)
 
@@ -639,7 +639,7 @@ def _win_write(
         if not _win_target_is_safe(api, handle):
             api.CloseHandle(handle)
             raise AnchoredPathError("workspace write target is unsafe")
-        open_osfhandle = getattr(msvcrt, "open_osfhandle")
+        open_osfhandle = vars(msvcrt)["open_osfhandle"]
         fd = int(open_osfhandle(int(handle.value), os.O_WRONLY))
         try:
             os.ftruncate(fd, 0)
