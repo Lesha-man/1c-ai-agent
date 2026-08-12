@@ -58,10 +58,8 @@ class FilesystemWorkspace(_impl.FilesystemWorkspace):
             self._anchored_state_identity: RootIdentity = capture_root_identity(self._state_root)
             self._anchored_blob_identity: RootIdentity = capture_root_identity(self._blob_root)
         except OSError as exc:
-            try:
-                super().cleanup()
-            except WorkspaceError:
-                pass
+            # No stable anchored identities exist yet. Leaving the just-created state behind is
+            # safer than recursively deleting a pathname that could have been replaced.
             raise WorkspaceError(
                 WorkspaceErrorKind.INVALID_PATH,
                 f"failed to anchor workspace directories: {exc}",
@@ -166,6 +164,13 @@ class FilesystemWorkspace(_impl.FilesystemWorkspace):
     def delete(self, path: WorkspacePath) -> None:
         self._ensure_active()
         candidate = self._resolve_workspace_path(path, allow_missing=True)
+        if os.name != "nt" and len(path.parts) > 1:
+            raise WorkspaceError(
+                WorkspaceErrorKind.LINK_ESCAPE,
+                "nested POSIX deletion is disabled because unlinkat cannot guarantee "
+                "root-beneath containment across a concurrent parent rename",
+                path=path,
+            )
         try:
             if candidate.exists() and not candidate.is_file():
                 raise WorkspaceError(
@@ -243,6 +248,12 @@ class FilesystemWorkspace(_impl.FilesystemWorkspace):
                 f"workspace snapshot state is unsafe for cleanup: {exc}",
             ) from exc
         self._finish_cleanup_state()
+
+    def _remove_new_state_best_effort(self) -> None:
+        # Base construction calls this before the subclass has captured stable native
+        # identities. Never trade a possible orphaned temporary state directory for a
+        # pathname-based recursive delete that could target a concurrently replaced path.
+        return
 
     def _restore_snapshot(self, snapshot: WorkspaceSnapshot) -> None:
         self._ensure_active()
