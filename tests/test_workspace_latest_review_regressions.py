@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import sys
 from pathlib import Path
 
 import pytest
@@ -10,8 +11,33 @@ from integrations.workspace import FilesystemWorkspace
 from tools.workspace import WorkspaceError, WorkspaceErrorKind, WorkspacePath
 
 
-@pytest.mark.skipif(os.name == "nt", reason="POSIX nested deletion intentionally fails closed")
-def test_nested_posix_delete_fails_closed_without_mutation(tmp_path: Path) -> None:
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Linux Landlock removal")
+def test_nested_linux_added_file_rolls_back_under_kernel_confinement(tmp_path: Path) -> None:
+    root = tmp_path / "source"
+    base = root / "src" / "base.bsl"
+    base.parent.mkdir(parents=True)
+    base.write_bytes(b"base\n")
+    workspace = FilesystemWorkspace(root)
+    snapshot = workspace.create_attempt_snapshot()
+    added = root / "src" / "new.bsl"
+    added.write_bytes(b"attempt\n")
+
+    try:
+        workspace.rollback_attempt(snapshot)
+    except WorkspaceError as exc:
+        if "Landlock" in str(exc) or "confined Linux workspace remover" in str(exc):
+            pytest.skip(f"kernel Landlock removal unavailable: {exc}")
+        raise
+
+    assert base.read_bytes() == b"base\n"
+    assert not added.exists()
+
+
+@pytest.mark.skipif(
+    os.name == "nt" or sys.platform.startswith("linux"),
+    reason="non-Linux POSIX fallback boundary",
+)
+def test_nested_non_linux_posix_delete_fails_closed_without_mutation(tmp_path: Path) -> None:
     root = tmp_path / "source"
     target = root / "src" / "module.bsl"
     target.parent.mkdir(parents=True)
