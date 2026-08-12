@@ -22,6 +22,8 @@ from tools.workspace import (
     WorkspaceSnapshot,
 )
 
+from ._workspace_state_init import initialize_owned_state
+
 _REPARSE_POINT = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
 _PATCH_TRUNCATION_MARKER = "\n... [patch truncated]\n"
 _OWNERSHIP_MARKER = ".onec-agent-workspace-owned"
@@ -81,24 +83,21 @@ class FilesystemWorkspace:
             )
         self._state_root_identity = (state_info.st_dev, state_info.st_ino)
         self._ownership_marker = self._state_root / _OWNERSHIP_MARKER
+        self._blob_root = self._state_root / "blobs"
         try:
-            self._ownership_marker.write_text(self._workspace_id + "\n", encoding="ascii")
-            self._blob_root = self._state_root / "blobs"
-            self._blob_root.mkdir()
-            blob_info = self._blob_root.lstat()
+            self._blob_root_identity = initialize_owned_state(
+                self._state_root,
+                self._state_root_identity,
+                _OWNERSHIP_MARKER,
+                self._workspace_id + "\n",
+            )
         except OSError as exc:
-            self._remove_new_state_best_effort()
+            # The state path may have been replaced concurrently. Never recursively clean a
+            # pathname before stable anchored ownership has been established.
             raise WorkspaceError(
                 WorkspaceErrorKind.INVALID_PATH,
                 f"failed to initialize owned workspace state {self._state_root}: {exc}",
             ) from exc
-        if self._stat_is_link_like(blob_info) or not stat.S_ISDIR(blob_info.st_mode):
-            self._remove_new_state_best_effort()
-            raise WorkspaceError(
-                WorkspaceErrorKind.INVALID_PATH,
-                f"snapshot blob store must be a real directory: {self._blob_root}",
-            )
-        self._blob_root_identity = (blob_info.st_dev, blob_info.st_ino)
 
         self._known_snapshots: dict[SnapshotId, WorkspaceSnapshot] = {}
         self._task_baseline: WorkspaceSnapshot | None = None
@@ -320,24 +319,6 @@ class FilesystemWorkspace:
         self._cleaned = True
         self._known_snapshots.clear()
         self._task_baseline = None
-
-    def _remove_new_state_best_effort(self) -> None:
-        try:
-            info = self._state_root.lstat()
-        except OSError:
-            return
-        identity = getattr(self, "_state_root_identity", None)
-        if (
-            identity is None
-            or self._stat_is_link_like(info)
-            or not stat.S_ISDIR(info.st_mode)
-            or (info.st_dev, info.st_ino) != identity
-        ):
-            return
-        try:
-            shutil.rmtree(self._state_root)
-        except OSError:
-            pass
 
     def _ensure_active(self) -> None:
         if self._cleaned:
