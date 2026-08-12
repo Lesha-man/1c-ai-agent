@@ -25,20 +25,13 @@ from integrations.cc_1c_skills.catalog import (
 
 
 def _skill_text(name: str, description: str, body: str = "Use the semantic workflow.\n") -> str:
-    return (
-        "---\n"
-        f"name: {name}\n"
-        f"description: {description}\n"
-        "allowed-tools: Bash, Read\n"
-        "---\n"
-        f"{body}"
-    )
+    return f"---\nname: {name}\ndescription: {description}\nallowed-tools: Bash, Read\n---\n{body}"
 
 
 def _materialized_root(tmp_path: Path) -> Path:
     root = tmp_path / "cc-1c-skills"
     root.mkdir()
-    (root / REVISION_MARKER).write_text(PINNED_REVISION + "\n", encoding="ascii")
+    (root / REVISION_MARKER).write_bytes((PINNED_REVISION + "\n").encode("ascii"))
     return root
 
 
@@ -52,11 +45,11 @@ def _add_skill(
 ) -> Path:
     skill_dir = root / platform_root / name
     skill_dir.mkdir(parents=True, exist_ok=True)
-    (skill_dir / "SKILL.md").write_text(_skill_text(name, description), encoding="utf-8")
+    (skill_dir / "SKILL.md").write_bytes(_skill_text(name, description).encode("utf-8"))
     for relative, text in (resources or {}).items():
         path = skill_dir / Path(*relative.split("/"))
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(text, encoding="utf-8")
+        path.write_bytes(text.encode("utf-8"))
     return skill_dir
 
 
@@ -118,7 +111,7 @@ def test_catalog_normalizes_codex_style_root_without_provider_specific_api(tmp_p
 def test_catalog_rejects_wrong_revision_and_malformed_skill(tmp_path: Path) -> None:
     wrong = tmp_path / "wrong"
     wrong.mkdir()
-    (wrong / REVISION_MARKER).write_text("0" * 40 + "\n", encoding="ascii")
+    (wrong / REVISION_MARKER).write_bytes(("0" * 40 + "\n").encode("ascii"))
     _add_skill(wrong, ".claude/skills", "cf-info")
     with pytest.raises(SkillCatalogError) as captured:
         SkillCatalog(wrong)
@@ -127,7 +120,7 @@ def test_catalog_rejects_wrong_revision_and_malformed_skill(tmp_path: Path) -> N
     root = _materialized_root(tmp_path)
     skill = root / ".claude/skills/bad"
     skill.mkdir(parents=True)
-    (skill / "SKILL.md").write_text("no frontmatter\n", encoding="utf-8")
+    (skill / "SKILL.md").write_bytes(b"no frontmatter\n")
     with pytest.raises(SkillCatalogError) as malformed:
         SkillCatalog(root)
     assert malformed.value.kind is SkillCatalogErrorKind.MALFORMED_SKILL
@@ -169,7 +162,7 @@ def test_upstream_scripts_are_catalog_data_not_execution_authorization(tmp_path:
     loaded = catalog.load("db-info", resources=("scripts/mutate.ps1",))
 
     assert loaded.resources[0].text.startswith("throw")
-    assert not any(name.startswith("run") or name.startswith("exec") for name in dir(catalog))
+    assert not any(name.startswith(("run", "exec")) for name in dir(catalog))
 
 
 def test_materialize_extracts_only_pinned_skills_and_license(tmp_path: Path) -> None:
@@ -192,7 +185,10 @@ def test_materialize_extracts_only_pinned_skills_and_license(tmp_path: Path) -> 
     assert (destination / "LICENSE").read_bytes() == b"MIT license\n"
     assert not (destination / "README.md").exists()
     assert SkillCatalog(destination).get("cf-info").skill_id == "cf-info"
-    assert materialize(destination, http_get=lambda *_args: pytest.fail("must be idempotent")) == destination
+    assert (
+        materialize(destination, http_get=lambda *_args: pytest.fail("must be idempotent"))
+        == destination
+    )
 
 
 def test_materialize_refuses_unsafe_archive_and_existing_other_revision(tmp_path: Path) -> None:
@@ -205,7 +201,7 @@ def test_materialize_refuses_unsafe_archive_and_existing_other_revision(tmp_path
 
     existing = tmp_path / "existing"
     existing.mkdir()
-    (existing / REVISION_MARKER).write_text("1" * 40 + "\n", encoding="ascii")
+    (existing / REVISION_MARKER).write_bytes(("1" * 40 + "\n").encode("ascii"))
     with pytest.raises(SkillBootstrapError):
         materialize(existing, http_get=lambda *_args: pytest.fail("must not download"))
 
