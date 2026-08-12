@@ -55,7 +55,8 @@ def _is_invalid_windows_component(component: str) -> bool:
         for char in component
     ):
         return True
-    return component.split(".", 1)[0].upper() in _WINDOWS_RESERVED_BASENAMES
+    basename = component.split(".", 1)[0].rstrip(" .").upper()
+    return basename in _WINDOWS_RESERVED_BASENAMES
 
 
 class WorkspaceErrorKind(str, Enum):
@@ -170,7 +171,7 @@ class DiffStat:
 
     def __post_init__(self) -> None:
         if min(self.added_lines, self.removed_lines, self.before_size, self.after_size) < 0:
-            raise ValueError("diff stat values must not be negative")
+            raise ValueError("diff statistics must not be negative")
 
 
 @dataclass(frozen=True, slots=True)
@@ -179,10 +180,6 @@ class WorkspaceDiff:
     stats: tuple[DiffStat, ...]
     patch: str
     truncated: bool = False
-
-    @property
-    def changed_paths(self) -> tuple[WorkspacePath, ...]:
-        return tuple(item.path for item in self.stats)
 
     @property
     def is_empty(self) -> bool:
@@ -203,7 +200,14 @@ class WorkspaceError(RuntimeError):
 
 
 class Workspace(Protocol):
-    """Recoverable source workspace used below the autonomous agent layer."""
+    @property
+    def workspace_id(self) -> str: ...
+
+    @property
+    def root(self) -> Path: ...
+
+    @property
+    def state_root(self) -> Path: ...
 
     def create_task_baseline(self) -> WorkspaceSnapshot: ...
 
