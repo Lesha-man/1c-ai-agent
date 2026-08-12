@@ -81,7 +81,9 @@ def publish_linux_tmpfile(
 def _restrict_publish_to_root(root_fd: int) -> None:
     libc = ctypes.CDLL(None, use_errno=True)
     libc.syscall.restype = ctypes.c_long
-    access = _LANDLOCK_ACCESS_FS_REMOVE_FILE | _LANDLOCK_ACCESS_FS_MAKE_REG | _LANDLOCK_ACCESS_FS_REFER
+    access = (
+        _LANDLOCK_ACCESS_FS_REMOVE_FILE | _LANDLOCK_ACCESS_FS_MAKE_REG | _LANDLOCK_ACCESS_FS_REFER
+    )
     ruleset_attr = _RulesetAttr(access)
     ruleset_fd = int(
         libc.syscall(
