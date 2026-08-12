@@ -61,7 +61,9 @@ def test_blob_persistence_does_not_use_path_based_tempfile(
     assert len(baseline.files) == 1
 
 
-def test_hardlinked_source_write_never_mutates_external_inode(tmp_path: Path) -> None:
+def test_hardlinked_source_write_replaces_workspace_entry_without_mutating_external_inode(
+    tmp_path: Path,
+) -> None:
     root = tmp_path / "source"
     root.mkdir()
     external = tmp_path / "external.bsl"
@@ -70,11 +72,11 @@ def test_hardlinked_source_write_never_mutates_external_inode(tmp_path: Path) ->
     os.link(external, target)
     workspace = FilesystemWorkspace(root)
 
-    with pytest.raises(WorkspaceError) as captured:
-        workspace.write_bytes(WorkspacePath("module.bsl"), b"workspace replacement\n")
-    assert captured.value.kind is WorkspaceErrorKind.LINK_ESCAPE
-    assert target.read_bytes() == b"external bytes\n"
+    workspace.write_bytes(WorkspacePath("module.bsl"), b"workspace replacement\n")
+
+    assert target.read_bytes() == b"workspace replacement\n"
     assert external.read_bytes() == b"external bytes\n"
+    assert target.stat().st_ino != external.stat().st_ino
 
 
 @pytest.mark.skipif(not safe_io._IS_LINUX, reason="Linux openat2 containment")
