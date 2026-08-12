@@ -1,11 +1,11 @@
 from __future__ import annotations
 
 import os
-import sys
 from pathlib import Path
 
 import pytest
 
+import integrations._workspace_atomic as atomic
 import integrations._workspace_safe_io as safe_io
 import integrations.workspace as workspace_module
 from integrations.workspace import FilesystemWorkspace
@@ -81,7 +81,7 @@ def test_hardlinked_source_write_never_mutates_external_inode(tmp_path: Path) ->
     assert external.read_bytes() == b"external bytes\n"
 
 
-@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Linux openat2 containment")
+@pytest.mark.skipif(not safe_io._IS_LINUX, reason="Linux openat2 containment")
 def test_linux_anchored_read_rejects_parent_move_before_final_open(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -92,7 +92,7 @@ def test_linux_anchored_read_rejects_parent_move_before_final_open(
     outside = tmp_path / "outside"
     outside.mkdir()
     workspace = FilesystemWorkspace(root)
-    original = safe_io.atomic._linux_open_beneath
+    original = atomic._linux_open_beneath
     moved = False
 
     def racing_open(root_fd: int, relative: str, flags: int, mode: int = 0) -> int:
@@ -100,9 +100,9 @@ def test_linux_anchored_read_rejects_parent_move_before_final_open(
         if not moved and relative == "src/module.bsl" and not flags & os.O_WRONLY:
             parent.rename(outside / "src")
             moved = True
-        return original(root_fd, relative, flags, mode)
+        return int(original(root_fd, relative, flags, mode))
 
-    monkeypatch.setattr(safe_io.atomic, "_linux_open_beneath", racing_open)
+    monkeypatch.setattr(atomic, "_linux_open_beneath", racing_open)
     with pytest.raises(WorkspaceError):
         workspace.read_bytes(WorkspacePath("src/module.bsl"))
     assert moved
@@ -116,7 +116,7 @@ def test_non_linux_posix_source_io_fails_closed(
     root.mkdir()
     (root / "module.bsl").write_bytes(b"before\n")
     workspace = FilesystemWorkspace(root)
-    monkeypatch.setattr(safe_io.sys, "platform", "darwin")
+    monkeypatch.setattr(safe_io, "_IS_LINUX", False)
 
     with pytest.raises(WorkspaceError) as read_error:
         workspace.read_bytes(WorkspacePath("module.bsl"))

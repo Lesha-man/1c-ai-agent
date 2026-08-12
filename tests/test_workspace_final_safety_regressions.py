@@ -1,11 +1,12 @@
 from __future__ import annotations
 
-import stat
+import os
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 
+import integrations._workspace_safe_io as safe_io
+from integrations._workspace_atomic import AnchoredPathError
 from integrations.workspace import FilesystemWorkspace
 from tools.workspace import WorkspaceError, WorkspaceErrorKind, WorkspacePath
 
@@ -42,23 +43,25 @@ def test_snapshot_blob_non_regular_entry_is_rejected_before_read(
     source.write_bytes(b"baseline\n")
     workspace = FilesystemWorkspace(root)
     baseline = workspace.create_task_baseline()
-    digest = baseline.files[0].sha256
-    blob = workspace.state_root / "blobs" / digest
-    original_lstat = Path.lstat
-    original_read_bytes = Path.read_bytes
 
-    def fake_blob_type(candidate: Path) -> object:
-        if candidate == blob:
-            return SimpleNamespace(st_mode=stat.S_IFIFO, st_file_attributes=0)
-        return original_lstat(candidate)
+    if os.name == "nt":
+        original_validator = safe_io._win_require_single_link_regular
 
-    def reject_blob_read(candidate: Path) -> bytes:
-        if candidate == blob:
-            raise AssertionError("non-regular snapshot blob must not be opened")
-        return original_read_bytes(candidate)
+        def reject_blob(info: object, label: str) -> None:
+            if "snapshot blob" in label:
+                raise AnchoredPathError("simulated non-regular snapshot blob")
+            original_validator(info, label)
 
-    monkeypatch.setattr(Path, "lstat", fake_blob_type)
-    monkeypatch.setattr(Path, "read_bytes", reject_blob_read)
+        monkeypatch.setattr(safe_io, "_win_require_single_link_regular", reject_blob)
+    else:
+        original_validator = safe_io._require_single_link_regular
+
+        def reject_blob(info: os.stat_result, label: str) -> None:
+            if "snapshot blob" in label:
+                raise AnchoredPathError("simulated non-regular snapshot blob")
+            original_validator(info, label)
+
+        monkeypatch.setattr(safe_io, "_require_single_link_regular", reject_blob)
 
     with pytest.raises(WorkspaceError) as store_error:
         workspace.create_attempt_snapshot()

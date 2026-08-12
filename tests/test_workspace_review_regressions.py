@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 
+import integrations.workspace as workspace_module
 from integrations.workspace import FilesystemWorkspace
 from tools.workspace import WorkspaceError, WorkspaceErrorKind, WorkspacePath
 
@@ -266,10 +267,10 @@ def test_new_blob_write_failure_is_snapshot_corruption(
     _write(root / "module.bsl", b"content\n")
     workspace = FilesystemWorkspace(root)
 
-    def fail_mkstemp(*_args: object, **_kwargs: object) -> tuple[int, str]:
+    def fail_store(*_args: object, **_kwargs: object) -> None:
         raise OSError("disk full")
 
-    monkeypatch.setattr("integrations.workspace.tempfile.mkstemp", fail_mkstemp)
+    monkeypatch.setattr(workspace_module, "store_blob_anchored", fail_store)
     with pytest.raises(WorkspaceError) as captured:
         workspace.create_task_baseline()
     assert captured.value.kind is WorkspaceErrorKind.SNAPSHOT_CORRUPT

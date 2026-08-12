@@ -11,6 +11,8 @@ from typing import Any
 
 from . import _workspace_atomic as atomic
 
+_IS_LINUX = sys.platform.startswith("linux")
+
 
 def read_source_anchored(
     root: Path,
@@ -100,7 +102,7 @@ def store_blob_anchored(
 
 
 def _linux_root_fd(root: Path, expected_identity: atomic.RootIdentity) -> int:
-    if not sys.platform.startswith("linux"):
+    if not _IS_LINUX:
         raise atomic.AnchoredPathError(
             "safe POSIX source I/O requires Linux openat2; fallback is fail-closed"
         )
@@ -240,6 +242,7 @@ def _win_replace_source(
         create_missing=True,
     ) as (api, parent):
         handle = None
+        temp_name = ""
         for _ in range(16):
             temp_name = f".onec-agent-write-{uuid.uuid4().hex}"
             try:
@@ -271,15 +274,13 @@ def _win_replace_source(
         info = atomic._win_info(api, handle)
         _win_require_single_link_regular(info, "temporary workspace write file")
         fd = msvcrt.open_osfhandle(int(handle.value), os.O_WRONLY)
-        renamed = False
+        wrote = False
         try:
             _write_all(fd, content)
             os.fsync(fd)
-            native_handle = api.wintypes.HANDLE(msvcrt.get_osfhandle(fd))
-            _win_rename_relative(api, native_handle, parent, parts[-1])
-            renamed = True
+            wrote = True
         finally:
-            if not renamed:
+            if not wrote:
                 try:
                     atomic._win_mark_delete(
                         api,
@@ -288,6 +289,33 @@ def _win_replace_source(
                 except OSError:
                     pass
             os.close(fd)
+        if not wrote:
+            return
+
+        parent_path = root.joinpath(*parts[:-1])
+        temp_path = parent_path / temp_name
+        target_path = parent_path / parts[-1]
+        try:
+            _win_move_replace(api, temp_path, target_path)
+        except OSError:
+            try:
+                os.unlink(temp_path)
+            except OSError:
+                pass
+            raise
+
+
+def _win_move_replace(api: Any, source: Path, target: Path) -> None:
+    kernel32 = api.ctypes.WinDLL("kernel32", use_last_error=True)
+    move_file_ex = kernel32.MoveFileExW
+    move_file_ex.argtypes = [
+        api.wintypes.LPCWSTR,
+        api.wintypes.LPCWSTR,
+        api.wintypes.DWORD,
+    ]
+    move_file_ex.restype = api.wintypes.BOOL
+    if not move_file_ex(str(source), str(target), 0x1 | 0x8):
+        raise api.ctypes.WinError(api.ctypes.get_last_error())
 
 
 def _win_open_read_handle(api: Any, parent: Any, name: str) -> Any:
@@ -314,41 +342,6 @@ def _win_require_single_link_regular(info: Any, label: str) -> None:
         raise atomic.AnchoredPathError(f"{label} is not a regular non-reparse file")
     if int(info.nNumberOfLinks) != 1:
         raise atomic.AnchoredPathError(f"{label} has multiple hard links")
-
-
-def _win_rename_relative(api: Any, handle: Any, parent: Any, target: str) -> None:
-    class FileRenameInformation(api.ctypes.Structure):
-        _fields_ = [
-            ("ReplaceIfExists", api.wintypes.BYTE),
-            ("RootDirectory", api.wintypes.HANDLE),
-            ("FileNameLength", api.wintypes.ULONG),
-            ("FileName", api.wintypes.WCHAR * 1),
-        ]
-
-    ntdll = api.ctypes.WinDLL("ntdll", use_last_error=True)
-    nt_set_information_file = ntdll.NtSetInformationFile
-    nt_set_information_file.restype = api.wintypes.LONG
-    encoded = target.encode("utf-16-le")
-    offset = FileRenameInformation.FileName.offset
-    size = offset + len(encoded)
-    buffer = api.ctypes.create_string_buffer(size)
-    info = api.ctypes.cast(buffer, api.ctypes.POINTER(FileRenameInformation)).contents
-    info.ReplaceIfExists = 1
-    info.RootDirectory = parent
-    info.FileNameLength = len(encoded)
-    api.ctypes.memmove(api.ctypes.addressof(buffer) + offset, encoded, len(encoded))
-    io_status = api.IO_STATUS_BLOCK()
-    status = int(
-        nt_set_information_file(
-            handle,
-            api.ctypes.byref(io_status),
-            buffer,
-            size,
-            10,
-        )
-    )
-    if status < 0:
-        raise atomic._win_error(api, status)
 
 
 def _win_open_blob_root(
