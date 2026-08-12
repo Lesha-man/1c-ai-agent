@@ -156,7 +156,7 @@ def test_linux_root_move_after_root_level_publish_is_reported_ambiguous(
     (root / "module.bsl").write_bytes(b"before\n")
     moved_root = tmp_path / "moved-source"
     workspace = FilesystemWorkspace(root)
-    original_write = workspace_module.write_source_anchored
+    original_write = getattr(workspace_module, "write_source_anchored")
     moved = False
 
     def racing_write(
