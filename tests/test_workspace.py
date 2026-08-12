@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import stat
 from pathlib import Path
 from types import SimpleNamespace
@@ -13,6 +14,14 @@ from tools.workspace import ChangeKind, WorkspaceError, WorkspaceErrorKind, Work
 def _write(path: Path, content: bytes) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(content)
+
+
+def _assert_cleaned_state_path(state_root: Path) -> None:
+    if os.name == "nt":
+        assert not state_root.exists()
+    else:
+        assert state_root.is_dir()
+        assert list(state_root.iterdir()) == []
 
 
 def test_snapshots_are_content_addressed_and_attempts_are_separate(tmp_path: Path) -> None:
@@ -256,7 +265,7 @@ def test_state_root_must_be_new_and_outside_workspace(tmp_path: Path) -> None:
     workspace = FilesystemWorkspace(root, state_root=requested)
     assert workspace.state_root == requested
     workspace.cleanup()
-    assert not requested.exists()
+    _assert_cleaned_state_path(requested)
     workspace.cleanup()
 
 
@@ -282,7 +291,7 @@ def test_cleanup_is_idempotent_and_post_cleanup_use_fails(tmp_path: Path) -> Non
 
     workspace.cleanup()
     workspace.cleanup()
-    assert not state_root.exists()
+    _assert_cleaned_state_path(state_root)
     assert root.exists()
 
     with pytest.raises(WorkspaceError) as captured:
