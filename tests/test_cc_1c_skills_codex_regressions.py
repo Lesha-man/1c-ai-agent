@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import io
 import os
+import tarfile
 from pathlib import Path
 
 import pytest
@@ -27,6 +29,16 @@ def _valid_root(tmp_path: Path) -> tuple[Path, Path]:
     (root / REVISION_MARKER).write_text(PINNED_REVISION + "\n", encoding="ascii")
     (skill / "SKILL.md").write_text(_skill_text(), encoding="utf-8")
     return root, skill
+
+
+def _archive(members: tuple[tuple[str, bytes], ...]) -> bytes:
+    buffer = io.BytesIO()
+    with tarfile.open(fileobj=buffer, mode="w:gz") as bundle:
+        for name, data in members:
+            info = tarfile.TarInfo(name)
+            info.size = len(data)
+            bundle.addfile(info, io.BytesIO(data))
+    return buffer.getvalue()
 
 
 def test_load_rejects_instruction_bytes_changed_after_discovery(tmp_path: Path) -> None:
@@ -114,3 +126,34 @@ def test_materialize_reports_cleanup_failure_without_losing_primary_error(
     assert "scanner keeps partial cache open" in str(captured.value)
     assert isinstance(captured.value.__cause__, SkillBootstrapError)
     assert primary_message in str(captured.value.__cause__)
+
+
+def test_materialize_rejects_case_aliases_before_platform_specific_writes(tmp_path: Path) -> None:
+    archive = _archive(
+        (
+            (
+                "cc-1c-skills-pin/.claude/skills/cf-info/SKILL.md",
+                _skill_text().encode("utf-8"),
+            ),
+            (
+                "cc-1c-skills-pin/.claude/skills/CF-INFO/skill.md",
+                _skill_text().encode("utf-8"),
+            ),
+        )
+    )
+
+    with pytest.raises(SkillBootstrapError, match="alias the same portable target"):
+        materialize(tmp_path / "materialized", http_get=lambda *_args: archive)
+
+
+@pytest.mark.parametrize("leaf", ["notes:stream", "NUL.txt", "trailing.", "trailing "])
+def test_materialize_rejects_windows_nonportable_archive_components(
+    tmp_path: Path,
+    leaf: str,
+) -> None:
+    archive = _archive(
+        ((f"cc-1c-skills-pin/.claude/skills/cf-info/{leaf}", b"unsafe\n"),)
+    )
+
+    with pytest.raises(SkillBootstrapError, match="unsafe portable archive path"):
+        materialize(tmp_path / "materialized", http_get=lambda *_args: archive)

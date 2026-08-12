@@ -27,6 +27,9 @@ _MAX_ARCHIVE_BYTES = 64 * 1024 * 1024
 _MAX_EXTRACTED_BYTES = 128 * 1024 * 1024
 _MAX_MEMBER_BYTES = 8 * 1024 * 1024
 _FILE_ATTRIBUTE_REPARSE_POINT = 0x400
+_WINDOWS_FORBIDDEN_PATH_CHARS = frozenset('<>:"|?*')
+_WINDOWS_RESERVED_NAMES = frozenset({"AUX", "CLOCK$", "CON", "CONIN$", "CONOUT$", "NUL", "PRN"})
+_WINDOWS_DEVICE_SUFFIXES = frozenset("123456789¹²³")
 _SKILL_PREFIXES = (
     PurePosixPath(".claude/skills"),
     PurePosixPath(".agents/skills"),
@@ -188,13 +191,20 @@ def _extract_members(bundle: tarfile.TarFile, destination: Path) -> bool:
     total = 0
     saw_skill_root = False
     seen: set[PurePosixPath] = set()
+    seen_portable_targets: set[str] = set()
     for member in bundle:
         relative = _member_relative_path(member.name)
         if relative is None or not _should_materialize(relative):
             continue
         if relative in seen:
             raise SkillBootstrapError(f"duplicate archive member: {relative.as_posix()}")
+        portable_target = _portable_archive_target_key(relative)
+        if portable_target in seen_portable_targets:
+            raise SkillBootstrapError(
+                f"archive members alias the same portable target: {relative.as_posix()}"
+            )
         seen.add(relative)
+        seen_portable_targets.add(portable_target)
         if member.issym() or member.islnk() or member.isdev() or member.isfifo():
             raise SkillBootstrapError(f"unsafe archive member type: {relative.as_posix()}")
         target = destination.joinpath(*relative.parts)
@@ -233,6 +243,35 @@ def _member_relative_path(name: str) -> PurePosixPath | None:
     if str(relative) == ".":
         return None
     return relative
+
+
+def _portable_archive_target_key(path: PurePosixPath) -> str:
+    normalized_parts: list[str] = []
+    for part in path.parts:
+        if (
+            part.endswith((" ", "."))
+            or any(
+                ord(char) < 32
+                or 0xD800 <= ord(char) <= 0xDFFF
+                or char in _WINDOWS_FORBIDDEN_PATH_CHARS
+                for char in part
+            )
+            or _is_windows_reserved_component(part)
+        ):
+            raise SkillBootstrapError(f"unsafe portable archive path: {path.as_posix()!r}")
+        normalized_parts.append(part.casefold())
+    return "/".join(normalized_parts)
+
+
+def _is_windows_reserved_component(component: str) -> bool:
+    basename = component.split(".", 1)[0].rstrip(" .").upper()
+    if basename in _WINDOWS_RESERVED_NAMES:
+        return True
+    return (
+        len(basename) == 4
+        and basename[:3] in {"COM", "LPT"}
+        and basename[3] in _WINDOWS_DEVICE_SUFFIXES
+    )
 
 
 def _should_materialize(path: PurePosixPath) -> bool:
