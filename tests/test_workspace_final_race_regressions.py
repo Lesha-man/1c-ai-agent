@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-import integrations._workspace_atomic as atomic
+import integrations._workspace_safe_io as safe_io
 import integrations.workspace as workspace_module
 from integrations.workspace import FilesystemWorkspace
 from tools.workspace import WorkspaceError, WorkspaceErrorKind, WorkspacePath
@@ -23,13 +23,18 @@ def test_windows_anchored_write_creates_missing_parent_directories(tmp_path: Pat
     assert (root / "new" / "deep" / "module.bsl").read_bytes() == b"created\n"
 
 
-@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Linux openat2 containment")
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Linux confined publication")
 def test_linux_write_creates_one_missing_parent_directly_under_root(tmp_path: Path) -> None:
     root = tmp_path / "source"
     root.mkdir()
     workspace = FilesystemWorkspace(root)
 
-    workspace.write_bytes(WorkspacePath("new/module.bsl"), b"created\n")
+    try:
+        workspace.write_bytes(WorkspacePath("new/module.bsl"), b"created\n")
+    except WorkspaceError as exc:
+        if "Landlock" in str(exc) or "confined Linux workspace publication" in str(exc):
+            pytest.skip(f"kernel-confined Linux publication unavailable: {exc}")
+        raise
 
     assert (root / "new" / "module.bsl").read_bytes() == b"created\n"
 
@@ -101,11 +106,15 @@ def test_cleanup_does_not_use_recursive_path_rmtree(
     monkeypatch.setattr(workspace_module.shutil, "rmtree", forbidden)
     workspace.cleanup()
 
-    assert not state_root.exists()
+    if os.name == "nt":
+        assert not state_root.exists()
+    else:
+        assert state_root.is_dir()
+        assert list(state_root.iterdir()) == []
 
 
-@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Linux openat2 containment")
-def test_linux_write_fails_if_parent_moves_before_final_open(
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Linux confined publication")
+def test_linux_write_fails_if_parent_moves_before_confined_publish(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     root = tmp_path / "source"
@@ -114,17 +123,21 @@ def test_linux_write_fails_if_parent_moves_before_final_open(
     outside = tmp_path / "outside"
     outside.mkdir()
     workspace = FilesystemWorkspace(root)
-    original = atomic._linux_open_beneath
+    original_publish = safe_io.publish_linux_tmpfile
     moved = False
 
-    def racing_open(root_fd: int, relative: str, flags: int, mode: int = 0) -> int:
+    def racing_publish(
+        publish_root: Path,
+        expected_identity: tuple[int, int],
+        tmp_fd: int,
+        parts: tuple[str, ...],
+    ) -> None:
         nonlocal moved
-        if not moved and relative == "src/module.bsl" and flags & os.O_WRONLY:
-            parent.rename(outside / "src")
-            moved = True
-        return original(root_fd, relative, flags, mode)
+        parent.rename(outside / "src")
+        moved = True
+        original_publish(publish_root, expected_identity, tmp_fd, parts)
 
-    monkeypatch.setattr(atomic, "_linux_open_beneath", racing_open)
+    monkeypatch.setattr(safe_io, "publish_linux_tmpfile", racing_publish)
 
     with pytest.raises(WorkspaceError):
         workspace.write_bytes(WorkspacePath("src/module.bsl"), b"must stay inside\n")
