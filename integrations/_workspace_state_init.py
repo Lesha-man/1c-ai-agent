@@ -137,7 +137,14 @@ def _win_initialize_owned_state(
                 | atomic._FILE_OPEN_REPARSE_POINT
             ),
         )
-        marker_fd = msvcrt.open_osfhandle(int(marker_handle.value), os.O_WRONLY)
+        try:
+            marker_fd = msvcrt.open_osfhandle(
+                int(marker_handle.value),
+                os.O_WRONLY | getattr(os, "O_BINARY", 0),
+            )
+        except Exception:
+            api.CloseHandle(marker_handle)
+            raise
         try:
             _write_all(marker_fd, marker_bytes)
             os.fsync(marker_fd)
