@@ -101,7 +101,9 @@ def _validate_existing_destination(destination: Path) -> str:
     try:
         info = destination.lstat()
     except OSError as exc:
-        raise SkillBootstrapError(f"cannot inspect existing destination: {destination}: {exc}") from exc
+        raise SkillBootstrapError(
+            f"cannot inspect existing destination: {destination}: {exc}"
+        ) from exc
     if (
         not stat.S_ISDIR(info.st_mode)
         or stat.S_ISLNK(info.st_mode)
@@ -184,9 +186,7 @@ def _extract_members(bundle: tarfile.TarFile, destination: Path) -> bool:
         if not member.isfile():
             raise SkillBootstrapError(f"unsupported archive member type: {relative.as_posix()}")
         if member.size < 0 or member.size > _MAX_MEMBER_BYTES:
-            raise SkillBootstrapError(
-                f"archive member exceeds size bound: {relative.as_posix()}"
-            )
+            raise SkillBootstrapError(f"archive member exceeds size bound: {relative.as_posix()}")
         total += member.size
         if total > _MAX_EXTRACTED_BYTES:
             raise SkillBootstrapError("pinned cc-1c-skills archive exceeds extraction budget")
@@ -200,9 +200,7 @@ def _extract_members(bundle: tarfile.TarFile, destination: Path) -> bool:
             )
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(data)
-        if any(
-            relative == prefix or relative.is_relative_to(prefix) for prefix in _SKILL_PREFIXES
-        ):
+        if any(relative == prefix or relative.is_relative_to(prefix) for prefix in _SKILL_PREFIXES):
             saw_skill_root = True
     return saw_skill_root
 
