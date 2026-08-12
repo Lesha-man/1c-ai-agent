@@ -3,6 +3,7 @@ from __future__ import annotations
 import os
 import stat
 from pathlib import Path
+from typing import Self
 
 from . import _workspace_atomic as atomic
 
@@ -18,7 +19,7 @@ class StateInitializationIdentity(tuple[int, int]):
         path_blob_identity: atomic.RootIdentity,
         state_native_identity: atomic.RootIdentity,
         blob_native_identity: atomic.RootIdentity,
-    ) -> StateInitializationIdentity:
+    ) -> Self:
         instance = super().__new__(cls, path_blob_identity)
         instance.state_native_identity = state_native_identity
         instance.blob_native_identity = blob_native_identity
