@@ -521,9 +521,11 @@ class SkillCatalog:
 
 
 def _is_link_like(path: Path, info: os.stat_result) -> bool:
-    return stat.S_ISLNK(info.st_mode) or bool(
-        getattr(info, "st_file_attributes", 0) & _FILE_ATTRIBUTE_REPARSE_POINT
-    ) or path.is_symlink()
+    return (
+        stat.S_ISLNK(info.st_mode)
+        or bool(getattr(info, "st_file_attributes", 0) & _FILE_ATTRIBUTE_REPARSE_POINT)
+        or path.is_symlink()
+    )
 
 
 def _parse_frontmatter(text: str, path: str) -> dict[str, str]:
@@ -590,12 +592,7 @@ def _derive_prerequisites(resources: tuple[str, ...]) -> tuple[str, ...]:
 
 def _normalize_relative_resource(value: str) -> str:
     normalized = PurePosixPath(value.replace("\\", "/"))
-    if (
-        not value
-        or normalized.is_absolute()
-        or ".." in normalized.parts
-        or str(normalized) == "."
-    ):
+    if not value or normalized.is_absolute() or ".." in normalized.parts or str(normalized) == ".":
         raise SkillCatalogError(
             SkillCatalogErrorKind.UNSAFE_RESOURCE,
             f"resource path must be safe and relative: {value!r}",
