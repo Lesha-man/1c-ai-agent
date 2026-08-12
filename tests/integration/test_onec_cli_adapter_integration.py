@@ -90,7 +90,7 @@ async def test_official_cli_adapter_checks_and_updates_fresh_fixture(tmp_path: P
     try:
         _run_setup_phase(
             executable,
-            ["CREATEINFOBASE", f'File="{infobase}";'],
+            ["CREATEINFOBASE", f"File={infobase};"],
             diagnostics,
             "00-create-infobase",
         )
