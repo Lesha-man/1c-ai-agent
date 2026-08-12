@@ -1,64 +1,51 @@
 # Durable task state
 
-Issue #16 defines the product agent's durable source of truth for task lifecycle, plans, attempts, evidence, acceptance criteria, blockers, and terminal outcomes. It is deliberately independent of any model provider, MCP transport, 1C adapter, persistence database, or planner strategy.
+Issue #16 defines the product agent's durable source of truth for lifecycle, plans, attempts, evidence, acceptance criteria, mutation reconciliation, blockers, and terminal outcomes. The model is provider-neutral and contains no native MCP names, provider SDK objects, credentials, hidden chain-of-thought, or persistence-backend policy.
 
 ## Versioned persistence
 
-`agent.state.TaskState` uses `TASK_STATE_SCHEMA_VERSION = 1`. `to_dict()` / `to_json()` emit a deterministic representation, and `from_dict()` / `from_json()` validate the complete persisted shape before returning a state object.
+`agent.state.TaskState` uses `TASK_STATE_SCHEMA_VERSION = 1`. `to_dict()` / `to_json()` emit a deterministic representation, while `from_dict()` / `from_json()` validate the complete shape and every cross-reference before returning state. Unknown versions or fields, malformed enum/timestamp values, broken evidence references, invalid revision/order history, and contradictory terminal state fail with `TaskStateError` rather than being silently reinterpreted.
 
-Unknown schema versions, unknown fields, invalid enum values, malformed timestamps, broken evidence references, non-contiguous plan/attempt numbering, and other invariant violations fail with `TaskStateError`. The runtime must not silently reinterpret a newer or malformed task record.
+Task updates return new frozen values. The user goal, plans, attempts, superseded criterion revisions, evidence, and reconciliation records are preserved rather than rewritten after later retries.
 
-The task goal and historical records are immutable values. Updates create a replacement `TaskState`; attempts, plans, evidence, and criteria are frozen records. This keeps failed attempts available after later retries succeed and avoids rewriting why earlier work failed.
+## Lifecycle and terminal outcomes
 
-## Lifecycle
+The model distinguishes active `created`, `discovering`, `planning`, `executing`, `verifying`, and `retrying` states; resumable `blocked` and `needs-human`; and terminal `completed`, `failed`, `cancelled`, and `unsupported` outcomes.
 
-The state model distinguishes:
+Only one attempt may be active. A task cannot enter a terminal state while an attempt is still in progress, and terminal task state cannot later be mutated. Blocking states require a typed `Blocker`. `failed` requires a structured `TaskFailure` with a stable failure class, retryability, bounded summary, and optional evidence references so resume/final reporting never has to infer failure semantics from prose.
 
-- `created`, `discovering`, `planning`, `executing`, `verifying`, and `retrying` active phases;
-- `blocked` and `needs-human` paused outcomes that may resume after their blocker is resolved;
-- `completed`, `failed`, `cancelled`, and `unsupported` terminal outcomes.
+## Acceptance criteria, revisions, and evidence
 
-Transitions are validated explicitly. Starting an attempt is allowed only while `executing`, only one attempt may be in progress, attempts are numbered contiguously, and `max_attempts` bounds the recorded attempt history without defining retry strategy.
+Each current acceptance criterion has a stable ID and monotonically increasing revision. Clarification creates a new unverified current revision and moves the previous frozen revision into `criterion_history`; historical attempts may therefore continue to reference exactly the criterion revision they actually verified.
 
-Blocking states carry a typed `Blocker` such as unsupported capability, missing prerequisite, ambiguous requirement, external dependency, repeated failure, or safety boundary. Ordinary implementation failure remains distinct from blocked, unsupported, or needs-human outcomes.
+Implementation evidence and acceptance evidence are distinct. Acceptance evidence is bound to both criterion ID and criterion revision. A `PASSED` current criterion or attempt verification requires matching authoritative acceptance evidence; implementation evidence, non-authoritative evidence, evidence for another criterion, or evidence for another revision cannot prove PASS.
 
-## Acceptance criteria and evidence
+Completion requires at least one **required** current criterion and every required current criterion must pass. Optional criteria may remain unknown.
 
-Acceptance criteria are versioned by stable criterion ID and revision. A criterion records its requirement, verification kind, required/optional status, current result, and the evidence IDs supporting that result.
+## Final-state verification freshness
 
-Implementation evidence and acceptance evidence are intentionally different:
+A historical PASS is not automatically valid after a later mutation. Tool outcomes record a timestamped mutation state, and an attempt that claims `changed_resources` must contain a corresponding timestamped mutating outcome. When the task completes, every required PASS must have matching authoritative acceptance evidence recorded at or after the latest effective mutation. This prevents a retry from changing the configuration and then reusing acceptance evidence from an older state.
 
-- implementation evidence can prove that an edit, load, or other execution step occurred;
-- acceptance evidence can prove an observable criterion outcome;
-- only matching **authoritative acceptance evidence** can make a criterion `passed`.
+## Unknown mutation reconciliation
 
-A successful tool/load operation therefore cannot be used as a substitute for behavioral or other authoritative verification.
+A timed-out/ambiguous mutating tool call is preserved forever as `MutationState.UNKNOWN`; history is never rewritten to pretend the original result was known. A separate `MutationResolution` can later reconcile that exact attempt/operation to `known-succeeded` or `known-failed`, with its own timestamp and mandatory evidence.
 
-`completed` is valid only when every required criterion is `passed`, no attempt is still in progress, and no recorded tool outcome has unresolved `MutationState.UNKNOWN`. Optional criteria may remain unknown without blocking completion.
+Completion rejects every unknown mutation that has no valid resolution. Once authoritative reconciliation is recorded, the old unknown outcome remains visible for audit while no longer permanently blocking a later verified completion.
+
+## Tool outcomes and bounded diagnostics
+
+`ToolOutcome` preserves stable tools-layer `FailureKind` and `Retryability` for every non-success result, along with status and mutation state. Unknown-state outcomes require the tools-layer unknown-state classification and cannot be marked safely retryable; cancelled outcomes retain the cancellation failure class.
+
+Canonical task state stores only bounded diagnostic excerpts (`MAX_TOOL_DIAGNOSTIC_CHARS`). `ToolOutcome.bounded()` truncates oversized text and marks `diagnostic_truncated`; truncated diagnostics require referenced evidence so full native output can live in a controlled artifact instead of expanding every state snapshot or leaking unrelated data into model context.
 
 ## Attempts and plans
 
-`PlanRevision` stores an ordered immutable revision number, stable plan ID, timestamp, concise summary, and evidence provenance. The model does not own planner strategy or prompts; later planner work may attach its structured plan artifact through evidence references.
+`PlanRevision` keeps ordered immutable plan provenance. `AttemptRecord` keeps attempt number/ID, plan revision, start/finish timestamps, intended and changed resources, normalized tool outcomes, diff evidence, per-criterion verification results, and bounded failure diagnosis. Failed attempts remain immutable after a later retry succeeds.
 
-`AttemptRecord` stores:
-
-- ordered attempt number and stable attempt ID;
-- plan revision used by the attempt;
-- start/finish timestamps and terminal attempt status;
-- intended and actually changed resources;
-- normalized tool outcomes and their mutation states;
-- diff evidence references;
-- per-criterion verification results;
-- concise failure diagnosis.
-
-Tool outcomes distinguish known success/failure from cancellation and unknown execution/mutation state. The state model records those facts but does not decide whether or how to retry them.
-
-## Reasoning/data boundary
-
-Canonical task state contains structured decisions, evidence references, concise summaries, and diagnostics needed for resume/verification. It does not require or persist hidden chain-of-thought, raw provider transcripts, provider SDK objects, native MCP command names, credentials, or unbounded logs. Large/native evidence should live in bounded artifacts referenced by stable IDs.
+The state model records retry-relevant facts but does not choose retry strategy. Attempt count is bounded by `max_attempts`; later retry/orchestrator work owns decisions about whether another attempt is appropriate.
 
 ## Verification
 
-Unit tests cover lifecycle transition invariants, completion gating, implementation-vs-acceptance evidence, evidence provenance, blocker outcomes, immutable failed-attempt history, attempt budgets/order, interrupted in-progress resume state, unknown mutation state, deterministic serialization round trips, and strict rejection of malformed/unknown persisted schemas.
+Unit regressions cover deterministic serialization/resume, lifecycle legality, terminal-attempt closure, criterion revision history, exact acceptance-evidence provenance, final-state freshness after retries, unknown-mutation reconciliation, structured tool/task failures, bounded diagnostics, immutable failed attempts, retry budgets/order, malformed schemas, blockers, and completion gates.
 
-Issue #16 is a pure product-state model and does not claim real 1C behavior, so no real-1C gate is required for this change.
+Issue #16 is a pure product-state contract and performs no real 1C operation, so it does not require a real-1C gate.
