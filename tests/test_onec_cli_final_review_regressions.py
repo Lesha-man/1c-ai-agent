@@ -106,9 +106,7 @@ async def test_task_cancel_during_native_result_settle_returns_unknown_update(
         _settings(tmp_path, result_settle_seconds=1.0),
         runner=runner,
     )
-    task = asyncio.create_task(
-        adapter.update_database(OperationControls(timeout_seconds=2.0))
-    )
+    task = asyncio.create_task(adapter.update_database(OperationControls(timeout_seconds=2.0)))
 
     await runner.returned.wait()
     await asyncio.sleep(0.05)
