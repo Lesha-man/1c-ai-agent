@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import stat
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path, PurePosixPath
@@ -20,6 +21,7 @@ _SKILL_ROOTS = (
 _DEFAULT_MAX_SKILL_BYTES = 128 * 1024
 _DEFAULT_MAX_RESOURCE_BYTES = 2 * 1024 * 1024
 _DEFAULT_MAX_RESOURCES = 256
+_FILE_ATTRIBUTE_REPARSE_POINT = 0x400
 
 
 class SkillCatalogErrorKind(str, Enum):
@@ -92,7 +94,7 @@ class SkillCatalog:
     ) -> None:
         if max_skill_bytes <= 0 or max_resource_bytes <= 0 or max_resources <= 0:
             raise ValueError("catalog bounds must be positive")
-        self._root = root.resolve()
+        self._root = Path(os.path.abspath(os.fspath(root)))
         self._max_skill_bytes = max_skill_bytes
         self._max_resource_bytes = max_resource_bytes
         self._max_resources = max_resources
@@ -151,6 +153,8 @@ class SkillCatalog:
     ) -> LoadedSkill:
         if max_context_bytes <= 0:
             raise ValueError("max_context_bytes must be positive")
+        if len(resources) != len(set(resources)):
+            raise ValueError("resources must not contain duplicates")
         descriptor = self.get(skill_id)
         skill_dir = self._safe_path(PurePosixPath(descriptor.source_path).parent)
         instruction_path = skill_dir / "SKILL.md"
@@ -172,27 +176,26 @@ class SkillCatalog:
                     f"resource is not part of skill {skill_id}: {normalized}",
                     path=normalized,
                 )
-            resource_path = skill_dir / Path(*PurePosixPath(normalized).parts)
             remaining = max_context_bytes - total
             if remaining <= 0:
                 raise SkillCatalogError(
                     SkillCatalogErrorKind.SIZE_LIMIT,
                     f"selected cc-1c skill context exceeds {max_context_bytes} bytes",
                 )
+            resource_path = skill_dir.joinpath(*PurePosixPath(normalized).parts)
             data = self._read_regular(
                 resource_path,
                 max_bytes=min(self._max_resource_bytes, remaining),
                 kind=SkillCatalogErrorKind.UNSAFE_RESOURCE,
             )
-            text = self._decode_text(data, normalized)
-            total += len(data)
             loaded_resources.append(
                 LoadedResource(
                     path=normalized,
-                    text=text,
+                    text=self._decode_text(data, normalized),
                     sha256=hashlib.sha256(data).hexdigest(),
                 )
             )
+            total += len(data)
 
         return LoadedSkill(
             descriptor=descriptor,
@@ -208,12 +211,19 @@ class SkillCatalog:
         resources: Mapping[str, tuple[str, ...]] | None = None,
         max_context_bytes: int = 512 * 1024,
     ) -> tuple[LoadedSkill, ...]:
+        if max_context_bytes <= 0:
+            raise ValueError("max_context_bytes must be positive")
         if len(skill_ids) != len(set(skill_ids)):
             raise ValueError("skill_ids must not contain duplicates")
         selected = resources or {}
         loaded: list[LoadedSkill] = []
         remaining = max_context_bytes
         for skill_id in skill_ids:
+            if remaining <= 0:
+                raise SkillCatalogError(
+                    SkillCatalogErrorKind.SIZE_LIMIT,
+                    f"selected cc-1c context exceeds {max_context_bytes} bytes",
+                )
             skill = self.load(
                 skill_id,
                 resources=selected.get(skill_id, ()),
@@ -224,24 +234,29 @@ class SkillCatalog:
         return tuple(loaded)
 
     def _validate_materialization(self) -> None:
-        try:
-            info = self._root.lstat()
-        except OSError as exc:
+        info = self._lstat(
+            self._root,
+            SkillCatalogErrorKind.MATERIALIZATION_INVALID,
+            "cc-1c-skills root is unavailable",
+        )
+        if not stat.S_ISDIR(info.st_mode) or _is_link_like(self._root, info):
             raise SkillCatalogError(
                 SkillCatalogErrorKind.MATERIALIZATION_INVALID,
-                f"cc-1c-skills root is unavailable: {exc}",
-            ) from exc
-        if not self._root.is_dir() or self._root.is_symlink():
-            raise SkillCatalogError(
-                SkillCatalogErrorKind.MATERIALIZATION_INVALID,
-                "cc-1c-skills root must be a real directory",
+                "cc-1c-skills root must be a real non-link directory",
             )
-        if getattr(info, "st_file_attributes", 0) & 0x400:
-            raise SkillCatalogError(
-                SkillCatalogErrorKind.MATERIALIZATION_INVALID,
-                "cc-1c-skills root must not be a reparse point",
-            )
+
         marker = self._root / REVISION_MARKER
+        marker_info = self._lstat(
+            marker,
+            SkillCatalogErrorKind.MATERIALIZATION_INVALID,
+            f"missing or unreadable {REVISION_MARKER}",
+        )
+        if not stat.S_ISREG(marker_info.st_mode) or _is_link_like(marker, marker_info):
+            raise SkillCatalogError(
+                SkillCatalogErrorKind.MATERIALIZATION_INVALID,
+                f"{REVISION_MARKER} must be a regular non-link file",
+                path=REVISION_MARKER,
+            )
         try:
             revision = marker.read_text(encoding="ascii").strip()
         except (OSError, UnicodeError) as exc:
@@ -262,31 +277,66 @@ class SkillCatalog:
         found_root = False
         for relative_root in _SKILL_ROOTS:
             skill_root = self._safe_path(relative_root)
-            if not skill_root.exists():
+            try:
+                root_info = skill_root.lstat()
+            except FileNotFoundError:
                 continue
+            except OSError as exc:
+                raise SkillCatalogError(
+                    SkillCatalogErrorKind.MATERIALIZATION_INVALID,
+                    f"cannot inspect skill root {relative_root.as_posix()}: {exc}",
+                    path=relative_root.as_posix(),
+                ) from exc
             found_root = True
-            if skill_root.is_symlink() or not skill_root.is_dir():
+            if not stat.S_ISDIR(root_info.st_mode) or _is_link_like(skill_root, root_info):
                 raise SkillCatalogError(
                     SkillCatalogErrorKind.MATERIALIZATION_INVALID,
                     f"unsafe cc-1c skill root: {relative_root.as_posix()}",
                     path=relative_root.as_posix(),
                 )
-            for child in sorted(skill_root.iterdir(), key=lambda item: item.name.casefold()):
+            try:
+                children = sorted(skill_root.iterdir(), key=lambda item: item.name.casefold())
+            except OSError as exc:
+                raise SkillCatalogError(
+                    SkillCatalogErrorKind.MATERIALIZATION_INVALID,
+                    f"cannot enumerate skill root {relative_root.as_posix()}: {exc}",
+                    path=relative_root.as_posix(),
+                ) from exc
+            for child in children:
                 if child.name.startswith("."):
                     continue
-                if child.is_symlink() or not child.is_dir():
+                child_info = self._lstat(
+                    child,
+                    SkillCatalogErrorKind.UNSAFE_RESOURCE,
+                    "cannot inspect skill entry",
+                )
+                if _is_link_like(child, child_info):
                     raise SkillCatalogError(
                         SkillCatalogErrorKind.UNSAFE_RESOURCE,
-                        f"skill entry is not a real directory: {child.name}",
+                        f"skill entry is a link/reparse point: {self._relative(child)}",
                         path=self._relative(child),
                     )
-                skill_file = child / "SKILL.md"
-                if not skill_file.exists():
+                if not stat.S_ISDIR(child_info.st_mode):
                     continue
+                skill_file = child / "SKILL.md"
+                try:
+                    skill_file.lstat()
+                except FileNotFoundError:
+                    continue
+                except OSError as exc:
+                    raise SkillCatalogError(
+                        SkillCatalogErrorKind.MALFORMED_SKILL,
+                        f"cannot inspect skill metadata {self._relative(skill_file)}: {exc}",
+                        path=self._relative(skill_file),
+                    ) from exc
                 descriptor = self._descriptor(child, skill_file)
                 previous = discovered.get(descriptor.skill_id)
                 if previous is not None:
-                    if previous.provenance.sha256 != descriptor.provenance.sha256:
+                    if (
+                        previous.provenance.sha256 != descriptor.provenance.sha256
+                        or previous.resources != descriptor.resources
+                        or previous.description != descriptor.description
+                    ):
                         raise SkillCatalogError(
                             SkillCatalogErrorKind.DUPLICATE_SKILL,
                             f"platform skill copies differ for {descriptor.skill_id}",
@@ -306,25 +356,23 @@ class SkillCatalog:
             max_bytes=self._max_skill_bytes,
             kind=SkillCatalogErrorKind.MALFORMED_SKILL,
         )
-        text = self._decode_text(data, self._relative(skill_file))
-        metadata = _parse_frontmatter(text, self._relative(skill_file))
+        source_path = self._relative(skill_file)
+        metadata = _parse_frontmatter(self._decode_text(data, source_path), source_path)
         skill_id = metadata["name"].strip()
         description = metadata["description"].strip()
         if not _is_safe_skill_id(skill_id) or not description:
             raise SkillCatalogError(
                 SkillCatalogErrorKind.MALFORMED_SKILL,
-                f"invalid skill metadata in {self._relative(skill_file)}",
-                path=self._relative(skill_file),
+                f"invalid skill metadata in {source_path}",
+                path=source_path,
             )
         resources = self._list_resources(skill_dir)
-        prerequisites = _derive_prerequisites(resources)
-        source_path = self._relative(skill_file)
         return SkillDescriptor(
             skill_id=skill_id,
             name=skill_id,
             description=description,
             tags=_derive_tags(skill_id),
-            prerequisites=prerequisites,
+            prerequisites=_derive_prerequisites(resources),
             source_path=source_path,
             resources=resources,
             provenance=SkillProvenance(
@@ -337,24 +385,46 @@ class SkillCatalog:
 
     def _list_resources(self, skill_dir: Path) -> tuple[str, ...]:
         resources: list[str] = []
-        for current, dir_names, file_names in os.walk(skill_dir, followlinks=False):
+
+        def raise_walk_error(exc: OSError) -> None:
+            raise SkillCatalogError(
+                SkillCatalogErrorKind.UNSAFE_RESOURCE,
+                f"cannot enumerate skill resources: {exc}",
+                path=self._relative(skill_dir),
+            ) from exc
+
+        for current, dir_names, file_names in os.walk(
+            skill_dir,
+            followlinks=False,
+            onerror=raise_walk_error,
+        ):
             current_path = Path(current)
-            for name in list(dir_names):
+            for name in dir_names:
                 candidate = current_path / name
-                if candidate.is_symlink():
+                info = self._lstat(
+                    candidate,
+                    SkillCatalogErrorKind.UNSAFE_RESOURCE,
+                    "cannot inspect skill resource directory",
+                )
+                if not stat.S_ISDIR(info.st_mode) or _is_link_like(candidate, info):
                     raise SkillCatalogError(
                         SkillCatalogErrorKind.UNSAFE_RESOURCE,
-                        f"skill directory contains a link: {self._relative(candidate)}",
+                        f"skill directory contains an unsafe entry: {self._relative(candidate)}",
                         path=self._relative(candidate),
                     )
             for name in file_names:
                 candidate = current_path / name
                 if candidate == skill_dir / "SKILL.md":
                     continue
-                if candidate.is_symlink() or not candidate.is_file():
+                info = self._lstat(
+                    candidate,
+                    SkillCatalogErrorKind.UNSAFE_RESOURCE,
+                    "cannot inspect skill resource",
+                )
+                if not stat.S_ISREG(info.st_mode) or _is_link_like(candidate, info):
                     raise SkillCatalogError(
                         SkillCatalogErrorKind.UNSAFE_RESOURCE,
-                        f"skill resource is not a regular file: {self._relative(candidate)}",
+                        f"skill resource is not a regular non-link file: {self._relative(candidate)}",
                         path=self._relative(candidate),
                     )
                 resources.append(candidate.relative_to(skill_dir).as_posix())
@@ -388,11 +458,8 @@ class SkillCatalog:
         max_bytes: int,
         kind: SkillCatalogErrorKind,
     ) -> bytes:
-        try:
-            info = path.lstat()
-        except OSError as exc:
-            raise SkillCatalogError(kind, f"cannot inspect {self._relative(path)}: {exc}") from exc
-        if path.is_symlink() or not path.is_file():
+        info = self._lstat(path, kind, "cannot inspect cc-1c resource")
+        if not stat.S_ISREG(info.st_mode) or _is_link_like(path, info):
             raise SkillCatalogError(
                 kind,
                 f"cc-1c resource must be a regular non-link file: {self._relative(path)}",
@@ -407,7 +474,11 @@ class SkillCatalog:
         try:
             data = path.read_bytes()
         except OSError as exc:
-            raise SkillCatalogError(kind, f"cannot read {self._relative(path)}: {exc}") from exc
+            raise SkillCatalogError(
+                kind,
+                f"cannot read {self._relative(path)}: {exc}",
+                path=self._relative(path),
+            ) from exc
         if len(data) > max_bytes:
             raise SkillCatalogError(
                 SkillCatalogErrorKind.SIZE_LIMIT,
@@ -427,11 +498,32 @@ class SkillCatalog:
                 path=path,
             ) from exc
 
+    def _lstat(
+        self,
+        path: Path,
+        kind: SkillCatalogErrorKind,
+        message: str,
+    ) -> os.stat_result:
+        try:
+            return path.lstat()
+        except OSError as exc:
+            raise SkillCatalogError(
+                kind,
+                f"{message}: {self._relative(path)}: {exc}",
+                path=self._relative(path),
+            ) from exc
+
     def _relative(self, path: Path) -> str:
         try:
             return path.relative_to(self._root).as_posix()
         except ValueError:
             return str(path)
+
+
+def _is_link_like(path: Path, info: os.stat_result) -> bool:
+    return stat.S_ISLNK(info.st_mode) or bool(
+        getattr(info, "st_file_attributes", 0) & _FILE_ATTRIBUTE_REPARSE_POINT
+    ) or path.is_symlink()
 
 
 def _parse_frontmatter(text: str, path: str) -> dict[str, str]:
@@ -443,25 +535,29 @@ def _parse_frontmatter(text: str, path: str) -> dict[str, str]:
             path=path,
         )
     metadata: dict[str, str] = {}
+    closed = False
     for line in lines[1:]:
         if line.strip() == "---":
+            closed = True
             break
         if not line or line[:1].isspace() or ":" not in line:
             continue
         key, value = line.split(":", 1)
         if key in {"name", "description"}:
             metadata[key] = value.strip().strip('"').strip("'")
-    if "name" not in metadata or "description" not in metadata:
+    if not closed or "name" not in metadata or "description" not in metadata:
         raise SkillCatalogError(
             SkillCatalogErrorKind.MALFORMED_SKILL,
-            f"skill frontmatter is missing name/description: {path}",
+            f"skill frontmatter is incomplete: {path}",
             path=path,
         )
     return metadata
 
 
 def _is_safe_skill_id(value: str) -> bool:
-    return bool(value) and all(char.isascii() and (char.isalnum() or char in "-_") for char in value)
+    return bool(value) and all(
+        char.isascii() and (char.isalnum() or char in "-_") for char in value
+    )
 
 
 def _derive_tags(skill_id: str) -> tuple[str, ...]:
@@ -477,8 +573,7 @@ def _derive_tags(skill_id: str) -> tuple[str, ...]:
         "web": "web-test",
         "bsl": "bsl",
     }
-    first = lower.split("-", 1)[0]
-    mapped = prefix_tags.get(first)
+    mapped = prefix_tags.get(lower.split("-", 1)[0])
     if mapped:
         tags.add(mapped)
     return tuple(sorted(tags))
@@ -495,7 +590,12 @@ def _derive_prerequisites(resources: tuple[str, ...]) -> tuple[str, ...]:
 
 def _normalize_relative_resource(value: str) -> str:
     normalized = PurePosixPath(value.replace("\\", "/"))
-    if not value or normalized.is_absolute() or ".." in normalized.parts or str(normalized) == ".":
+    if (
+        not value
+        or normalized.is_absolute()
+        or ".." in normalized.parts
+        or str(normalized) == "."
+    ):
         raise SkillCatalogError(
             SkillCatalogErrorKind.UNSAFE_RESOURCE,
             f"resource path must be safe and relative: {value!r}",
