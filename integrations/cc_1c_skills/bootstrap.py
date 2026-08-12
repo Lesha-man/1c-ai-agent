@@ -13,7 +13,13 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
-from .catalog import PINNED_REVISION, REVISION_MARKER, UPSTREAM_REPOSITORY
+from .catalog import (
+    PINNED_REVISION,
+    REVISION_MARKER,
+    UPSTREAM_REPOSITORY,
+    SkillCatalog,
+    SkillCatalogError,
+)
 
 _ARCHIVE_URL = f"https://api.github.com/repos/{UPSTREAM_REPOSITORY}/tarball/{PINNED_REVISION}"
 _LATEST_URL = f"https://api.github.com/repos/{UPSTREAM_REPOSITORY}/commits/main"
@@ -58,6 +64,7 @@ def materialize(
     if destination.exists() or destination.is_symlink():
         existing = _validate_existing_destination(destination)
         if existing == PINNED_REVISION:
+            _validate_existing_catalog(destination)
             return destination
         raise SkillBootstrapError(
             f"destination already contains revision {existing or '<empty>'}; "
@@ -68,16 +75,29 @@ def materialize(
     getter = http_get or _http_get
     archive = getter(_ARCHIVE_URL, _MAX_ARCHIVE_BYTES)
     temp_root = Path(tempfile.mkdtemp(prefix=".cc-1c-skills-", dir=destination.parent))
-    committed = False
     try:
         _extract_pinned_archive(archive, temp_root)
         (temp_root / REVISION_MARKER).write_bytes((PINNED_REVISION + "\n").encode("ascii"))
         os.replace(temp_root, destination)
-        committed = True
         return destination
-    finally:
-        if not committed:
-            shutil.rmtree(temp_root, ignore_errors=True)
+    except Exception as exc:
+        try:
+            shutil.rmtree(temp_root)
+        except OSError as cleanup_exc:
+            raise SkillBootstrapError(
+                f"materialization failed ({exc}); additionally failed to remove partial "
+                f"materialization {temp_root}: {cleanup_exc}"
+            ) from exc
+        raise
+
+
+def _validate_existing_catalog(destination: Path) -> None:
+    try:
+        SkillCatalog(destination)
+    except SkillCatalogError as exc:
+        raise SkillBootstrapError(
+            f"existing pinned materialization is invalid: {destination}: {exc}"
+        ) from exc
 
 
 def check_for_update(*, http_get: HttpGet | None = None) -> UpdateCheck:
