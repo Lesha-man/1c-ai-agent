@@ -50,6 +50,8 @@ class FilesystemWorkspace(_impl.FilesystemWorkspace):
         )
         try:
             self._anchored_root_identity: RootIdentity = capture_root_identity(self._root)
+            self._anchored_state_identity: RootIdentity = capture_root_identity(self._state_root)
+            self._anchored_blob_identity: RootIdentity = capture_root_identity(self._blob_root)
         except OSError as exc:
             try:
                 super().cleanup()
@@ -57,7 +59,7 @@ class FilesystemWorkspace(_impl.FilesystemWorkspace):
                 pass
             raise WorkspaceError(
                 WorkspaceErrorKind.INVALID_PATH,
-                f"failed to anchor workspace root {self._root}: {exc}",
+                f"failed to anchor workspace directories: {exc}",
             ) from exc
 
     @staticmethod
@@ -122,8 +124,8 @@ class FilesystemWorkspace(_impl.FilesystemWorkspace):
         try:
             cleanup_owned_state(
                 self._state_root,
-                self._state_root_identity,
-                self._blob_root_identity,
+                self._anchored_state_identity,
+                self._anchored_blob_identity,
                 self._ownership_marker.name,
                 self._workspace_id + "\n",
             )
