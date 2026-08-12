@@ -128,6 +128,56 @@ def _linux_open_beneath(
         raise
 
 
+def _linux_ensure_parents(root_fd: int, parts: tuple[str, ...]) -> None:
+    if not parts:
+        return
+    directory_flags = (
+        os.O_RDONLY | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_DIRECTORY", 0)
+    )
+    first_missing: int | None = None
+    for index in range(len(parts)):
+        try:
+            fd = _linux_open_beneath(root_fd, parts[: index + 1], directory_flags)
+        except FileNotFoundError:
+            first_missing = index
+            break
+        else:
+            os.close(fd)
+    if first_missing is None:
+        return
+    if first_missing != 0:
+        raise atomic.AnchoredPathError(
+            "cannot safely create a missing Linux parent below a pre-existing movable directory"
+        )
+
+    current = os.dup(root_fd)
+    try:
+        for part in parts:
+            try:
+                os.mkdir(part, 0o755, dir_fd=current)
+            except FileExistsError as exc:
+                raise atomic.AnchoredPathError(
+                    "workspace parent appeared concurrently during Linux creation"
+                ) from exc
+            child = os.open(
+                part,
+                directory_flags | getattr(os, "O_NOFOLLOW", 0),
+                dir_fd=current,
+            )
+            info = os.fstat(child)
+            if not stat.S_ISDIR(info.st_mode):
+                os.close(child)
+                raise atomic.AnchoredPathError(
+                    f"created Linux workspace parent is not a directory: {part}"
+                )
+            os.close(current)
+            current = child
+        check_fd = _linux_open_beneath(root_fd, parts, directory_flags)
+        os.close(check_fd)
+    finally:
+        os.close(current)
+
+
 def _linux_read_source(
     root: Path,
     expected_identity: atomic.RootIdentity,
@@ -161,6 +211,7 @@ def _linux_write_source(
         try:
             fd = _linux_open_beneath(root_fd, parts, base_flags)
         except FileNotFoundError:
+            _linux_ensure_parents(root_fd, parts[:-1])
             fd = _linux_open_beneath(
                 root_fd,
                 parts,
