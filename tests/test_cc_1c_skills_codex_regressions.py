@@ -105,7 +105,7 @@ def test_materialize_reports_cleanup_failure_without_losing_primary_error(
     def cleanup_failure(_path: Path) -> None:
         raise PermissionError("scanner keeps partial cache open")
 
-    monkeypatch.setattr(bootstrap_module.shutil, "rmtree", cleanup_failure)
+    monkeypatch.setattr(vars(bootstrap_module)["shutil"], "rmtree", cleanup_failure)
 
     with pytest.raises(SkillBootstrapError) as captured:
         materialize(tmp_path / "materialized", http_get=lambda *_args: b"not a gzip tar")
