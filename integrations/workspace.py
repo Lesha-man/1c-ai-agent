@@ -25,6 +25,7 @@ from ._workspace_atomic import (
     cleanup_owned_state,
 )
 from ._workspace_bounded_diff import bounded_diff
+from ._workspace_posix_cleanup import cleanup_owned_state_contents
 from ._workspace_safe_io import (
     read_blob_anchored,
     read_source_anchored,
@@ -278,13 +279,22 @@ class FilesystemWorkspace(_impl.FilesystemWorkspace):
         if self._cleaned:
             return
         try:
-            cleanup_owned_state(
-                self._state_root,
-                self._anchored_state_identity,
-                self._anchored_blob_identity,
-                self._ownership_marker.name,
-                self._workspace_id + "\n",
-            )
+            if os.name == "nt":
+                cleanup_owned_state(
+                    self._state_root,
+                    self._anchored_state_identity,
+                    self._anchored_blob_identity,
+                    self._ownership_marker.name,
+                    self._workspace_id + "\n",
+                )
+            else:
+                cleanup_owned_state_contents(
+                    self._state_root,
+                    self._anchored_state_identity,
+                    self._anchored_blob_identity,
+                    self._ownership_marker.name,
+                    self._workspace_id + "\n",
+                )
         except (AnchoredPathError, OSError, UnicodeError) as exc:
             raise WorkspaceError(
                 WorkspaceErrorKind.CLEANUP_FAILED,
