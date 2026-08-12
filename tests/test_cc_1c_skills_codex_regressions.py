@@ -151,9 +151,7 @@ def test_materialize_rejects_windows_nonportable_archive_components(
     tmp_path: Path,
     leaf: str,
 ) -> None:
-    archive = _archive(
-        ((f"cc-1c-skills-pin/.claude/skills/cf-info/{leaf}", b"unsafe\n"),)
-    )
+    archive = _archive(((f"cc-1c-skills-pin/.claude/skills/cf-info/{leaf}", b"unsafe\n"),))
 
     with pytest.raises(SkillBootstrapError, match="unsafe portable archive path"):
         materialize(tmp_path / "materialized", http_get=lambda *_args: archive)
