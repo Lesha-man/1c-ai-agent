@@ -102,36 +102,67 @@ class AsyncOwnedProcessRunner:
             raise ProcessStartupError(str(exc)) from exc
 
         communicate = asyncio.create_task(process.communicate())
-        while not communicate.done():
-            if controls.cancellation is not None and controls.cancellation.is_cancelled:
-                stdout, stderr, terminated = await self._stop_owned(process, communicate)
-                return self._outcome(
-                    started_at,
-                    process.returncode,
-                    stdout,
-                    stderr,
-                    cancelled=True,
-                    termination_confirmed=terminated,
+        try:
+            while not communicate.done():
+                if controls.cancellation is not None and controls.cancellation.is_cancelled:
+                    stdout, stderr, terminated = await self._stop_owned(process, communicate)
+                    return self._outcome(
+                        started_at,
+                        process.returncode,
+                        stdout,
+                        stderr,
+                        cancelled=True,
+                        termination_confirmed=terminated,
+                    )
+
+                remaining = limit_seconds - (perf_counter() - started_at)
+                if remaining <= 0:
+                    stdout, stderr, terminated = await self._stop_owned(process, communicate)
+                    return self._outcome(
+                        started_at,
+                        process.returncode,
+                        stdout,
+                        stderr,
+                        timed_out=True,
+                        termination_confirmed=terminated,
+                    )
+                await asyncio.wait(
+                    {communicate},
+                    timeout=min(self._poll_interval_seconds, remaining),
                 )
 
-            remaining = limit_seconds - (perf_counter() - started_at)
-            if remaining <= 0:
-                stdout, stderr, terminated = await self._stop_owned(process, communicate)
-                return self._outcome(
-                    started_at,
-                    process.returncode,
-                    stdout,
-                    stderr,
-                    timed_out=True,
-                    termination_confirmed=terminated,
-                )
-            await asyncio.wait(
-                {communicate},
-                timeout=min(self._poll_interval_seconds, remaining),
+            stdout, stderr = await communicate
+            return self._outcome(started_at, process.returncode, stdout, stderr)
+        except asyncio.CancelledError:
+            # Task.cancel() is another cancellation boundary, distinct from the contract token.
+            # Normalize it only after the exact child owned by this runner has been killed and
+            # awaited, so UpdateDBCfg can report unknown mutation state through the adapter.
+            stdout, stderr, terminated = await self._stop_owned_after_task_cancel(
+                process,
+                communicate,
+            )
+            return self._outcome(
+                started_at,
+                process.returncode,
+                stdout,
+                stderr,
+                cancelled=True,
+                termination_confirmed=terminated,
             )
 
-        stdout, stderr = await communicate
-        return self._outcome(started_at, process.returncode, stdout, stderr)
+    async def _stop_owned_after_task_cancel(
+        self,
+        process: asyncio.subprocess.Process,
+        communicate: asyncio.Task[tuple[bytes, bytes]],
+    ) -> tuple[bytes, bytes, bool]:
+        cleanup = asyncio.create_task(self._stop_owned(process, communicate))
+        while True:
+            try:
+                return await asyncio.shield(cleanup)
+            except asyncio.CancelledError:
+                # Repeated caller cancellation must not interrupt owned-child cleanup.
+                if cleanup.done():
+                    return cleanup.result()
 
     async def _stop_owned(
         self,
@@ -141,6 +172,15 @@ class AsyncOwnedProcessRunner:
         if process.returncode is None:
             with contextlib.suppress(ProcessLookupError):
                 process.kill()
+        if communicate.cancelled():
+            try:
+                await asyncio.wait_for(
+                    process.wait(),
+                    timeout=self._termination_grace_seconds,
+                )
+            except TimeoutError:
+                return b"", b"", process.returncode is not None
+            return b"", b"", True
         try:
             stdout, stderr = await asyncio.wait_for(
                 asyncio.shield(communicate),
