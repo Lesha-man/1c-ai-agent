@@ -5,6 +5,7 @@ from pathlib import Path
 
 import pytest
 
+import integrations._workspace_impl as impl_module
 from integrations.workspace import FilesystemWorkspace
 from tools.workspace import WorkspaceError, WorkspaceErrorKind, WorkspacePath
 
@@ -31,30 +32,20 @@ def test_constructor_failure_never_recursively_deletes_replaced_state_root(
     root.mkdir()
     state = tmp_path / "state"
     original_state = tmp_path / "original-state"
-    marker = state / ".onec-agent-workspace-owned"
-    original_write_text = Path.write_text
 
-    def fail_marker_write(
-        candidate: Path,
-        data: str,
-        encoding: str | None = None,
-        errors: str | None = None,
-        newline: str | None = None,
-    ) -> int:
-        if candidate == marker:
-            state.rename(original_state)
-            state.mkdir()
-            (state / "caller-owned.txt").write_bytes(b"keep\n")
-            raise OSError("injected ownership-marker initialization failure")
-        return original_write_text(
-            candidate,
-            data,
-            encoding=encoding,
-            errors=errors,
-            newline=newline,
-        )
+    def fail_initialize(
+        state_root: Path,
+        expected_identity: tuple[int, int],
+        marker_name: str,
+        marker_value: str,
+    ) -> tuple[int, int]:
+        del expected_identity, marker_name, marker_value
+        state_root.rename(original_state)
+        state_root.mkdir()
+        (state_root / "caller-owned.txt").write_bytes(b"keep\n")
+        raise OSError("injected anchored ownership initialization failure")
 
-    monkeypatch.setattr(Path, "write_text", fail_marker_write)
+    monkeypatch.setattr(impl_module, "initialize_owned_state", fail_initialize)
 
     with pytest.raises(WorkspaceError) as captured:
         FilesystemWorkspace(root, state_root=state)
