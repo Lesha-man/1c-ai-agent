@@ -130,7 +130,7 @@ def _win_initialize_owned_state(
             state_handle,
             marker_name,
             desired=(atomic._FILE_WRITE_DATA | atomic._FILE_READ_ATTRIBUTES | atomic._SYNCHRONIZE),
-            disposition=2,  # FILE_CREATE
+            disposition=2,
             options=(
                 atomic._FILE_NON_DIRECTORY_FILE
                 | atomic._FILE_SYNCHRONOUS_IO_NONALERT
@@ -138,9 +138,12 @@ def _win_initialize_owned_state(
             ),
         )
         try:
-            marker_fd = msvcrt.open_osfhandle(
-                int(marker_handle.value),
-                os.O_WRONLY | getattr(os, "O_BINARY", 0),
+            open_osfhandle = getattr(msvcrt, "open_osfhandle")
+            marker_fd = int(
+                open_osfhandle(
+                    int(marker_handle.value),
+                    os.O_WRONLY | getattr(os, "O_BINARY", 0),
+                )
             )
         except Exception:
             api.CloseHandle(marker_handle)
@@ -164,7 +167,7 @@ def _win_initialize_owned_state(
                 | atomic._DELETE
                 | atomic._SYNCHRONIZE
             ),
-            disposition=2,  # FILE_CREATE
+            disposition=2,
             options=(
                 atomic._FILE_DIRECTORY_FILE
                 | atomic._FILE_SYNCHRONOUS_IO_NONALERT
