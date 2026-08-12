@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import asyncio
-import subprocess
 import sys
 from pathlib import Path
 
@@ -133,11 +132,13 @@ def test_manifest_exposes_only_check_and_explicit_disposable_update(tmp_path: Pa
 
 @pytest.mark.asyncio
 async def test_owned_process_timeout_kills_only_the_created_child() -> None:
-    unrelated = subprocess.Popen(
-        [sys.executable, "-c", "import time; time.sleep(30)"],
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
+    unrelated = await asyncio.create_subprocess_exec(
+        sys.executable,
+        "-c",
+        "import time; time.sleep(30)",
+        stdin=asyncio.subprocess.DEVNULL,
+        stdout=asyncio.subprocess.DEVNULL,
+        stderr=asyncio.subprocess.DEVNULL,
     )
     try:
         runner = AsyncOwnedProcessRunner(
@@ -155,11 +156,11 @@ async def test_owned_process_timeout_kills_only_the_created_child() -> None:
         assert outcome.started
         assert outcome.timed_out
         assert outcome.termination_confirmed
-        assert unrelated.poll() is None
+        assert unrelated.returncode is None
     finally:
-        if unrelated.poll() is None:
+        if unrelated.returncode is None:
             unrelated.terminate()
-        unrelated.wait(timeout=5)
+        await asyncio.wait_for(unrelated.wait(), timeout=5)
 
 
 @pytest.mark.asyncio
@@ -213,7 +214,9 @@ async def test_result_file_may_arrive_shortly_after_process_exit(tmp_path: Path)
 
 
 @pytest.mark.asyncio
-async def test_missing_result_is_check_failure_but_unknown_after_update_start(tmp_path: Path) -> None:
+async def test_missing_result_is_check_failure_but_unknown_after_update_start(
+    tmp_path: Path,
+) -> None:
     check = OneCCliAdapter(
         _settings(tmp_path / "check", result_settle_seconds=0.01),
         runner=ScriptedRunner(native_result=None),
