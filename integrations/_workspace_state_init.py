@@ -138,7 +138,7 @@ def _win_initialize_owned_state(
             ),
         )
         try:
-            open_osfhandle = getattr(msvcrt, "open_osfhandle")
+            open_osfhandle = vars(msvcrt)["open_osfhandle"]
             marker_fd = int(
                 open_osfhandle(
                     int(marker_handle.value),
