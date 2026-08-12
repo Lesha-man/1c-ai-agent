@@ -65,13 +65,12 @@ class FilesystemWorkspace(_impl.FilesystemWorkspace):
                 f"failed to anchor workspace directories: {exc}",
             ) from exc
         if (
-            anchored_root != self._root_identity
-            or anchored_state != self._state_root_identity
-            or anchored_blob != self._blob_root_identity
+            anchored_state != self._blob_root_identity.state_native_identity
+            or anchored_blob != self._blob_root_identity.blob_native_identity
         ):
             raise WorkspaceError(
                 WorkspaceErrorKind.INVALID_PATH,
-                "workspace/state directory identity changed during anchored initialization",
+                "workspace state directory identity changed during anchored initialization",
             )
         self._anchored_root_identity: RootIdentity = anchored_root
         self._anchored_state_identity: RootIdentity = anchored_state
