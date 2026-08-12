@@ -501,10 +501,9 @@ class SkillCatalog:
             ) from exc
         try:
             opened = os.fstat(fd)
-            if (
-                not stat.S_ISREG(opened.st_mode)
-                or (int(opened.st_dev), int(opened.st_ino))
-                != (int(info.st_dev), int(info.st_ino))
+            if not stat.S_ISREG(opened.st_mode) or (int(opened.st_dev), int(opened.st_ino)) != (
+                int(info.st_dev),
+                int(info.st_ino),
             ):
                 raise SkillCatalogError(
                     kind,
