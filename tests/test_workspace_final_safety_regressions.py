@@ -45,23 +45,31 @@ def test_snapshot_blob_non_regular_entry_is_rejected_before_read(
     baseline = workspace.create_task_baseline()
 
     if os.name == "nt":
-        original_validator = safe_io._win_require_single_link_regular
+        original_windows_validator = safe_io._win_require_single_link_regular
 
-        def reject_blob(info: object, label: str) -> None:
+        def reject_blob_windows(info: object, label: str) -> None:
             if "snapshot blob" in label:
                 raise AnchoredPathError("simulated non-regular snapshot blob")
-            original_validator(info, label)
+            original_windows_validator(info, label)
 
-        monkeypatch.setattr(safe_io, "_win_require_single_link_regular", reject_blob)
+        monkeypatch.setattr(
+            safe_io,
+            "_win_require_single_link_regular",
+            reject_blob_windows,
+        )
     else:
-        original_validator = safe_io._require_single_link_regular
+        original_posix_validator = safe_io._require_single_link_regular
 
-        def reject_blob(info: os.stat_result, label: str) -> None:
+        def reject_blob_posix(info: os.stat_result, label: str) -> None:
             if "snapshot blob" in label:
                 raise AnchoredPathError("simulated non-regular snapshot blob")
-            original_validator(info, label)
+            original_posix_validator(info, label)
 
-        monkeypatch.setattr(safe_io, "_require_single_link_regular", reject_blob)
+        monkeypatch.setattr(
+            safe_io,
+            "_require_single_link_regular",
+            reject_blob_posix,
+        )
 
     with pytest.raises(WorkspaceError) as store_error:
         workspace.create_attempt_snapshot()
