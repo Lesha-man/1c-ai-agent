@@ -15,6 +15,7 @@ from uuid import uuid4
 from tools.onec import (
     DEFAULT_CONTROLS,
     MAX_DIAGNOSTIC_RAW_CHARS,
+    MAX_FAILURE_MESSAGE_CHARS,
     Capability,
     CapabilityManifest,
     CapabilityName,
@@ -334,58 +335,106 @@ class OneCCliAdapter:
         try:
             outcome = await self._runner.run(request, controls)
         except ProcessStartupError as exc:
+            detail = str(exc)
             return self._failed(
                 operation,
                 FailureKind.PLATFORM_STARTUP,
                 Retryability.SAFE,
                 MutationState.NOT_MUTATED,
-                f"1C platform process could not start: {exc}",
+                f"1C platform process could not start: {detail}",
                 duration_seconds=max(0.0, perf_counter() - operation_started),
+                diagnostics=(
+                    Diagnostic.bounded(
+                        "onec.platform_startup",
+                        "1C platform process could not start",
+                        detail,
+                    ),
+                ),
             )
 
-        diagnostics = list(await self._process_diagnostics(outcome, log_path))
-        if outcome.cancelled:
-            duration = max(0.0, perf_counter() - operation_started)
-            if operation is CapabilityName.UPDATE_DATABASE and outcome.started:
-                diagnostics.append(
-                    Diagnostic.bounded(
-                        "onec.cancelled_unknown_state",
-                        "UpdateDBCfg was cancelled after process start; reconcile the TEST infobase",
+        diagnostics: list[Diagnostic] = []
+        try:
+            diagnostics.extend(await self._process_diagnostics(outcome, log_path))
+            if outcome.cancelled:
+                evidence = await self._collect_evidence(run_dir, result_path, log_path)
+                duration = max(0.0, perf_counter() - operation_started)
+                if operation is CapabilityName.UPDATE_DATABASE and outcome.started:
+                    diagnostics.append(
+                        Diagnostic.bounded(
+                            "onec.cancelled_unknown_state",
+                            "UpdateDBCfg was cancelled after process start; reconcile the TEST infobase",
+                        )
                     )
+                    return self._unknown_update(
+                        duration,
+                        evidence,
+                        tuple(diagnostics),
+                        "UpdateDBCfg cancelled",
+                    )
+                return self._cancelled(
+                    operation,
+                    duration,
+                    "operation cancelled",
+                    evidence=evidence,
+                    diagnostics=tuple(diagnostics),
                 )
+            if outcome.timed_out:
+                evidence = await self._collect_evidence(run_dir, result_path, log_path)
+                duration = max(0.0, perf_counter() - operation_started)
+                if operation is CapabilityName.UPDATE_DATABASE and outcome.started:
+                    diagnostics.append(
+                        Diagnostic.bounded(
+                            "onec.timeout_unknown_state",
+                            "UpdateDBCfg timed out after process start; reconcile the TEST infobase",
+                        )
+                    )
+                    return self._unknown_update(
+                        duration,
+                        evidence,
+                        tuple(diagnostics),
+                        "UpdateDBCfg timed out",
+                    )
+                return self._failed(
+                    operation,
+                    FailureKind.TIMEOUT,
+                    Retryability.SAFE,
+                    MutationState.NOT_MUTATED,
+                    "1C process timed out before a successful authoritative result",
+                    duration_seconds=duration,
+                    evidence=evidence,
+                    diagnostics=tuple(diagnostics),
+                )
+
+            native = await self._await_native_result(result_path, controls, operation_started)
+            evidence = await self._collect_evidence(run_dir, result_path, log_path)
+        except asyncio.CancelledError:
+            evidence = await self._collect_evidence_after_task_cancel(
+                run_dir,
+                result_path,
+                log_path,
+            )
+            duration = max(0.0, perf_counter() - operation_started)
+            diagnostics.append(
+                Diagnostic.bounded(
+                    "onec.task_cancelled_after_process",
+                    "caller task was cancelled after the 1C process started; retained evidence was collected",
+                )
+            )
+            if operation is CapabilityName.UPDATE_DATABASE and outcome.started:
                 return self._unknown_update(
-                    duration, (), tuple(diagnostics), "UpdateDBCfg cancelled"
+                    duration,
+                    evidence,
+                    tuple(diagnostics),
+                    "UpdateDBCfg task cancelled after process start",
                 )
             return self._cancelled(
                 operation,
                 duration,
-                "operation cancelled",
-                diagnostics=tuple(diagnostics),
-            )
-        if outcome.timed_out:
-            duration = max(0.0, perf_counter() - operation_started)
-            if operation is CapabilityName.UPDATE_DATABASE and outcome.started:
-                diagnostics.append(
-                    Diagnostic.bounded(
-                        "onec.timeout_unknown_state",
-                        "UpdateDBCfg timed out after process start; reconcile the TEST infobase",
-                    )
-                )
-                return self._unknown_update(
-                    duration, (), tuple(diagnostics), "UpdateDBCfg timed out"
-                )
-            return self._failed(
-                operation,
-                FailureKind.TIMEOUT,
-                Retryability.SAFE,
-                MutationState.NOT_MUTATED,
-                "1C process timed out before a successful authoritative result",
-                duration_seconds=duration,
+                "operation task cancelled after 1C process start",
+                evidence=evidence,
                 diagnostics=tuple(diagnostics),
             )
 
-        native = await self._await_native_result(result_path, controls, operation_started)
-        evidence = await self._collect_evidence(run_dir, result_path, log_path)
         duration = max(0.0, perf_counter() - operation_started)
         diagnostics.extend(self._native_diagnostics(native, outcome))
 
@@ -547,6 +596,20 @@ class OneCCliAdapter:
             )
         return tuple(evidence)
 
+    async def _collect_evidence_after_task_cancel(
+        self,
+        run_dir: Path,
+        result_path: Path,
+        log_path: Path,
+    ) -> tuple[EvidenceRef, ...]:
+        collect = asyncio.create_task(self._collect_evidence(run_dir, result_path, log_path))
+        while True:
+            try:
+                return await asyncio.shield(collect)
+            except asyncio.CancelledError:
+                if collect.done():
+                    return collect.result()
+
     async def _process_diagnostics(
         self,
         outcome: ProcessOutcome,
@@ -623,7 +686,7 @@ class OneCCliAdapter:
             scope=OperationScope.full(),
             failure=OperationFailure(
                 FailureKind.CAPABILITY_UNAVAILABLE,
-                reason,
+                _bounded_failure_message(reason),
                 Retryability.NEVER,
                 MutationState.NOT_MUTATED,
             ),
@@ -647,7 +710,7 @@ class OneCCliAdapter:
             diagnostics=diagnostics,
             failure=OperationFailure(
                 FailureKind.CANCELLED,
-                message,
+                _bounded_failure_message(message),
                 Retryability.NEVER,
                 MutationState.NOT_MUTATED,
             ),
@@ -683,7 +746,7 @@ class OneCCliAdapter:
             diagnostics=diagnostics,
             failure=OperationFailure(
                 FailureKind.UNKNOWN_STATE,
-                message,
+                _bounded_failure_message(message),
                 Retryability.AFTER_RECONCILIATION,
                 MutationState.UNKNOWN,
             ),
@@ -708,7 +771,12 @@ class OneCCliAdapter:
             scope=OperationScope.full(),
             evidence=evidence,
             diagnostics=diagnostics,
-            failure=OperationFailure(kind, message, retryability, mutation_state),
+            failure=OperationFailure(
+                kind,
+                _bounded_failure_message(message),
+                retryability,
+                mutation_state,
+            ),
         )
 
 
@@ -719,6 +787,12 @@ def _remaining_seconds(controls: OperationControls, operation_started: float) ->
     if controls.deadline is not None:
         limits.append((controls.deadline - datetime.now(UTC)).total_seconds())
     return min(limits)
+
+
+def _bounded_failure_message(message: str) -> str:
+    if len(message) <= MAX_FAILURE_MESSAGE_CHARS:
+        return message
+    return message[: MAX_FAILURE_MESSAGE_CHARS - 1] + "…"
 
 
 def _parse_native_result(path: Path) -> _NativeResult:
