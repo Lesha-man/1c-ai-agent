@@ -9,22 +9,22 @@ from . import _workspace_atomic as atomic
 
 def initialize_owned_state(
     state_root: Path,
-    expected_identity: atomic.RootIdentity,
+    expected_path_identity: atomic.RootIdentity,
     marker_name: str,
     marker_value: str,
-) -> atomic.RootIdentity:
-    """Create the ownership marker/blob store relative to the recorded state directory."""
+) -> tuple[atomic.RootIdentity, atomic.RootIdentity]:
+    """Initialize state through the recorded directory and return native state/blob identities."""
     marker_bytes = marker_value.encode("ascii")
     if os.name == "nt":
         return _win_initialize_owned_state(
             state_root,
-            expected_identity,
+            expected_path_identity,
             marker_name,
             marker_bytes,
         )
     return _posix_initialize_owned_state(
         state_root,
-        expected_identity,
+        expected_path_identity,
         marker_name,
         marker_bytes,
     )
@@ -41,12 +41,13 @@ def _write_all(fd: int, content: bytes) -> None:
 
 def _posix_initialize_owned_state(
     state_root: Path,
-    expected_identity: atomic.RootIdentity,
+    expected_path_identity: atomic.RootIdentity,
     marker_name: str,
     marker_bytes: bytes,
-) -> atomic.RootIdentity:
-    state_fd = atomic._posix_open_root(state_root, expected_identity)
+) -> tuple[atomic.RootIdentity, atomic.RootIdentity]:
+    state_fd = atomic._posix_open_root(state_root, expected_path_identity)
     try:
+        state_identity = atomic._identity(os.fstat(state_fd))
         marker_fd = os.open(
             marker_name,
             os.O_WRONLY
@@ -80,26 +81,30 @@ def _posix_initialize_owned_state(
         finally:
             os.close(blob_fd)
         os.fsync(state_fd)
-        return blob_identity
+        return state_identity, blob_identity
     finally:
         os.close(state_fd)
 
 
 def _win_initialize_owned_state(
     state_root: Path,
-    expected_identity: atomic.RootIdentity,
+    expected_path_identity: atomic.RootIdentity,
     marker_name: str,
     marker_bytes: bytes,
-) -> atomic.RootIdentity:
+) -> tuple[atomic.RootIdentity, atomic.RootIdentity]:
     import msvcrt
 
     api = atomic._win_api()
+    # writable=True intentionally denies delete sharing. After this succeeds, the pathname
+    # cannot be renamed/replaced until state_handle is closed.
     state_handle = atomic._win_open_root(api, state_root, writable=True)
     try:
-        if atomic._win_identity(api, state_handle) != expected_identity:
+        path_info = state_root.lstat()
+        if atomic._identity(path_info) != expected_path_identity:
             raise atomic.AnchoredPathError(
-                "workspace state identity changed before ownership initialization"
+                "workspace state path identity changed before ownership initialization"
             )
+        state_identity = atomic._win_identity(api, state_handle)
 
         marker_handle = atomic._win_open_relative(
             api,
@@ -148,8 +153,9 @@ def _win_initialize_owned_state(
                 or attributes & atomic._FILE_ATTRIBUTE_REPARSE_POINT
             ):
                 raise atomic.AnchoredPathError("snapshot blob store is not a real directory")
-            return atomic._win_identity(api, blob_handle)
+            blob_identity = atomic._win_identity(api, blob_handle)
         finally:
             api.CloseHandle(blob_handle)
+        return state_identity, blob_identity
     finally:
         api.CloseHandle(state_handle)
