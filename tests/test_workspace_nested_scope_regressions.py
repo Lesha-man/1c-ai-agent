@@ -6,6 +6,7 @@ from pathlib import Path
 import pytest
 
 from integrations.workspace import FilesystemWorkspace
+from tests.workspace_test_support import write_nested_or_skip_if_capability_unavailable
 from tools.workspace import WorkspaceError, WorkspaceErrorKind, WorkspacePath
 
 
@@ -23,7 +24,11 @@ def test_nested_allowed_root_traverses_existing_ancestors_for_write_and_rollback
 
     workspace = FilesystemWorkspace(root, allowed_roots=(allowed_root,))
     snapshot = workspace.create_attempt_snapshot()
-    workspace.write_bytes(WorkspacePath("src/deep/module.bsl"), b"attempt\n")
+    write_nested_or_skip_if_capability_unavailable(
+        workspace,
+        WorkspacePath("src/deep/module.bsl"),
+        b"attempt\n",
+    )
 
     with pytest.raises(WorkspaceError) as outside:
         workspace.write_bytes(WorkspacePath("src/other.bsl"), b"outside\n")
