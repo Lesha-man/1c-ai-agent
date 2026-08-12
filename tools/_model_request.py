@@ -1,0 +1,193 @@
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from enum import StrEnum
+from math import isfinite
+
+from ._model_base import (
+    MAX_DESCRIPTION_CHARS,
+    MODEL_GATEWAY_SCHEMA_VERSION,
+    ModelContractError,
+    ModelFailureKind,
+    _require_identifier,
+    _require_text,
+)
+from ._model_json import JsonSchema, JsonType, _canonical_json
+from .onec import CapabilityName, MutationEffect
+
+
+@dataclass(frozen=True, slots=True)
+class ToolSchema:
+    name: CapabilityName
+    description: str
+    arguments: JsonSchema
+    mutation_effect: MutationEffect
+
+    def __post_init__(self) -> None:
+        _require_text(self.description, "tool description", MAX_DESCRIPTION_CHARS)
+        if self.arguments.type is not JsonType.OBJECT:
+            raise ValueError("tool argument schema root must be an object")
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "name": self.name.value,
+            "description": self.description,
+            "arguments": self.arguments.to_json_schema(),
+            "mutation_effect": self.mutation_effect.value,
+        }
+
+
+class ContextSegmentKind(StrEnum):
+    SYSTEM_POLICY = "system-policy"
+    SELECTED_SKILL = "selected-skill"
+    TASK_STATE = "task-state"
+    TOOL_EVIDENCE = "tool-evidence"
+    USER_GOAL = "user-goal"
+
+
+@dataclass(frozen=True, slots=True)
+class ContextSegment:
+    segment_id: str
+    kind: ContextSegmentKind
+    content: str
+    provenance: str | None = None
+
+    def __post_init__(self) -> None:
+        _require_identifier(self.segment_id, "context segment id")
+        _require_text(self.content, "context segment content", 1_000_000)
+        if self.provenance is not None:
+            _require_text(self.provenance, "context segment provenance", 2048)
+
+
+@dataclass(frozen=True, slots=True)
+class ContextBudget:
+    max_total_chars: int = 65_536
+    max_segment_chars: int = 32_768
+    max_segments: int = 32
+    max_tools: int = 16
+    max_tool_schema_chars: int = 65_536
+    max_output_schema_chars: int = 32_768
+    max_structured_output_chars: int = 32_768
+    max_tool_argument_chars: int = 32_768
+    max_tool_calls: int = 16
+
+    def __post_init__(self) -> None:
+        for name, value in (
+            ("max_total_chars", self.max_total_chars),
+            ("max_segment_chars", self.max_segment_chars),
+            ("max_segments", self.max_segments),
+            ("max_tools", self.max_tools),
+            ("max_tool_schema_chars", self.max_tool_schema_chars),
+            ("max_output_schema_chars", self.max_output_schema_chars),
+            ("max_structured_output_chars", self.max_structured_output_chars),
+            ("max_tool_argument_chars", self.max_tool_argument_chars),
+            ("max_tool_calls", self.max_tool_calls),
+        ):
+            if value <= 0:
+                raise ValueError(f"{name} must be positive")
+
+
+@dataclass(frozen=True, slots=True)
+class ModelRequest:
+    request_id: str
+    segments: tuple[ContextSegment, ...]
+    tools: tuple[ToolSchema, ...] = ()
+    output_schema: JsonSchema | None = None
+    budget: ContextBudget = ContextBudget()
+    schema_version: int = MODEL_GATEWAY_SCHEMA_VERSION
+
+    def __post_init__(self) -> None:
+        if self.schema_version != MODEL_GATEWAY_SCHEMA_VERSION:
+            raise ModelContractError(
+                ModelFailureKind.CONFIGURATION,
+                f"unsupported model request schema version: {self.schema_version}",
+            )
+        _require_identifier(self.request_id, "model request id")
+        segment_ids = tuple(item.segment_id for item in self.segments)
+        if len(segment_ids) != len(set(segment_ids)):
+            raise ModelContractError(
+                ModelFailureKind.CONFIGURATION,
+                "model request contains duplicate context segment IDs",
+            )
+        if len(self.segments) > self.budget.max_segments:
+            raise ModelContractError(ModelFailureKind.CONTEXT_LIMIT, "too many context segments")
+        user_goals = sum(item.kind is ContextSegmentKind.USER_GOAL for item in self.segments)
+        if user_goals != 1:
+            raise ModelContractError(
+                ModelFailureKind.CONFIGURATION,
+                "model request requires exactly one user-goal segment",
+            )
+        for singleton in (ContextSegmentKind.SYSTEM_POLICY, ContextSegmentKind.TASK_STATE):
+            if sum(item.kind is singleton for item in self.segments) > 1:
+                raise ModelContractError(
+                    ModelFailureKind.CONFIGURATION,
+                    f"model request allows at most one {singleton.value} segment",
+                )
+        for segment in self.segments:
+            segment_chars = len(segment.content) + len(segment.provenance or "")
+            if segment_chars > self.budget.max_segment_chars:
+                raise ModelContractError(
+                    ModelFailureKind.CONTEXT_LIMIT,
+                    f"context segment {segment.segment_id!r} exceeds the per-segment budget",
+                )
+        if (
+            sum(len(item.content) + len(item.provenance or "") for item in self.segments)
+            > self.budget.max_total_chars
+        ):
+            raise ModelContractError(
+                ModelFailureKind.CONTEXT_LIMIT,
+                "model request context exceeds the total context budget",
+            )
+
+        names = tuple(item.name for item in self.tools)
+        if len(names) != len(set(names)):
+            raise ModelContractError(
+                ModelFailureKind.CONFIGURATION,
+                "model request contains duplicate tool schemas",
+            )
+        if len(self.tools) > self.budget.max_tools:
+            raise ModelContractError(ModelFailureKind.CONTEXT_LIMIT, "too many model tools")
+        tool_schema_chars = sum(len(_canonical_json(tool.to_dict())) for tool in self.tools)
+        if tool_schema_chars > self.budget.max_tool_schema_chars:
+            raise ModelContractError(
+                ModelFailureKind.CONTEXT_LIMIT,
+                "model tool schemas exceed their context budget",
+            )
+        if self.output_schema is not None:
+            output_schema_chars = len(_canonical_json(self.output_schema.to_json_schema()))
+            if output_schema_chars > self.budget.max_output_schema_chars:
+                raise ModelContractError(
+                    ModelFailureKind.CONTEXT_LIMIT,
+                    "structured output schema exceeds its context budget",
+                )
+
+
+@dataclass(frozen=True, slots=True)
+class ModelControls:
+    timeout_seconds: float | None = 120.0
+    deadline: datetime | None = None
+
+    def __post_init__(self) -> None:
+        if self.timeout_seconds is None and self.deadline is None:
+            raise ValueError("model controls require a timeout or deadline")
+        if self.timeout_seconds is not None and (
+            not isfinite(self.timeout_seconds) or self.timeout_seconds <= 0
+        ):
+            raise ValueError("timeout_seconds must be finite and positive")
+        if self.deadline is not None and (
+            self.deadline.tzinfo is None or self.deadline.utcoffset() is None
+        ):
+            raise ValueError("deadline must have a defined UTC offset")
+
+    def effective_timeout_seconds(self, *, now: datetime | None = None) -> float:
+        limits: list[float] = []
+        if self.timeout_seconds is not None:
+            limits.append(self.timeout_seconds)
+        if self.deadline is not None:
+            current = now or datetime.now(timezone.utc)
+            limits.append((self.deadline - current).total_seconds())
+        return min(limits)
+
+
+DEFAULT_MODEL_CONTROLS = ModelControls()

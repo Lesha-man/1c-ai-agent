@@ -1,0 +1,263 @@
+from __future__ import annotations
+
+import json
+from collections.abc import Mapping
+from dataclasses import dataclass
+from enum import StrEnum
+from math import isfinite
+
+from ._model_base import MAX_DESCRIPTION_CHARS, MAX_JSON_DEPTH, _require_identifier
+
+
+class JsonValidationError(ValueError):
+    pass
+
+
+class JsonType(StrEnum):
+    OBJECT = "object"
+    ARRAY = "array"
+    STRING = "string"
+    INTEGER = "integer"
+    NUMBER = "number"
+    BOOLEAN = "boolean"
+    NULL = "null"
+
+
+@dataclass(frozen=True, slots=True)
+class JsonProperty:
+    name: str
+    schema: JsonSchema
+    required: bool = True
+
+    def __post_init__(self) -> None:
+        _require_identifier(self.name, "JSON property name")
+
+
+@dataclass(frozen=True, slots=True)
+class JsonSchema:
+    type: JsonType
+    description: str = ""
+    properties: tuple[JsonProperty, ...] = ()
+    items: JsonSchema | None = None
+    enum_values: tuple[str, ...] = ()
+    max_length: int | None = None
+    max_items: int | None = None
+    max_properties: int | None = None
+    minimum: float | None = None
+    maximum: float | None = None
+
+    def __post_init__(self) -> None:
+        if len(self.description) > MAX_DESCRIPTION_CHARS:
+            raise ValueError("JSON schema description exceeds the contract bound")
+        names = tuple(item.name for item in self.properties)
+        if len(names) != len(set(names)):
+            raise ValueError("JSON object schema contains duplicate property names")
+        for bound_name, value in (
+            ("max_length", self.max_length),
+            ("max_items", self.max_items),
+            ("max_properties", self.max_properties),
+        ):
+            if value is not None and value < 0:
+                raise ValueError(f"{bound_name} must be non-negative")
+        if self.minimum is not None and not isfinite(self.minimum):
+            raise ValueError("minimum must be finite")
+        if self.maximum is not None and not isfinite(self.maximum):
+            raise ValueError("maximum must be finite")
+        if (
+            self.minimum is not None
+            and self.maximum is not None
+            and self.minimum > self.maximum
+        ):
+            raise ValueError("minimum cannot exceed maximum")
+        if len(self.enum_values) != len(set(self.enum_values)):
+            raise ValueError("JSON string enum values must be unique")
+
+        if self.type is JsonType.OBJECT:
+            if self.items is not None or self.enum_values or self.max_length is not None:
+                raise ValueError("object schema has incompatible array/string settings")
+            if self.minimum is not None or self.maximum is not None:
+                raise ValueError("object schema cannot have numeric bounds")
+        elif self.type is JsonType.ARRAY:
+            if self.items is None:
+                raise ValueError("array schema requires an item schema")
+            if self.properties or self.enum_values or self.max_length is not None:
+                raise ValueError("array schema has incompatible object/string settings")
+            if self.minimum is not None or self.maximum is not None:
+                raise ValueError("array schema cannot have numeric bounds")
+        elif self.type is JsonType.STRING:
+            if self.properties or self.items is not None or self.max_items is not None:
+                raise ValueError("string schema has incompatible object/array settings")
+            if (
+                self.max_properties is not None
+                or self.minimum is not None
+                or self.maximum is not None
+            ):
+                raise ValueError("string schema has incompatible bounds")
+        elif self.type in {JsonType.INTEGER, JsonType.NUMBER}:
+            if self.properties or self.items is not None or self.enum_values:
+                raise ValueError("numeric schema has incompatible object/array/string settings")
+            if (
+                self.max_length is not None
+                or self.max_items is not None
+                or self.max_properties is not None
+            ):
+                raise ValueError("numeric schema has incompatible size bounds")
+        else:
+            if (
+                self.properties
+                or self.items is not None
+                or self.enum_values
+                or self.max_length is not None
+                or self.max_items is not None
+                or self.max_properties is not None
+                or self.minimum is not None
+                or self.maximum is not None
+            ):
+                raise ValueError(f"{self.type.value} schema cannot carry extra constraints")
+
+    def validate_json(self, payload: str, *, max_chars: int) -> str:
+        if len(payload) > max_chars:
+            raise JsonValidationError(f"JSON payload exceeds {max_chars} characters")
+        try:
+            value = json.loads(
+                payload,
+                parse_constant=_reject_json_constant,
+                object_pairs_hook=_strict_json_object,
+            )
+        except (json.JSONDecodeError, ValueError) as exc:
+            raise JsonValidationError("payload is not strict JSON") from exc
+        self.validate(value)
+        canonical = _canonical_json(value)
+        if len(canonical) > max_chars:
+            raise JsonValidationError(f"canonical JSON payload exceeds {max_chars} characters")
+        return canonical
+
+    def validate(self, value: object) -> None:
+        _validate_json_value(self, value, path="$", depth=0)
+
+    def to_json_schema(self) -> dict[str, object]:
+        result: dict[str, object] = {"type": self.type.value}
+        if self.description:
+            result["description"] = self.description
+        if self.type is JsonType.OBJECT:
+            result["properties"] = {
+                item.name: item.schema.to_json_schema() for item in self.properties
+            }
+            required = [item.name for item in self.properties if item.required]
+            if required:
+                result["required"] = required
+            result["additionalProperties"] = False
+            if self.max_properties is not None:
+                result["maxProperties"] = self.max_properties
+        elif self.type is JsonType.ARRAY:
+            assert self.items is not None
+            result["items"] = self.items.to_json_schema()
+            if self.max_items is not None:
+                result["maxItems"] = self.max_items
+        elif self.type is JsonType.STRING:
+            if self.enum_values:
+                result["enum"] = list(self.enum_values)
+            if self.max_length is not None:
+                result["maxLength"] = self.max_length
+        elif self.type in {JsonType.INTEGER, JsonType.NUMBER}:
+            if self.minimum is not None:
+                result["minimum"] = self.minimum
+            if self.maximum is not None:
+                result["maximum"] = self.maximum
+        return result
+
+
+def _validate_json_value(schema: JsonSchema, value: object, *, path: str, depth: int) -> None:
+    if depth > MAX_JSON_DEPTH:
+        raise JsonValidationError(f"{path} exceeds the maximum JSON nesting depth")
+    if schema.type is JsonType.OBJECT:
+        if not isinstance(value, dict):
+            raise JsonValidationError(f"{path} must be an object")
+        if any(not isinstance(key, str) for key in value):
+            raise JsonValidationError(f"{path} object keys must be strings")
+        by_name = {item.name: item for item in schema.properties}
+        unknown = sorted(set(value) - set(by_name))
+        if unknown:
+            raise JsonValidationError(f"{path} has unexpected fields: {unknown}")
+        missing = sorted(
+            item.name for item in schema.properties if item.required and item.name not in value
+        )
+        if missing:
+            raise JsonValidationError(f"{path} is missing required fields: {missing}")
+        if schema.max_properties is not None and len(value) > schema.max_properties:
+            raise JsonValidationError(f"{path} has too many properties")
+        for name, item in value.items():
+            _validate_json_value(
+                by_name[name].schema,
+                item,
+                path=f"{path}.{name}",
+                depth=depth + 1,
+            )
+        return
+    if schema.type is JsonType.ARRAY:
+        if not isinstance(value, list):
+            raise JsonValidationError(f"{path} must be an array")
+        if schema.max_items is not None and len(value) > schema.max_items:
+            raise JsonValidationError(f"{path} has too many items")
+        assert schema.items is not None
+        for index, item in enumerate(value):
+            _validate_json_value(schema.items, item, path=f"{path}[{index}]", depth=depth + 1)
+        return
+    if schema.type is JsonType.STRING:
+        if not isinstance(value, str):
+            raise JsonValidationError(f"{path} must be a string")
+        if schema.max_length is not None and len(value) > schema.max_length:
+            raise JsonValidationError(f"{path} exceeds its string bound")
+        if schema.enum_values and value not in schema.enum_values:
+            raise JsonValidationError(f"{path} has an unsupported enum value")
+        return
+    if schema.type is JsonType.INTEGER:
+        if isinstance(value, bool) or not isinstance(value, int):
+            raise JsonValidationError(f"{path} must be an integer")
+        try:
+            numeric = float(value)
+        except OverflowError as exc:
+            raise JsonValidationError(f"{path} exceeds the numeric range") from exc
+        _validate_numeric_bounds(schema, numeric, path)
+        return
+    if schema.type is JsonType.NUMBER:
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            raise JsonValidationError(f"{path} must be a number")
+        try:
+            numeric = float(value)
+        except OverflowError as exc:
+            raise JsonValidationError(f"{path} exceeds the numeric range") from exc
+        if not isfinite(numeric):
+            raise JsonValidationError(f"{path} must be finite")
+        _validate_numeric_bounds(schema, numeric, path)
+        return
+    if schema.type is JsonType.BOOLEAN:
+        if not isinstance(value, bool):
+            raise JsonValidationError(f"{path} must be a boolean")
+        return
+    if value is not None:
+        raise JsonValidationError(f"{path} must be null")
+
+
+def _validate_numeric_bounds(schema: JsonSchema, value: float, path: str) -> None:
+    if schema.minimum is not None and value < schema.minimum:
+        raise JsonValidationError(f"{path} is below its minimum")
+    if schema.maximum is not None and value > schema.maximum:
+        raise JsonValidationError(f"{path} exceeds its maximum")
+
+
+def _strict_json_object(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    result: dict[str, object] = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError(f"duplicate JSON object key is not allowed: {key}")
+        result[key] = value
+    return result
+
+
+def _reject_json_constant(value: str) -> None:
+    raise ValueError(f"non-standard JSON constant is not allowed: {value}")
+
+
+def _canonical_json(value: object) -> str:
+    return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
