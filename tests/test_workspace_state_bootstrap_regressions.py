@@ -6,6 +6,8 @@ import pytest
 
 import integrations._workspace_impl as impl_module
 import integrations.workspace as workspace_module
+from integrations._workspace_atomic import capture_root_identity
+from integrations._workspace_state_init import initialize_owned_state
 from integrations.workspace import FilesystemWorkspace
 from tools.workspace import WorkspaceError, WorkspaceErrorKind
 
@@ -18,7 +20,6 @@ def test_state_replacement_before_anchored_bootstrap_is_not_mutated(
     root.mkdir()
     state = tmp_path / "state"
     original_state = tmp_path / "original-state"
-    original_initialize = impl_module.initialize_owned_state
     replaced = False
 
     def racing_initialize(
@@ -33,7 +34,7 @@ def test_state_replacement_before_anchored_bootstrap_is_not_mutated(
             state_root.mkdir()
             (state_root / "caller-owned.txt").write_bytes(b"keep\n")
             replaced = True
-        return original_initialize(
+        return initialize_owned_state(
             state_root,
             expected_identity,
             marker_name,
@@ -60,7 +61,6 @@ def test_state_replacement_before_subclass_capture_is_not_accepted_or_cleaned(
     root.mkdir()
     state = tmp_path / "state"
     original_state = tmp_path / "original-state"
-    original_capture = workspace_module.capture_root_identity
     replaced = False
 
     def racing_capture(path: Path) -> tuple[int, int]:
@@ -70,7 +70,7 @@ def test_state_replacement_before_subclass_capture_is_not_accepted_or_cleaned(
             state.mkdir()
             (state / "caller-owned.txt").write_bytes(b"keep\n")
             replaced = True
-        return original_capture(path)
+        return capture_root_identity(path)
 
     monkeypatch.setattr(workspace_module, "capture_root_identity", racing_capture)
 
