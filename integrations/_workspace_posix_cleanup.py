@@ -26,9 +26,7 @@ def cleanup_owned_state_contents(
         try:
             blob_fd = os.open(
                 "blobs",
-                os.O_RDONLY
-                | getattr(os, "O_DIRECTORY", 0)
-                | getattr(os, "O_NOFOLLOW", 0),
+                os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0),
                 dir_fd=state_fd,
             )
         except OSError as exc:
