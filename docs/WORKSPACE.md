@@ -34,11 +34,19 @@ The filesystem implementation rejects symlinks and Windows reparse points inside
 
 The source root must be a dedicated real directory, not a filesystem root or link/reparse point. Its filesystem identity is recorded at construction and revalidated before operations so replacing the path with another real directory fails closed.
 
-Snapshot state is stored outside the source workspace. A caller-supplied state directory must not exist before construction and must not overlap the source tree. The implementation records both the created state directory's filesystem identity and the content-addressed `blobs/` directory identity, and creates an ownership marker. Snapshot blob reads/writes revalidate both identities and each digest entry's regular-file/link status, while recursive cleanup requires the original state/blob identities plus the exact ownership marker. If either state path or blob-store path is replaced, linked, loses its marker, or the marker is unreadable/undecodable, operations fail with repository-owned structured errors rather than touching ambiguous caller-owned data.
+Snapshot state is stored outside the source workspace. A caller-supplied state directory must not exist before construction and must not overlap the source tree. The implementation records both the created state directory's filesystem identity and the content-addressed `blobs/` directory identity, and creates an ownership marker. Snapshot blob reads/writes revalidate both identities and each digest entry's regular-file/link status. Cleanup reopens those exact owned directories, validates their identities and marker, removes only blob files plus the marker through anchored handles/descriptors, and then removes the owned directories; it does not recursively follow a re-resolved caller path.
 
-## Writes and rollback
+## Writes, deletes, and rollback
 
-Writes are byte-oriented so BSL/XML encodings and newline conventions can be preserved exactly by callers. Atomic writes are anchored to opened, validated directories rather than re-resolving a previously checked pathname: POSIX uses directory file descriptors with `dir_fd`/no-follow operations, while Windows opens the workspace/parent directories as non-reparse handles and creates/renames the temporary sibling relative to the held parent handle. This prevents a concurrent rename/reparse replacement of an intermediate directory from redirecting the final write outside the approved workspace.
+Writes are byte-oriented so BSL/XML encodings and newline conventions can be preserved exactly by callers. Mutation is resolved again at the filesystem boundary rather than trusting an earlier `Path` check:
+
+- on Linux, the final file open uses `openat2` beneath the recorded workspace root with `RESOLVE_BENEATH`, `RESOLVE_NO_SYMLINKS`, and `RESOLVE_NO_MAGICLINKS`; a parent moved outside the root therefore cannot redirect the final file open;
+- on other POSIX systems, no-follow directory descriptors and identity revalidation provide the fallback boundary;
+- on Windows, each parent is opened relative to a held non-reparse root/parent handle without delete sharing; missing parent directories may be created through `FILE_OPEN_IF`, and the final target is opened relative to the held parent handle.
+
+The final file handle is verified as a regular non-link target before bytes are written. Writes may partially mutate the requested file if the underlying write/fsync fails; this is intentional and is why the workspace retains task/attempt snapshots and reports failures for rollback rather than claiming an atomic write succeeded.
+
+Deletion follows the same boundary: Windows deletes the relative target by handle while its parent handles block rename/reparse substitution; POSIX deletes relative to a securely reopened parent descriptor instead of calling `Path.unlink()` on a previously validated pathname. Rollback uses this anchored delete path for files added after a snapshot.
 
 Rollback:
 
@@ -46,8 +54,8 @@ Rollback:
 2. validates snapshot-manifest integrity;
 3. preflights each referenced blob as a regular non-link entry and re-hashes **every** referenced content blob before mutation;
 4. scans current approved source state;
-5. removes files that should not exist in the target snapshot;
-6. atomically restores target bytes through anchored writes;
+5. removes files that should not exist in the target snapshot through anchored deletion;
+6. restores target bytes through anchored final file opens;
 7. re-scans and verifies SHA-256/size equality with the target manifest.
 
 A restore failure returns structured `RESTORE_FAILED` diagnostics and does not pretend the workspace is back at baseline. Higher orchestration must treat such state as needing reconciliation.
@@ -66,7 +74,7 @@ UTF-8, UTF-8 BOM, and BOM-marked UTF-16 are decoded for readable diffs. Snapshot
 
 ## Cleanup
 
-`cleanup()` removes only the originally created external state directory after state/blob filesystem-identity and ownership-marker verification. It is idempotent. It never deletes the source workspace. After cleanup, further snapshot/read/write/diff operations fail rather than recreating hidden state.
+`cleanup()` removes only the originally created external state. It validates state/blob filesystem identities and the exact ownership marker while operating through opened directory handles/descriptors. The state layout is intentionally narrow (`blobs/` plus the ownership marker); unexpected state entries make cleanup fail closed instead of recursively deleting ambiguous data. Cleanup is idempotent after a successful removal and never deletes the source workspace. After cleanup, further snapshot/read/write/diff operations fail rather than recreating hidden state.
 
 ## Verification
 
@@ -82,8 +90,9 @@ Unit tests use temporary directories only and require neither Git nor 1C. They c
 - allowed/excluded roots, including nested-directory and single-file roots whose ancestors remain traversal-only and Windows case aliases cannot bypass exclusions;
 - traversal/drive/ADS and Windows reserved/aliased-name rejection plus structured classification of inaccessible probes and non-portable on-disk names;
 - deterministic simulated link/reparse-point rejection without relying on OS symlink privileges;
-- handle-anchored writes, including a Windows regression proving an opened parent handle blocks renaming that directory out of the workspace during mutation;
+- missing-parent creation for anchored writes, Windows parent-handle rename blocking, and a Linux `openat2` race regression that moves a parent before the final open and verifies no outside file is created;
+- anchored deletion for direct delete and rollback of added files;
 - source-root, state-root, and blob-store replacement detection, including fail-closed cleanup preservation;
-- caller-owned state safety, ownership-marker mismatch, and undecodable-marker cleanup failure;
+- cleanup without `shutil.rmtree` path recursion, ownership-marker mismatch, and undecodable-marker cleanup failure;
 - repeated cleanup;
 - bounded patches and binary changes, including `/dev/null` endpoints for binary additions/deletions.

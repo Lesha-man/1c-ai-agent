@@ -9,13 +9,20 @@ import tempfile
 from collections.abc import Sequence
 from pathlib import Path
 
-from tools.workspace import WorkspaceError, WorkspaceErrorKind, WorkspacePath
+from tools.workspace import (
+    WorkspaceError,
+    WorkspaceErrorKind,
+    WorkspacePath,
+    WorkspaceSnapshot,
+)
 
 from . import _workspace_impl as _impl
 from ._workspace_atomic import (
     AnchoredPathError,
     RootIdentity,
     capture_root_identity,
+    cleanup_owned_state,
+    delete_anchored,
     write_anchored,
 )
 
@@ -25,7 +32,7 @@ _CASE_INSENSITIVE_PATHS = os.name == "nt"
 
 
 class FilesystemWorkspace(_impl.FilesystemWorkspace):
-    """Filesystem workspace with handle-anchored writes and host-aware exclusions."""
+    """Filesystem workspace with anchored mutation and host-aware exclusions."""
 
     def __init__(
         self,
@@ -45,7 +52,7 @@ class FilesystemWorkspace(_impl.FilesystemWorkspace):
             self._anchored_root_identity: RootIdentity = capture_root_identity(self._root)
         except OSError as exc:
             try:
-                self.cleanup()
+                super().cleanup()
             except WorkspaceError:
                 pass
             raise WorkspaceError(
@@ -68,7 +75,7 @@ class FilesystemWorkspace(_impl.FilesystemWorkspace):
         return False
 
     def _write_atomic(self, candidate: Path, content: bytes, logical_path: WorkspacePath) -> None:
-        del candidate  # writes are resolved from the stable workspace root, never this pathname
+        del candidate  # final resolution happens inside the anchored primitive
         try:
             write_anchored(
                 self._root,
@@ -82,3 +89,86 @@ class FilesystemWorkspace(_impl.FilesystemWorkspace):
                 f"unsafe workspace path during anchored write: {logical_path}: {exc}",
                 path=logical_path,
             ) from exc
+
+    def delete(self, path: WorkspacePath) -> None:
+        self._ensure_active()
+        candidate = self._resolve_workspace_path(path, allow_missing=True)
+        try:
+            if candidate.exists() and not candidate.is_file():
+                raise WorkspaceError(
+                    WorkspaceErrorKind.DELETE_FAILED,
+                    f"workspace delete only supports files: {path}",
+                    path=path,
+                )
+            delete_anchored(self._root, self._anchored_root_identity, path.parts)
+        except WorkspaceError:
+            raise
+        except AnchoredPathError as exc:
+            raise WorkspaceError(
+                WorkspaceErrorKind.LINK_ESCAPE,
+                f"unsafe workspace path during anchored delete: {path}: {exc}",
+                path=path,
+            ) from exc
+        except OSError as exc:
+            raise WorkspaceError(
+                WorkspaceErrorKind.DELETE_FAILED,
+                f"failed to delete {path}: {exc}",
+                path=path,
+            ) from exc
+
+    def cleanup(self) -> None:
+        if self._cleaned:
+            return
+        try:
+            cleanup_owned_state(
+                self._state_root,
+                self._state_root_identity,
+                self._blob_root_identity,
+                self._ownership_marker.name,
+                self._workspace_id + "\n",
+            )
+        except (AnchoredPathError, OSError, UnicodeError) as exc:
+            raise WorkspaceError(
+                WorkspaceErrorKind.CLEANUP_FAILED,
+                f"workspace snapshot state is unsafe for cleanup: {exc}",
+            ) from exc
+        self._finish_cleanup_state()
+
+    def _restore_snapshot(self, snapshot: WorkspaceSnapshot) -> None:
+        self._ensure_active()
+        target = snapshot.by_path()
+        restore_bytes = {
+            path: self._read_blob(item.sha256, path)
+            for path, item in sorted(target.items(), key=lambda pair: pair[0].value)
+        }
+        current = self._scan_current(include_bytes=False)
+        try:
+            for path in sorted(
+                set(current) - set(target), key=lambda item: item.value, reverse=True
+            ):
+                self.delete(path)
+            for path, item in sorted(target.items(), key=lambda pair: pair[0].value):
+                candidate = self._resolve_workspace_path(path, allow_missing=True)
+                if candidate.is_dir():
+                    self._remove_empty_directory_tree(candidate, path)
+                self._write_atomic(candidate, restore_bytes[path], path)
+            restored = self._scan_current(include_bytes=False)
+        except WorkspaceError as exc:
+            raise WorkspaceError(
+                WorkspaceErrorKind.RESTORE_FAILED,
+                f"failed restoring snapshot {snapshot.snapshot_id}: {exc}",
+                path=exc.path,
+            ) from exc
+        except OSError as exc:
+            raise WorkspaceError(
+                WorkspaceErrorKind.RESTORE_FAILED,
+                f"failed restoring snapshot {snapshot.snapshot_id}: {exc}",
+            ) from exc
+
+        expected = {path: (item.sha256, item.size) for path, item in target.items()}
+        actual = {path: (digest, size) for path, (digest, size, _) in restored.items()}
+        if actual != expected:
+            raise WorkspaceError(
+                WorkspaceErrorKind.RESTORE_FAILED,
+                f"restored bytes do not match snapshot {snapshot.snapshot_id}",
+            )
