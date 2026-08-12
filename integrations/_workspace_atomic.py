@@ -172,12 +172,7 @@ def _linux_open_beneath(
 
 def _posix_open_target(root_fd: int, parts: tuple[str, ...], *, create: bool) -> int:
     relative = "/".join(parts)
-    flags = (
-        os.O_WRONLY
-        | getattr(os, "O_CLOEXEC", 0)
-        | getattr(os, "O_NONBLOCK", 0)
-        | os.O_TRUNC
-    )
+    flags = os.O_WRONLY | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NONBLOCK", 0) | os.O_TRUNC
     if create:
         flags |= os.O_CREAT
     if sys.platform.startswith("linux"):
@@ -202,11 +197,7 @@ def _posix_open_parent(root_fd: int, parts: tuple[str, ...]) -> int:
     if not parts:
         return os.dup(root_fd)
     relative = "/".join(parts)
-    flags = (
-        os.O_RDONLY
-        | getattr(os, "O_CLOEXEC", 0)
-        | getattr(os, "O_DIRECTORY", 0)
-    )
+    flags = os.O_RDONLY | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_DIRECTORY", 0)
     if sys.platform.startswith("linux"):
         try:
             return _linux_open_beneath(root_fd, relative, flags)
@@ -321,9 +312,7 @@ def _posix_cleanup_owned_state(
         try:
             blob_fd = os.open(
                 "blobs",
-                os.O_RDONLY
-                | getattr(os, "O_DIRECTORY", 0)
-                | getattr(os, "O_NOFOLLOW", 0),
+                os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0),
                 dir_fd=state_fd,
             )
         except OSError as exc:
@@ -358,9 +347,7 @@ def _posix_cleanup_owned_state(
 
         parent_fd = os.open(
             state_root.parent,
-            os.O_RDONLY
-            | getattr(os, "O_DIRECTORY", 0)
-            | getattr(os, "O_NOFOLLOW", 0),
+            os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0),
         )
         try:
             current_state = os.stat(
@@ -513,10 +500,7 @@ def _win_open_root(api: Any, root: Path, *, writable: bool) -> Any:
     if handle == api.ctypes.c_void_p(-1).value:
         raise api.ctypes.WinError(api.ctypes.get_last_error())
     attributes = int(_win_info(api, handle).dwFileAttributes)
-    if (
-        not attributes & _FILE_ATTRIBUTE_DIRECTORY
-        or attributes & _FILE_ATTRIBUTE_REPARSE_POINT
-    ):
+    if not attributes & _FILE_ATTRIBUTE_DIRECTORY or attributes & _FILE_ATTRIBUTE_REPARSE_POINT:
         api.CloseHandle(handle)
         raise AnchoredPathError(f"workspace root is not a real directory: {root}")
     return handle
@@ -592,11 +576,7 @@ def _windows_open_parent(
             | _DELETE
             | _SYNCHRONIZE
         )
-        options = (
-            _FILE_DIRECTORY_FILE
-            | _FILE_SYNCHRONOUS_IO_NONALERT
-            | _FILE_OPEN_REPARSE_POINT
-        )
+        options = _FILE_DIRECTORY_FILE | _FILE_SYNCHRONOUS_IO_NONALERT | _FILE_OPEN_REPARSE_POINT
         disposition = _FILE_OPEN_IF if create_missing else _FILE_OPEN
         for part in parts:
             child = _win_open_relative(
@@ -624,9 +604,7 @@ def _windows_open_parent(
 
 def _win_open_target(api: Any, parent: Any, name: str, *, create: bool) -> Any:
     desired = _FILE_WRITE_DATA | _FILE_READ_ATTRIBUTES | _DELETE | _SYNCHRONIZE
-    options = (
-        _FILE_NON_DIRECTORY_FILE | _FILE_SYNCHRONOUS_IO_NONALERT | _FILE_OPEN_REPARSE_POINT
-    )
+    options = _FILE_NON_DIRECTORY_FILE | _FILE_SYNCHRONOUS_IO_NONALERT | _FILE_OPEN_REPARSE_POINT
     return _win_open_relative(
         api,
         parent,
@@ -725,20 +703,14 @@ def _win_open_blob_dir(
     state_handle: Any,
     expected_identity: RootIdentity,
 ) -> Any:
-    desired = (
-        _FILE_LIST_DIRECTORY | _FILE_TRAVERSE | _FILE_READ_ATTRIBUTES | _DELETE | _SYNCHRONIZE
-    )
+    desired = _FILE_LIST_DIRECTORY | _FILE_TRAVERSE | _FILE_READ_ATTRIBUTES | _DELETE | _SYNCHRONIZE
     handle = _win_open_relative(
         api,
         state_handle,
         "blobs",
         desired=desired,
         disposition=_FILE_OPEN,
-        options=(
-            _FILE_DIRECTORY_FILE
-            | _FILE_SYNCHRONOUS_IO_NONALERT
-            | _FILE_OPEN_REPARSE_POINT
-        ),
+        options=(_FILE_DIRECTORY_FILE | _FILE_SYNCHRONOUS_IO_NONALERT | _FILE_OPEN_REPARSE_POINT),
     )
     attributes = int(_win_info(api, handle).dwFileAttributes)
     if (
