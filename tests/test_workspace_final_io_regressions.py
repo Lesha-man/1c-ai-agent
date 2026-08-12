@@ -70,14 +70,10 @@ def test_hardlinked_source_write_never_mutates_external_inode(tmp_path: Path) ->
     os.link(external, target)
     workspace = FilesystemWorkspace(root)
 
-    if os.name == "nt":
+    with pytest.raises(WorkspaceError) as captured:
         workspace.write_bytes(WorkspacePath("module.bsl"), b"workspace replacement\n")
-        assert target.read_bytes() == b"workspace replacement\n"
-    else:
-        with pytest.raises(WorkspaceError) as captured:
-            workspace.write_bytes(WorkspacePath("module.bsl"), b"workspace replacement\n")
-        assert captured.value.kind is WorkspaceErrorKind.LINK_ESCAPE
-
+    assert captured.value.kind is WorkspaceErrorKind.LINK_ESCAPE
+    assert target.read_bytes() == b"external bytes\n"
     assert external.read_bytes() == b"external bytes\n"
 
 
