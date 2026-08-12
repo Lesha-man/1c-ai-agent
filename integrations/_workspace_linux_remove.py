@@ -71,8 +71,7 @@ def _run_confined_helper(
                     "/".join(parts),
                 ],
                 stdin=subprocess.DEVNULL,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
+                capture_output=True,
                 text=True,
                 encoding="utf-8",
                 errors="replace",
@@ -111,15 +110,18 @@ def _restrict_removal_to_root(root_fd: int) -> None:
         raise OSError(error, "Landlock ruleset creation is unavailable")
     try:
         path_attr = _PathBeneathAttr(access, root_fd, 0)
-        if int(
-            libc.syscall(
-                _LANDLOCK_ADD_RULE,
-                ruleset_fd,
-                _LANDLOCK_RULE_PATH_BENEATH,
-                ctypes.byref(path_attr),
-                0,
+        if (
+            int(
+                libc.syscall(
+                    _LANDLOCK_ADD_RULE,
+                    ruleset_fd,
+                    _LANDLOCK_RULE_PATH_BENEATH,
+                    ctypes.byref(path_attr),
+                    0,
+                )
             )
-        ) < 0:
+            < 0
+        ):
             error = ctypes.get_errno()
             raise OSError(error, "failed to add Landlock workspace-root rule")
 
@@ -217,6 +219,6 @@ def _main(argv: list[str]) -> int:
 if __name__ == "__main__":
     try:
         raise SystemExit(_main(sys.argv))
-    except Exception as exc:
+    except (OSError, ValueError) as exc:
         print(f"{type(exc).__name__}: {exc}", file=sys.stderr)
         raise SystemExit(2) from None
