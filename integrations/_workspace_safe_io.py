@@ -192,17 +192,34 @@ def _linux_write_source(
 ) -> None:
     root_fd = _linux_root_fd(root, expected_identity)
     base_flags = os.O_WRONLY | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NONBLOCK", 0)
+    directory_flags = os.O_RDONLY | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_DIRECTORY", 0)
+    parent_was_present = True
     try:
+        if parts[:-1]:
+            try:
+                parent_fd = _linux_open_beneath(root_fd, parts[:-1], directory_flags)
+            except FileNotFoundError:
+                parent_was_present = False
+            else:
+                os.close(parent_fd)
         try:
             fd = _linux_open_beneath(root_fd, parts, base_flags)
         except FileNotFoundError:
-            _linux_ensure_parents(root_fd, parts[:-1])
-            fd = _linux_open_beneath(
-                root_fd,
-                parts,
-                base_flags | os.O_CREAT | os.O_EXCL,
-                0o600,
-            )
+            if not parent_was_present:
+                _linux_ensure_parents(root_fd, parts[:-1])
+            try:
+                fd = _linux_open_beneath(
+                    root_fd,
+                    parts,
+                    base_flags | os.O_CREAT | os.O_EXCL,
+                    0o600,
+                )
+            except FileNotFoundError as exc:
+                if parent_was_present:
+                    raise atomic.AnchoredPathError(
+                        "observed Linux workspace parent disappeared before final write"
+                    ) from exc
+                raise
         try:
             _require_single_link_regular(os.fstat(fd), "workspace write target")
             os.ftruncate(fd, 0)
