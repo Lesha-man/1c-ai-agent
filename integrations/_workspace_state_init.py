@@ -7,13 +7,31 @@ from pathlib import Path
 from . import _workspace_atomic as atomic
 
 
+class StateInitializationIdentity(tuple[int, int]):
+    """Blob path identity carrying the native identities established during bootstrap."""
+
+    state_native_identity: atomic.RootIdentity
+    blob_native_identity: atomic.RootIdentity
+
+    def __new__(
+        cls,
+        path_blob_identity: atomic.RootIdentity,
+        state_native_identity: atomic.RootIdentity,
+        blob_native_identity: atomic.RootIdentity,
+    ) -> StateInitializationIdentity:
+        instance = super().__new__(cls, path_blob_identity)
+        instance.state_native_identity = state_native_identity
+        instance.blob_native_identity = blob_native_identity
+        return instance
+
+
 def initialize_owned_state(
     state_root: Path,
     expected_path_identity: atomic.RootIdentity,
     marker_name: str,
     marker_value: str,
-) -> tuple[atomic.RootIdentity, atomic.RootIdentity]:
-    """Initialize state through the recorded directory and return native state/blob identities."""
+) -> StateInitializationIdentity:
+    """Initialize state through the recorded directory and preserve path/native identities."""
     marker_bytes = marker_value.encode("ascii")
     if os.name == "nt":
         return _win_initialize_owned_state(
@@ -44,7 +62,7 @@ def _posix_initialize_owned_state(
     expected_path_identity: atomic.RootIdentity,
     marker_name: str,
     marker_bytes: bytes,
-) -> tuple[atomic.RootIdentity, atomic.RootIdentity]:
+) -> StateInitializationIdentity:
     state_fd = atomic._posix_open_root(state_root, expected_path_identity)
     try:
         state_identity = atomic._identity(os.fstat(state_fd))
@@ -81,7 +99,7 @@ def _posix_initialize_owned_state(
         finally:
             os.close(blob_fd)
         os.fsync(state_fd)
-        return state_identity, blob_identity
+        return StateInitializationIdentity(blob_identity, state_identity, blob_identity)
     finally:
         os.close(state_fd)
 
@@ -91,12 +109,12 @@ def _win_initialize_owned_state(
     expected_path_identity: atomic.RootIdentity,
     marker_name: str,
     marker_bytes: bytes,
-) -> tuple[atomic.RootIdentity, atomic.RootIdentity]:
+) -> StateInitializationIdentity:
     import msvcrt
 
     api = atomic._win_api()
-    # writable=True intentionally denies delete sharing. After this succeeds, the pathname
-    # cannot be renamed/replaced until state_handle is closed.
+    # writable=True intentionally denies delete sharing. Once this handle is open the state
+    # pathname cannot be renamed or replaced until ownership bootstrap finishes.
     state_handle = atomic._win_open_root(api, state_root, writable=True)
     try:
         path_info = state_root.lstat()
@@ -154,8 +172,16 @@ def _win_initialize_owned_state(
             ):
                 raise atomic.AnchoredPathError("snapshot blob store is not a real directory")
             blob_identity = atomic._win_identity(api, blob_handle)
+            # blob_handle also denies delete sharing, so this lstat is stable and gives the
+            # same identity representation used by the base path-validation code.
+            blob_path_info = (state_root / "blobs").lstat()
+            path_blob_identity = atomic._identity(blob_path_info)
         finally:
             api.CloseHandle(blob_handle)
-        return state_identity, blob_identity
+        return StateInitializationIdentity(
+            path_blob_identity,
+            state_identity,
+            blob_identity,
+        )
     finally:
         api.CloseHandle(state_handle)
