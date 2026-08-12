@@ -5,13 +5,13 @@ import io
 import json
 import os
 import shutil
+import stat
 import tarfile
 import tempfile
 import urllib.request
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
-from typing import Any
 
 from .catalog import PINNED_REVISION, REVISION_MARKER, UPSTREAM_REPOSITORY
 
@@ -20,6 +20,7 @@ _LATEST_URL = f"https://api.github.com/repos/{UPSTREAM_REPOSITORY}/commits/main"
 _MAX_ARCHIVE_BYTES = 64 * 1024 * 1024
 _MAX_EXTRACTED_BYTES = 128 * 1024 * 1024
 _MAX_MEMBER_BYTES = 8 * 1024 * 1024
+_FILE_ATTRIBUTE_REPARSE_POINT = 0x400
 _SKILL_PREFIXES = (
     PurePosixPath(".claude/skills"),
     PurePosixPath(".agents/skills"),
@@ -53,15 +54,9 @@ def materialize(
 ) -> Path:
     """Materialize only the pinned skill content; never mutate an existing other revision."""
 
-    destination = destination.resolve()
-    if destination.exists():
-        marker = destination / REVISION_MARKER
-        try:
-            existing = marker.read_text(encoding="ascii").strip()
-        except (OSError, UnicodeError) as exc:
-            raise SkillBootstrapError(
-                f"destination exists but has no readable {REVISION_MARKER}: {destination}"
-            ) from exc
+    destination = Path(os.path.abspath(os.fspath(destination)))
+    if destination.exists() or destination.is_symlink():
+        existing = _validate_existing_destination(destination)
         if existing == PINNED_REVISION:
             return destination
         raise SkillBootstrapError(
@@ -76,7 +71,7 @@ def materialize(
     committed = False
     try:
         _extract_pinned_archive(archive, temp_root)
-        (temp_root / REVISION_MARKER).write_text(PINNED_REVISION + "\n", encoding="ascii")
+        (temp_root / REVISION_MARKER).write_bytes((PINNED_REVISION + "\n").encode("ascii"))
         os.replace(temp_root, destination)
         committed = True
         return destination
@@ -102,6 +97,39 @@ def check_for_update(*, http_get: HttpGet | None = None) -> UpdateCheck:
     )
 
 
+def _validate_existing_destination(destination: Path) -> str:
+    try:
+        info = destination.lstat()
+    except OSError as exc:
+        raise SkillBootstrapError(f"cannot inspect existing destination: {destination}: {exc}") from exc
+    if (
+        not stat.S_ISDIR(info.st_mode)
+        or stat.S_ISLNK(info.st_mode)
+        or getattr(info, "st_file_attributes", 0) & _FILE_ATTRIBUTE_REPARSE_POINT
+    ):
+        raise SkillBootstrapError(f"existing destination must be a real directory: {destination}")
+
+    marker = destination / REVISION_MARKER
+    try:
+        marker_info = marker.lstat()
+    except OSError as exc:
+        raise SkillBootstrapError(
+            f"destination exists but has no readable {REVISION_MARKER}: {destination}"
+        ) from exc
+    if (
+        not stat.S_ISREG(marker_info.st_mode)
+        or stat.S_ISLNK(marker_info.st_mode)
+        or getattr(marker_info, "st_file_attributes", 0) & _FILE_ATTRIBUTE_REPARSE_POINT
+    ):
+        raise SkillBootstrapError(f"{REVISION_MARKER} must be a regular non-link file")
+    try:
+        return marker.read_text(encoding="ascii").strip()
+    except (OSError, UnicodeError) as exc:
+        raise SkillBootstrapError(
+            f"destination exists but has no readable {REVISION_MARKER}: {destination}"
+        ) from exc
+
+
 def _http_get(url: str, max_bytes: int) -> bytes:
     request = urllib.request.Request(
         url,
@@ -112,11 +140,11 @@ def _http_get(url: str, max_bytes: int) -> bytes:
         method="GET",
     )
     try:
-        with urllib.request.urlopen(request, timeout=30.0) as response:  # noqa: S310
+        with urllib.request.urlopen(request, timeout=30.0) as response:
             content_length = response.headers.get("Content-Length")
             if content_length is not None and int(content_length) > max_bytes:
                 raise SkillBootstrapError(f"download exceeds {max_bytes} bytes")
-            payload = response.read(max_bytes + 1)
+            payload = bytes(response.read(max_bytes + 1))
     except (OSError, ValueError) as exc:
         raise SkillBootstrapError(f"could not download pinned cc-1c-skills data: {exc}") from exc
     if len(payload) > max_bytes:
@@ -125,46 +153,58 @@ def _http_get(url: str, max_bytes: int) -> bytes:
 
 
 def _extract_pinned_archive(archive: bytes, destination: Path) -> None:
-    total = 0
-    saw_skill_root = False
     try:
-        bundle = tarfile.open(fileobj=io.BytesIO(archive), mode="r:gz")
+        with tarfile.open(fileobj=io.BytesIO(archive), mode="r:gz") as bundle:
+            saw_skill_root = _extract_members(bundle, destination)
     except tarfile.TarError as exc:
         raise SkillBootstrapError("pinned cc-1c-skills archive is not a valid gzip tar") from exc
-
-    with bundle:
-        for member in bundle:
-            relative = _member_relative_path(member.name)
-            if relative is None or not _should_materialize(relative):
-                continue
-            if member.issym() or member.islnk() or member.isdev() or member.isfifo():
-                raise SkillBootstrapError(f"unsafe archive member type: {relative.as_posix()}")
-            target = destination.joinpath(*relative.parts)
-            if member.isdir():
-                target.mkdir(parents=True, exist_ok=True)
-                if relative in _SKILL_PREFIXES:
-                    saw_skill_root = True
-                continue
-            if not member.isfile():
-                raise SkillBootstrapError(f"unsupported archive member type: {relative.as_posix()}")
-            if member.size < 0 or member.size > _MAX_MEMBER_BYTES:
-                raise SkillBootstrapError(f"archive member exceeds size bound: {relative.as_posix()}")
-            total += member.size
-            if total > _MAX_EXTRACTED_BYTES:
-                raise SkillBootstrapError("pinned cc-1c-skills archive exceeds extraction budget")
-            source = bundle.extractfile(member)
-            if source is None:
-                raise SkillBootstrapError(f"archive member cannot be read: {relative.as_posix()}")
-            data = source.read(_MAX_MEMBER_BYTES + 1)
-            if len(data) != member.size or len(data) > _MAX_MEMBER_BYTES:
-                raise SkillBootstrapError(f"archive member size changed while reading: {relative.as_posix()}")
-            target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_bytes(data)
-            if any(relative == prefix or relative.is_relative_to(prefix) for prefix in _SKILL_PREFIXES):
-                saw_skill_root = True
-
     if not saw_skill_root:
         raise SkillBootstrapError("pinned archive contains no supported skill root")
+
+
+def _extract_members(bundle: tarfile.TarFile, destination: Path) -> bool:
+    total = 0
+    saw_skill_root = False
+    seen: set[PurePosixPath] = set()
+    for member in bundle:
+        relative = _member_relative_path(member.name)
+        if relative is None or not _should_materialize(relative):
+            continue
+        if relative in seen:
+            raise SkillBootstrapError(f"duplicate archive member: {relative.as_posix()}")
+        seen.add(relative)
+        if member.issym() or member.islnk() or member.isdev() or member.isfifo():
+            raise SkillBootstrapError(f"unsafe archive member type: {relative.as_posix()}")
+        target = destination.joinpath(*relative.parts)
+        if member.isdir():
+            target.mkdir(parents=True, exist_ok=True)
+            if relative in _SKILL_PREFIXES:
+                saw_skill_root = True
+            continue
+        if not member.isfile():
+            raise SkillBootstrapError(f"unsupported archive member type: {relative.as_posix()}")
+        if member.size < 0 or member.size > _MAX_MEMBER_BYTES:
+            raise SkillBootstrapError(
+                f"archive member exceeds size bound: {relative.as_posix()}"
+            )
+        total += member.size
+        if total > _MAX_EXTRACTED_BYTES:
+            raise SkillBootstrapError("pinned cc-1c-skills archive exceeds extraction budget")
+        source = bundle.extractfile(member)
+        if source is None:
+            raise SkillBootstrapError(f"archive member cannot be read: {relative.as_posix()}")
+        data = source.read(_MAX_MEMBER_BYTES + 1)
+        if len(data) != member.size or len(data) > _MAX_MEMBER_BYTES:
+            raise SkillBootstrapError(
+                f"archive member size changed while reading: {relative.as_posix()}"
+            )
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(data)
+        if any(
+            relative == prefix or relative.is_relative_to(prefix) for prefix in _SKILL_PREFIXES
+        ):
+            saw_skill_root = True
+    return saw_skill_root
 
 
 def _member_relative_path(name: str) -> PurePosixPath | None:
