@@ -244,11 +244,7 @@ def _win_write_source(
             api,
             parent,
             parts[-1],
-            desired=(
-                atomic._FILE_WRITE_DATA
-                | atomic._FILE_READ_ATTRIBUTES
-                | atomic._SYNCHRONIZE
-            ),
+            desired=(atomic._FILE_WRITE_DATA | atomic._FILE_READ_ATTRIBUTES | atomic._SYNCHRONIZE),
             disposition=atomic._FILE_OPEN_IF,
             options=(
                 atomic._FILE_NON_DIRECTORY_FILE
