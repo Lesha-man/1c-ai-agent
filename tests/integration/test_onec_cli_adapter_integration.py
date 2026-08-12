@@ -74,8 +74,9 @@ def _run_setup_phase(
 @pytest.mark.asyncio
 async def test_official_cli_adapter_checks_and_updates_fresh_fixture(tmp_path: Path) -> None:
     executable = _require_windows_onec()
-    run_root = tmp_path / "onec cli Кириллица with spaces"
-    infobase = run_root / "infobase"
+    run_root = tmp_path / "onec-cli-run"
+    seed_infobase = run_root / "seed"
+    infobase = run_root / "База с пробелом"
     run_root.mkdir()
 
     configured_diagnostics = os.environ.get("CI_RESULTS_DIR")
@@ -88,12 +89,17 @@ async def test_official_cli_adapter_checks_and_updates_fresh_fixture(tmp_path: P
     diagnostics.mkdir(parents=True)
 
     try:
+        # CREATEINFOBASE has its own connection-string parser whose quoting rules differ from
+        # ordinary argv paths. Bootstrap with a simple run-specific path, then rename after the
+        # process exits so the product adapter is still exercised against spaces + Cyrillic.
         _run_setup_phase(
             executable,
-            ["CREATEINFOBASE", f"File={infobase};"],
+            ["CREATEINFOBASE", f"File={seed_infobase};"],
             diagnostics,
             "00-create-infobase",
         )
+        assert (seed_infobase / "1Cv8.1CD").is_file()
+        seed_infobase.rename(infobase)
         assert (infobase / "1Cv8.1CD").is_file()
 
         _run_setup_phase(
