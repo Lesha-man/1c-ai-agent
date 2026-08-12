@@ -34,17 +34,17 @@ The filesystem implementation rejects symlinks and Windows reparse points inside
 
 The source root must be a dedicated real directory, not a filesystem root or link/reparse point. Its filesystem identity is recorded at construction and revalidated before operations so replacing the path with another real directory fails closed.
 
-Snapshot state is stored outside the source workspace. A caller-supplied state directory must not exist before construction and must not overlap the source tree. The implementation records both the created state directory's filesystem identity and the content-addressed `blobs/` directory identity, and creates an ownership marker. Snapshot blob reads/writes revalidate both identities and each digest entry's regular-file/link status. Cleanup reopens those exact owned directories, validates their identities and marker, removes only blob files plus the marker through anchored handles/descriptors, and then removes the owned directories; it does not recursively follow a re-resolved caller path.
+Snapshot state is stored outside the source workspace. A caller-supplied state directory must not exist before construction and must not overlap the source tree. The implementation records both the created state directory's filesystem identity and the content-addressed `blobs/` directory identity, and creates an ownership marker. Snapshot blob reads and persistence operate through the recorded blob directory handle/descriptor rather than re-resolving `_blob_root`; every digest entry is verified as a single-link regular non-reparse file before bytes are trusted. Cleanup reopens those exact owned directories, validates their identities and marker, removes only blob files plus the marker through anchored handles/descriptors, and then removes the owned directories; it does not recursively follow a re-resolved caller path.
 
-## Writes, deletes, and rollback
+## Writes, reads, deletes, and rollback
 
-Writes are byte-oriented so BSL/XML encodings and newline conventions can be preserved exactly by callers. Mutation is resolved again at the filesystem boundary rather than trusting an earlier `Path` check:
+Source reads and writes are byte-oriented so BSL/XML encodings and newline conventions can be preserved exactly by callers. Final source I/O is resolved again at the filesystem boundary rather than trusting an earlier `Path` check:
 
-- on Linux, the final file open uses `openat2` beneath the recorded workspace root with `RESOLVE_BENEATH`, `RESOLVE_NO_SYMLINKS`, and `RESOLVE_NO_MAGICLINKS`; a parent moved outside the root therefore cannot redirect the final file open;
-- on other POSIX systems, no-follow directory descriptors and identity revalidation provide the fallback boundary;
-- on Windows, each parent is opened relative to a held non-reparse root/parent handle without delete sharing; missing parent directories may be created through `FILE_OPEN_IF`, and the final target is opened relative to the held parent handle.
+- on Linux, final file opens use `openat2` beneath the recorded workspace root with `RESOLVE_BENEATH`, `RESOLVE_NO_SYMLINKS`, and `RESOLVE_NO_MAGICLINKS`; a parent moved outside the root therefore cannot redirect the final read/write open;
+- on non-Linux POSIX systems, source read/write currently fail closed because the implementation has no equivalent root-beneath primitive that preserves the same containment guarantee; it does not fall back to a weaker parent-descriptor mutation path;
+- on Windows, each parent is opened relative to a held non-reparse root/parent handle without delete sharing; missing parent directories may be created through `FILE_OPEN_IF`, and the final read/write target is opened relative to the held parent handle.
 
-The final file handle is verified as a regular non-link target before bytes are written. Writes may partially mutate the requested file if the underlying write/fsync fails; this is intentional and is why the workspace retains task/attempt snapshots and reports failures for rollback rather than claiming an atomic write succeeded.
+The final source handle is verified as a regular non-reparse file with exactly one hard link before destructive write mutation. Windows and Linux writes open without truncation, validate the target first, and only then truncate/write/fsync. A workspace hard link to a caller-owned inode is therefore rejected before mutation. Writes may still partially mutate an otherwise valid requested file if the underlying truncate/write/fsync fails; this is intentional and is why the workspace retains task/attempt snapshots and reports failures for rollback rather than claiming an atomic write succeeded.
 
 Deletion follows the same boundary: Windows deletes the relative target by handle while its parent handles block rename/reparse substitution; POSIX deletes relative to a securely reopened parent descriptor instead of calling `Path.unlink()` on a previously validated pathname. Rollback uses this anchored delete path for files added after a snapshot.
 
@@ -87,10 +87,13 @@ Unit tests use temporary directories only and require neither Git nor 1C. They c
 - rollback after an injected partial write failure;
 - structured rollback-failure diagnostics;
 - corrupt/unreadable/unpersistable/non-regular blob handling and preflight proving no rollback mutation occurs before integrity passes;
+- anchored source reads and snapshot blob read/persistence paths without `Path.read_bytes()` or path-based temp persistence;
+- hard-linked source write rejection before external inode mutation;
 - allowed/excluded roots, including nested-directory and single-file roots whose ancestors remain traversal-only and Windows case aliases cannot bypass exclusions;
 - traversal/drive/ADS and Windows reserved/aliased-name rejection plus structured classification of inaccessible probes and non-portable on-disk names;
 - deterministic simulated link/reparse-point rejection without relying on OS symlink privileges;
-- missing-parent creation for anchored writes, Windows parent-handle rename blocking, and a Linux `openat2` race regression that moves a parent before the final open and verifies no outside file is created;
+- missing-parent creation for anchored writes, Windows parent-handle rename blocking, and Linux `openat2` race regressions that move a parent before final source I/O and verify no outside file is accessed or created;
+- fail-closed non-Linux POSIX source I/O when an equivalent root-beneath primitive is unavailable;
 - anchored deletion for direct delete and rollback of added files;
 - source-root, state-root, and blob-store replacement detection, including fail-closed cleanup preservation;
 - cleanup without `shutil.rmtree` path recursion, ownership-marker mismatch, and undecodable-marker cleanup failure;
