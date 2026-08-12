@@ -78,6 +78,11 @@ class FilesystemWorkspace(_impl.FilesystemWorkspace):
         self._anchored_root_identity: RootIdentity = anchored_root
         self._anchored_state_identity: RootIdentity = anchored_state
         self._anchored_blob_identity: RootIdentity = anchored_blob
+        self._allowed_file_root_parts = frozenset(
+            self._comparison_parts(root)
+            for root in self._allowed_roots or ()
+            if self._allowed_root_is_existing_file(root)
+        )
 
     @property
     def workspace_id(self) -> str:
@@ -92,6 +97,34 @@ class FilesystemWorkspace(_impl.FilesystemWorkspace):
         if _CASE_INSENSITIVE_PATHS:
             return tuple(ntpath.normcase(part) for part in path.parts)
         return path.parts
+
+    def _allowed_root_is_existing_file(self, root: WorkspacePath) -> bool:
+        candidate = self._root.joinpath(*root.parts)
+        try:
+            info = candidate.lstat()
+        except FileNotFoundError:
+            return False
+        except OSError as exc:
+            raise WorkspaceError(
+                WorkspaceErrorKind.INVALID_PATH,
+                f"failed to inspect allowed workspace root {root}: {exc}",
+                path=root,
+            ) from exc
+        return stat.S_ISREG(info.st_mode)
+
+    def _is_approved(self, path: WorkspacePath) -> bool:
+        if self._allowed_roots is None:
+            return True
+        candidate = self._comparison_parts(path)
+        for root in self._allowed_roots:
+            root_parts = self._comparison_parts(root)
+            if root_parts in self._allowed_file_root_parts:
+                if candidate == root_parts:
+                    return True
+                continue
+            if candidate[: len(root_parts)] == root_parts:
+                return True
+        return False
 
     def _is_excluded(self, path: WorkspacePath) -> bool:
         candidate = self._comparison_parts(path)
@@ -181,6 +214,28 @@ class FilesystemWorkspace(_impl.FilesystemWorkspace):
         digest = hashlib.sha256(content).hexdigest()
         found[path] = (digest, len(content), content if include_bytes else b"")
 
+    def _revalidate_posix_root_after_mutation(
+        self,
+        action: str,
+        logical_path: WorkspacePath,
+    ) -> None:
+        if os.name == "nt":
+            return
+        try:
+            current_root = capture_root_identity(self._root)
+        except OSError as exc:
+            raise WorkspaceError(
+                WorkspaceErrorKind.LINK_ESCAPE,
+                f"workspace root moved after anchored {action}: {logical_path}: {exc}",
+                path=logical_path,
+            ) from exc
+        if current_root != self._anchored_root_identity:
+            raise WorkspaceError(
+                WorkspaceErrorKind.LINK_ESCAPE,
+                f"workspace root identity changed after anchored {action}: {logical_path}",
+                path=logical_path,
+            )
+
     def _write_atomic(self, candidate: Path, content: bytes, logical_path: WorkspacePath) -> None:
         del candidate
         try:
@@ -196,21 +251,7 @@ class FilesystemWorkspace(_impl.FilesystemWorkspace):
                 f"unsafe workspace path during anchored write: {logical_path}: {exc}",
                 path=logical_path,
             ) from exc
-        if os.name != "nt":
-            try:
-                current_root = capture_root_identity(self._root)
-            except OSError as exc:
-                raise WorkspaceError(
-                    WorkspaceErrorKind.LINK_ESCAPE,
-                    f"workspace root moved after anchored write: {logical_path}: {exc}",
-                    path=logical_path,
-                ) from exc
-            if current_root != self._anchored_root_identity:
-                raise WorkspaceError(
-                    WorkspaceErrorKind.LINK_ESCAPE,
-                    f"workspace root identity changed after anchored write: {logical_path}",
-                    path=logical_path,
-                )
+        self._revalidate_posix_root_after_mutation("write", logical_path)
 
     def delete(self, path: WorkspacePath) -> None:
         self._ensure_active()
@@ -225,6 +266,7 @@ class FilesystemWorkspace(_impl.FilesystemWorkspace):
                     path=path,
                 )
             remove_file_anchored(self._root, self._anchored_root_identity, path.parts)
+            self._revalidate_posix_root_after_mutation("delete", path)
         except WorkspaceError:
             raise
         except AnchoredPathError as exc:
