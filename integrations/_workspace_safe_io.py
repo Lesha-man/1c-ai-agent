@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import contextlib
 import errno
 import hashlib
 import os
@@ -184,6 +185,26 @@ def _linux_read_source(
         os.close(root_fd)
 
 
+def _linux_revalidate_open_target(root_fd: int, parts: tuple[str, ...], fd: int) -> None:
+    check_flags = getattr(os, "O_PATH", os.O_RDONLY) | getattr(os, "O_CLOEXEC", 0)
+    try:
+        check_fd = _linux_open_beneath(root_fd, parts, check_flags)
+    except FileNotFoundError as exc:
+        raise atomic.AnchoredPathError(
+            "Linux workspace write target moved outside the root during mutation"
+        ) from exc
+    try:
+        opened = os.fstat(fd)
+        current = os.fstat(check_fd)
+        _require_single_link_regular(current, "workspace write target after mutation")
+        if (opened.st_dev, opened.st_ino) != (current.st_dev, current.st_ino):
+            raise atomic.AnchoredPathError(
+                "Linux workspace write target identity changed during mutation"
+            )
+    finally:
+        os.close(check_fd)
+
+
 def _linux_write_source(
     root: Path,
     expected_identity: atomic.RootIdentity,
@@ -225,6 +246,7 @@ def _linux_write_source(
             os.ftruncate(fd, 0)
             _write_all(fd, content)
             os.fsync(fd)
+            _linux_revalidate_open_target(root_fd, parts, fd)
         finally:
             os.close(fd)
     finally:
@@ -256,13 +278,23 @@ def _write_all(fd: int, content: bytes) -> None:
         view = view[written:]
 
 
+def _win_validated_fd(api: Any, handle: Any, label: str, flags: int) -> int:
+    import msvcrt
+
+    try:
+        info = atomic._win_info(api, handle)
+        _win_require_single_link_regular(info, label)
+        return msvcrt.open_osfhandle(int(handle.value), flags)
+    except Exception:
+        api.CloseHandle(handle)
+        raise
+
+
 def _win_read_source(
     root: Path,
     expected_identity: atomic.RootIdentity,
     parts: tuple[str, ...],
 ) -> bytes:
-    import msvcrt
-
     with atomic._windows_open_parent(
         root,
         expected_identity,
@@ -270,9 +302,7 @@ def _win_read_source(
         create_missing=False,
     ) as (api, parent):
         handle = _win_open_read_handle(api, parent, parts[-1])
-        info = atomic._win_info(api, handle)
-        _win_require_single_link_regular(info, "workspace read target")
-        fd = msvcrt.open_osfhandle(int(handle.value), os.O_RDONLY)
+        fd = _win_validated_fd(api, handle, "workspace read target", os.O_RDONLY)
         try:
             return _read_all(fd)
         finally:
@@ -285,8 +315,6 @@ def _win_write_source(
     parts: tuple[str, ...],
     content: bytes,
 ) -> None:
-    import msvcrt
-
     with atomic._windows_open_parent(
         root,
         expected_identity,
@@ -305,9 +333,7 @@ def _win_write_source(
                 | atomic._FILE_OPEN_REPARSE_POINT
             ),
         )
-        info = atomic._win_info(api, handle)
-        _win_require_single_link_regular(info, "workspace write target")
-        fd = msvcrt.open_osfhandle(int(handle.value), os.O_WRONLY)
+        fd = _win_validated_fd(api, handle, "workspace write target", os.O_WRONLY)
         try:
             os.ftruncate(fd, 0)
             _write_all(fd, content)
@@ -361,14 +387,10 @@ def _win_read_blob(
     expected_identity: atomic.RootIdentity,
     digest: str,
 ) -> bytes:
-    import msvcrt
-
     api, root_handle = _win_open_blob_root(blob_root, expected_identity, writable=False)
     try:
         handle = _win_open_read_handle(api, root_handle, digest)
-        info = atomic._win_info(api, handle)
-        _win_require_single_link_regular(info, "snapshot blob")
-        fd = msvcrt.open_osfhandle(int(handle.value), os.O_RDONLY)
+        fd = _win_validated_fd(api, handle, "snapshot blob", os.O_RDONLY)
         try:
             return _read_all(fd)
         finally:
@@ -413,9 +435,15 @@ def _win_store_blob(
                 raise atomic.AnchoredPathError("existing snapshot blob is corrupt")
             return
 
-        info = atomic._win_info(api, handle)
-        _win_require_single_link_regular(info, "new snapshot blob")
-        fd = msvcrt.open_osfhandle(int(handle.value), os.O_WRONLY)
+        try:
+            info = atomic._win_info(api, handle)
+            _win_require_single_link_regular(info, "new snapshot blob")
+            fd = msvcrt.open_osfhandle(int(handle.value), os.O_WRONLY)
+        except Exception:
+            with contextlib.suppress(OSError):
+                atomic._win_mark_delete(api, handle)
+            api.CloseHandle(handle)
+            raise
         keep = False
         try:
             _write_all(fd, content)
