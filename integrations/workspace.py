@@ -23,7 +23,12 @@ from ._workspace_atomic import (
     capture_root_identity,
     cleanup_owned_state,
     delete_anchored,
-    write_anchored,
+)
+from ._workspace_safe_io import (
+    read_blob_anchored,
+    read_source_anchored,
+    store_blob_anchored,
+    write_source_anchored,
 )
 
 __all__ = ["FilesystemWorkspace", "hashlib", "os", "shutil", "stat", "tempfile"]
@@ -32,7 +37,7 @@ _CASE_INSENSITIVE_PATHS = os.name == "nt"
 
 
 class FilesystemWorkspace(_impl.FilesystemWorkspace):
-    """Filesystem workspace with anchored mutation and host-aware exclusions."""
+    """Filesystem workspace with anchored mutation/readback and host-aware exclusions."""
 
     def __init__(
         self,
@@ -76,10 +81,76 @@ class FilesystemWorkspace(_impl.FilesystemWorkspace):
                 return True
         return False
 
-    def _write_atomic(self, candidate: Path, content: bytes, logical_path: WorkspacePath) -> None:
-        del candidate  # final resolution happens inside the anchored primitive
+    def read_bytes(self, path: WorkspacePath) -> bytes:
+        self._ensure_active()
+        self._resolve_workspace_path(path)
         try:
-            write_anchored(
+            return read_source_anchored(
+                self._root,
+                self._anchored_root_identity,
+                path.parts,
+            )
+        except AnchoredPathError as exc:
+            raise WorkspaceError(
+                WorkspaceErrorKind.LINK_ESCAPE,
+                f"unsafe workspace path during anchored read: {path}: {exc}",
+                path=path,
+            ) from exc
+        except OSError as exc:
+            raise WorkspaceError(
+                WorkspaceErrorKind.READ_FAILED,
+                f"failed to read {path}: {exc}",
+                path=path,
+            ) from exc
+
+    def _add_scanned_file(
+        self,
+        candidate: Path,
+        found: dict[WorkspacePath, tuple[str, int, bytes]],
+        include_bytes: bool,
+    ) -> None:
+        path = self._relative_path(candidate)
+        if not self._is_approved(path) or self._is_excluded(path):
+            return
+        try:
+            info = candidate.lstat()
+        except OSError as exc:
+            raise WorkspaceError(
+                WorkspaceErrorKind.READ_FAILED,
+                f"failed to inspect {path}: {exc}",
+                path=path,
+            ) from exc
+        if not stat.S_ISREG(info.st_mode):
+            raise WorkspaceError(
+                WorkspaceErrorKind.INVALID_PATH,
+                f"workspace scan entry is non-regular: {path}",
+                path=path,
+            )
+        try:
+            content = read_source_anchored(
+                self._root,
+                self._anchored_root_identity,
+                path.parts,
+            )
+        except AnchoredPathError as exc:
+            raise WorkspaceError(
+                WorkspaceErrorKind.INVALID_PATH,
+                f"unsafe workspace scan entry {path}: {exc}",
+                path=path,
+            ) from exc
+        except OSError as exc:
+            raise WorkspaceError(
+                WorkspaceErrorKind.READ_FAILED,
+                f"failed to snapshot {path}: {exc}",
+                path=path,
+            ) from exc
+        digest = hashlib.sha256(content).hexdigest()
+        found[path] = (digest, len(content), content if include_bytes else b"")
+
+    def _write_atomic(self, candidate: Path, content: bytes, logical_path: WorkspacePath) -> None:
+        del candidate
+        try:
+            write_source_anchored(
                 self._root,
                 self._anchored_root_identity,
                 logical_path.parts,
@@ -117,6 +188,43 @@ class FilesystemWorkspace(_impl.FilesystemWorkspace):
                 f"failed to delete {path}: {exc}",
                 path=path,
             ) from exc
+
+    def _store_blob(self, digest: str, content: bytes) -> None:
+        try:
+            self._validate_state_root_identity()
+            store_blob_anchored(
+                self._blob_root,
+                self._anchored_blob_identity,
+                digest,
+                content,
+            )
+        except (AnchoredPathError, OSError) as exc:
+            raise WorkspaceError(
+                WorkspaceErrorKind.SNAPSHOT_CORRUPT,
+                f"failed to persist snapshot blob {digest}: {exc}",
+            ) from exc
+
+    def _read_blob(self, digest: str, path: WorkspacePath) -> bytes:
+        try:
+            self._validate_state_root_identity()
+            content = read_blob_anchored(
+                self._blob_root,
+                self._anchored_blob_identity,
+                digest,
+            )
+        except (AnchoredPathError, OSError) as exc:
+            raise WorkspaceError(
+                WorkspaceErrorKind.SNAPSHOT_CORRUPT,
+                f"snapshot blob is missing/unreadable for {path}: {digest}: {exc}",
+                path=path,
+            ) from exc
+        if hashlib.sha256(content).hexdigest() != digest:
+            raise WorkspaceError(
+                WorkspaceErrorKind.SNAPSHOT_CORRUPT,
+                f"snapshot blob hash mismatch for {path}: {digest}",
+                path=path,
+            )
+        return content
 
     def cleanup(self) -> None:
         if self._cleaned:
