@@ -17,6 +17,19 @@ __all__ = ["publish_linux_tmpfile"]
 
 _IS_LINUX = sys.platform.startswith("linux")
 _AT_EMPTY_PATH = 0x1000
+_O_TMPFILE_UNAVAILABLE_ERRNOS = frozenset(
+    {
+        errno.EINVAL,
+        errno.EISDIR,
+        errno.ENOSYS,
+        getattr(errno, "EOPNOTSUPP", errno.EINVAL),
+        getattr(errno, "ENOTSUP", errno.EINVAL),
+    }
+)
+
+
+def _is_otmpfile_unavailable(exc: OSError) -> bool:
+    return exc.errno in _O_TMPFILE_UNAVAILABLE_ERRNOS
 
 
 def read_source_anchored(
@@ -281,6 +294,8 @@ def _linux_private_replace(
             dir_fd=parent_fd,
         )
     except OSError as exc:
+        if not _is_otmpfile_unavailable(exc):
+            raise
         raise atomic.AnchoredPathError(
             f"Linux private replacement inode is unavailable: {exc}"
         ) from exc
@@ -364,13 +379,21 @@ def _win_binary_flags(flags: int) -> int:
     return flags | getattr(os, "O_BINARY", 0)
 
 
+def _win_open_osfhandle(module: Any, handle: int, flags: int) -> int:
+    return int(getattr(module, "open_osfhandle")(handle, flags))
+
+
+def _win_get_osfhandle(module: Any, fd: int) -> int:
+    return int(getattr(module, "get_osfhandle")(fd))
+
+
 def _win_validated_fd(api: Any, handle: Any, label: str, flags: int) -> int:
     import msvcrt
 
     try:
         info = atomic._win_info(api, handle)
         _win_require_single_link_regular(info, label)
-        return msvcrt.open_osfhandle(int(handle.value), _win_binary_flags(flags))
+        return _win_open_osfhandle(msvcrt, int(handle.value), _win_binary_flags(flags))
     except Exception:
         api.CloseHandle(handle)
         raise
@@ -608,7 +631,8 @@ def _win_rename_private(api: Any, handle: Any, parent: Any, target: str) -> None
     info.FileNameLength = len(encoded)
     ctypes.memmove(ctypes.addressof(buffer) + offset, encoded, len(encoded))
 
-    ntdll = ctypes.WinDLL("ntdll", use_last_error=True)
+    win_dll = getattr(ctypes, "WinDLL")
+    ntdll = win_dll("ntdll", use_last_error=True)
     nt_set_information_file = ntdll.NtSetInformationFile
     nt_set_information_file.restype = wintypes.LONG
     io_status = api.IO_STATUS_BLOCK()
@@ -666,7 +690,8 @@ def _win_write_source(
             raise OSError("could not allocate an anchored Windows temporary file")
 
         try:
-            fd = msvcrt.open_osfhandle(
+            fd = _win_open_osfhandle(
+                msvcrt,
                 int(temp_handle.value),
                 _win_binary_flags(os.O_WRONLY),
             )
@@ -677,7 +702,7 @@ def _win_write_source(
         try:
             _write_all(fd, content)
             os.fsync(fd)
-            native_handle = api.wintypes.HANDLE(msvcrt.get_osfhandle(fd))
+            native_handle = api.wintypes.HANDLE(_win_get_osfhandle(msvcrt, fd))
             _win_rename_private(api, native_handle, parent, parts[-1])
             renamed = True
         finally:
@@ -685,7 +710,7 @@ def _win_write_source(
                 with contextlib.suppress(OSError):
                     atomic._win_mark_delete(
                         api,
-                        api.wintypes.HANDLE(msvcrt.get_osfhandle(fd)),
+                        api.wintypes.HANDLE(_win_get_osfhandle(msvcrt, fd)),
                     )
             os.close(fd)
 
@@ -794,7 +819,7 @@ def _win_store_blob(
         try:
             info = atomic._win_info(api, handle)
             _win_require_single_link_regular(info, "new snapshot blob")
-            fd = msvcrt.open_osfhandle(int(handle.value), _win_binary_flags(os.O_WRONLY))
+            fd = _win_open_osfhandle(msvcrt, int(handle.value), _win_binary_flags(os.O_WRONLY))
         except Exception:
             with contextlib.suppress(OSError):
                 atomic._win_mark_delete(api, handle)
@@ -810,7 +835,7 @@ def _win_store_blob(
                 try:
                     atomic._win_mark_delete(
                         api,
-                        api.wintypes.HANDLE(msvcrt.get_osfhandle(fd)),
+                        api.wintypes.HANDLE(_win_get_osfhandle(msvcrt, fd)),
                     )
                 except OSError:
                     pass
