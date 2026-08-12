@@ -133,4 +133,5 @@ def test_posix_cleanup_never_removes_substituted_final_state_directory(
 
     assert (state / "caller-owned.txt").read_bytes() == b"keep"
     assert original_state.is_dir()
-    assert list(original_state.iterdir()) == []
+    assert [entry.name for entry in original_state.iterdir()] == ["blobs"]
+    assert list((original_state / "blobs").iterdir()) == []
