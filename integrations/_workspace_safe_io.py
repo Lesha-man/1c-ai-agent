@@ -254,7 +254,7 @@ def _linux_private_replace(
 
     linked_name: str | None = None
     try:
-        os.fchmod(tmp_fd, mode)
+        os.chmod(tmp_fd, mode)
         _write_all(tmp_fd, content)
         os.fsync(tmp_fd)
 
@@ -523,6 +523,15 @@ def _win_open_blob_root(
     return api, handle
 
 
+def _win_read_blob_from_handle(api: Any, root_handle: Any, digest: str) -> bytes:
+    handle = _win_open_read_handle(api, root_handle, digest)
+    fd = _win_validated_fd(api, handle, "snapshot blob", os.O_RDONLY)
+    try:
+        return _read_all(fd)
+    finally:
+        os.close(fd)
+
+
 def _win_read_blob(
     blob_root: Path,
     expected_identity: atomic.RootIdentity,
@@ -530,12 +539,7 @@ def _win_read_blob(
 ) -> bytes:
     api, root_handle = _win_open_blob_root(blob_root, expected_identity, writable=False)
     try:
-        handle = _win_open_read_handle(api, root_handle, digest)
-        fd = _win_validated_fd(api, handle, "snapshot blob", os.O_RDONLY)
-        try:
-            return _read_all(fd)
-        finally:
-            os.close(fd)
+        return _win_read_blob_from_handle(api, root_handle, digest)
     finally:
         api.CloseHandle(root_handle)
 
@@ -571,7 +575,7 @@ def _win_store_blob(
         except OSError as exc:
             if getattr(exc, "winerror", None) not in {80, 183}:
                 raise
-            existing = _win_read_blob(blob_root, expected_identity, digest)
+            existing = _win_read_blob_from_handle(api, root_handle, digest)
             if hashlib.sha256(existing).hexdigest() != digest:
                 raise atomic.AnchoredPathError("existing snapshot blob is corrupt")
             return
