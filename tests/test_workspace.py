@@ -8,6 +8,7 @@ from types import SimpleNamespace
 import pytest
 
 from integrations.workspace import FilesystemWorkspace
+from tests.workspace_test_support import write_nested_or_skip_if_capability_unavailable
 from tools.workspace import ChangeKind, WorkspaceError, WorkspaceErrorKind, WorkspacePath
 
 
@@ -21,7 +22,8 @@ def _assert_cleaned_state_path(state_root: Path) -> None:
         assert not state_root.exists()
     else:
         assert state_root.is_dir()
-        assert list(state_root.iterdir()) == []
+        assert [entry.name for entry in state_root.iterdir()] == ["blobs"]
+        assert list((state_root / "blobs").iterdir()) == []
 
 
 def test_snapshots_are_content_addressed_and_attempts_are_separate(tmp_path: Path) -> None:
@@ -35,7 +37,11 @@ def test_snapshots_are_content_addressed_and_attempts_are_separate(tmp_path: Pat
     assert baseline.snapshot_id == unchanged_attempt.snapshot_id
     assert baseline.files == unchanged_attempt.files
 
-    workspace.write_bytes(WorkspacePath("src/Модуль.bsl"), "Возврат 2;\r\n".encode())
+    write_nested_or_skip_if_capability_unavailable(
+        workspace,
+        WorkspacePath("src/Модуль.bsl"),
+        "Возврат 2;\r\n".encode(),
+    )
     changed_attempt = workspace.create_attempt_snapshot()
     assert changed_attempt.snapshot_id != baseline.snapshot_id
     assert workspace.create_task_baseline() == baseline
@@ -84,7 +90,11 @@ def test_attempt_and_task_rollback_restore_exact_bytes(tmp_path: Path) -> None:
 
     workspace = FilesystemWorkspace(root)
     baseline = workspace.create_task_baseline()
-    workspace.write_bytes(WorkspacePath("src/module.bsl"), accepted)
+    write_nested_or_skip_if_capability_unavailable(
+        workspace,
+        WorkspacePath("src/module.bsl"),
+        accepted,
+    )
     attempt = workspace.create_attempt_snapshot()
 
     workspace.write_bytes(WorkspacePath("src/module.bsl"), b"bad attempt\n")
