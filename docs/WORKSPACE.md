@@ -30,7 +30,7 @@ task baseline
 
 All product-facing paths use `WorkspacePath` and must be portable workspace-relative paths. Traversal, absolute/drive paths, NUL/control characters, NTFS alternate-data-stream syntax, Windows-forbidden filename characters, reserved DOS device basenames (`CON`, `AUX`, `NUL`, `COM1`...`LPT9`, including `COM¹`/`LPT³` aliases), and path components ending in a dot or space are rejected before filesystem access. If a platform nevertheless allows such a non-portable name to appear on disk, scanning reports structured `INVALID_PATH` rather than leaking a raw path-validation exception.
 
-The filesystem implementation rejects symlinks and Windows reparse points inside the approved source scope instead of following them. Workspace path components are inspected with structured error handling, so access-denied or other failed traversal probes surface as repository-owned workspace errors rather than raw OS exceptions. `allowed_roots` limits the mutable/scanned task scope; ancestors of a nested allowed root may be traversed or created only as directories needed to reach that root, but they do not become writable targets themselves. `excluded_roots` removes generated/cache subtrees from snapshots and diffs.
+The filesystem implementation rejects symlinks and Windows reparse points inside the approved source scope instead of following them. Workspace path components are inspected with structured error handling, so access-denied or other failed traversal probes surface as repository-owned workspace errors rather than raw OS exceptions. `allowed_roots` limits the mutable/scanned task scope; ancestors of a nested allowed root may be traversed or created only as directories needed to reach that root, but they do not become writable targets themselves. `excluded_roots` removes generated/cache subtrees from snapshots and diffs. On Windows, exclusion comparisons use Windows case-normalization semantics, so aliases such as `generated` and `GENERATED` cannot address the same excluded directory through different casing.
 
 The source root must be a dedicated real directory, not a filesystem root or link/reparse point. Its filesystem identity is recorded at construction and revalidated before operations so replacing the path with another real directory fails closed.
 
@@ -38,7 +38,7 @@ Snapshot state is stored outside the source workspace. A caller-supplied state d
 
 ## Writes and rollback
 
-Writes are byte-oriented so BSL/XML encodings and newline conventions can be preserved exactly by callers. Each file write uses a temporary sibling plus `os.replace`, so a failed write does not intentionally expose a half-written target.
+Writes are byte-oriented so BSL/XML encodings and newline conventions can be preserved exactly by callers. Atomic writes are anchored to opened, validated directories rather than re-resolving a previously checked pathname: POSIX uses directory file descriptors with `dir_fd`/no-follow operations, while Windows opens the workspace/parent directories as non-reparse handles and creates/renames the temporary sibling relative to the held parent handle. This prevents a concurrent rename/reparse replacement of an intermediate directory from redirecting the final write outside the approved workspace.
 
 Rollback:
 
@@ -47,7 +47,7 @@ Rollback:
 3. preflights each referenced blob as a regular non-link entry and re-hashes **every** referenced content blob before mutation;
 4. scans current approved source state;
 5. removes files that should not exist in the target snapshot;
-6. atomically restores target bytes;
+6. atomically restores target bytes through anchored writes;
 7. re-scans and verifies SHA-256/size equality with the target manifest.
 
 A restore failure returns structured `RESTORE_FAILED` diagnostics and does not pretend the workspace is back at baseline. Higher orchestration must treat such state as needing reconciliation.
@@ -79,9 +79,10 @@ Unit tests use temporary directories only and require neither Git nor 1C. They c
 - rollback after an injected partial write failure;
 - structured rollback-failure diagnostics;
 - corrupt/unreadable/unpersistable/non-regular blob handling and preflight proving no rollback mutation occurs before integrity passes;
-- allowed/excluded roots, including nested-directory and single-file roots whose ancestors remain traversal-only;
+- allowed/excluded roots, including nested-directory and single-file roots whose ancestors remain traversal-only and Windows case aliases cannot bypass exclusions;
 - traversal/drive/ADS and Windows reserved/aliased-name rejection plus structured classification of inaccessible probes and non-portable on-disk names;
 - deterministic simulated link/reparse-point rejection without relying on OS symlink privileges;
+- handle-anchored writes, including a Windows regression proving an opened parent handle blocks renaming that directory out of the workspace during mutation;
 - source-root, state-root, and blob-store replacement detection, including fail-closed cleanup preservation;
 - caller-owned state safety, ownership-marker mismatch, and undecodable-marker cleanup failure;
 - repeated cleanup;

@@ -1,11 +1,11 @@
 from __future__ import annotations
 
-import hashlib as hashlib
+import hashlib
 import ntpath
-import os as os
-import shutil as shutil
-import stat as stat
-import tempfile as tempfile
+import os
+import shutil
+import stat
+import tempfile
 from collections.abc import Sequence
 from pathlib import Path
 
@@ -18,6 +18,8 @@ from ._workspace_atomic import (
     capture_root_identity,
     write_anchored,
 )
+
+__all__ = ["FilesystemWorkspace", "hashlib", "os", "shutil", "stat", "tempfile"]
 
 _CASE_INSENSITIVE_PATHS = os.name == "nt"
 

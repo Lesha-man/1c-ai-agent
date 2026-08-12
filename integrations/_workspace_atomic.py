@@ -403,9 +403,7 @@ def _win_rename(api: Any, handle: Any, parent: Any, target: str) -> None:
     offset = api.FILE_RENAME_INFORMATION.FileName.offset
     size = offset + len(encoded)
     buffer = api.ctypes.create_string_buffer(size)
-    info = api.ctypes.cast(
-        buffer, api.ctypes.POINTER(api.FILE_RENAME_INFORMATION)
-    ).contents
+    info = api.ctypes.cast(buffer, api.ctypes.POINTER(api.FILE_RENAME_INFORMATION)).contents
     info.ReplaceIfExists = 1
     info.RootDirectory = parent
     info.FileNameLength = len(encoded)
