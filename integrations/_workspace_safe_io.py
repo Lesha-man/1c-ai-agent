@@ -11,7 +11,9 @@ from typing import Any, ClassVar
 from uuid import uuid4
 
 from . import _workspace_atomic as atomic
-from ._workspace_linux_publish import publish_linux_tmpfile as publish_linux_tmpfile
+from ._workspace_linux_publish import publish_linux_tmpfile
+
+__all__ = ["publish_linux_tmpfile"]
 
 _IS_LINUX = sys.platform.startswith("linux")
 _AT_EMPTY_PATH = 0x1000
@@ -135,9 +137,7 @@ def _linux_open_beneath(
 def _linux_ensure_parents(root_fd: int, parts: tuple[str, ...]) -> None:
     if not parts:
         return
-    directory_flags = (
-        os.O_RDONLY | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_DIRECTORY", 0)
-    )
+    directory_flags = os.O_RDONLY | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_DIRECTORY", 0)
     first_missing: int | None = None
     for index in range(len(parts)):
         try:
@@ -240,9 +240,7 @@ def _linux_publish_root_level(root_fd: int, tmp_fd: int, target_name: str) -> No
             linked_name = candidate
             break
         if linked_name is None:
-            raise atomic.AnchoredPathError(
-                "could not publish a unique Linux private write inode"
-            )
+            raise atomic.AnchoredPathError("could not publish a unique Linux private write inode")
         os.replace(linked_name, target_name, src_dir_fd=root_fd, dst_dir_fd=root_fd)
         linked_name = None
         os.fsync(root_fd)
@@ -267,9 +265,7 @@ def _linux_private_replace(
         mode = 0o600
     else:
         if not stat.S_ISREG(existing.st_mode):
-            raise atomic.AnchoredPathError(
-                "workspace write target is not a regular file"
-            )
+            raise atomic.AnchoredPathError("workspace write target is not a regular file")
         mode = stat.S_IMODE(existing.st_mode)
 
     tmp_flag = getattr(os, "O_TMPFILE", 0)
@@ -309,9 +305,7 @@ def _linux_write_source(
     content: bytes,
 ) -> None:
     root_fd = _linux_root_fd(root, expected_identity)
-    directory_flags = (
-        os.O_RDONLY | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_DIRECTORY", 0)
-    )
+    directory_flags = os.O_RDONLY | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_DIRECTORY", 0)
     try:
         if parts[:-1]:
             try:
@@ -319,9 +313,7 @@ def _linux_write_source(
             except FileNotFoundError:
                 _linux_ensure_parents(root_fd, parts[:-1])
                 try:
-                    parent_fd = _linux_open_beneath(
-                        root_fd, parts[:-1], directory_flags
-                    )
+                    parent_fd = _linux_open_beneath(root_fd, parts[:-1], directory_flags)
                 except FileNotFoundError as exc:
                     raise atomic.AnchoredPathError(
                         "Linux workspace parent disappeared before private replacement"
@@ -427,9 +419,7 @@ def _win_open_read_parent(
     opened = [root_handle]
     try:
         if atomic._win_identity(api, root_handle) != expected_identity:
-            raise atomic.AnchoredPathError(
-                "workspace root identity changed before anchored read"
-            )
+            raise atomic.AnchoredPathError("workspace root identity changed before anchored read")
         current = root_handle
         desired = (
             atomic._FILE_LIST_DIRECTORY
@@ -461,9 +451,7 @@ def _win_open_read_parent(
                 or attributes & atomic._FILE_ATTRIBUTE_REPARSE_POINT
             ):
                 api.CloseHandle(child)
-                raise atomic.AnchoredPathError(
-                    f"unsafe workspace parent component: {part}"
-                )
+                raise atomic.AnchoredPathError(f"unsafe workspace parent component: {part}")
             opened.append(child)
             current = child
         yield api, current
@@ -505,57 +493,97 @@ def _win_validate_existing_write_target(api: Any, parent: Any, name: str) -> Non
             return
         raise
     try:
-        _win_require_single_link_regular(
-            atomic._win_info(api, handle), "workspace write target"
-        )
+        _win_require_single_link_regular(atomic._win_info(api, handle), "workspace write target")
     finally:
         api.CloseHandle(handle)
 
 
-def _win_open_relative_shared_delete(
-    api: Any,
-    parent: Any,
-    name: str,
-    *,
-    desired: int,
-    disposition: int,
-    options: int,
-) -> Any:
-    name_buffer = api.ctypes.create_unicode_buffer(name)
-    byte_length = len(name.encode("utf-16-le"))
-    unicode_name = api.UNICODE_STRING(
-        Length=byte_length,
-        MaximumLength=byte_length + 2,
-        Buffer=api.ctypes.cast(name_buffer, api.wintypes.LPWSTR),
+def _win_open_publish_root(api: Any, root: Path) -> Any:
+    desired = (
+        atomic._FILE_LIST_DIRECTORY
+        | atomic._FILE_TRAVERSE
+        | atomic._FILE_READ_ATTRIBUTES
+        | atomic._FILE_ADD_FILE
+        | atomic._FILE_ADD_SUBDIRECTORY
+        | atomic._SYNCHRONIZE
     )
-    attributes = api.OBJECT_ATTRIBUTES(
-        Length=api.ctypes.sizeof(api.OBJECT_ATTRIBUTES),
-        RootDirectory=parent,
-        ObjectName=api.ctypes.pointer(unicode_name),
-        Attributes=0x40,
-        SecurityDescriptor=None,
-        SecurityQualityOfService=None,
+    handle = api.CreateFileW(
+        str(root),
+        desired,
+        0x0001 | 0x0002,
+        None,
+        3,
+        0x02000000 | atomic._FILE_OPEN_REPARSE_POINT,
+        None,
     )
-    io_status = api.IO_STATUS_BLOCK()
-    handle = api.wintypes.HANDLE()
-    status = int(
-        api.NtCreateFile(
-            api.ctypes.byref(handle),
-            desired,
-            api.ctypes.byref(attributes),
-            api.ctypes.byref(io_status),
-            None,
-            0,
-            0x0001 | 0x0002 | 0x0004,
-            disposition,
-            options,
-            None,
-            0,
-        )
-    )
-    if status < 0:
-        raise atomic._win_error(api, status)
+    if handle == api.ctypes.c_void_p(-1).value:
+        raise api.ctypes.WinError(api.ctypes.get_last_error())
+    try:
+        attributes = int(atomic._win_info(api, handle).dwFileAttributes)
+    except Exception:
+        api.CloseHandle(handle)
+        raise
+    if (
+        not attributes & atomic._FILE_ATTRIBUTE_DIRECTORY
+        or attributes & atomic._FILE_ATTRIBUTE_REPARSE_POINT
+    ):
+        api.CloseHandle(handle)
+        raise atomic.AnchoredPathError(f"workspace root is not a real directory: {root}")
     return handle
+
+
+@contextlib.contextmanager
+def _win_open_publish_parent(
+    root: Path,
+    expected_identity: atomic.RootIdentity,
+    parts: tuple[str, ...],
+) -> Any:
+    api = atomic._win_api()
+    root_handle = _win_open_publish_root(api, root)
+    opened = [root_handle]
+    try:
+        if atomic._win_identity(api, root_handle) != expected_identity:
+            raise atomic.AnchoredPathError("workspace root identity changed before anchored write")
+        current = root_handle
+        desired = (
+            atomic._FILE_LIST_DIRECTORY
+            | atomic._FILE_ADD_FILE
+            | atomic._FILE_ADD_SUBDIRECTORY
+            | atomic._FILE_TRAVERSE
+            | atomic._FILE_READ_ATTRIBUTES
+            | atomic._SYNCHRONIZE
+        )
+        options = (
+            atomic._FILE_DIRECTORY_FILE
+            | atomic._FILE_SYNCHRONOUS_IO_NONALERT
+            | atomic._FILE_OPEN_REPARSE_POINT
+        )
+        for part in parts:
+            child = atomic._win_open_relative(
+                api,
+                current,
+                part,
+                desired=desired,
+                disposition=atomic._FILE_OPEN_IF,
+                options=options,
+            )
+            try:
+                attributes = int(atomic._win_info(api, child).dwFileAttributes)
+            except Exception:
+                api.CloseHandle(child)
+                raise
+            if (
+                not attributes & atomic._FILE_ATTRIBUTE_DIRECTORY
+                or attributes & atomic._FILE_ATTRIBUTE_REPARSE_POINT
+            ):
+                api.CloseHandle(child)
+                raise atomic.AnchoredPathError(f"unsafe workspace parent component: {part}")
+            opened.append(child)
+            current = child
+        yield api, current
+    finally:
+        for handle in reversed(opened):
+            api.CloseHandle(handle)
 
 
 def _win_rename_private(api: Any, handle: Any, parent: Any, target: str) -> None:
@@ -605,12 +633,7 @@ def _win_write_source(
 ) -> None:
     import msvcrt
 
-    with atomic._windows_open_parent(
-        root,
-        expected_identity,
-        parts[:-1],
-        create_missing=True,
-    ) as (api, parent):
+    with _win_open_publish_parent(root, expected_identity, parts[:-1]) as (api, parent):
         _win_validate_existing_write_target(api, parent, parts[-1])
         desired = (
             atomic._FILE_WRITE_DATA
@@ -626,7 +649,7 @@ def _win_write_source(
         temp_handle = None
         for _ in range(16):
             try:
-                temp_handle = _win_open_relative_shared_delete(
+                temp_handle = atomic._win_open_relative(
                     api,
                     parent,
                     f".onec-agent-write-{uuid4().hex}.tmp",
@@ -688,9 +711,7 @@ def _win_require_single_link_regular(info: Any, label: str) -> None:
         attributes & atomic._FILE_ATTRIBUTE_DIRECTORY
         or attributes & atomic._FILE_ATTRIBUTE_REPARSE_POINT
     ):
-        raise atomic.AnchoredPathError(
-            f"{label} is not a regular non-reparse file"
-        )
+        raise atomic.AnchoredPathError(f"{label} is not a regular non-reparse file")
     if int(info.nNumberOfLinks) != 1:
         raise atomic.AnchoredPathError(f"{label} has multiple hard links")
 
@@ -727,9 +748,7 @@ def _win_read_blob(
     expected_identity: atomic.RootIdentity,
     digest: str,
 ) -> bytes:
-    api, root_handle = _win_open_blob_root(
-        blob_root, expected_identity, writable=False
-    )
+    api, root_handle = _win_open_blob_root(blob_root, expected_identity, writable=False)
     try:
         return _win_read_blob_from_handle(api, root_handle, digest)
     finally:
@@ -775,9 +794,7 @@ def _win_store_blob(
         try:
             info = atomic._win_info(api, handle)
             _win_require_single_link_regular(info, "new snapshot blob")
-            fd = msvcrt.open_osfhandle(
-                int(handle.value), _win_binary_flags(os.O_WRONLY)
-            )
+            fd = msvcrt.open_osfhandle(int(handle.value), _win_binary_flags(os.O_WRONLY))
         except Exception:
             with contextlib.suppress(OSError):
                 atomic._win_mark_delete(api, handle)
