@@ -79,6 +79,14 @@ class FilesystemWorkspace(_impl.FilesystemWorkspace):
         self._anchored_state_identity: RootIdentity = anchored_state
         self._anchored_blob_identity: RootIdentity = anchored_blob
 
+    @property
+    def workspace_id(self) -> str:
+        return self._workspace_id
+
+    @property
+    def root(self) -> Path:
+        return self._root
+
     @staticmethod
     def _comparison_parts(path: WorkspacePath) -> tuple[str, ...]:
         if _CASE_INSENSITIVE_PATHS:
@@ -188,6 +196,21 @@ class FilesystemWorkspace(_impl.FilesystemWorkspace):
                 f"unsafe workspace path during anchored write: {logical_path}: {exc}",
                 path=logical_path,
             ) from exc
+        if os.name != "nt":
+            try:
+                current_root = capture_root_identity(self._root)
+            except OSError as exc:
+                raise WorkspaceError(
+                    WorkspaceErrorKind.LINK_ESCAPE,
+                    f"workspace root moved after anchored write: {logical_path}: {exc}",
+                    path=logical_path,
+                ) from exc
+            if current_root != self._anchored_root_identity:
+                raise WorkspaceError(
+                    WorkspaceErrorKind.LINK_ESCAPE,
+                    f"workspace root identity changed after anchored write: {logical_path}",
+                    path=logical_path,
+                )
 
     def delete(self, path: WorkspacePath) -> None:
         self._ensure_active()
