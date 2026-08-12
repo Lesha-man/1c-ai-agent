@@ -5,6 +5,7 @@ on:
     branches: [main]
     paths:
       - ".github/workflows/onec-smoke.yml"
+      - "integrations/onec_cli/**"
       - "scripts/ci/**"
       - "fixtures/onec/**"
       - "tests/integration/**"
@@ -13,6 +14,7 @@ on:
   pull_request:
     paths:
       - ".github/workflows/onec-smoke.yml"
+      - "integrations/onec_cli/**"
       - "scripts/ci/**"
       - "fixtures/onec/**"
       - "tests/integration/**"
