@@ -54,9 +54,9 @@ class FilesystemWorkspace(_impl.FilesystemWorkspace):
             excluded_roots=excluded_roots,
         )
         try:
-            self._anchored_root_identity: RootIdentity = capture_root_identity(self._root)
-            self._anchored_state_identity: RootIdentity = capture_root_identity(self._state_root)
-            self._anchored_blob_identity: RootIdentity = capture_root_identity(self._blob_root)
+            anchored_root = capture_root_identity(self._root)
+            anchored_state = capture_root_identity(self._state_root)
+            anchored_blob = capture_root_identity(self._blob_root)
         except OSError as exc:
             # No stable anchored identities exist yet. Leaving the just-created state behind is
             # safer than recursively deleting a pathname that could have been replaced.
@@ -64,6 +64,18 @@ class FilesystemWorkspace(_impl.FilesystemWorkspace):
                 WorkspaceErrorKind.INVALID_PATH,
                 f"failed to anchor workspace directories: {exc}",
             ) from exc
+        if (
+            anchored_root != self._root_identity
+            or anchored_state != self._state_root_identity
+            or anchored_blob != self._blob_root_identity
+        ):
+            raise WorkspaceError(
+                WorkspaceErrorKind.INVALID_PATH,
+                "workspace/state directory identity changed during anchored initialization",
+            )
+        self._anchored_root_identity: RootIdentity = anchored_root
+        self._anchored_state_identity: RootIdentity = anchored_state
+        self._anchored_blob_identity: RootIdentity = anchored_blob
 
     @staticmethod
     def _comparison_parts(path: WorkspacePath) -> tuple[str, ...]:
@@ -248,12 +260,6 @@ class FilesystemWorkspace(_impl.FilesystemWorkspace):
                 f"workspace snapshot state is unsafe for cleanup: {exc}",
             ) from exc
         self._finish_cleanup_state()
-
-    def _remove_new_state_best_effort(self) -> None:
-        # Base construction calls this before the subclass has captured stable native
-        # identities. Never trade a possible orphaned temporary state directory for a
-        # pathname-based recursive delete that could target a concurrently replaced path.
-        return
 
     def _restore_snapshot(self, snapshot: WorkspaceSnapshot) -> None:
         self._ensure_active()
