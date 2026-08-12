@@ -61,9 +61,7 @@ def test_blob_persistence_does_not_use_path_based_tempfile(
     assert len(baseline.files) == 1
 
 
-def test_hardlinked_source_write_replaces_workspace_entry_without_mutating_external_inode(
-    tmp_path: Path,
-) -> None:
+def test_hardlinked_source_write_is_platform_safe(tmp_path: Path) -> None:
     root = tmp_path / "source"
     root.mkdir()
     external = tmp_path / "external.bsl"
@@ -72,7 +70,20 @@ def test_hardlinked_source_write_replaces_workspace_entry_without_mutating_exter
     os.link(external, target)
     workspace = FilesystemWorkspace(root)
 
-    workspace.write_bytes(WorkspacePath("module.bsl"), b"workspace replacement\n")
+    if not safe_io._IS_LINUX:
+        with pytest.raises(WorkspaceError) as captured:
+            workspace.write_bytes(WorkspacePath("module.bsl"), b"workspace replacement\n")
+        assert captured.value.kind is WorkspaceErrorKind.LINK_ESCAPE
+        assert target.read_bytes() == b"external bytes\n"
+        assert external.read_bytes() == b"external bytes\n"
+        return
+
+    try:
+        workspace.write_bytes(WorkspacePath("module.bsl"), b"workspace replacement\n")
+    except WorkspaceError as exc:
+        if "private replacement" in str(exc) or "O_TMPFILE" in str(exc):
+            pytest.skip("Linux filesystem does not support private O_TMPFILE publication")
+        raise
 
     assert target.read_bytes() == b"workspace replacement\n"
     assert external.read_bytes() == b"external bytes\n"
