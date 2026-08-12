@@ -153,7 +153,7 @@ def _linux_open_beneath(
     how = OpenHow(
         flags=flags,
         mode=mode,
-        resolve=0x08 | 0x04 | 0x02,  # BENEATH | NO_SYMLINKS | NO_MAGICLINKS
+        resolve=0x08 | 0x04 | 0x02,
     )
     result = int(
         syscall(
@@ -408,8 +408,9 @@ def _win_api() -> Any:
     class FILE_DISPOSITION_INFO(ctypes.Structure):
         _fields_ = [("DeleteFile", wintypes.BYTE)]
 
-    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-    ntdll = ctypes.WinDLL("ntdll", use_last_error=True)
+    win_dll = getattr(ctypes, "WinDLL")
+    kernel32 = win_dll("kernel32", use_last_error=True)
+    ntdll = win_dll("ntdll", use_last_error=True)
 
     CreateFileW = kernel32.CreateFileW
     CreateFileW.argtypes = [
@@ -638,7 +639,8 @@ def _win_write(
         if not _win_target_is_safe(api, handle):
             api.CloseHandle(handle)
             raise AnchoredPathError("workspace write target is unsafe")
-        fd = msvcrt.open_osfhandle(int(handle.value), os.O_WRONLY)
+        open_osfhandle = getattr(msvcrt, "open_osfhandle")
+        fd = int(open_osfhandle(int(handle.value), os.O_WRONLY))
         try:
             os.ftruncate(fd, 0)
             view = memoryview(content)
