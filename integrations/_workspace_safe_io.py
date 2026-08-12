@@ -5,7 +5,6 @@ import hashlib
 import os
 import stat
 import sys
-import uuid
 from pathlib import Path
 from typing import Any
 
@@ -35,7 +34,7 @@ def write_source_anchored(
     if not parts:
         raise atomic.AnchoredPathError("anchored write requires a relative file path")
     if os.name == "nt":
-        _win_replace_source(root, expected_identity, parts, content)
+        _win_write_source(root, expected_identity, parts, content)
         return
     _linux_write_source(root, expected_identity, parts, content)
 
@@ -227,7 +226,7 @@ def _win_read_source(
             os.close(fd)
 
 
-def _win_replace_source(
+def _win_write_source(
     root: Path,
     expected_identity: atomic.RootIdentity,
     parts: tuple[str, ...],
@@ -241,116 +240,31 @@ def _win_replace_source(
         parts[:-1],
         create_missing=True,
     ) as (api, parent):
-        handle = None
-        temp_name = ""
-        for _ in range(16):
-            temp_name = f".onec-agent-write-{uuid.uuid4().hex}"
-            try:
-                handle = atomic._win_open_relative(
-                    api,
-                    parent,
-                    temp_name,
-                    desired=(
-                        atomic._FILE_WRITE_DATA
-                        | atomic._FILE_READ_ATTRIBUTES
-                        | atomic._DELETE
-                        | atomic._SYNCHRONIZE
-                    ),
-                    disposition=2,
-                    options=(
-                        atomic._FILE_NON_DIRECTORY_FILE
-                        | atomic._FILE_SYNCHRONOUS_IO_NONALERT
-                        | atomic._FILE_OPEN_REPARSE_POINT
-                    ),
-                )
-            except OSError as exc:
-                if getattr(exc, "winerror", None) in {80, 183}:
-                    continue
-                raise
-            break
-        if handle is None:
-            raise OSError("could not allocate an anchored temporary file")
-
+        handle = atomic._win_open_relative(
+            api,
+            parent,
+            parts[-1],
+            desired=(
+                atomic._FILE_WRITE_DATA
+                | atomic._FILE_READ_ATTRIBUTES
+                | atomic._SYNCHRONIZE
+            ),
+            disposition=atomic._FILE_OPEN_IF,
+            options=(
+                atomic._FILE_NON_DIRECTORY_FILE
+                | atomic._FILE_SYNCHRONOUS_IO_NONALERT
+                | atomic._FILE_OPEN_REPARSE_POINT
+            ),
+        )
         info = atomic._win_info(api, handle)
-        _win_require_single_link_regular(info, "temporary workspace write file")
+        _win_require_single_link_regular(info, "workspace write target")
         fd = msvcrt.open_osfhandle(int(handle.value), os.O_WRONLY)
-        wrote = False
         try:
+            os.ftruncate(fd, 0)
             _write_all(fd, content)
             os.fsync(fd)
-            wrote = True
         finally:
-            if not wrote:
-                try:
-                    atomic._win_mark_delete(
-                        api,
-                        api.wintypes.HANDLE(msvcrt.get_osfhandle(fd)),
-                    )
-                except OSError:
-                    pass
             os.close(fd)
-        if not wrote:
-            return
-
-        try:
-            _win_rename_relative(api, parent, temp_name, parts[-1])
-        except OSError:
-            try:
-                atomic._win_delete_relative(api, parent, temp_name)
-            except OSError:
-                pass
-            raise
-
-
-def _win_rename_relative(api: Any, parent: Any, source_name: str, target_name: str) -> None:
-    handle = atomic._win_open_relative(
-        api,
-        parent,
-        source_name,
-        desired=atomic._DELETE | atomic._FILE_READ_ATTRIBUTES | atomic._SYNCHRONIZE,
-        disposition=atomic._FILE_OPEN,
-        options=(
-            atomic._FILE_NON_DIRECTORY_FILE
-            | atomic._FILE_SYNCHRONOUS_IO_NONALERT
-            | atomic._FILE_OPEN_REPARSE_POINT
-        ),
-    )
-    try:
-        info = atomic._win_info(api, handle)
-        _win_require_single_link_regular(info, "temporary workspace write file")
-        encoded_name = target_name.encode("utf-16-le")
-        pointer_size = api.ctypes.sizeof(api.wintypes.HANDLE)
-        root_offset = pointer_size
-        length_offset = root_offset + pointer_size
-        name_offset = length_offset + api.ctypes.sizeof(api.wintypes.ULONG)
-        rename_info = api.ctypes.create_string_buffer(name_offset + len(encoded_name))
-        api.ctypes.c_ubyte.from_buffer(rename_info, 0).value = 1
-        root_slot = api.wintypes.HANDLE.from_buffer(rename_info, root_offset)
-        root_slot.value = parent.value
-        api.wintypes.ULONG.from_buffer(rename_info, length_offset).value = len(encoded_name)
-        api.ctypes.memmove(
-            api.ctypes.addressof(rename_info) + name_offset,
-            encoded_name,
-            len(encoded_name),
-        )
-
-        ntdll = api.ctypes.WinDLL("ntdll", use_last_error=True)
-        nt_set_information_file = ntdll.NtSetInformationFile
-        nt_set_information_file.restype = api.wintypes.LONG
-        io_status = api.IO_STATUS_BLOCK()
-        status = int(
-            nt_set_information_file(
-                handle,
-                api.ctypes.byref(io_status),
-                api.ctypes.byref(rename_info),
-                api.ctypes.sizeof(rename_info),
-                10,
-            )
-        )
-        if status < 0:
-            raise atomic._win_error(api, status)
-    finally:
-        api.CloseHandle(handle)
 
 
 def _win_open_read_handle(api: Any, parent: Any, name: str) -> Any:
