@@ -5,9 +5,9 @@ from datetime import datetime
 from typing import TYPE_CHECKING
 
 from ._state_common import (
-    TASK_STATE_SCHEMA_VERSION,
     _BLOCKING_STATUSES,
     _TERMINAL_STATUSES,
+    TASK_STATE_SCHEMA_VERSION,
     AttemptStatus,
     CriterionResult,
     EvidenceKind,
@@ -67,9 +67,7 @@ def validate_task_state(state: TaskState) -> None:
 def _validate_criteria(state: TaskState, evidence_by_id: Mapping[str, EvidenceRef]) -> None:
     current_ids = tuple(item.criterion_id for item in state.acceptance_criteria)
     _require_unique(current_ids, "acceptance criterion IDs")
-    history_keys = tuple(
-        f"{item.criterion_id}@{item.revision}" for item in state.criterion_history
-    )
+    history_keys = tuple(f"{item.criterion_id}@{item.revision}" for item in state.criterion_history)
     _require_unique(history_keys, "criterion history revisions")
     current_by_id = {item.criterion_id: item for item in state.acceptance_criteria}
     for historical in state.criterion_history:
@@ -195,9 +193,7 @@ def _validate_completion(
 ) -> None:
     required = tuple(item for item in state.acceptance_criteria if item.required)
     if not required:
-        raise TaskStateError(
-            "completed task requires at least one required acceptance criterion"
-        )
+        raise TaskStateError("completed task requires at least one required acceptance criterion")
     incomplete = [
         item.criterion_id for item in required if item.result is not CriterionResult.PASSED
     ]
@@ -205,9 +201,7 @@ def _validate_completion(
         raise TaskStateError(
             "completed task has required criteria without PASS: " + ", ".join(incomplete)
         )
-    resolved = {
-        (item.attempt_id, item.operation_id): item for item in state.mutation_resolutions
-    }
+    resolved = {(item.attempt_id, item.operation_id): item for item in state.mutation_resolutions}
     unresolved = [
         f"{attempt_id}/{operation_id}"
         for (attempt_id, operation_id), outcome in outcome_by_key.items()
@@ -233,10 +227,14 @@ def _validate_completion(
             and evidence_by_id[item].criterion_revision == criterion.revision
             and evidence_by_id[item].authoritative
         ]
-        if not current_evidence or max(
-            _validate_timestamp(item.recorded_at, "evidence recorded_at")
-            for item in current_evidence
-        ) < latest_mutation:
+        if (
+            not current_evidence
+            or max(
+                _validate_timestamp(item.recorded_at, "evidence recorded_at")
+                for item in current_evidence
+            )
+            < latest_mutation
+        ):
             stale.append(criterion.criterion_id)
     if stale:
         raise TaskStateError(

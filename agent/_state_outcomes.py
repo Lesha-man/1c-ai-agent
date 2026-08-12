@@ -154,9 +154,7 @@ class AttemptRecord:
             item.mutation_state not in {MutationState.NOT_APPLICABLE, MutationState.NOT_RUN}
             for item in self.tool_outcomes
         ):
-            raise TaskStateError(
-                "changed_resources require a timestamped mutating tool outcome"
-            )
+            raise TaskStateError("changed_resources require a timestamped mutating tool outcome")
         verification_keys = tuple(
             f"{item.criterion_id}@{item.criterion_revision}" for item in self.verification_results
         )

@@ -3,13 +3,6 @@ from __future__ import annotations
 import pytest
 
 from tests.task_state_helpers import (
-    AcceptanceCriterion,
-    AttemptRecord,
-    AttemptStatus,
-    CriterionResult,
-    MutationResolution,
-    MutationState,
-    PlanRevision,
     T0,
     T1,
     T2,
@@ -17,6 +10,13 @@ from tests.task_state_helpers import (
     T4,
     T5,
     T6,
+    AcceptanceCriterion,
+    AttemptRecord,
+    AttemptStatus,
+    CriterionResult,
+    MutationResolution,
+    MutationState,
+    PlanRevision,
     TaskState,
     TaskStateError,
     TaskStatus,
@@ -31,9 +31,7 @@ from tests.task_state_helpers import (
 
 
 def test_changed_resources_require_timestamped_mutating_tool_outcome() -> None:
-    state = _executing_state().start_attempt(
-        attempt_id="a1", plan_revision=1, started_at=T1
-    )
+    state = _executing_state().start_attempt(attempt_id="a1", plan_revision=1, started_at=T1)
     with pytest.raises(TaskStateError, match="timestamped mutating tool outcome"):
         state.finish_attempt(
             attempt_id="a1",

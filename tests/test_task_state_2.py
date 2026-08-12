@@ -5,18 +5,18 @@ from dataclasses import FrozenInstanceError
 import pytest
 
 from tests.task_state_helpers import (
-    AcceptanceCriterion,
-    AttemptStatus,
-    Blocker,
-    BlockerKind,
-    CriterionResult,
-    MutationState,
     T0,
     T1,
     T2,
     T3,
     T4,
     T5,
+    AcceptanceCriterion,
+    AttemptStatus,
+    Blocker,
+    BlockerKind,
+    CriterionResult,
+    MutationState,
     TaskFailureKind,
     TaskState,
     TaskStateError,
@@ -102,9 +102,7 @@ def test_failed_unsupported_and_needs_human_remain_distinguishable() -> None:
 
 
 def test_active_attempt_must_be_closed_before_terminal_transition() -> None:
-    state = _executing_state().start_attempt(
-        attempt_id="a1", plan_revision=1, started_at=T1
-    )
+    state = _executing_state().start_attempt(attempt_id="a1", plan_revision=1, started_at=T1)
     for status, kwargs in (
         (TaskStatus.FAILED, {"failure": _task_failure()}),
         (TaskStatus.CANCELLED, {}),
@@ -145,9 +143,7 @@ def test_attempt_requires_execution_known_plan_and_budget() -> None:
         executing.start_attempt(attempt_id="a1", plan_revision=2, started_at=T1)
 
     state = executing.start_attempt(attempt_id="a1", plan_revision=1, started_at=T1)
-    state = state.finish_attempt(
-        attempt_id="a1", finished_at=T2, status=AttemptStatus.FAILED
-    )
+    state = state.finish_attempt(attempt_id="a1", finished_at=T2, status=AttemptStatus.FAILED)
     state = state.transition(TaskStatus.VERIFYING, updated_at=T2)
     state = state.transition(TaskStatus.RETRYING, updated_at=T2)
     state = state.transition(TaskStatus.EXECUTING, updated_at=T2)
@@ -182,9 +178,7 @@ def test_failed_attempt_remains_immutable_after_later_retry() -> None:
     state = state.transition(TaskStatus.RETRYING, updated_at=T2)
     state = state.transition(TaskStatus.EXECUTING, updated_at=T2)
     state = state.start_attempt(attempt_id="a2", plan_revision=1, started_at=T2)
-    state = state.finish_attempt(
-        attempt_id="a2", finished_at=T3, status=AttemptStatus.SUCCEEDED
-    )
+    state = state.finish_attempt(attempt_id="a2", finished_at=T3, status=AttemptStatus.SUCCEEDED)
     assert state.attempts[0] == first
     with pytest.raises(FrozenInstanceError):
         state.attempts[0].__setattr__("failure_diagnosis", "rewritten")

@@ -5,15 +5,15 @@ import json
 import pytest
 
 from tests.task_state_helpers import (
-    AttemptStatus,
-    CriterionResult,
-    CriterionVerification,
     T0,
     T1,
     T2,
     T3,
     T4,
     TASK_STATE_SCHEMA_VERSION,
+    AttemptStatus,
+    CriterionResult,
+    CriterionVerification,
     TaskState,
     TaskStateError,
     TaskStatus,

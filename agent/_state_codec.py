@@ -98,18 +98,13 @@ def task_state_from_dict(value: object) -> TaskState:
             for x in _list(data["acceptance_criteria"], "acceptance_criteria")
         ),
         criterion_history=tuple(
-            _criterion_from_dict(x)
-            for x in _list(data["criterion_history"], "criterion_history")
+            _criterion_from_dict(x) for x in _list(data["criterion_history"], "criterion_history")
         ),
         plan_revisions=tuple(
             _plan_from_dict(x) for x in _list(data["plan_revisions"], "plan_revisions")
         ),
-        attempts=tuple(
-            _attempt_from_dict(x) for x in _list(data["attempts"], "attempts")
-        ),
-        evidence=tuple(
-            _evidence_from_dict(x) for x in _list(data["evidence"], "evidence")
-        ),
+        attempts=tuple(_attempt_from_dict(x) for x in _list(data["attempts"], "attempts")),
+        evidence=tuple(_evidence_from_dict(x) for x in _list(data["evidence"], "evidence")),
         mutation_resolutions=tuple(
             _mutation_resolution_from_dict(x)
             for x in _list(data["mutation_resolutions"], "mutation_resolutions")

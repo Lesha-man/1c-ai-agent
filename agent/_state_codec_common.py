@@ -131,9 +131,7 @@ def _evidence_from_dict(value: object) -> EvidenceRef:
         summary=_string(data["summary"], "evidence summary"),
         artifact_ref=_optional_string(data["artifact_ref"], "evidence artifact_ref"),
         criterion_id=_optional_string(data["criterion_id"], "criterion_id"),
-        criterion_revision=_optional_integer(
-            data["criterion_revision"], "criterion_revision"
-        ),
+        criterion_revision=_optional_integer(data["criterion_revision"], "criterion_revision"),
         authoritative=_boolean(data["authoritative"], "evidence authoritative"),
     )
 

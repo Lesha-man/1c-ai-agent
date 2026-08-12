@@ -3,19 +3,19 @@ from __future__ import annotations
 import pytest
 
 from tests.task_state_helpers import (
+    MAX_TOOL_DIAGNOSTIC_CHARS,
+    T0,
+    T1,
+    T2,
+    TASK_STATE_SCHEMA_VERSION,
     AcceptanceCriterion,
     AttemptStatus,
     CriterionResult,
     EvidenceKind,
     EvidenceRef,
     FailureKind,
-    MAX_TOOL_DIAGNOSTIC_CHARS,
     MutationState,
     Retryability,
-    T0,
-    T1,
-    T2,
-    TASK_STATE_SCHEMA_VERSION,
     TaskState,
     TaskStateError,
     TaskStatus,
@@ -37,9 +37,7 @@ def test_failed_tool_outcome_persists_failure_kind_and_retryability() -> None:
         retryability=Retryability.SAFE,
         diagnostic="database is locked",
     )
-    state = _executing_state().start_attempt(
-        attempt_id="a1", plan_revision=1, started_at=T1
-    )
+    state = _executing_state().start_attempt(attempt_id="a1", plan_revision=1, started_at=T1)
     state = state.finish_attempt(
         attempt_id="a1",
         finished_at=T2,

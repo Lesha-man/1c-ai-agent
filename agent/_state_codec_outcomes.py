@@ -75,9 +75,7 @@ def _tool_outcome_from_dict(value: object) -> ToolOutcome:
         failure_kind=_optional_enum(FailureKind, data["failure_kind"], "failure_kind"),
         retryability=_optional_enum(Retryability, data["retryability"], "retryability"),
         diagnostic=_optional_string(data["diagnostic"], "tool outcome diagnostic"),
-        diagnostic_truncated=_boolean(
-            data["diagnostic_truncated"], "diagnostic_truncated"
-        ),
+        diagnostic_truncated=_boolean(data["diagnostic_truncated"], "diagnostic_truncated"),
     )
 
 
@@ -128,23 +126,16 @@ def _attempt_from_dict(value: object) -> AttemptRecord:
         finished_at=_optional_string(data["finished_at"], "attempt finished_at"),
         status=_enum(AttemptStatus, data["status"], "attempt status"),
         intended_scope=_string_tuple(data["intended_scope"], "attempt intended_scope"),
-        changed_resources=_string_tuple(
-            data["changed_resources"], "attempt changed_resources"
-        ),
+        changed_resources=_string_tuple(data["changed_resources"], "attempt changed_resources"),
         tool_outcomes=tuple(
-            _tool_outcome_from_dict(item)
-            for item in _list(data["tool_outcomes"], "tool_outcomes")
+            _tool_outcome_from_dict(item) for item in _list(data["tool_outcomes"], "tool_outcomes")
         ),
-        diff_evidence_ids=_string_tuple(
-            data["diff_evidence_ids"], "attempt diff_evidence_ids"
-        ),
+        diff_evidence_ids=_string_tuple(data["diff_evidence_ids"], "attempt diff_evidence_ids"),
         verification_results=tuple(
             _verification_from_dict(item)
             for item in _list(data["verification_results"], "verification_results")
         ),
-        failure_diagnosis=_optional_string(
-            data["failure_diagnosis"], "failure_diagnosis"
-        ),
+        failure_diagnosis=_optional_string(data["failure_diagnosis"], "failure_diagnosis"),
     )
 
 
@@ -183,9 +174,7 @@ def _mutation_resolution_from_dict(value: object) -> MutationResolution:
             "mutation resolution resolved_state",
         ),
         recorded_at=_string(data["recorded_at"], "mutation resolution recorded_at"),
-        evidence_ids=_string_tuple(
-            data["evidence_ids"], "mutation resolution evidence_ids"
-        ),
+        evidence_ids=_string_tuple(data["evidence_ids"], "mutation resolution evidence_ids"),
     )
 
 
