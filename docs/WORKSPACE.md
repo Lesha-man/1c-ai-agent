@@ -40,7 +40,7 @@ Snapshot state is stored outside the source workspace. A caller-supplied state d
 
 Source reads and writes are byte-oriented so BSL/XML encodings and newline conventions can be preserved exactly by callers. Final source I/O is resolved again at the filesystem boundary rather than trusting an earlier `Path` check:
 
-- on Linux, final file opens use `openat2` beneath the recorded workspace root with `RESOLVE_BENEATH`, `RESOLVE_NO_SYMLINKS`, and `RESOLVE_NO_MAGICLINKS`; a parent moved outside the root therefore cannot redirect the final read/write open. Missing parent chains may be created only when the missing chain begins directly beneath the dedicated workspace root; a missing descendant beneath an already existing movable POSIX parent fails closed rather than using an unsafe parent-FD mutation fallback;
+- on Linux, final file opens use `openat2` beneath the recorded workspace root with `RESOLVE_BENEATH`, `RESOLVE_NO_SYMLINKS`, and `RESOLVE_NO_MAGICLINKS`; a parent moved outside the root therefore cannot redirect the final read/write open. The implementation may create **one** missing parent directly beneath the dedicated workspace root with `mkdirat(root_fd, ...)` and then re-open it through root-beneath `openat2`. Multiple missing parent levels, or a missing descendant below an already existing movable parent, fail closed because Linux has no root-beneath `mkdir` primitive that can preserve the same containment guarantee;
 - on non-Linux POSIX systems, source read/write currently fail closed because the implementation has no equivalent root-beneath primitive that preserves the same containment guarantee; it does not fall back to a weaker parent-descriptor mutation path;
 - on Windows, each parent is opened relative to a held non-reparse root/parent handle without delete sharing; missing parent directories may be created through `FILE_OPEN_IF`, and the final read/write target is opened relative to the held parent handle.
 
@@ -92,7 +92,7 @@ Unit tests use temporary directories only and require neither Git nor 1C. They c
 - allowed/excluded roots, including nested-directory and single-file roots whose ancestors remain traversal-only and Windows case aliases cannot bypass exclusions;
 - traversal/drive/ADS and Windows reserved/aliased-name rejection plus structured classification of inaccessible probes and non-portable on-disk names;
 - deterministic simulated link/reparse-point rejection without relying on OS symlink privileges;
-- missing-parent creation for anchored writes, Windows parent-handle rename blocking, and Linux `openat2` race regressions that move a parent before final source I/O and verify no outside file is accessed or created;
+- Windows deep missing-parent creation, Linux one-parent creation directly beneath the root, Linux multi-parent fail-closed behavior, Windows parent-handle rename blocking, and Linux `openat2` race regressions that move a parent before final source I/O and verify no outside file is accessed or created;
 - fail-closed non-Linux POSIX source I/O and fail-closed nested POSIX deletion when an equivalent root-beneath kernel primitive is unavailable;
 - anchored root-level deletion and rollback of added files, plus full nested deletion on Windows;
 - source-root, state-root, and blob-store replacement detection, including fail-closed cleanup preservation and constructor-failure replacement preservation;
