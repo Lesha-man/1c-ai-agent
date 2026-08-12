@@ -7,6 +7,7 @@ import pytest
 
 import integrations.workspace as workspace_module
 from integrations.workspace import FilesystemWorkspace
+from tests.workspace_test_support import write_nested_or_skip_if_capability_unavailable
 from tools.workspace import WorkspaceError, WorkspaceErrorKind, WorkspacePath
 
 
@@ -45,7 +46,11 @@ def test_anchored_write_does_not_use_path_based_tempfile_or_replace(
     if os.name == "nt":
         monkeypatch.setattr(workspace_module.os, "replace", forbidden)
 
-    workspace.write_bytes(WorkspacePath("src/module.bsl"), b"anchored\n")
+    write_nested_or_skip_if_capability_unavailable(
+        workspace,
+        WorkspacePath("src/module.bsl"),
+        b"anchored\n",
+    )
     assert (root / "src" / "module.bsl").read_bytes() == b"anchored\n"
 
 
