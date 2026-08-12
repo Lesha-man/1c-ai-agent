@@ -10,6 +10,7 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from tools.workspace import (
+    WorkspaceDiff,
     WorkspaceError,
     WorkspaceErrorKind,
     WorkspacePath,
@@ -23,6 +24,7 @@ from ._workspace_atomic import (
     capture_root_identity,
     cleanup_owned_state,
 )
+from ._workspace_bounded_diff import bounded_diff
 from ._workspace_safe_io import (
     read_blob_anchored,
     read_source_anchored,
@@ -89,6 +91,20 @@ class FilesystemWorkspace(_impl.FilesystemWorkspace):
             if candidate[: len(root_parts)] == root_parts:
                 return True
         return False
+
+    def diff(
+        self,
+        snapshot: WorkspaceSnapshot,
+        *,
+        context_lines: int = 3,
+        max_patch_chars: int = 200_000,
+    ) -> WorkspaceDiff:
+        return bounded_diff(
+            self,
+            snapshot,
+            context_lines=context_lines,
+            max_patch_chars=max_patch_chars,
+        )
 
     def read_bytes(self, path: WorkspacePath) -> bytes:
         self._ensure_active()
