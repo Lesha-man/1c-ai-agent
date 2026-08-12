@@ -246,23 +246,17 @@ class SkillCatalog:
             )
 
         marker = self._root / REVISION_MARKER
-        marker_info = self._lstat(
+        marker_bytes = self._read_regular(
             marker,
-            SkillCatalogErrorKind.MATERIALIZATION_INVALID,
-            f"missing or unreadable {REVISION_MARKER}",
+            max_bytes=128,
+            kind=SkillCatalogErrorKind.MATERIALIZATION_INVALID,
         )
-        if not stat.S_ISREG(marker_info.st_mode) or _is_link_like(marker, marker_info):
-            raise SkillCatalogError(
-                SkillCatalogErrorKind.MATERIALIZATION_INVALID,
-                f"{REVISION_MARKER} must be a regular non-link file",
-                path=REVISION_MARKER,
-            )
         try:
-            revision = marker.read_text(encoding="ascii").strip()
-        except (OSError, UnicodeError) as exc:
+            revision = marker_bytes.decode("ascii").strip()
+        except UnicodeError as exc:
             raise SkillCatalogError(
                 SkillCatalogErrorKind.MATERIALIZATION_INVALID,
-                f"missing or unreadable {REVISION_MARKER}: {exc}",
+                f"{REVISION_MARKER} must contain ASCII revision data",
                 path=REVISION_MARKER,
             ) from exc
         if revision != PINNED_REVISION:
@@ -332,11 +326,7 @@ class SkillCatalog:
                 descriptor = self._descriptor(child, skill_file)
                 previous = discovered.get(descriptor.skill_id)
                 if previous is not None:
-                    if (
-                        previous.provenance.sha256 != descriptor.provenance.sha256
-                        or previous.resources != descriptor.resources
-                        or previous.description != descriptor.description
-                    ):
+                    if not self._duplicate_package_matches(previous, descriptor, child):
                         raise SkillCatalogError(
                             SkillCatalogErrorKind.DUPLICATE_SKILL,
                             f"platform skill copies differ for {descriptor.skill_id}",
@@ -349,6 +339,35 @@ class SkillCatalog:
                 "materialized cc-1c-skills revision contains no supported skill root",
             )
         return discovered
+
+    def _duplicate_package_matches(
+        self,
+        previous: SkillDescriptor,
+        current: SkillDescriptor,
+        current_dir: Path,
+    ) -> bool:
+        if (
+            previous.provenance.sha256 != current.provenance.sha256
+            or previous.resources != current.resources
+            or previous.description != current.description
+        ):
+            return False
+        previous_dir = self._safe_path(PurePosixPath(previous.source_path).parent)
+        for resource in previous.resources:
+            relative = PurePosixPath(resource)
+            previous_data = self._read_regular(
+                previous_dir.joinpath(*relative.parts),
+                max_bytes=self._max_resource_bytes,
+                kind=SkillCatalogErrorKind.UNSAFE_RESOURCE,
+            )
+            current_data = self._read_regular(
+                current_dir.joinpath(*relative.parts),
+                max_bytes=self._max_resource_bytes,
+                kind=SkillCatalogErrorKind.UNSAFE_RESOURCE,
+            )
+            if hashlib.sha256(previous_data).digest() != hashlib.sha256(current_data).digest():
+                return False
+        return True
 
     def _descriptor(self, skill_dir: Path, skill_file: Path) -> SkillDescriptor:
         data = self._read_regular(
@@ -471,21 +490,44 @@ class SkillCatalog:
                 f"cc-1c resource exceeds {max_bytes} bytes: {self._relative(path)}",
                 path=self._relative(path),
             )
+        flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0)
         try:
-            data = path.read_bytes()
+            fd = os.open(path, flags)
         except OSError as exc:
             raise SkillCatalogError(
                 kind,
-                f"cannot read {self._relative(path)}: {exc}",
+                f"cannot open {self._relative(path)} safely: {exc}",
                 path=self._relative(path),
             ) from exc
-        if len(data) > max_bytes:
-            raise SkillCatalogError(
-                SkillCatalogErrorKind.SIZE_LIMIT,
-                f"cc-1c resource exceeds {max_bytes} bytes: {self._relative(path)}",
-                path=self._relative(path),
-            )
-        return data
+        try:
+            opened = os.fstat(fd)
+            if (
+                not stat.S_ISREG(opened.st_mode)
+                or (int(opened.st_dev), int(opened.st_ino))
+                != (int(info.st_dev), int(info.st_ino))
+            ):
+                raise SkillCatalogError(
+                    kind,
+                    f"cc-1c resource changed identity before read: {self._relative(path)}",
+                    path=self._relative(path),
+                )
+            chunks: list[bytes] = []
+            total = 0
+            while True:
+                chunk = os.read(fd, min(1024 * 1024, max_bytes + 1 - total))
+                if not chunk:
+                    break
+                chunks.append(chunk)
+                total += len(chunk)
+                if total > max_bytes:
+                    raise SkillCatalogError(
+                        SkillCatalogErrorKind.SIZE_LIMIT,
+                        f"cc-1c resource exceeds {max_bytes} bytes: {self._relative(path)}",
+                        path=self._relative(path),
+                    )
+            return b"".join(chunks)
+        finally:
+            os.close(fd)
 
     @staticmethod
     def _decode_text(data: bytes, path: str) -> str:
