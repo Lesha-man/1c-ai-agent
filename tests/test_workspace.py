@@ -79,10 +79,10 @@ def test_attempt_and_task_rollback_restore_exact_bytes(tmp_path: Path) -> None:
     attempt = workspace.create_attempt_snapshot()
 
     workspace.write_bytes(WorkspacePath("src/module.bsl"), b"bad attempt\n")
-    workspace.write_bytes(WorkspacePath("src/temporary.bsl"), b"temporary\n")
+    workspace.write_bytes(WorkspacePath("temporary.bsl"), b"temporary\n")
     workspace.rollback_attempt(attempt)
     assert (root / "src" / "module.bsl").read_bytes() == accepted
-    assert not (root / "src" / "temporary.bsl").exists()
+    assert not (root / "temporary.bsl").exists()
     assert workspace.create_task_baseline() == baseline
 
     workspace.write_bytes(WorkspacePath("src/module.bsl"), b"later attempt\n")
