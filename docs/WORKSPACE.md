@@ -34,7 +34,7 @@ The filesystem implementation rejects symlinks and Windows reparse points inside
 
 The source root must be a dedicated real directory, not a filesystem root or link/reparse point. Its filesystem identity is recorded at construction and revalidated before operations so replacing the path with another real directory fails closed.
 
-Snapshot state is stored outside the source workspace. A caller-supplied state directory must not exist before construction and must not overlap the source tree. After the newly created state directory identity is recorded, the ownership marker and `blobs/` directory are created **relative to an identity-validated state handle/descriptor**, not by re-resolving the pathname. The resulting blob-directory identity is recorded, and the product-facing subclass then requires its freshly captured source/state/blob identities to equal the identities established by base construction before accepting ownership. Replacing `state_root` either before anchored bootstrap or between bootstrap and final capture therefore fails closed without writing marker/blob content into, or later cleaning, the caller-owned replacement. Snapshot blob reads and persistence likewise operate through the recorded blob directory handle/descriptor; every digest entry is verified as a single-link regular non-reparse file before bytes are trusted. Cleanup reopens those exact owned directories, validates their identities and marker, removes only blob files plus the marker through anchored handles/descriptors, and then removes the owned directories; it does not recursively follow a re-resolved caller path. If construction fails before stable ownership is accepted, the implementation intentionally leaves any partially created original state behind instead of attempting pathname-based recursive cleanup; this may orphan a small owned directory, but cannot delete a concurrently substituted caller directory.
+Snapshot state is stored outside the source workspace. A caller-supplied state directory must not exist before construction and must not overlap the source tree. After the newly created state directory identity is recorded, the ownership marker and `blobs/` directory are created **relative to an identity-validated state handle/descriptor**, not by re-resolving the pathname. The resulting blob-directory identity is recorded, and the product-facing subclass then requires its freshly captured state/blob native identities to equal the identities established by base construction before accepting ownership. Replacing `state_root` either before anchored bootstrap or between bootstrap and final capture therefore fails closed without writing marker/blob content into, or later cleaning, the caller-owned replacement. Snapshot blob reads and persistence likewise operate through the recorded blob directory handle/descriptor; every digest entry is verified as a single-link regular non-reparse file before bytes are trusted. Cleanup reopens those exact owned directories, validates their identities and marker, removes only blob files plus the marker through anchored handles/descriptors, and then removes the owned directories; it does not recursively follow a re-resolved caller path. If construction fails before stable ownership is accepted, the implementation intentionally leaves any partially created original state behind instead of attempting pathname-based recursive cleanup; this may orphan a small owned directory, but cannot delete a concurrently substituted caller directory.
 
 ## Writes, reads, deletes, and rollback
 
@@ -46,7 +46,7 @@ Source reads and writes are byte-oriented so BSL/XML encodings and newline conve
 
 The final source handle is verified as a regular non-reparse file with exactly one hard link before destructive write mutation. Windows and Linux writes open without truncation, validate the target first, and only then truncate/write/fsync. A workspace hard link to a caller-owned inode is therefore rejected before mutation. Writes may still partially mutate an otherwise valid requested file if the underlying truncate/write/fsync fails; this is intentional and is why the workspace retains task/attempt snapshots and reports failures for rollback rather than claiming an atomic write succeeded.
 
-Deletion is intentionally platform-specific where the kernels offer different guarantees. Windows deletes relative targets through held parent handles that prevent concurrent parent relocation. POSIX root-level file deletion may use the dedicated workspace-root descriptor, but **nested POSIX deletion fails closed**: Linux `unlinkat()` has no `RESOLVE_BENEATH` equivalent and an opened nested parent descriptor can be renamed outside the workspace before unlink. The implementation therefore refuses that unsafe operation rather than relying on a last-moment inode check.
+Removal uses a stricter platform boundary than ordinary reads. Windows deletes files and empty shape-conflict directories through root-relative handles while held parent handles prevent rename/reparse substitution during the mutation. Linux nested removal runs in a short-lived helper process whose only handled filesystem mutation rights are `REMOVE_FILE`/`REMOVE_DIR` beneath the already identity-validated workspace-root descriptor; a parent moved outside that hierarchy cannot turn the helper into an outside-workspace remover. The helper still performs root-beneath target opens before mutation and never receives arbitrary paths. If Linux Landlock support is unavailable or cannot be enforced, nested removal fails closed instead of falling back to movable-parent `unlinkat`/`rmdir`. On other POSIX systems, nested removal likewise fails closed until an equivalent kernel-enforced containment primitive is implemented. Root-level file deletion remains directly anchored to the dedicated root descriptor.
 
 Rollback:
 
@@ -54,11 +54,12 @@ Rollback:
 2. validates snapshot-manifest integrity;
 3. preflights each referenced blob as a regular non-link entry and re-hashes **every** referenced content blob before mutation;
 4. scans current approved source state;
-5. removes files that should not exist in the target snapshot through the platform-safe deletion boundary;
-6. restores target bytes through anchored final file opens;
-7. re-scans and verifies SHA-256/size equality with the target manifest.
+5. removes files that should not exist in the target snapshot through the platform-safe removal boundary;
+6. when a snapshot file must replace an empty directory tree, collapses that tree only through handle/kernel-confined removal rather than pathname `rmdir()`;
+7. restores target bytes through anchored final file opens;
+8. re-scans and verifies SHA-256/size equality with the target manifest.
 
-A restore failure returns structured `RESTORE_FAILED` diagnostics and does not pretend the workspace is back at baseline. Higher orchestration must treat such state as needing reconciliation. In particular, POSIX rollback that would require deleting an added nested file fails closed; Windows retains full nested deletion/rollback through held directory handles.
+A restore failure returns structured `RESTORE_FAILED` diagnostics and does not pretend the workspace is back at baseline. Higher orchestration must treat such state as needing reconciliation. Normal nested additions are rollback-capable on Windows and on Linux when Landlock confinement is available; unsupported kernels/platforms fail closed before using an unsafe nested-removal fallback.
 
 ## Diff model
 
@@ -83,7 +84,7 @@ Unit tests use temporary directories only and require neither Git nor 1C. They c
 - content-addressed task/attempt snapshots;
 - added/modified/deleted deterministic diffs, including empty-file and encoding-only byte changes;
 - Unicode and CRLF byte preservation;
-- attempt and full-task rollback, with full nested deletion/shape-conflict behavior on Windows and explicit POSIX fail-closed behavior where nested deletion cannot be contained safely;
+- attempt and full-task rollback, including nested additions and file/directory shape conflicts through platform-safe removal where the kernel supports it;
 - rollback after an injected partial write failure;
 - structured rollback-failure diagnostics;
 - corrupt/unreadable/unpersistable/non-regular blob handling and preflight proving no rollback mutation occurs before integrity passes;
@@ -93,8 +94,8 @@ Unit tests use temporary directories only and require neither Git nor 1C. They c
 - traversal/drive/ADS and Windows reserved/aliased-name rejection plus structured classification of inaccessible probes and non-portable on-disk names;
 - deterministic simulated link/reparse-point rejection without relying on OS symlink privileges;
 - Windows deep missing-parent creation, Linux one-parent creation directly beneath the root, Linux multi-parent fail-closed behavior, Windows parent-handle rename blocking, and Linux `openat2` races where a previously observed parent moves before final source I/O;
-- fail-closed non-Linux POSIX source I/O and fail-closed nested POSIX deletion when an equivalent root-beneath kernel primitive is unavailable;
-- anchored root-level deletion and rollback of added files, plus full nested deletion on Windows;
+- Windows handle-confined removal, Linux Landlock-confined nested removal, and explicit fail-closed behavior when an equivalent kernel primitive is unavailable;
+- anchored root-level deletion plus nested rollback on supported Windows/Linux hosts;
 - source-root, state-root, and blob-store replacement detection, including state replacement both before anchored ownership bootstrap and before final subclass capture, fail-closed cleanup preservation, and constructor-failure replacement preservation;
 - cleanup without `shutil.rmtree` path recursion, ownership-marker mismatch, and undecodable-marker cleanup failure;
 - repeated cleanup;
