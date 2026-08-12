@@ -105,11 +105,7 @@ def _win_initialize_owned_state(
             api,
             state_handle,
             marker_name,
-            desired=(
-                atomic._FILE_WRITE_DATA
-                | atomic._FILE_READ_ATTRIBUTES
-                | atomic._SYNCHRONIZE
-            ),
+            desired=(atomic._FILE_WRITE_DATA | atomic._FILE_READ_ATTRIBUTES | atomic._SYNCHRONIZE),
             disposition=2,  # FILE_CREATE
             options=(
                 atomic._FILE_NON_DIRECTORY_FILE
