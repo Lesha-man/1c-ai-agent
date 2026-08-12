@@ -7,11 +7,11 @@ import os
 import stat
 import sys
 from pathlib import Path
-from typing import Any
+from typing import Any, ClassVar
 from uuid import uuid4
 
 from . import _workspace_atomic as atomic
-from ._workspace_linux_publish import publish_linux_tmpfile
+from ._workspace_linux_publish import publish_linux_tmpfile as publish_linux_tmpfile
 
 _IS_LINUX = sys.platform.startswith("linux")
 _AT_EMPTY_PATH = 0x1000
@@ -135,7 +135,9 @@ def _linux_open_beneath(
 def _linux_ensure_parents(root_fd: int, parts: tuple[str, ...]) -> None:
     if not parts:
         return
-    directory_flags = os.O_RDONLY | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_DIRECTORY", 0)
+    directory_flags = (
+        os.O_RDONLY | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_DIRECTORY", 0)
+    )
     first_missing: int | None = None
     for index in range(len(parts)):
         try:
@@ -213,7 +215,13 @@ def _linux_link_tmpfile(tmp_fd: int, parent_fd: int, name: str) -> None:
 
     libc = ctypes.CDLL(None, use_errno=True)
     linkat = libc.linkat
-    linkat.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_int]
+    linkat.argtypes = [
+        ctypes.c_int,
+        ctypes.c_char_p,
+        ctypes.c_int,
+        ctypes.c_char_p,
+        ctypes.c_int,
+    ]
     linkat.restype = ctypes.c_int
     if int(linkat(tmp_fd, b"", parent_fd, os.fsencode(name), _AT_EMPTY_PATH)) != 0:
         error = ctypes.get_errno()
@@ -232,7 +240,9 @@ def _linux_publish_root_level(root_fd: int, tmp_fd: int, target_name: str) -> No
             linked_name = candidate
             break
         if linked_name is None:
-            raise atomic.AnchoredPathError("could not publish a unique Linux private write inode")
+            raise atomic.AnchoredPathError(
+                "could not publish a unique Linux private write inode"
+            )
         os.replace(linked_name, target_name, src_dir_fd=root_fd, dst_dir_fd=root_fd)
         linked_name = None
         os.fsync(root_fd)
@@ -257,7 +267,9 @@ def _linux_private_replace(
         mode = 0o600
     else:
         if not stat.S_ISREG(existing.st_mode):
-            raise atomic.AnchoredPathError("workspace write target is not a regular file")
+            raise atomic.AnchoredPathError(
+                "workspace write target is not a regular file"
+            )
         mode = stat.S_IMODE(existing.st_mode)
 
     tmp_flag = getattr(os, "O_TMPFILE", 0)
@@ -297,7 +309,9 @@ def _linux_write_source(
     content: bytes,
 ) -> None:
     root_fd = _linux_root_fd(root, expected_identity)
-    directory_flags = os.O_RDONLY | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_DIRECTORY", 0)
+    directory_flags = (
+        os.O_RDONLY | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_DIRECTORY", 0)
+    )
     try:
         if parts[:-1]:
             try:
@@ -305,7 +319,9 @@ def _linux_write_source(
             except FileNotFoundError:
                 _linux_ensure_parents(root_fd, parts[:-1])
                 try:
-                    parent_fd = _linux_open_beneath(root_fd, parts[:-1], directory_flags)
+                    parent_fd = _linux_open_beneath(
+                        root_fd, parts[:-1], directory_flags
+                    )
                 except FileNotFoundError as exc:
                     raise atomic.AnchoredPathError(
                         "Linux workspace parent disappeared before private replacement"
@@ -411,7 +427,9 @@ def _win_open_read_parent(
     opened = [root_handle]
     try:
         if atomic._win_identity(api, root_handle) != expected_identity:
-            raise atomic.AnchoredPathError("workspace root identity changed before anchored read")
+            raise atomic.AnchoredPathError(
+                "workspace root identity changed before anchored read"
+            )
         current = root_handle
         desired = (
             atomic._FILE_LIST_DIRECTORY
@@ -443,7 +461,9 @@ def _win_open_read_parent(
                 or attributes & atomic._FILE_ATTRIBUTE_REPARSE_POINT
             ):
                 api.CloseHandle(child)
-                raise atomic.AnchoredPathError(f"unsafe workspace parent component: {part}")
+                raise atomic.AnchoredPathError(
+                    f"unsafe workspace parent component: {part}"
+                )
             opened.append(child)
             current = child
         yield api, current
@@ -485,38 +505,89 @@ def _win_validate_existing_write_target(api: Any, parent: Any, name: str) -> Non
             return
         raise
     try:
-        _win_require_single_link_regular(atomic._win_info(api, handle), "workspace write target")
+        _win_require_single_link_regular(
+            atomic._win_info(api, handle), "workspace write target"
+        )
     finally:
         api.CloseHandle(handle)
 
 
+def _win_open_relative_shared_delete(
+    api: Any,
+    parent: Any,
+    name: str,
+    *,
+    desired: int,
+    disposition: int,
+    options: int,
+) -> Any:
+    name_buffer = api.ctypes.create_unicode_buffer(name)
+    byte_length = len(name.encode("utf-16-le"))
+    unicode_name = api.UNICODE_STRING(
+        Length=byte_length,
+        MaximumLength=byte_length + 2,
+        Buffer=api.ctypes.cast(name_buffer, api.wintypes.LPWSTR),
+    )
+    attributes = api.OBJECT_ATTRIBUTES(
+        Length=api.ctypes.sizeof(api.OBJECT_ATTRIBUTES),
+        RootDirectory=parent,
+        ObjectName=api.ctypes.pointer(unicode_name),
+        Attributes=0x40,
+        SecurityDescriptor=None,
+        SecurityQualityOfService=None,
+    )
+    io_status = api.IO_STATUS_BLOCK()
+    handle = api.wintypes.HANDLE()
+    status = int(
+        api.NtCreateFile(
+            api.ctypes.byref(handle),
+            desired,
+            api.ctypes.byref(attributes),
+            api.ctypes.byref(io_status),
+            None,
+            0,
+            0x0001 | 0x0002 | 0x0004,
+            disposition,
+            options,
+            None,
+            0,
+        )
+    )
+    if status < 0:
+        raise atomic._win_error(api, status)
+    return handle
+
+
 def _win_rename_private(api: Any, handle: Any, parent: Any, target: str) -> None:
-    class FILE_RENAME_INFORMATION(api.ctypes.Structure):
-        _fields_ = [
-            ("ReplaceIfExists", api.wintypes.BYTE),
-            ("RootDirectory", api.wintypes.HANDLE),
-            ("FileNameLength", api.wintypes.ULONG),
-            ("FileName", api.wintypes.WCHAR * 1),
+    import ctypes
+    from ctypes import wintypes
+
+    class FILE_RENAME_INFORMATION(ctypes.Structure):
+        _fields_: ClassVar[list[tuple[str, Any]]] = [
+            ("ReplaceIfExists", wintypes.BYTE),
+            ("RootDirectory", wintypes.HANDLE),
+            ("FileNameLength", wintypes.ULONG),
+            ("FileName", wintypes.WCHAR * 1),
         ]
 
     encoded = target.encode("utf-16-le")
     offset = FILE_RENAME_INFORMATION.FileName.offset
     size = offset + len(encoded)
-    buffer = api.ctypes.create_string_buffer(size)
-    info = api.ctypes.cast(buffer, api.ctypes.POINTER(FILE_RENAME_INFORMATION)).contents
+    buffer = ctypes.create_string_buffer(size)
+    info = ctypes.cast(buffer, ctypes.POINTER(FILE_RENAME_INFORMATION)).contents
     info.ReplaceIfExists = 1
     info.RootDirectory = parent
     info.FileNameLength = len(encoded)
-    api.ctypes.memmove(api.ctypes.addressof(buffer) + offset, encoded, len(encoded))
+    ctypes.memmove(ctypes.addressof(buffer) + offset, encoded, len(encoded))
 
-    ntdll = api.ctypes.WinDLL("ntdll", use_last_error=True)
+    ntdll = ctypes.WinDLL("ntdll", use_last_error=True)
     nt_set_information_file = ntdll.NtSetInformationFile
-    nt_set_information_file.restype = api.wintypes.LONG
+    nt_set_information_file.restype = wintypes.LONG
     io_status = api.IO_STATUS_BLOCK()
     status = int(
         nt_set_information_file(
             handle,
-            api.ctypes.byref(io_status),
+            ctypes.byref(io_status),
             buffer,
             size,
             10,
@@ -555,7 +626,7 @@ def _win_write_source(
         temp_handle = None
         for _ in range(16):
             try:
-                temp_handle = atomic._win_open_relative(
+                temp_handle = _win_open_relative_shared_delete(
                     api,
                     parent,
                     f".onec-agent-write-{uuid4().hex}.tmp",
@@ -617,7 +688,9 @@ def _win_require_single_link_regular(info: Any, label: str) -> None:
         attributes & atomic._FILE_ATTRIBUTE_DIRECTORY
         or attributes & atomic._FILE_ATTRIBUTE_REPARSE_POINT
     ):
-        raise atomic.AnchoredPathError(f"{label} is not a regular non-reparse file")
+        raise atomic.AnchoredPathError(
+            f"{label} is not a regular non-reparse file"
+        )
     if int(info.nNumberOfLinks) != 1:
         raise atomic.AnchoredPathError(f"{label} has multiple hard links")
 
@@ -654,7 +727,9 @@ def _win_read_blob(
     expected_identity: atomic.RootIdentity,
     digest: str,
 ) -> bytes:
-    api, root_handle = _win_open_blob_root(blob_root, expected_identity, writable=False)
+    api, root_handle = _win_open_blob_root(
+        blob_root, expected_identity, writable=False
+    )
     try:
         return _win_read_blob_from_handle(api, root_handle, digest)
     finally:
@@ -700,7 +775,9 @@ def _win_store_blob(
         try:
             info = atomic._win_info(api, handle)
             _win_require_single_link_regular(info, "new snapshot blob")
-            fd = msvcrt.open_osfhandle(int(handle.value), _win_binary_flags(os.O_WRONLY))
+            fd = msvcrt.open_osfhandle(
+                int(handle.value), _win_binary_flags(os.O_WRONLY)
+            )
         except Exception:
             with contextlib.suppress(OSError):
                 atomic._win_mark_delete(api, handle)
