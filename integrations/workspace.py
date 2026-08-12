@@ -1,20 +1,23 @@
 from __future__ import annotations
 
+import hashlib as hashlib
 import ntpath
-import os
+import os as os
+import shutil as shutil
+import stat as stat
+import tempfile as tempfile
 from collections.abc import Sequence
 from pathlib import Path
 
 from tools.workspace import WorkspaceError, WorkspaceErrorKind, WorkspacePath
 
 from . import _workspace_impl as _impl
-from ._workspace_atomic import AnchoredPathError, RootIdentity, capture_root_identity, write_anchored
-
-# Preserve existing module-level monkeypatch seams used by deterministic tests.
-stat = _impl.stat
-tempfile = _impl.tempfile
-shutil = _impl.shutil
-hashlib = _impl.hashlib
+from ._workspace_atomic import (
+    AnchoredPathError,
+    RootIdentity,
+    capture_root_identity,
+    write_anchored,
+)
 
 _CASE_INSENSITIVE_PATHS = os.name == "nt"
 
@@ -37,7 +40,7 @@ class FilesystemWorkspace(_impl.FilesystemWorkspace):
             excluded_roots=excluded_roots,
         )
         try:
-            self._anchored_root_identity: RootIdentity | None = capture_root_identity(self._root)
+            self._anchored_root_identity: RootIdentity = capture_root_identity(self._root)
         except OSError as exc:
             try:
                 self.cleanup()

@@ -58,11 +58,9 @@ def test_anchored_parent_handle_blocks_rename_out_of_workspace(tmp_path: Path) -
     parent.mkdir(parents=True)
     moved = tmp_path / "moved-src"
     identity = capture_root_identity(root)
-    assert identity is not None
 
-    with _windows_open_parent(root, identity, ("src",)):
-        with pytest.raises(OSError):
-            parent.rename(moved)
+    with _windows_open_parent(root, identity, ("src",)), pytest.raises(OSError):
+        parent.rename(moved)
 
     parent.rename(moved)
     assert moved.is_dir()
