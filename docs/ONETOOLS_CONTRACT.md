@@ -24,9 +24,13 @@ A successful `load_changes` result must include at least a repository-owned `NAT
 
 A successful `check_configuration` result must include repository-owned `NATIVE_RESULT` evidence for the authoritative configuration-check observation. A zero Designer/native exit without that observation cannot be labelled `SUCCEEDED`.
 
+A successful `update_database` result must likewise include repository-owned `NATIVE_RESULT` evidence for the authoritative database-update observation. A zero `/UpdateDBCfg` process exit without that result cannot be labelled `SUCCEEDED`.
+
 A successful value-returning operation (`search_code`, `read_text`, `dump_objects`, `run_test`) must contain its typed value; an empty collection is a valid value, while `None` means the adapter failed to provide the requested result and cannot be labelled successful.
 
 For `run_test`, transport/execution success is still not acceptance success: `OperationStatus.SUCCEEDED` requires a `TestObservation` whose `passed` field is true. A completed scenario whose assertion failed must be represented as an `ACCEPTANCE_TEST` failure, not as a successful operation carrying `passed=False`.
+
+`TestObservation.summary` is intentionally small durable context and is bounded by `MAX_TEST_SUMMARY_CHARS` (2048). Full assertion output, Enterprise logs, screenshots, or other provider-native payloads belong in bounded `Diagnostic` values or `EvidenceRef` artifacts instead of the summary field.
 
 `UNKNOWN` is intentionally different from `FAILED`: it means the adapter cannot prove the final mutation state. Unknown mutation state is a bidirectional invariant: it requires both `FailureKind.UNKNOWN_STATE` and `OperationStatus.UNKNOWN`, and such a failure cannot be marked `Retryability.SAFE`; later orchestration must reconcile authoritative state before any retry.
 
@@ -64,7 +68,7 @@ Cancellation and completed verification failures (`CONFIGURATION_CHECK`, `ACCEPT
 
 ## Diagnostics and evidence
 
-Raw native output is diagnostic evidence, not an API. `Diagnostic.bounded(...)` caps code/message/raw excerpts before they enter durable task context. Large logs/dumps belong in `EvidenceRef` artifacts with a stable ID/location and optional SHA-256 rather than in unbounded strings.
+Raw native output is diagnostic evidence, not an API. `Diagnostic.bounded(...)` caps code/message/raw excerpts before they enter durable task context. Large logs/dumps belong in `EvidenceRef` artifacts with a stable ID/location and optional SHA-256 rather than in unbounded strings. `TestObservation.summary` follows the same bounded-context principle; it is not a log transport.
 
 SHA-256 content identities are strict wherever exposed: both `EvidenceRef.sha256` and `TextSnapshot.sha256` must be exactly 64 hexadecimal characters when present and are normalized to lowercase.
 
