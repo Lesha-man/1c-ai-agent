@@ -5,9 +5,10 @@ The project integrates and derives small test artifacts from third-party/open-so
 ## Nikolay-Shirokov/cc-1c-skills
 
 - Repository: `Nikolay-Shirokov/cc-1c-skills`
-- Pinned/reviewed revision for the Issue #1 fixture: `fddaca37e7ca1054be980e7438f2f71330540fd3`
+- Pinned/reviewed revision: `fddaca37e7ca1054be980e7438f2f71330540fd3`
 - License: MIT
 - Issue #1 provenance: `fixtures/onec/TestConfiguration` derives its XML scaffold from `tests/skills/cases/subsystem-edit/fixtures/lf-subsystem` at that revision. The fixture's target BSL content/server flag are adapted for this repository's deterministic round-trip.
+- Issue #17 runtime provenance: the provider-neutral catalog/materializer uses the same reviewed revision, materializes only supported skill roots plus the license, records exact repository/revision/path/SHA-256 provenance, and never treats upstream scripts or `allowed-tools` metadata as execution authorization. See `integrations/cc_1c_skills/upstream.json` and `docs/CC_1C_SKILLS.md`.
 
 MIT License
 

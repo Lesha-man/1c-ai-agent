@@ -1,0 +1,15 @@
+{
+  "schema_version": 1,
+  "repository": "Nikolay-Shirokov/cc-1c-skills",
+  "revision": "fddaca37e7ca1054be980e7438f2f71330540fd3",
+  "license": "MIT",
+  "copyright": "Copyright (c) Nick Shirokov",
+  "materialization": "pinned GitHub tarball; selected skill roots only; no silent upgrades",
+  "skill_roots": [
+    ".claude/skills",
+    ".agents/skills",
+    ".codex/skills",
+    "skills"
+  ],
+  "runtime_policy": "skill content is read-only procedural context; upstream allowed-tools/scripts never grant execution authorization"
+}
