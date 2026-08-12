@@ -64,9 +64,7 @@ class OneCCliSettings:
     def __post_init__(self) -> None:
         infobase = Path(os.path.abspath(self.infobase_path))
         evidence = Path(os.path.abspath(self.evidence_root))
-        executable = (
-            Path(os.path.abspath(self.executable)) if self.executable is not None else None
-        )
+        executable = Path(os.path.abspath(self.executable)) if self.executable is not None else None
         if evidence == infobase or infobase in evidence.parents:
             raise ValueError("1C evidence_root must be outside the target infobase")
         if not 0 < self.result_settle_seconds <= 10:
@@ -140,7 +138,9 @@ class OneCCliAdapter:
         update_available = check_available and self._settings.disposable_test_infobase
         update_reason = platform_reason
         if check_available and not self._settings.disposable_test_infobase:
-            update_reason = "database update is restricted to an explicitly disposable TEST infobase"
+            update_reason = (
+                "database update is restricted to an explicitly disposable TEST infobase"
+            )
 
         unsupported = "official CLI adapter intentionally does not own this capability"
         return CapabilityManifest(
@@ -298,9 +298,10 @@ class OneCCliAdapter:
             return self._cancelled(operation, 0.0, "operation cancelled before 1C process start")
         if _remaining_seconds(controls, operation_started) <= 0:
             return self._prestart_timeout(operation, 0.0)
-        if not self._settings.infobase_path.is_dir() or not (
-            self._settings.infobase_path / "1Cv8.1CD"
-        ).is_file():
+        if (
+            not self._settings.infobase_path.is_dir()
+            or not (self._settings.infobase_path / "1Cv8.1CD").is_file()
+        ):
             return self._failed(
                 operation,
                 FailureKind.INVALID_INPUT,
@@ -352,7 +353,9 @@ class OneCCliAdapter:
                         "UpdateDBCfg was cancelled after process start; reconcile the TEST infobase",
                     )
                 )
-                return self._unknown_update(duration, (), tuple(diagnostics), "UpdateDBCfg cancelled")
+                return self._unknown_update(
+                    duration, (), tuple(diagnostics), "UpdateDBCfg cancelled"
+                )
             return self._cancelled(
                 operation,
                 duration,
@@ -368,7 +371,9 @@ class OneCCliAdapter:
                         "UpdateDBCfg timed out after process start; reconcile the TEST infobase",
                     )
                 )
-                return self._unknown_update(duration, (), tuple(diagnostics), "UpdateDBCfg timed out")
+                return self._unknown_update(
+                    duration, (), tuple(diagnostics), "UpdateDBCfg timed out"
+                )
             return self._failed(
                 operation,
                 FailureKind.TIMEOUT,
@@ -418,7 +423,9 @@ class OneCCliAdapter:
                 diagnostics=tuple(diagnostics),
             )
 
-        success = outcome.exit_code == 0 and native.state is _NativeResultState.OK and native.value == 0
+        success = (
+            outcome.exit_code == 0 and native.state is _NativeResultState.OK and native.value == 0
+        )
         if success:
             success_diagnostics = tuple(diagnostics)
             if operation is CapabilityName.UPDATE_DATABASE:
@@ -472,6 +479,7 @@ class OneCCliAdapter:
         log_path: Path,
         result_path: Path,
     ) -> tuple[str, ...]:
+        semantic: tuple[str, ...]
         if operation is CapabilityName.CHECK_CONFIGURATION:
             semantic = ("/CheckConfig", "-ConfigLogIntegrity", "-Server")
         elif operation is CapabilityName.UPDATE_DATABASE:
@@ -646,7 +654,9 @@ class OneCCliAdapter:
         )
 
     @staticmethod
-    def _prestart_timeout(operation: CapabilityName, duration_seconds: float) -> OperationResult[Any]:
+    def _prestart_timeout(
+        operation: CapabilityName, duration_seconds: float
+    ) -> OperationResult[Any]:
         return OneCCliAdapter._failed(
             operation,
             FailureKind.TIMEOUT,
