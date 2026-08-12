@@ -14,11 +14,11 @@ def cleanup_owned_state_contents(
     marker_name: str,
     marker_value: str,
 ) -> None:
-    """Delete only anchored owned contents; keep the final POSIX directory inode.
+    """Delete only anchored owned contents; retain final POSIX directory inodes.
 
     POSIX has no unlinkat/rmdir equivalent that removes an already-open directory by identity.
-    Leaving the now-empty run-owned state directory avoids a final stat(name) -> rmdir(name)
-    check/use race that could delete a concurrently substituted caller directory.
+    Retaining both the empty blob directory and its run-owned state parent avoids stat(name) ->
+    rmdir(name) check/use races that could delete concurrently substituted caller directories.
     """
     state_fd = atomic._posix_open_root(state_root, state_identity)
     blob_fd: int | None = None
@@ -59,13 +59,12 @@ def cleanup_owned_state_contents(
         current_blob = os.stat("blobs", dir_fd=state_fd, follow_symlinks=False)
         if atomic._identity(current_blob) != blob_identity:
             raise atomic.AnchoredPathError("workspace blob directory moved during cleanup")
-        os.rmdir("blobs", dir_fd=state_fd)
-        os.close(blob_fd)
-        blob_fd = None
-        os.unlink(marker_name, dir_fd=state_fd)
+        if os.listdir(blob_fd):
+            raise atomic.AnchoredPathError("workspace blob directory is not empty after cleanup")
 
-        if os.listdir(state_fd):
-            raise atomic.AnchoredPathError("workspace state is not empty after anchored cleanup")
+        os.unlink(marker_name, dir_fd=state_fd)
+        if set(os.listdir(state_fd)) != {"blobs"}:
+            raise atomic.AnchoredPathError("workspace state has unexpected entries after cleanup")
     finally:
         if blob_fd is not None:
             os.close(blob_fd)
