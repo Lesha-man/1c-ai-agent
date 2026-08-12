@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 import pytest
@@ -32,6 +33,7 @@ def test_nested_allowed_root_traverses_existing_ancestors_for_write_and_rollback
     assert target.read_bytes() == b"baseline\n"
 
 
+@pytest.mark.skipif(os.name != "nt", reason="nested missing-parent creation uses Windows handles")
 def test_nested_allowed_root_can_create_traversal_ancestors_without_widening_write_scope(
     tmp_path: Path,
 ) -> None:
