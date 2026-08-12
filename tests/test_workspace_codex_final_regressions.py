@@ -22,7 +22,7 @@ def test_delete_reports_workspace_root_relocation_after_mutation(
     target.write_bytes(b"before\n")
     moved_root = tmp_path / "moved-source"
     workspace = FilesystemWorkspace(root)
-    original_remove = workspace_module.remove_file_anchored
+    original_remove = vars(workspace_module)["remove_file_anchored"]
     moved = False
 
     def racing_remove(
