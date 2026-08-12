@@ -81,11 +81,7 @@ def publish_linux_tmpfile(
 def _restrict_publish_to_root(root_fd: int) -> None:
     libc = ctypes.CDLL(None, use_errno=True)
     libc.syscall.restype = ctypes.c_long
-    access = (
-        _LANDLOCK_ACCESS_FS_REMOVE_FILE
-        | _LANDLOCK_ACCESS_FS_MAKE_REG
-        | _LANDLOCK_ACCESS_FS_REFER
-    )
+    access = _LANDLOCK_ACCESS_FS_REMOVE_FILE | _LANDLOCK_ACCESS_FS_MAKE_REG | _LANDLOCK_ACCESS_FS_REFER
     ruleset_attr = _RulesetAttr(access)
     ruleset_fd = int(
         libc.syscall(
@@ -100,15 +96,18 @@ def _restrict_publish_to_root(root_fd: int) -> None:
         raise OSError(error, "Landlock publication ruleset is unavailable")
     try:
         path_attr = _PathBeneathAttr(access, root_fd, 0)
-        if int(
-            libc.syscall(
-                _LANDLOCK_ADD_RULE,
-                ruleset_fd,
-                _LANDLOCK_RULE_PATH_BENEATH,
-                ctypes.byref(path_attr),
-                0,
+        if (
+            int(
+                libc.syscall(
+                    _LANDLOCK_ADD_RULE,
+                    ruleset_fd,
+                    _LANDLOCK_RULE_PATH_BENEATH,
+                    ctypes.byref(path_attr),
+                    0,
+                )
             )
-        ) < 0:
+            < 0
+        ):
             error = ctypes.get_errno()
             raise OSError(error, "failed to add Landlock workspace publication rule")
 
@@ -133,15 +132,18 @@ def _link_tmpfile(tmp_fd: int, root_fd: int, relative: str) -> None:
         ctypes.c_int,
     ]
     libc.linkat.restype = ctypes.c_int
-    if int(
-        libc.linkat(
-            tmp_fd,
-            b"",
-            root_fd,
-            os.fsencode(relative),
-            _AT_EMPTY_PATH,
+    if (
+        int(
+            libc.linkat(
+                tmp_fd,
+                b"",
+                root_fd,
+                os.fsencode(relative),
+                _AT_EMPTY_PATH,
+            )
         )
-    ) != 0:
+        != 0
+    ):
         error = ctypes.get_errno()
         raise OSError(error, os.strerror(error), relative)
 
