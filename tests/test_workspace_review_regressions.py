@@ -95,6 +95,13 @@ def test_diff_preserves_missing_final_newline_markers(tmp_path: Path) -> None:
     assert "+after\n\\ No newline at end of file\n" in change.patch
 
 
+@pytest.mark.skipif(
+    os.name != "nt",
+    reason=(
+        "portable shape-conflict rollback is proven on Windows; Linux kernel-confined nested "
+        "removal has dedicated capability-aware coverage"
+    ),
+)
 def test_rollback_restores_file_replaced_by_nested_directory_tree(tmp_path: Path) -> None:
     root = tmp_path / "source"
     root.mkdir()
