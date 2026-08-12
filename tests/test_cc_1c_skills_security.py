@@ -87,13 +87,19 @@ def test_lazy_resource_read_rejects_identity_swap_before_open(
     original_open = os.open
     swapped = False
 
-    def racing_open(path: os.PathLike[str] | str, flags: int, *args: object, **kwargs: object) -> int:
+    def racing_open(
+        path: os.PathLike[str] | str,
+        flags: int,
+        mode: int = 0o777,
+        *,
+        dir_fd: int | None = None,
+    ) -> int:
         nonlocal swapped
         if not swapped and Path(path) == resource:
             resource.unlink()
             os.replace(replacement, resource)
             swapped = True
-        return original_open(path, flags, *args, **kwargs)
+        return original_open(path, flags, mode, dir_fd=dir_fd)
 
     monkeypatch.setattr(os, "open", racing_open)
 
