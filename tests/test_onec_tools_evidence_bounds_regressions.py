@@ -10,9 +10,9 @@ from tools.onec import (
     OperationResult,
     OperationScope,
     OperationStatus,
-    TestObservation as Observation,
-    TestScenarioId as ScenarioId,
 )
+from tools.onec import TestObservation as Observation
+from tools.onec import TestScenarioId as ScenarioId
 
 
 def _native_result() -> EvidenceRef:

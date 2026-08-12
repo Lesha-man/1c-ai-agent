@@ -1,46 +1,45 @@
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import Generic, TypeVar
+from typing import Generic, Protocol, TypeVar
 
 from . import _onec_contract as _impl
 from ._onec_contract import (
-    DEFAULT_CONTROLS,
-    DEFAULT_OPERATION_TIMEOUT_SECONDS,
-    MAX_DIAGNOSTICS,
-    MAX_DIAGNOSTIC_CODE_CHARS,
-    MAX_DIAGNOSTIC_MESSAGE_CHARS,
-    MAX_DIAGNOSTIC_RAW_CHARS,
-    MAX_FAILURE_MESSAGE_CHARS,
-    CancellationToken,
-    Capability,
-    CapabilityManifest,
-    CapabilityName,
-    CapabilityUnavailableError,
-    ConfigurationTarget,
-    Diagnostic,
-    EvidenceKind,
-    EvidenceRef,
-    FailureKind,
-    MutationEffect,
-    MutationState,
-    OneCTools,
-    OperationControls,
-    OperationFailure,
-    OperationScope,
-    OperationStatus,
-    ResourceKind,
-    ResourceRef,
-    Retryability,
-    ScopeKind,
-    SearchMatch,
-    SourcePath,
-    TestScenarioId,
-    TextSnapshot,
+    DEFAULT_CONTROLS as DEFAULT_CONTROLS,
+    DEFAULT_OPERATION_TIMEOUT_SECONDS as DEFAULT_OPERATION_TIMEOUT_SECONDS,
+    MAX_DIAGNOSTIC_CODE_CHARS as MAX_DIAGNOSTIC_CODE_CHARS,
+    MAX_DIAGNOSTIC_MESSAGE_CHARS as MAX_DIAGNOSTIC_MESSAGE_CHARS,
+    MAX_DIAGNOSTIC_RAW_CHARS as MAX_DIAGNOSTIC_RAW_CHARS,
+    MAX_DIAGNOSTICS as MAX_DIAGNOSTICS,
+    MAX_FAILURE_MESSAGE_CHARS as MAX_FAILURE_MESSAGE_CHARS,
+    CancellationToken as CancellationToken,
+    Capability as Capability,
+    CapabilityManifest as CapabilityManifest,
+    CapabilityName as CapabilityName,
+    CapabilityUnavailableError as CapabilityUnavailableError,
+    ConfigurationTarget as ConfigurationTarget,
+    Diagnostic as Diagnostic,
+    EvidenceKind as EvidenceKind,
+    EvidenceRef as EvidenceRef,
+    FailureKind as FailureKind,
+    MutationEffect as MutationEffect,
+    MutationState as MutationState,
+    OperationControls as OperationControls,
+    OperationFailure as OperationFailure,
+    OperationScope as OperationScope,
+    OperationStatus as OperationStatus,
+    ResourceKind as ResourceKind,
+    ResourceRef as ResourceRef,
+    Retryability as Retryability,
+    ScopeKind as ScopeKind,
+    SearchMatch as SearchMatch,
+    SourcePath as SourcePath,
+    TestScenarioId as TestScenarioId,
+    TextSnapshot as TextSnapshot,
 )
 
-# Keep the public contract owned by tools.onec even though the exact prior implementation
-# is retained in a private module so review follow-ups can stay small and auditable.
+# Keep aliased public contract types owned by tools.onec in diagnostics and reprs.
 for _value in (
     CancellationToken,
     Capability,
@@ -54,7 +53,6 @@ for _value in (
     FailureKind,
     MutationEffect,
     MutationState,
-    OneCTools,
     OperationControls,
     OperationFailure,
     OperationScope,
@@ -75,7 +73,7 @@ _INTRINSIC_CAPABILITY_EFFECT: dict[CapabilityName, MutationEffect] = (
 )
 _READ_ONLY_CAPABILITIES: frozenset[CapabilityName] = _impl._READ_ONLY_CAPABILITIES
 MAX_TEST_SUMMARY_CHARS = 2048
-_DATABASE_UPDATE_SUCCESS_EVIDENCE_KINDS = frozenset({_impl.EvidenceKind.NATIVE_RESULT})
+_DATABASE_UPDATE_SUCCESS_EVIDENCE_KINDS = frozenset({EvidenceKind.NATIVE_RESULT})
 
 T = TypeVar("T")
 
@@ -104,3 +102,52 @@ class OperationResult(_impl.OperationResult[T], Generic[T]):
             raise ValueError(
                 "successful update_database requires authoritative native-result evidence"
             )
+
+
+class OneCTools(Protocol):
+    """Stable semantic 1C capabilities exposed to the product-agent layer."""
+
+    def capabilities(self) -> CapabilityManifest: ...
+
+    async def search_code(
+        self, query: str, controls: OperationControls = DEFAULT_CONTROLS
+    ) -> OperationResult[tuple[SearchMatch, ...]]: ...
+
+    async def read_text(
+        self, path: SourcePath, controls: OperationControls = DEFAULT_CONTROLS
+    ) -> OperationResult[TextSnapshot]: ...
+
+    async def write_text(
+        self,
+        path: SourcePath,
+        content: str,
+        controls: OperationControls = DEFAULT_CONTROLS,
+    ) -> OperationResult[None]: ...
+
+    async def dump_objects(
+        self,
+        targets: Sequence[ConfigurationTarget],
+        scope: OperationScope,
+        controls: OperationControls = DEFAULT_CONTROLS,
+    ) -> OperationResult[tuple[SourcePath, ...]]: ...
+
+    async def load_changes(
+        self,
+        paths: Sequence[SourcePath],
+        scope: OperationScope,
+        controls: OperationControls = DEFAULT_CONTROLS,
+    ) -> OperationResult[None]: ...
+
+    async def check_configuration(
+        self, controls: OperationControls = DEFAULT_CONTROLS
+    ) -> OperationResult[None]: ...
+
+    async def update_database(
+        self, controls: OperationControls = DEFAULT_CONTROLS
+    ) -> OperationResult[None]: ...
+
+    async def run_test(
+        self,
+        scenario: TestScenarioId,
+        controls: OperationControls = DEFAULT_CONTROLS,
+    ) -> OperationResult[TestObservation]: ...
