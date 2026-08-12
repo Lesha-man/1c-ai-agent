@@ -9,10 +9,11 @@ import pytest
 import integrations._workspace_atomic as atomic
 import integrations.workspace as workspace_module
 from integrations.workspace import FilesystemWorkspace
-from tools.workspace import WorkspaceError, WorkspacePath
+from tools.workspace import WorkspaceError, WorkspaceErrorKind, WorkspacePath
 
 
-def test_anchored_write_creates_missing_parent_directories(tmp_path: Path) -> None:
+@pytest.mark.skipif(os.name != "nt", reason="Windows supports held-handle nested parent creation")
+def test_windows_anchored_write_creates_missing_parent_directories(tmp_path: Path) -> None:
     root = tmp_path / "source"
     root.mkdir()
     workspace = FilesystemWorkspace(root)
@@ -20,6 +21,30 @@ def test_anchored_write_creates_missing_parent_directories(tmp_path: Path) -> No
     workspace.write_bytes(WorkspacePath("new/deep/module.bsl"), b"created\n")
 
     assert (root / "new" / "deep" / "module.bsl").read_bytes() == b"created\n"
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Linux openat2 containment")
+def test_linux_write_creates_one_missing_parent_directly_under_root(tmp_path: Path) -> None:
+    root = tmp_path / "source"
+    root.mkdir()
+    workspace = FilesystemWorkspace(root)
+
+    workspace.write_bytes(WorkspacePath("new/module.bsl"), b"created\n")
+
+    assert (root / "new" / "module.bsl").read_bytes() == b"created\n"
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Linux openat2 containment")
+def test_linux_write_fails_closed_before_creating_multiple_missing_parents(tmp_path: Path) -> None:
+    root = tmp_path / "source"
+    root.mkdir()
+    workspace = FilesystemWorkspace(root)
+
+    with pytest.raises(WorkspaceError) as captured:
+        workspace.write_bytes(WorkspacePath("new/deep/module.bsl"), b"must not escape\n")
+
+    assert captured.value.kind is WorkspaceErrorKind.LINK_ESCAPE
+    assert not (root / "new").exists()
 
 
 def test_delete_does_not_use_pathlib_unlink(
