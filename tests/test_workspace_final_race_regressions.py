@@ -9,6 +9,7 @@ import pytest
 import integrations._workspace_safe_io as safe_io
 import integrations.workspace as workspace_module
 from integrations.workspace import FilesystemWorkspace
+from tests.workspace_test_support import write_nested_or_skip_if_capability_unavailable
 from tools.workspace import WorkspaceError, WorkspaceErrorKind, WorkspacePath
 
 
@@ -29,12 +30,11 @@ def test_linux_write_creates_one_missing_parent_directly_under_root(tmp_path: Pa
     root.mkdir()
     workspace = FilesystemWorkspace(root)
 
-    try:
-        workspace.write_bytes(WorkspacePath("new/module.bsl"), b"created\n")
-    except WorkspaceError as exc:
-        if "Landlock" in str(exc) or "confined Linux workspace publication" in str(exc):
-            pytest.skip(f"kernel-confined Linux publication unavailable: {exc}")
-        raise
+    write_nested_or_skip_if_capability_unavailable(
+        workspace,
+        WorkspacePath("new/module.bsl"),
+        b"created\n",
+    )
 
     assert (root / "new" / "module.bsl").read_bytes() == b"created\n"
 
@@ -110,7 +110,8 @@ def test_cleanup_does_not_use_recursive_path_rmtree(
         assert not state_root.exists()
     else:
         assert state_root.is_dir()
-        assert list(state_root.iterdir()) == []
+        assert [entry.name for entry in state_root.iterdir()] == ["blobs"]
+        assert list((state_root / "blobs").iterdir()) == []
 
 
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Linux confined publication")
@@ -144,3 +145,45 @@ def test_linux_write_fails_if_parent_moves_before_confined_publish(
 
     assert moved
     assert not (outside / "src" / "module.bsl").exists()
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Linux root relocation regression")
+def test_linux_root_move_after_root_level_publish_is_reported_ambiguous(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "source"
+    root.mkdir()
+    (root / "module.bsl").write_bytes(b"before\n")
+    moved_root = tmp_path / "moved-source"
+    workspace = FilesystemWorkspace(root)
+    original_write = workspace_module.write_source_anchored
+    moved = False
+
+    def racing_write(
+        write_root: Path,
+        expected_identity: tuple[int, int],
+        parts: tuple[str, ...],
+        content: bytes,
+    ) -> None:
+        nonlocal moved
+        original_write(write_root, expected_identity, parts, content)
+        root.rename(moved_root)
+        moved = True
+
+    monkeypatch.setattr(workspace_module, "write_source_anchored", racing_write)
+
+    try:
+        workspace.write_bytes(WorkspacePath("module.bsl"), b"after\n")
+    except WorkspaceError as exc:
+        if not moved and (
+            "private replacement inode is unavailable" in str(exc)
+            or "requires O_TMPFILE" in str(exc)
+        ):
+            pytest.skip(f"Linux private publication is unavailable: {exc}")
+        captured = exc
+    else:
+        pytest.fail("root relocation after publication must not be reported as success")
+
+    assert moved
+    assert captured.kind is WorkspaceErrorKind.LINK_ESCAPE
+    assert (moved_root / "module.bsl").read_bytes() == b"after\n"
