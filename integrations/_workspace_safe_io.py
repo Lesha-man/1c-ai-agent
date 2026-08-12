@@ -131,9 +131,7 @@ def _linux_open_beneath(
 def _linux_ensure_parents(root_fd: int, parts: tuple[str, ...]) -> None:
     if not parts:
         return
-    directory_flags = (
-        os.O_RDONLY | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_DIRECTORY", 0)
-    )
+    directory_flags = os.O_RDONLY | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_DIRECTORY", 0)
     first_missing: int | None = None
     for index in range(len(parts)):
         try:
@@ -149,33 +147,20 @@ def _linux_ensure_parents(root_fd: int, parts: tuple[str, ...]) -> None:
         raise atomic.AnchoredPathError(
             "cannot safely create a missing Linux parent below a pre-existing movable directory"
         )
+    if len(parts) != 1:
+        raise atomic.AnchoredPathError(
+            "cannot safely create multiple Linux parent levels without a root-beneath mkdir primitive"
+        )
 
-    current = os.dup(root_fd)
+    part = parts[0]
     try:
-        for part in parts:
-            try:
-                os.mkdir(part, 0o755, dir_fd=current)
-            except FileExistsError as exc:
-                raise atomic.AnchoredPathError(
-                    "workspace parent appeared concurrently during Linux creation"
-                ) from exc
-            child = os.open(
-                part,
-                directory_flags | getattr(os, "O_NOFOLLOW", 0),
-                dir_fd=current,
-            )
-            info = os.fstat(child)
-            if not stat.S_ISDIR(info.st_mode):
-                os.close(child)
-                raise atomic.AnchoredPathError(
-                    f"created Linux workspace parent is not a directory: {part}"
-                )
-            os.close(current)
-            current = child
-        check_fd = _linux_open_beneath(root_fd, parts, directory_flags)
-        os.close(check_fd)
-    finally:
-        os.close(current)
+        os.mkdir(part, 0o755, dir_fd=root_fd)
+    except FileExistsError as exc:
+        raise atomic.AnchoredPathError(
+            "workspace parent appeared concurrently during Linux creation"
+        ) from exc
+    check_fd = _linux_open_beneath(root_fd, parts, directory_flags)
+    os.close(check_fd)
 
 
 def _linux_read_source(
