@@ -18,14 +18,15 @@ def remove_file_anchored(
     if os.name == "nt":
         atomic.delete_anchored(root, expected_identity, parts)
         return
+    if len(parts) == 1:
+        atomic.delete_anchored(root, expected_identity, parts)
+        return
     if sys.platform.startswith("linux"):
         remove_linux_file(root, expected_identity, parts)
         return
-    if len(parts) != 1:
-        raise atomic.AnchoredPathError(
-            "nested POSIX deletion requires Linux Landlock or Windows handle confinement"
-        )
-    atomic.delete_anchored(root, expected_identity, parts)
+    raise atomic.AnchoredPathError(
+        "nested POSIX deletion requires Linux Landlock or Windows handle confinement"
+    )
 
 
 def remove_empty_tree_anchored(
