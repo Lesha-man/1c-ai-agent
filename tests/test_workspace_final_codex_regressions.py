@@ -81,8 +81,8 @@ def test_rejected_windows_blob_handle_does_not_keep_blob_locked(tmp_path: Path) 
     assert renamed.exists()
 
 
-@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Linux openat2 race regression")
-def test_linux_write_reports_target_moved_out_after_open(
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Linux private-write regression")
+def test_linux_private_write_does_not_mutate_relocated_old_inode(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -100,12 +100,10 @@ def test_linux_write_reports_target_moved_out_after_open(
 
     monkeypatch.setattr(safe_io, "_write_all", move_then_write)
 
-    with pytest.raises(WorkspaceError) as captured:
-        workspace.write_bytes(WorkspacePath("module.bsl"), b"after")
+    workspace.write_bytes(WorkspacePath("module.bsl"), b"after")
 
-    assert captured.value.kind is WorkspaceErrorKind.LINK_ESCAPE
-    assert not target.exists()
-    assert outside.read_bytes() == b"after"
+    assert target.read_bytes() == b"after"
+    assert outside.read_bytes() == b"before"
 
 
 def test_bounded_diff_keeps_all_stats_after_patch_budget_is_exhausted(tmp_path: Path) -> None:
