@@ -22,7 +22,6 @@ from ._workspace_atomic import (
     RootIdentity,
     capture_root_identity,
     cleanup_owned_state,
-    delete_anchored,
 )
 from ._workspace_safe_io import (
     read_blob_anchored,
@@ -30,6 +29,7 @@ from ._workspace_safe_io import (
     store_blob_anchored,
     write_source_anchored,
 )
+from ._workspace_safe_remove import remove_empty_tree_anchored, remove_file_anchored
 
 __all__ = ["FilesystemWorkspace", "hashlib", "os", "shutil", "stat", "tempfile"]
 
@@ -175,21 +175,16 @@ class FilesystemWorkspace(_impl.FilesystemWorkspace):
     def delete(self, path: WorkspacePath) -> None:
         self._ensure_active()
         candidate = self._resolve_workspace_path(path, allow_missing=True)
-        if os.name != "nt" and len(path.parts) > 1:
-            raise WorkspaceError(
-                WorkspaceErrorKind.LINK_ESCAPE,
-                "nested POSIX deletion is disabled because unlinkat cannot guarantee "
-                "root-beneath containment across a concurrent parent rename",
-                path=path,
-            )
         try:
-            if candidate.exists() and not candidate.is_file():
+            if not candidate.exists():
+                return
+            if not candidate.is_file():
                 raise WorkspaceError(
                     WorkspaceErrorKind.DELETE_FAILED,
                     f"workspace delete only supports files: {path}",
                     path=path,
                 )
-            delete_anchored(self._root, self._anchored_root_identity, path.parts)
+            remove_file_anchored(self._root, self._anchored_root_identity, path.parts)
         except WorkspaceError:
             raise
         except AnchoredPathError as exc:
@@ -203,6 +198,27 @@ class FilesystemWorkspace(_impl.FilesystemWorkspace):
                 WorkspaceErrorKind.DELETE_FAILED,
                 f"failed to delete {path}: {exc}",
                 path=path,
+            ) from exc
+
+    def _remove_empty_directory_tree(self, candidate: Path, logical_path: WorkspacePath) -> None:
+        del candidate
+        try:
+            remove_empty_tree_anchored(
+                self._root,
+                self._anchored_root_identity,
+                logical_path.parts,
+            )
+        except AnchoredPathError as exc:
+            raise WorkspaceError(
+                WorkspaceErrorKind.LINK_ESCAPE,
+                f"unsafe workspace directory cleanup during restore: {logical_path}: {exc}",
+                path=logical_path,
+            ) from exc
+        except OSError as exc:
+            raise WorkspaceError(
+                WorkspaceErrorKind.DELETE_FAILED,
+                f"failed to remove workspace directory tree {logical_path}: {exc}",
+                path=logical_path,
             ) from exc
 
     def _store_blob(self, digest: str, content: bytes) -> None:
