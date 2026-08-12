@@ -1,0 +1,159 @@
+from __future__ import annotations
+
+import os
+import stat
+from pathlib import Path
+
+from . import _workspace_atomic as atomic
+
+
+def initialize_owned_state(
+    state_root: Path,
+    expected_identity: atomic.RootIdentity,
+    marker_name: str,
+    marker_value: str,
+) -> atomic.RootIdentity:
+    """Create the ownership marker/blob store relative to the recorded state directory."""
+    marker_bytes = marker_value.encode("ascii")
+    if os.name == "nt":
+        return _win_initialize_owned_state(
+            state_root,
+            expected_identity,
+            marker_name,
+            marker_bytes,
+        )
+    return _posix_initialize_owned_state(
+        state_root,
+        expected_identity,
+        marker_name,
+        marker_bytes,
+    )
+
+
+def _write_all(fd: int, content: bytes) -> None:
+    view = memoryview(content)
+    while view:
+        written = os.write(fd, view)
+        if written <= 0:
+            raise OSError("workspace-state initialization write made no progress")
+        view = view[written:]
+
+
+def _posix_initialize_owned_state(
+    state_root: Path,
+    expected_identity: atomic.RootIdentity,
+    marker_name: str,
+    marker_bytes: bytes,
+) -> atomic.RootIdentity:
+    state_fd = atomic._posix_open_root(state_root, expected_identity)
+    try:
+        marker_fd = os.open(
+            marker_name,
+            os.O_WRONLY
+            | os.O_CREAT
+            | os.O_EXCL
+            | getattr(os, "O_CLOEXEC", 0)
+            | getattr(os, "O_NOFOLLOW", 0),
+            0o600,
+            dir_fd=state_fd,
+        )
+        try:
+            _write_all(marker_fd, marker_bytes)
+            os.fsync(marker_fd)
+        finally:
+            os.close(marker_fd)
+
+        os.mkdir("blobs", 0o700, dir_fd=state_fd)
+        blob_fd = os.open(
+            "blobs",
+            os.O_RDONLY
+            | getattr(os, "O_CLOEXEC", 0)
+            | getattr(os, "O_DIRECTORY", 0)
+            | getattr(os, "O_NOFOLLOW", 0),
+            dir_fd=state_fd,
+        )
+        try:
+            info = os.fstat(blob_fd)
+            if not stat.S_ISDIR(info.st_mode):
+                raise atomic.AnchoredPathError("snapshot blob store is not a real directory")
+            blob_identity = atomic._identity(info)
+        finally:
+            os.close(blob_fd)
+        os.fsync(state_fd)
+        return blob_identity
+    finally:
+        os.close(state_fd)
+
+
+def _win_initialize_owned_state(
+    state_root: Path,
+    expected_identity: atomic.RootIdentity,
+    marker_name: str,
+    marker_bytes: bytes,
+) -> atomic.RootIdentity:
+    import msvcrt
+
+    api = atomic._win_api()
+    state_handle = atomic._win_open_root(api, state_root, writable=True)
+    try:
+        if atomic._win_identity(api, state_handle) != expected_identity:
+            raise atomic.AnchoredPathError(
+                "workspace state identity changed before ownership initialization"
+            )
+
+        marker_handle = atomic._win_open_relative(
+            api,
+            state_handle,
+            marker_name,
+            desired=(
+                atomic._FILE_WRITE_DATA
+                | atomic._FILE_READ_ATTRIBUTES
+                | atomic._SYNCHRONIZE
+            ),
+            disposition=2,  # FILE_CREATE
+            options=(
+                atomic._FILE_NON_DIRECTORY_FILE
+                | atomic._FILE_SYNCHRONOUS_IO_NONALERT
+                | atomic._FILE_OPEN_REPARSE_POINT
+            ),
+        )
+        marker_fd = msvcrt.open_osfhandle(int(marker_handle.value), os.O_WRONLY)
+        try:
+            _write_all(marker_fd, marker_bytes)
+            os.fsync(marker_fd)
+        finally:
+            os.close(marker_fd)
+
+        blob_handle = atomic._win_open_relative(
+            api,
+            state_handle,
+            "blobs",
+            desired=(
+                atomic._FILE_LIST_DIRECTORY
+                | atomic._FILE_ADD_FILE
+                | atomic._FILE_ADD_SUBDIRECTORY
+                | atomic._FILE_TRAVERSE
+                | atomic._FILE_READ_ATTRIBUTES
+                | atomic._DELETE
+                | atomic._SYNCHRONIZE
+            ),
+            disposition=2,  # FILE_CREATE
+            options=(
+                atomic._FILE_DIRECTORY_FILE
+                | atomic._FILE_SYNCHRONOUS_IO_NONALERT
+                | atomic._FILE_OPEN_REPARSE_POINT
+            ),
+        )
+        try:
+            info = atomic._win_info(api, blob_handle)
+            attributes = int(info.dwFileAttributes)
+            if (
+                not attributes & atomic._FILE_ATTRIBUTE_DIRECTORY
+                or attributes & atomic._FILE_ATTRIBUTE_REPARSE_POINT
+            ):
+                raise atomic.AnchoredPathError("snapshot blob store is not a real directory")
+            return atomic._win_identity(api, blob_handle)
+        finally:
+            api.CloseHandle(blob_handle)
+    finally:
+        api.CloseHandle(state_handle)
