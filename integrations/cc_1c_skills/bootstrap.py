@@ -193,7 +193,7 @@ def _extract_members(bundle: tarfile.TarFile, destination: Path) -> bool:
     seen: set[PurePosixPath] = set()
     seen_portable_targets: set[str] = set()
     for member in bundle:
-        relative = _member_relative_path(member.name)
+        relative = _member_relative_path(member.name, is_directory=member.isdir())
         if relative is None or not _should_materialize(relative):
             continue
         if relative in seen:
@@ -235,9 +235,13 @@ def _extract_members(bundle: tarfile.TarFile, destination: Path) -> bool:
     return saw_skill_root
 
 
-def _member_relative_path(name: str) -> PurePosixPath | None:
+def _member_relative_path(name: str, *, is_directory: bool = False) -> PurePosixPath | None:
     raw = PurePosixPath(name.replace("\\", "/"))
-    if raw.is_absolute() or ".." in raw.parts or len(raw.parts) < 2:
+    if raw.is_absolute() or ".." in raw.parts:
+        raise SkillBootstrapError(f"unsafe archive path: {name!r}")
+    if len(raw.parts) < 2:
+        if is_directory and len(raw.parts) == 1:
+            return None
         raise SkillBootstrapError(f"unsafe archive path: {name!r}")
     relative = PurePosixPath(*raw.parts[1:])
     if str(relative) == ".":

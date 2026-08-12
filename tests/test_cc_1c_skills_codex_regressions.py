@@ -155,3 +155,30 @@ def test_materialize_rejects_windows_nonportable_archive_components(
 
     with pytest.raises(SkillBootstrapError, match="unsafe portable archive path"):
         materialize(tmp_path / "materialized", http_get=lambda *_args: archive)
+
+
+def test_materialize_accepts_standard_top_level_directory_entry(tmp_path: Path) -> None:
+    buffer = io.BytesIO()
+    data = _skill_text().encode("utf-8")
+    with tarfile.open(fileobj=buffer, mode="w:gz") as bundle:
+        root = tarfile.TarInfo("cc-1c-skills-pin/")
+        root.type = tarfile.DIRTYPE
+        bundle.addfile(root)
+        skill = tarfile.TarInfo("cc-1c-skills-pin/.claude/skills/cf-info/SKILL.md")
+        skill.size = len(data)
+        bundle.addfile(skill, io.BytesIO(data))
+
+    destination = materialize(
+        tmp_path / "materialized",
+        http_get=lambda *_args: buffer.getvalue(),
+    )
+
+    assert (destination / ".claude/skills/cf-info/SKILL.md").read_bytes() == data
+    assert (destination / REVISION_MARKER).read_text(encoding="ascii").strip() == PINNED_REVISION
+
+
+def test_materialize_still_rejects_single_component_files(tmp_path: Path) -> None:
+    archive = _archive((("cc-1c-skills-pin", b"not a directory entry\n"),))
+
+    with pytest.raises(SkillBootstrapError, match="unsafe archive path"):
+        materialize(tmp_path / "materialized", http_get=lambda *_args: archive)
