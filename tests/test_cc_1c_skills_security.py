@@ -72,3 +72,47 @@ def test_load_context_reports_typed_budget_exhaustion(tmp_path: Path) -> None:
             max_context_bytes=first_size,
         )
     assert captured.value.kind is SkillCatalogErrorKind.SIZE_LIMIT
+
+
+def test_lazy_resource_read_rejects_identity_swap_before_open(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    root = _valid_root(tmp_path)
+    resource = root / ".claude/skills/cf-info/reference.md"
+    resource.write_bytes(b"expected\n")
+    replacement = tmp_path / "replacement.md"
+    replacement.write_bytes(b"outside replacement\n")
+    catalog = SkillCatalog(root)
+    original_open = os.open
+    swapped = False
+
+    def racing_open(path: os.PathLike[str] | str, flags: int, *args: object, **kwargs: object) -> int:
+        nonlocal swapped
+        if not swapped and Path(path) == resource:
+            resource.unlink()
+            os.replace(replacement, resource)
+            swapped = True
+        return original_open(path, flags, *args, **kwargs)
+
+    monkeypatch.setattr(os, "open", racing_open)
+
+    with pytest.raises(SkillCatalogError) as captured:
+        catalog.load("cf-info", resources=("reference.md",))
+    assert swapped
+    assert captured.value.kind is SkillCatalogErrorKind.UNSAFE_RESOURCE
+    assert "changed identity" in str(captured.value)
+
+
+def test_duplicate_platform_copy_rejects_different_resource_bytes(tmp_path: Path) -> None:
+    root = _valid_root(tmp_path)
+    claude = root / ".claude/skills/cf-info"
+    (claude / "reference.md").write_bytes(b"claude semantics\n")
+    codex = root / ".codex/skills/cf-info"
+    codex.mkdir(parents=True)
+    (codex / "SKILL.md").write_bytes((claude / "SKILL.md").read_bytes())
+    (codex / "reference.md").write_bytes(b"different codex semantics\n")
+
+    with pytest.raises(SkillCatalogError) as captured:
+        SkillCatalog(root)
+    assert captured.value.kind is SkillCatalogErrorKind.DUPLICATE_SKILL
