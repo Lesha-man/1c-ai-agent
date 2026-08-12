@@ -11,6 +11,7 @@ from typing import Any
 from uuid import uuid4
 
 from . import _workspace_atomic as atomic
+from ._workspace_linux_publish import publish_linux_tmpfile
 
 _IS_LINUX = sys.platform.startswith("linux")
 _AT_EMPTY_PATH = 0x1000
@@ -219,7 +220,31 @@ def _linux_link_tmpfile(tmp_fd: int, parent_fd: int, name: str) -> None:
         raise OSError(error, os.strerror(error), name)
 
 
+def _linux_publish_root_level(root_fd: int, tmp_fd: int, target_name: str) -> None:
+    linked_name: str | None = None
+    try:
+        for _ in range(8):
+            candidate = f".onec-agent-write-{uuid4().hex}.tmp"
+            try:
+                _linux_link_tmpfile(tmp_fd, root_fd, candidate)
+            except FileExistsError:
+                continue
+            linked_name = candidate
+            break
+        if linked_name is None:
+            raise atomic.AnchoredPathError("could not publish a unique Linux private write inode")
+        os.replace(linked_name, target_name, src_dir_fd=root_fd, dst_dir_fd=root_fd)
+        linked_name = None
+        os.fsync(root_fd)
+    finally:
+        if linked_name is not None:
+            with contextlib.suppress(OSError):
+                os.unlink(linked_name, dir_fd=root_fd)
+
+
 def _linux_private_replace(
+    root: Path,
+    expected_identity: atomic.RootIdentity,
     root_fd: int,
     parent_fd: int,
     parts: tuple[str, ...],
@@ -252,36 +277,16 @@ def _linux_private_replace(
             f"Linux private replacement inode is unavailable: {exc}"
         ) from exc
 
-    linked_name: str | None = None
     try:
         os.chmod(tmp_fd, mode)
         _write_all(tmp_fd, content)
         os.fsync(tmp_fd)
-
-        for _ in range(8):
-            candidate = f".onec-agent-write-{uuid4().hex}.tmp"
-            try:
-                _linux_link_tmpfile(tmp_fd, parent_fd, candidate)
-            except FileExistsError:
-                continue
-            linked_name = candidate
-            break
-        if linked_name is None:
-            raise atomic.AnchoredPathError("could not publish a unique Linux private write inode")
-
-        os.replace(
-            linked_name,
-            target_name,
-            src_dir_fd=parent_fd,
-            dst_dir_fd=parent_fd,
-        )
-        linked_name = None
-        os.fsync(parent_fd)
+        if len(parts) == 1:
+            _linux_publish_root_level(root_fd, tmp_fd, target_name)
+        else:
+            publish_linux_tmpfile(root, expected_identity, tmp_fd, parts)
         _linux_revalidate_open_target(root_fd, parts, tmp_fd)
     finally:
-        if linked_name is not None:
-            with contextlib.suppress(OSError):
-                os.unlink(linked_name, dir_fd=parent_fd)
         os.close(tmp_fd)
 
 
@@ -308,7 +313,14 @@ def _linux_write_source(
         else:
             parent_fd = os.dup(root_fd)
         try:
-            _linux_private_replace(root_fd, parent_fd, parts, content)
+            _linux_private_replace(
+                root,
+                expected_identity,
+                root_fd,
+                parent_fd,
+                parts,
+                content,
+            )
         finally:
             os.close(parent_fd)
     finally:
@@ -374,7 +386,11 @@ def _win_open_read_root(api: Any, root: Path) -> Any:
     )
     if handle == api.ctypes.c_void_p(-1).value:
         raise api.ctypes.WinError(api.ctypes.get_last_error())
-    attributes = int(atomic._win_info(api, handle).dwFileAttributes)
+    try:
+        attributes = int(atomic._win_info(api, handle).dwFileAttributes)
+    except Exception:
+        api.CloseHandle(handle)
+        raise
     if (
         not attributes & atomic._FILE_ATTRIBUTE_DIRECTORY
         or attributes & atomic._FILE_ATTRIBUTE_REPARSE_POINT
@@ -417,7 +433,11 @@ def _win_open_read_parent(
                 disposition=atomic._FILE_OPEN,
                 options=options,
             )
-            attributes = int(atomic._win_info(api, child).dwFileAttributes)
+            try:
+                attributes = int(atomic._win_info(api, child).dwFileAttributes)
+            except Exception:
+                api.CloseHandle(child)
+                raise
             if (
                 not attributes & atomic._FILE_ATTRIBUTE_DIRECTORY
                 or attributes & atomic._FILE_ATTRIBUTE_REPARSE_POINT
@@ -446,36 +466,133 @@ def _win_read_source(
             os.close(fd)
 
 
-def _win_write_source(
-    root: Path,
-    expected_identity: atomic.RootIdentity,
-    parts: tuple[str, ...],
-    content: bytes,
-) -> None:
-    with atomic._windows_open_parent(
-        root,
-        expected_identity,
-        parts[:-1],
-        create_missing=True,
-    ) as (api, parent):
+def _win_validate_existing_write_target(api: Any, parent: Any, name: str) -> None:
+    try:
         handle = atomic._win_open_relative(
             api,
             parent,
-            parts[-1],
-            desired=(atomic._FILE_WRITE_DATA | atomic._FILE_READ_ATTRIBUTES | atomic._SYNCHRONIZE),
-            disposition=atomic._FILE_OPEN_IF,
+            name,
+            desired=atomic._FILE_READ_ATTRIBUTES | atomic._SYNCHRONIZE,
+            disposition=atomic._FILE_OPEN,
             options=(
                 atomic._FILE_NON_DIRECTORY_FILE
                 | atomic._FILE_SYNCHRONOUS_IO_NONALERT
                 | atomic._FILE_OPEN_REPARSE_POINT
             ),
         )
-        fd = _win_validated_fd(api, handle, "workspace write target", os.O_WRONLY)
+    except OSError as exc:
+        if getattr(exc, "winerror", None) in {2, 3}:
+            return
+        raise
+    try:
+        _win_require_single_link_regular(atomic._win_info(api, handle), "workspace write target")
+    finally:
+        api.CloseHandle(handle)
+
+
+def _win_rename_private(api: Any, handle: Any, parent: Any, target: str) -> None:
+    class FILE_RENAME_INFORMATION(api.ctypes.Structure):
+        _fields_ = [
+            ("ReplaceIfExists", api.wintypes.BYTE),
+            ("RootDirectory", api.wintypes.HANDLE),
+            ("FileNameLength", api.wintypes.ULONG),
+            ("FileName", api.wintypes.WCHAR * 1),
+        ]
+
+    encoded = target.encode("utf-16-le")
+    offset = FILE_RENAME_INFORMATION.FileName.offset
+    size = offset + len(encoded)
+    buffer = api.ctypes.create_string_buffer(size)
+    info = api.ctypes.cast(buffer, api.ctypes.POINTER(FILE_RENAME_INFORMATION)).contents
+    info.ReplaceIfExists = 1
+    info.RootDirectory = parent
+    info.FileNameLength = len(encoded)
+    api.ctypes.memmove(api.ctypes.addressof(buffer) + offset, encoded, len(encoded))
+
+    ntdll = api.ctypes.WinDLL("ntdll", use_last_error=True)
+    nt_set_information_file = ntdll.NtSetInformationFile
+    nt_set_information_file.restype = api.wintypes.LONG
+    io_status = api.IO_STATUS_BLOCK()
+    status = int(
+        nt_set_information_file(
+            handle,
+            api.ctypes.byref(io_status),
+            buffer,
+            size,
+            10,
+        )
+    )
+    if status < 0:
+        raise atomic._win_error(api, status)
+
+
+def _win_write_source(
+    root: Path,
+    expected_identity: atomic.RootIdentity,
+    parts: tuple[str, ...],
+    content: bytes,
+) -> None:
+    import msvcrt
+
+    with atomic._windows_open_parent(
+        root,
+        expected_identity,
+        parts[:-1],
+        create_missing=True,
+    ) as (api, parent):
+        _win_validate_existing_write_target(api, parent, parts[-1])
+        desired = (
+            atomic._FILE_WRITE_DATA
+            | atomic._FILE_READ_ATTRIBUTES
+            | atomic._DELETE
+            | atomic._SYNCHRONIZE
+        )
+        options = (
+            atomic._FILE_NON_DIRECTORY_FILE
+            | atomic._FILE_SYNCHRONOUS_IO_NONALERT
+            | atomic._FILE_OPEN_REPARSE_POINT
+        )
+        temp_handle = None
+        for _ in range(16):
+            try:
+                temp_handle = atomic._win_open_relative(
+                    api,
+                    parent,
+                    f".onec-agent-write-{uuid4().hex}.tmp",
+                    desired=desired,
+                    disposition=2,
+                    options=options,
+                )
+            except OSError as exc:
+                if getattr(exc, "winerror", None) in {80, 183}:
+                    continue
+                raise
+            break
+        if temp_handle is None:
+            raise OSError("could not allocate an anchored Windows temporary file")
+
         try:
-            os.ftruncate(fd, 0)
+            fd = msvcrt.open_osfhandle(
+                int(temp_handle.value),
+                _win_binary_flags(os.O_WRONLY),
+            )
+        except Exception:
+            api.CloseHandle(temp_handle)
+            raise
+        renamed = False
+        try:
             _write_all(fd, content)
             os.fsync(fd)
+            native_handle = api.wintypes.HANDLE(msvcrt.get_osfhandle(fd))
+            _win_rename_private(api, native_handle, parent, parts[-1])
+            renamed = True
         finally:
+            if not renamed:
+                with contextlib.suppress(OSError):
+                    atomic._win_mark_delete(
+                        api,
+                        api.wintypes.HANDLE(msvcrt.get_osfhandle(fd)),
+                    )
             os.close(fd)
 
 
