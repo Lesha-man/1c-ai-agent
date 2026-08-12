@@ -3,10 +3,10 @@ from __future__ import annotations
 import hashlib
 import os
 import stat
+from collections.abc import Mapping
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path, PurePosixPath
-from typing import Mapping
 
 UPSTREAM_REPOSITORY = "Nikolay-Shirokov/cc-1c-skills"
 PINNED_REVISION = "fddaca37e7ca1054be980e7438f2f71330540fd3"
