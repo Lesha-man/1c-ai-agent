@@ -164,6 +164,39 @@ async def test_owned_process_timeout_kills_only_the_created_child() -> None:
 
 
 @pytest.mark.asyncio
+async def test_task_cancel_kills_owned_child_before_returning_cancelled_outcome(tmp_path: Path) -> None:
+    marker = tmp_path / "child-survived.txt"
+    child_code = (
+        "import pathlib,time; "
+        "time.sleep(1); "
+        f"pathlib.Path({str(marker)!r}).write_text('survived', encoding='utf-8')"
+    )
+    runner = AsyncOwnedProcessRunner(
+        poll_interval_seconds=0.01,
+        termination_grace_seconds=2.0,
+    )
+    task = asyncio.create_task(
+        runner.run(
+            ProcessRequest(
+                executable=Path(sys.executable),
+                arguments=("-c", child_code),
+            ),
+            OperationControls(timeout_seconds=10),
+        )
+    )
+
+    await asyncio.sleep(0.1)
+    task.cancel()
+    outcome = await task
+
+    assert outcome.started
+    assert outcome.cancelled
+    assert outcome.termination_confirmed
+    await asyncio.sleep(1.0)
+    assert not marker.exists()
+
+
+@pytest.mark.asyncio
 async def test_check_builds_allowlisted_args_without_shell_quoting(tmp_path: Path) -> None:
     runner = ScriptedRunner()
     settings = _settings(tmp_path)
