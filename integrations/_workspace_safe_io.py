@@ -380,11 +380,11 @@ def _win_binary_flags(flags: int) -> int:
 
 
 def _win_open_osfhandle(module: Any, handle: int, flags: int) -> int:
-    return int(getattr(module, "open_osfhandle")(handle, flags))
+    return int(vars(module)["open_osfhandle"](handle, flags))
 
 
 def _win_get_osfhandle(module: Any, fd: int) -> int:
-    return int(getattr(module, "get_osfhandle")(fd))
+    return int(vars(module)["get_osfhandle"](fd))
 
 
 def _win_validated_fd(api: Any, handle: Any, label: str, flags: int) -> int:
@@ -631,7 +631,7 @@ def _win_rename_private(api: Any, handle: Any, parent: Any, target: str) -> None
     info.FileNameLength = len(encoded)
     ctypes.memmove(ctypes.addressof(buffer) + offset, encoded, len(encoded))
 
-    win_dll = getattr(ctypes, "WinDLL")
+    win_dll = vars(ctypes)["WinDLL"]
     ntdll = win_dll("ntdll", use_last_error=True)
     nt_set_information_file = ntdll.NtSetInformationFile
     nt_set_information_file.restype = wintypes.LONG
