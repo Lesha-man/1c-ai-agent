@@ -10,8 +10,8 @@ from tools.onec import (
     OperationResult,
     OperationScope,
     OperationStatus,
-    TestObservation,
-    TestScenarioId,
+    TestObservation as Observation,
+    TestScenarioId as ScenarioId,
 )
 
 
@@ -43,8 +43,8 @@ def test_update_database_success_requires_authoritative_evidence() -> None:
 
 
 def test_test_observation_summary_is_bounded() -> None:
-    scenario = TestScenarioId("fixture.acceptance")
-    observation = TestObservation(
+    scenario = ScenarioId("fixture.acceptance")
+    observation = Observation(
         scenario=scenario,
         passed=True,
         summary="x" * MAX_TEST_SUMMARY_CHARS,
@@ -52,7 +52,7 @@ def test_test_observation_summary_is_bounded() -> None:
     assert len(observation.summary) == MAX_TEST_SUMMARY_CHARS
 
     with pytest.raises(ValueError, match="summary exceeds the contract bound"):
-        TestObservation(
+        Observation(
             scenario=scenario,
             passed=False,
             summary="x" * (MAX_TEST_SUMMARY_CHARS + 1),
@@ -64,4 +64,4 @@ def test_public_contract_types_remain_owned_by_tools_onec() -> None:
     assert EvidenceRef.__module__ == "tools.onec"
     assert OperationScope.__module__ == "tools.onec"
     assert OperationResult.__module__ == "tools.onec"
-    assert TestObservation.__module__ == "tools.onec"
+    assert Observation.__module__ == "tools.onec"
