@@ -164,7 +164,9 @@ async def test_owned_process_timeout_kills_only_the_created_child() -> None:
 
 
 @pytest.mark.asyncio
-async def test_task_cancel_kills_owned_child_before_returning_cancelled_outcome(tmp_path: Path) -> None:
+async def test_task_cancel_kills_owned_child_before_returning_cancelled_outcome(
+    tmp_path: Path,
+) -> None:
     marker = tmp_path / "child-survived.txt"
     child_code = (
         "import pathlib,time; "
