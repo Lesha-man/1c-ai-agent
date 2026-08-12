@@ -23,6 +23,8 @@ _DEFAULT_MAX_RESOURCE_BYTES = 2 * 1024 * 1024
 _DEFAULT_MAX_RESOURCES = 256
 _FILE_ATTRIBUTE_REPARSE_POINT = 0x400
 
+DirectoryIdentity = tuple[int, int]
+
 
 class SkillCatalogErrorKind(str, Enum):
     MATERIALIZATION_INVALID = "materialization_invalid"
@@ -98,6 +100,7 @@ class SkillCatalog:
         self._max_skill_bytes = max_skill_bytes
         self._max_resource_bytes = max_resource_bytes
         self._max_resources = max_resources
+        self._directory_identities: dict[str, DirectoryIdentity] = {}
         self._validate_materialization()
         self._skills = self._discover()
 
@@ -153,8 +156,10 @@ class SkillCatalog:
     ) -> LoadedSkill:
         if max_context_bytes <= 0:
             raise ValueError("max_context_bytes must be positive")
-        if len(resources) != len(set(resources)):
-            raise ValueError("resources must not contain duplicates")
+        normalized_resources = tuple(_normalize_relative_resource(item) for item in resources)
+        if len(normalized_resources) != len(set(normalized_resources)):
+            raise ValueError("resources must not contain duplicate normalized paths")
+
         descriptor = self.get(skill_id)
         skill_dir = self._safe_path(PurePosixPath(descriptor.source_path).parent)
         instruction_path = skill_dir / "SKILL.md"
@@ -163,13 +168,19 @@ class SkillCatalog:
             max_bytes=min(self._max_skill_bytes, max_context_bytes),
             kind=SkillCatalogErrorKind.MALFORMED_SKILL,
         )
+        instruction_digest = hashlib.sha256(instruction_bytes).hexdigest()
+        if instruction_digest != descriptor.provenance.sha256:
+            raise SkillCatalogError(
+                SkillCatalogErrorKind.MALFORMED_SKILL,
+                f"skill instructions changed since catalog discovery: {descriptor.source_path}",
+                path=descriptor.source_path,
+            )
         instruction = self._decode_text(instruction_bytes, descriptor.source_path)
         total = len(instruction_bytes)
 
         allowed = set(descriptor.resources)
         loaded_resources: list[LoadedResource] = []
-        for resource in resources:
-            normalized = _normalize_relative_resource(resource)
+        for normalized in normalized_resources:
             if normalized not in allowed:
                 raise SkillCatalogError(
                     SkillCatalogErrorKind.NOT_FOUND,
@@ -239,11 +250,7 @@ class SkillCatalog:
             SkillCatalogErrorKind.MATERIALIZATION_INVALID,
             "cc-1c-skills root is unavailable",
         )
-        if not stat.S_ISDIR(info.st_mode) or _is_link_like(self._root, info):
-            raise SkillCatalogError(
-                SkillCatalogErrorKind.MATERIALIZATION_INVALID,
-                "cc-1c-skills root must be a real non-link directory",
-            )
+        self._record_directory(self._root, info, SkillCatalogErrorKind.MATERIALIZATION_INVALID)
 
         marker = self._root / REVISION_MARKER
         marker_bytes = self._read_regular(
@@ -271,23 +278,9 @@ class SkillCatalog:
         found_root = False
         for relative_root in _SKILL_ROOTS:
             skill_root = self._safe_path(relative_root)
-            try:
-                root_info = skill_root.lstat()
-            except FileNotFoundError:
+            if not self._record_existing_directory_chain(skill_root):
                 continue
-            except OSError as exc:
-                raise SkillCatalogError(
-                    SkillCatalogErrorKind.MATERIALIZATION_INVALID,
-                    f"cannot inspect skill root {relative_root.as_posix()}: {exc}",
-                    path=relative_root.as_posix(),
-                ) from exc
             found_root = True
-            if not stat.S_ISDIR(root_info.st_mode) or _is_link_like(skill_root, root_info):
-                raise SkillCatalogError(
-                    SkillCatalogErrorKind.MATERIALIZATION_INVALID,
-                    f"unsafe cc-1c skill root: {relative_root.as_posix()}",
-                    path=relative_root.as_posix(),
-                )
             try:
                 children = sorted(skill_root.iterdir(), key=lambda item: item.name.casefold())
             except OSError as exc:
@@ -304,14 +297,15 @@ class SkillCatalog:
                     SkillCatalogErrorKind.UNSAFE_RESOURCE,
                     "cannot inspect skill entry",
                 )
-                if _is_link_like(child, child_info):
-                    raise SkillCatalogError(
-                        SkillCatalogErrorKind.UNSAFE_RESOURCE,
-                        f"skill entry is a link/reparse point: {self._relative(child)}",
-                        path=self._relative(child),
-                    )
                 if not stat.S_ISDIR(child_info.st_mode):
+                    if _is_link_like(child, child_info):
+                        raise SkillCatalogError(
+                            SkillCatalogErrorKind.UNSAFE_RESOURCE,
+                            f"skill entry is a link/reparse point: {self._relative(child)}",
+                            path=self._relative(child),
+                        )
                     continue
+                self._record_directory(child, child_info, SkillCatalogErrorKind.UNSAFE_RESOURCE)
                 skill_file = child / "SKILL.md"
                 try:
                     skill_file.lstat()
@@ -418,6 +412,16 @@ class SkillCatalog:
             onerror=raise_walk_error,
         ):
             current_path = Path(current)
+            current_info = self._lstat(
+                current_path,
+                SkillCatalogErrorKind.UNSAFE_RESOURCE,
+                "cannot inspect skill resource directory",
+            )
+            self._record_directory(
+                current_path,
+                current_info,
+                SkillCatalogErrorKind.UNSAFE_RESOURCE,
+            )
             for name in dir_names:
                 candidate = current_path / name
                 info = self._lstat(
@@ -425,12 +429,11 @@ class SkillCatalog:
                     SkillCatalogErrorKind.UNSAFE_RESOURCE,
                     "cannot inspect skill resource directory",
                 )
-                if not stat.S_ISDIR(info.st_mode) or _is_link_like(candidate, info):
-                    raise SkillCatalogError(
-                        SkillCatalogErrorKind.UNSAFE_RESOURCE,
-                        f"skill directory contains an unsafe entry: {self._relative(candidate)}",
-                        path=self._relative(candidate),
-                    )
+                self._record_directory(
+                    candidate,
+                    info,
+                    SkillCatalogErrorKind.UNSAFE_RESOURCE,
+                )
             for name in file_names:
                 candidate = current_path / name
                 if candidate == skill_dir / "SKILL.md":
@@ -477,6 +480,7 @@ class SkillCatalog:
         max_bytes: int,
         kind: SkillCatalogErrorKind,
     ) -> bytes:
+        self._validate_ancestor_chain(path.parent, kind)
         info = self._lstat(path, kind, "cannot inspect cc-1c resource")
         if not stat.S_ISREG(info.st_mode) or _is_link_like(path, info):
             raise SkillCatalogError(
@@ -501,9 +505,14 @@ class SkillCatalog:
             ) from exc
         try:
             opened = os.fstat(fd)
-            if not stat.S_ISREG(opened.st_mode) or (int(opened.st_dev), int(opened.st_ino)) != (
-                int(info.st_dev),
-                int(info.st_ino),
+            self._validate_ancestor_chain(path.parent, kind)
+            current = self._lstat(path, kind, "cannot revalidate cc-1c resource")
+            if (
+                not stat.S_ISREG(opened.st_mode)
+                or not stat.S_ISREG(current.st_mode)
+                or _is_link_like(path, current)
+                or _identity(opened) != _identity(info)
+                or _identity(opened) != _identity(current)
             ):
                 raise SkillCatalogError(
                     kind,
@@ -527,6 +536,95 @@ class SkillCatalog:
             return b"".join(chunks)
         finally:
             os.close(fd)
+
+    def _record_existing_directory_chain(self, directory: Path) -> bool:
+        try:
+            relative = directory.relative_to(self._root)
+        except ValueError as exc:
+            raise SkillCatalogError(
+                SkillCatalogErrorKind.UNSAFE_RESOURCE,
+                f"directory escapes cc-1c root: {directory}",
+            ) from exc
+        current = self._root
+        for part in relative.parts:
+            current = current / part
+            try:
+                info = current.lstat()
+            except FileNotFoundError:
+                return False
+            except OSError as exc:
+                raise SkillCatalogError(
+                    SkillCatalogErrorKind.MATERIALIZATION_INVALID,
+                    f"cannot inspect skill-root ancestor {self._relative(current)}: {exc}",
+                    path=self._relative(current),
+                ) from exc
+            self._record_directory(
+                current,
+                info,
+                SkillCatalogErrorKind.MATERIALIZATION_INVALID,
+            )
+        return True
+
+    def _record_directory(
+        self,
+        path: Path,
+        info: os.stat_result,
+        kind: SkillCatalogErrorKind,
+    ) -> None:
+        if not stat.S_ISDIR(info.st_mode) or _is_link_like(path, info):
+            raise SkillCatalogError(
+                kind,
+                f"cc-1c directory must be real and non-link: {self._relative(path)}",
+                path=self._relative(path),
+            )
+        key = self._directory_key(path)
+        identity = _identity(info)
+        previous = self._directory_identities.get(key)
+        if previous is not None and previous != identity:
+            raise SkillCatalogError(
+                kind,
+                f"cc-1c directory identity changed during discovery: {self._relative(path)}",
+                path=self._relative(path),
+            )
+        self._directory_identities[key] = identity
+
+    def _validate_ancestor_chain(self, parent: Path, kind: SkillCatalogErrorKind) -> None:
+        try:
+            relative = parent.relative_to(self._root)
+        except ValueError as exc:
+            raise SkillCatalogError(
+                kind,
+                f"cc-1c resource parent escapes materialized root: {parent}",
+            ) from exc
+        current = self._root
+        chain = [current]
+        for part in relative.parts:
+            current = current / part
+            chain.append(current)
+        for directory in chain:
+            key = self._directory_key(directory)
+            expected = self._directory_identities.get(key)
+            if expected is None:
+                raise SkillCatalogError(
+                    kind,
+                    f"cc-1c directory was not part of catalog discovery: {self._relative(directory)}",
+                    path=self._relative(directory),
+                )
+            info = self._lstat(directory, kind, "cannot revalidate cc-1c directory")
+            if (
+                not stat.S_ISDIR(info.st_mode)
+                or _is_link_like(directory, info)
+                or _identity(info) != expected
+            ):
+                raise SkillCatalogError(
+                    kind,
+                    f"cc-1c directory identity changed after discovery: {self._relative(directory)}",
+                    path=self._relative(directory),
+                )
+
+    def _directory_key(self, path: Path) -> str:
+        relative = path.relative_to(self._root)
+        return relative.as_posix() if relative.parts else "."
 
     @staticmethod
     def _decode_text(data: bytes, path: str) -> str:
@@ -559,6 +657,10 @@ class SkillCatalog:
             return path.relative_to(self._root).as_posix()
         except ValueError:
             return str(path)
+
+
+def _identity(info: os.stat_result) -> DirectoryIdentity:
+    return int(info.st_dev), int(info.st_ino)
 
 
 def _is_link_like(path: Path, info: os.stat_result) -> bool:
