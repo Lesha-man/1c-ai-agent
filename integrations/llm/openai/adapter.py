@@ -417,10 +417,7 @@ def _normalize_provider_response(request: ModelRequest, response: object) -> Mod
             if phase == "commentary":
                 continue
             content = _field(item, "content", None)
-            if (
-                not isinstance(content, list)
-                or len(content) > _MAX_PROVIDER_CONTENT_ITEMS
-            ):
+            if not isinstance(content, list) or len(content) > _MAX_PROVIDER_CONTENT_ITEMS:
                 return _malformed(usage, provider_id, "OpenAI message content shape was invalid")
             for part in content:
                 part_type = _optional_string_field(part, "type")
