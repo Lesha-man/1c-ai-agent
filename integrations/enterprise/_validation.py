@@ -18,8 +18,6 @@ _FILE_ATTRIBUTE_REPARSE_POINT = 0x400
 def validate_backend_result(
     scenario: AcceptanceScenario, result: EnterpriseBackendResult
 ) -> str | None:
-    if not result.cleanup_confirmed:
-        return "backend did not confirm Enterprise resource cleanup"
     expected = tuple(step.step_id for step in scenario.steps)
     actual = tuple(step.step_id for step in result.steps)
     if actual != expected[: len(actual)]:

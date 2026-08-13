@@ -114,6 +114,26 @@ class EnterpriseAcceptanceAdapter(EnterpriseSurface):
             )
         diagnostics = tuple(diagnostics_items)
         if result.outcome is EnterpriseOutcome.PASSED:
+            if not result.cleanup_confirmed:
+                state = unknown_if_needed(selected, result)
+                if state is MutationState.UNKNOWN:
+                    return unknown(
+                        scope,
+                        result.duration_seconds,
+                        "Enterprise acceptance passed but resource cleanup is unconfirmed",
+                        evidence=evidence,
+                        diagnostics=diagnostics,
+                    )
+                return failure(
+                    scope,
+                    FailureKind.INTERNAL,
+                    Retryability.NEVER,
+                    state,
+                    "Enterprise acceptance passed but resource cleanup is unconfirmed",
+                    duration=result.duration_seconds,
+                    evidence=evidence,
+                    diagnostics=diagnostics,
+                )
             return OperationResult(
                 operation=CapabilityName.RUN_TEST,
                 status=OperationStatus.SUCCEEDED,

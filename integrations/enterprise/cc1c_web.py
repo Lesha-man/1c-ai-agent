@@ -9,7 +9,6 @@ from time import perf_counter
 from tools.onec import MutationState, OperationControls
 
 from ._cc1c_execution import normalize_web_execution
-from ._cc1c_terminal import process_terminal
 from ._cc1c_lifecycle import (
     child_environment,
     publish,
@@ -21,6 +20,7 @@ from ._cc1c_lifecycle import (
 from ._cc1c_process import WindowsOwnedTreeRunner, _timeout_seconds
 from ._cc1c_protocol import _compile_scenario
 from ._cc1c_source import Cc1cWebTestSettings, _port_available
+from ._cc1c_terminal import process_terminal
 from ._types import EnterpriseBackendResult, EnterpriseOutcome
 from .scenario import AcceptanceMutationMode, AcceptanceScenario
 
@@ -177,4 +177,3 @@ class Cc1cWebTestBackend:
         )
         artifact_clean = remove_generated_web_test_artifacts(self._web_test_dir)
         return apache_clean and browser_clean and artifact_clean
-

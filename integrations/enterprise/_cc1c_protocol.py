@@ -14,7 +14,7 @@ def _compile_scenario(scenario: AcceptanceScenario) -> str:
         + _RESULT_MARKER
         + "'+JSON.stringify({step_id,passed,summary}));",
         "const assertion=(step_id,summary)=>{emit(step_id,false,summary);"
-        "throw new Error('ONEC_AI_ASSERTION:'+step_id);};",
+        + "throw new Error('ONEC_AI_ASSERTION:'+step_id);};",
     ]
     for step in scenario.steps:
         sid = json.dumps(step.step_id, ensure_ascii=False)
@@ -35,8 +35,7 @@ def _compile_scenario(scenario: AcceptanceScenario) -> str:
             )
         elif step.kind is AcceptanceStepKind.NAVIGATE_SECTION:
             body = (
-                f"await navigateSection({target}); "
-                f"emit({sid},true,'section navigation completed');"
+                f"await navigateSection({target}); emit({sid},true,'section navigation completed');"
             )
         elif step.kind is AcceptanceStepKind.ASSERT_COMMAND_PRESENT:
             body = (

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import re
 import shutil
 from pathlib import Path
 from time import perf_counter
@@ -31,9 +32,7 @@ _CHILD_ENV_ALLOWLIST = frozenset(
 
 def child_environment(browser_root: Path) -> dict[str, str]:
     environment = {
-        key: value
-        for key, value in os.environ.items()
-        if key.upper() in _CHILD_ENV_ALLOWLIST
+        key: value for key, value in os.environ.items() if key.upper() in _CHILD_ENV_ALLOWLIST
     }
     environment["PLAYWRIGHT_BROWSERS_PATH"] = str(browser_root)
     environment["WEB_TEST_PRESERVE_CLIPBOARD"] = "0"
@@ -64,6 +63,12 @@ async def publish(
             exit_code=None,
             stderr=f"could not create run-owned Apache copy: {exc}",
         )
+    if not _configure_apache_server_root(settings.apache_root):
+        return TreeProcessOutcome(
+            started=False,
+            exit_code=None,
+            stderr="could not configure run-owned Apache ServerRoot",
+        )
     powershell = Path(shutil.which("powershell.exe") or "powershell.exe")
     web_publish = settings.runtime_root / "web-publish" / "web-publish.ps1"
     return await runner.run(
@@ -89,6 +94,25 @@ async def publish(
         cwd=settings.run_root,
         env=environment,
     )
+
+
+def _configure_apache_server_root(apache_root: Path) -> bool:
+    config = apache_root / "conf" / "httpd.conf"
+    try:
+        text = config.read_text(encoding="utf-8-sig")
+        replacement = f'Define SRVROOT "{apache_root.as_posix()}"'
+        updated, count = re.subn(
+            r"(?m)^\s*Define\s+SRVROOT\s+.*$",
+            lambda _: replacement,
+            text,
+            count=1,
+        )
+        if count != 1:
+            return False
+        config.write_text(updated, encoding="utf-8")
+    except (OSError, UnicodeError):
+        return False
+    return True
 
 
 async def stop_apache(

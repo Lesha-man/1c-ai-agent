@@ -59,9 +59,9 @@ def _scenario() -> AcceptanceScenario:
 @pytest.mark.asyncio
 async def test_cleanup_failure_cannot_turn_pass_into_success(tmp_path: Path) -> None:
     scenario = _scenario()
-    result = await EnterpriseAcceptanceAdapter(`
+    result = await EnterpriseAcceptanceAdapter(
         (scenario,), CleanupBackend(EnterpriseOutcome.PASSED), evidence_root=tmp_path
-     ).run_test(scenario.scenario_id)
+    ).run_test(scenario.scenario_id)
 
     assert result.status is OperationStatus.FAILED
     assert result.failure is not None and result.failure.kind is FailureKind.INTERNAL
