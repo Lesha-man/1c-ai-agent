@@ -49,7 +49,7 @@ class ReadCancelTools:
         del controls
         self.read_calls.append(path.value)
         scope = OperationScope.partial((ResourceRef.from_source_path(path),))
-        result = OperationResult(
+        result: OperationResult[object] = OperationResult(
             CapabilityName.READ_TEXT,
             OperationStatus.CANCELLED,
             0.0,
@@ -67,9 +67,7 @@ class ReadCancelTools:
 @pytest.mark.asyncio
 async def test_read_cancellation_stops_remaining_reads() -> None:
     tools = ReadCancelTools()
-    engine = DiscoveryEngine(
-        cast(OneCTools, tools), source_revision="rev", source_origin="fixture"
-    )
+    engine = DiscoveryEngine(cast(OneCTools, tools), source_revision="rev", source_origin="fixture")
     bundle = await engine.discover(DiscoveryRequest("goal", ("module",)))
     assert len(tools.read_calls) == 1
     assert bundle.failures[0].operation is CapabilityName.READ_TEXT

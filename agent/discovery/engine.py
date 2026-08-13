@@ -6,12 +6,24 @@ from .ambiguity import ambiguity_questions, final_candidates
 from .candidate import CandidateAccumulator, accumulate_search_hit, rank, read_and_expand
 from .context import assemble_context
 from .failures import failure_question, record_operation_failure
-from .model import DISCOVERY_SCHEMA_VERSION, DiscoveryBundle, DiscoveryFailure, DiscoveryRequest, DiscoverySourceKind
+from .model import (
+    DISCOVERY_SCHEMA_VERSION,
+    DiscoveryBundle,
+    DiscoveryFailure,
+    DiscoveryRequest,
+    DiscoverySourceKind,
+)
 from .resolution import match_sort_key
 
 
 class DiscoveryEngine:
-    def __init__(self, tools: OneCTools, *, source_revision: str, source_origin: str) -> None:
+    def __init__(
+        self,
+        tools: OneCTools,
+        *,
+        source_revision: str,
+        source_origin: str,
+    ) -> None:
         revision = source_revision.strip()
         origin = source_origin.strip()
         if not revision or not origin:
@@ -32,7 +44,6 @@ class DiscoveryEngine:
         search_terms = request.search_terms[: request.budget.max_search_terms]
         if len(search_terms) < len(request.search_terms):
             truncation.add("search-term-budget")
-
         budget_hits: set[tuple[str, int, str]] = set()
         scored_hits: set[tuple[str, str, int, str]] = set()
         cancelled = False
@@ -40,7 +51,11 @@ class DiscoveryEngine:
             result = await self._tools.search_code(term, controls)
             if result.status is not OperationStatus.SUCCEEDED or result.value is None:
                 item, cancelled = record_operation_failure(
-                    failures, truncation, request.budget, term, result
+                    failures,
+                    truncation,
+                    request.budget,
+                    term,
+                    result,
                 )
                 unresolved.add(failure_question("search", term, item))
                 if cancelled:
@@ -58,7 +73,6 @@ class DiscoveryEngine:
                     continue
                 scored_hits.add(score_key)
                 accumulate_search_hit(accumulators, term, match)
-
         reserve = _dependency_reserve(request)
         initial_limit = max(1, request.budget.max_candidates - reserve)
         pending = rank(accumulators.values())[:initial_limit]
@@ -80,7 +94,6 @@ class DiscoveryEngine:
             )
         if cancelled:
             unresolved.add("discovery stopped after cancellation")
-
         ranked = rank(selected.values())
         candidates = final_candidates(ranked)
         unresolved.update(ambiguity_questions(candidates))

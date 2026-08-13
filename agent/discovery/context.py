@@ -4,7 +4,13 @@ import hashlib
 from dataclasses import dataclass
 
 from .candidate import CandidateAccumulator
-from .model import DiscoveryBudget, DiscoveryExternalContext, DiscoveryProvenance, DiscoverySnippet, DiscoverySourceKind
+from .model import (
+    DiscoveryBudget,
+    DiscoveryExternalContext,
+    DiscoveryProvenance,
+    DiscoverySnippet,
+    DiscoverySourceKind,
+)
 
 _TOKEN_BYTES_ESTIMATE = 4
 
@@ -23,7 +29,11 @@ class ContextBudgetState:
         remaining_tokens = self.budget.max_context_tokens - self.used_tokens
         if remaining_bytes <= 0 or remaining_tokens <= 0:
             return None, True
-        max_bytes = min(self.budget.max_snippet_bytes, remaining_bytes, remaining_tokens * _TOKEN_BYTES_ESTIMATE)
+        max_bytes = min(
+            self.budget.max_snippet_bytes,
+            remaining_bytes,
+            remaining_tokens * _TOKEN_BYTES_ESTIMATE,
+        )
         bounded, truncated = _truncate_utf8(text, max_bytes)
         if not bounded and text:
             return None, True
@@ -51,15 +61,35 @@ def assemble_context(
         content = snapshots.get(candidate.source_path.value)
         if content is None:
             continue
-        excerpt, line_start, line_end = source_excerpt(content, candidate.lines, budget.context_lines)
+        excerpt, line_start, line_end = source_excerpt(
+            content, candidate.lines, budget.context_lines
+        )
         bounded, was_truncated = state.bound(excerpt)
         if bounded is None:
             truncation.add("context-budget")
             break
         if was_truncated:
             line_end = min(line_end, line_start + bounded.count("\n"))
-        provenance = DiscoveryProvenance(source_origin, source_revision, candidate.source_path.value, digests[candidate.source_path.value], line_start, line_end)
-        snippets.append(DiscoverySnippet(snippet_id(provenance, bounded), DiscoverySourceKind.SOURCE, bounded, provenance, primary_reason(candidate), candidate.source_path, candidate.target, was_truncated))
+        provenance = DiscoveryProvenance(
+            source_origin,
+            source_revision,
+            candidate.source_path.value,
+            digests[candidate.source_path.value],
+            line_start,
+            line_end,
+        )
+        snippets.append(
+            DiscoverySnippet(
+                snippet_id(provenance, bounded),
+                DiscoverySourceKind.SOURCE,
+                bounded,
+                provenance,
+                primary_reason(candidate),
+                candidate.source_path,
+                candidate.target,
+                was_truncated,
+            )
+        )
         if was_truncated:
             truncation.add("snippet-byte-or-token-budget")
     for external in sorted(external_context, key=external_sort_key):
@@ -67,14 +97,29 @@ def assemble_context(
         if bounded is None:
             truncation.add("context-budget")
             break
-        provenance = _bounded_external_provenance(external.provenance, bounded, was_truncated)
-        snippets.append(DiscoverySnippet(snippet_id(provenance, bounded), external.kind, bounded, provenance, external.reason, truncated=was_truncated))
+        provenance = _bounded_external_provenance(
+            external.provenance, bounded, was_truncated
+        )
+        snippets.append(
+            DiscoverySnippet(
+                snippet_id(provenance, bounded),
+                external.kind,
+                bounded,
+                provenance,
+                external.reason,
+                truncated=was_truncated,
+            )
+        )
         if was_truncated:
             truncation.add("snippet-byte-or-token-budget")
     return tuple(snippets), state.used_bytes, state.used_tokens
 
 
-def source_excerpt(content: str, lines: set[int], context: int) -> tuple[str, int, int]:
+def source_excerpt(
+    content: str,
+    lines: set[int],
+    context: int,
+) -> tuple[str, int, int]:
     split = content.splitlines()
     if not split:
         return content, 1, 1
@@ -95,7 +140,16 @@ def estimate_tokens(text: str) -> int:
 
 
 def snippet_id(provenance: DiscoveryProvenance, text: str) -> str:
-    payload = "\0".join((provenance.origin, provenance.revision, provenance.path, str(provenance.line_start or 0), str(provenance.line_end or 0), text))
+    payload = "\0".join(
+        (
+            provenance.origin,
+            provenance.revision,
+            provenance.path,
+            str(provenance.line_start or 0),
+            str(provenance.line_end or 0),
+            text,
+        )
+    )
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:24]
 
 
@@ -107,10 +161,19 @@ def external_sort_key(item: DiscoveryExternalContext) -> tuple[str, str, str]:
     return item.kind.value, item.context_id, item.provenance.path
 
 
-def _bounded_external_provenance(provenance: DiscoveryProvenance, bounded: str, truncated: bool) -> DiscoveryProvenance:
+def _bounded_external_provenance(
+    provenance: DiscoveryProvenance, bounded: str, truncated: bool
+) -> DiscoveryProvenance:
     if not truncated or provenance.line_start is None or provenance.line_end is None:
         return provenance
-    return DiscoveryProvenance(provenance.origin, provenance.revision, provenance.path, provenance.sha256, provenance.line_start, min(provenance.line_end, provenance.line_start + bounded.count("\n")))
+    return DiscoveryProvenance(
+        provenance.origin,
+        provenance.revision,
+        provenance.path,
+        provenance.sha256,
+        provenance.line_start,
+        min(provenance.line_end, provenance.line_start + bounded.count("\n")),
+    )
 
 
 def _truncate_utf8(text: str, max_bytes: int) -> tuple[str, bool]:

@@ -112,9 +112,7 @@ async def test_main_extension_ambiguity_remains_explicit() -> None:
         },
         {main.value: "", extension.value: ""},
     )
-
     bundle = await _engine(tools).discover(DiscoveryRequest("Find Shared", ("Shared",)))
-
     assert len(bundle.candidates) == 2
     assert all(item.ambiguous for item in bundle.candidates)
     assert any("multiple plausible resources" in item for item in bundle.unresolved_questions)
@@ -124,12 +122,11 @@ async def test_main_extension_ambiguity_remains_explicit() -> None:
 async def test_missing_source_is_unresolved_not_guessed() -> None:
     path = SourcePath("Documents/Missing/Ext/ObjectModule.bsl")
     tools = SafetyTools({"Missing": (SearchMatch(path, "Missing", 1),)}, {})
-
     bundle = await _engine(tools).discover(DiscoveryRequest("Find missing", ("Missing",)))
-
     assert bundle.candidates[0].source_path == path
     assert bundle.snippets == ()
-    assert any("read unavailable" in item for item in bundle.unresolved_questions)
+    assert bundle.failures[0].kind is FailureKind.INVALID_INPUT
+    assert any("read failed" in item for item in bundle.unresolved_questions)
 
 
 @pytest.mark.asyncio
@@ -145,11 +142,9 @@ async def test_context_budget_is_hard_and_task_metadata_is_preserved() -> None:
         max_context_tokens=8,
         max_dependency_depth=0,
     )
-
     bundle = await _engine(tools).discover(
         DiscoveryRequest("Keep this complete task goal", ("Large",), budget=budget)
     )
-
     assert bundle.task_goal == "Keep this complete task goal"
     assert bundle.search_terms == ("Large",)
     assert bundle.context_bytes <= 32
@@ -173,7 +168,6 @@ def test_external_context_requires_pinned_provenance_and_dedupes() -> None:
     )
     request = DiscoveryRequest("goal", ("term",), (skill, skill))
     assert request.external_context == (skill,)
-
     with pytest.raises(ValueError, match="pinned sha256"):
         DiscoveryExternalContext(
             "help",

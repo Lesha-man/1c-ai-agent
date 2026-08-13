@@ -54,9 +54,7 @@ class FailureTools:
 @pytest.mark.asyncio
 async def test_search_cancellation_is_structured_and_stops_calls() -> None:
     tools = FailureTools(cancelled=True)
-    engine = DiscoveryEngine(
-        cast(OneCTools, tools), source_revision="rev", source_origin="fixture"
-    )
+    engine = DiscoveryEngine(cast(OneCTools, tools), source_revision="rev", source_origin="fixture")
     bundle = await engine.discover(DiscoveryRequest("goal", ("first", "second")))
     assert tools.search_calls == ["first"]
     failure = bundle.failures[0]
@@ -69,9 +67,7 @@ async def test_search_cancellation_is_structured_and_stops_calls() -> None:
 @pytest.mark.asyncio
 async def test_search_timeout_preserves_retryability() -> None:
     tools = FailureTools(cancelled=False)
-    engine = DiscoveryEngine(
-        cast(OneCTools, tools), source_revision="rev", source_origin="fixture"
-    )
+    engine = DiscoveryEngine(cast(OneCTools, tools), source_revision="rev", source_origin="fixture")
     bundle = await engine.discover(DiscoveryRequest("goal", ("only",)))
     failure = bundle.failures[0]
     assert failure.status is OperationStatus.FAILED

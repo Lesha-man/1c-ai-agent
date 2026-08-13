@@ -17,9 +17,9 @@ def test_resolver_uses_stable_child_target_grammar() -> None:
 
 
 def test_dependency_scan_ignores_comments_and_string_literals() -> None:
-    content = '''RealChecks.Validate();
+    content = """RealChecks.Validate();
 // LegacyChecks.Validate();
 Сообщить("StringChecks.Validate()");
 Text = "escaped "" FakeChecks.Run()";
-'''
+"""
     assert dependency_identifiers(content) == ("RealChecks",)

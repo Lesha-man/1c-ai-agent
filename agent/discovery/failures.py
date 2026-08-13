@@ -29,10 +29,7 @@ def record_operation_failure(
         recorded = item
     else:
         truncation.add("failure-budget")
-    cancelled = (
-        result.status is OperationStatus.CANCELLED
-        or item.kind is FailureKind.CANCELLED
-    )
+    cancelled = result.status is OperationStatus.CANCELLED or item.kind is FailureKind.CANCELLED
     return recorded, cancelled
 
 
