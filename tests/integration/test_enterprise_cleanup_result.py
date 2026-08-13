@@ -19,6 +19,8 @@ from tools.onec import (
     FailureKind,
     OperationControls,
     OperationStatus,
+)
+from tools.onec import (
     TestScenarioId as ScenarioId,
 )
 

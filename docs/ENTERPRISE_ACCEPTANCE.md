@@ -41,8 +41,13 @@ Downloads are rejected if the archive digest differs. Apache is copied per run a
 its `ServerRoot` is rewritten to that run-owned copy before publication. The
 bootstrap never installs system-wide Node, browser, or Apache components.
 
-The Windows runner still provides the licensed 1C platform and Windows PowerShell.
-No customer infobase, customer secrets, or production publication is used.
+The Windows runner provides the licensed 1C platform and Windows PowerShell. For
+web publication, that configured 1C installation must include the **Web server
+extension** so its `bin` directory contains `wsap24.dll`; this licensed platform
+component is not downloaded or installed by repository bootstrap code. A missing
+`wsap24.dll` is reported as an unavailable Enterprise web-test capability, not as
+an invalid scenario or browser failure. No customer infobase, customer secrets, or
+production publication is used.
 
 ## Running
 

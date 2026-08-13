@@ -68,8 +68,7 @@ class Cc1cWebTestSettings:
             raise ValueError("run_root is not marked as this adapter's disposable TEST run")
         require_real_directory(infobase, "infobase_path")
         require_real_file(infobase / "1Cv8.1CD", "disposable infobase database")
-        if not (onec_bin / "1cv8.exe").is_file() or not (onec_bin / "wsap24.dll").is_file():
-            raise ValueError("onec_bin must contain 1cv8.exe and wsap24.dll")
+        require_real_file(onec_bin / "1cv8.exe", "1C platform executable")
         SkillCatalog(cc_root)
         if not runtime_matches_pinned_source(cc_root, runtime):
             raise ValueError("Enterprise runtime source does not match pinned cc-1c-skills")

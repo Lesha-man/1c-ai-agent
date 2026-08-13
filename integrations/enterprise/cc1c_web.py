@@ -52,6 +52,8 @@ class Cc1cWebTestBackend:
             return "Node.js 18+ is required for pinned web-test"
         if shutil.which("powershell.exe") is None:
             return "Windows PowerShell is required for pinned web publication"
+        if not (self._settings.onec_bin / "wsap24.dll").is_file():
+            return "1C Web server extension wsap24.dll is required for web publication"
         for path in (
             self._web_publish,
             self._web_test_dir / "run.mjs",

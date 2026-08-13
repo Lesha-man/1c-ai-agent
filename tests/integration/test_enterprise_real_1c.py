@@ -105,11 +105,7 @@ async def _run_setup_phase(
 
 
 def _bootstrap_environment() -> dict[str, str]:
-    return {
-        key: value
-        for key, value in os.environ.items()
-        if key.upper() in _ENV_ALLOWLIST
-    }
+    return {key: value for key, value in os.environ.items() if key.upper() in _ENV_ALLOWLIST}
 
 
 async def _prepare_runtime(
@@ -299,8 +295,7 @@ async def test_enterprise_acceptance_pass_and_controlled_failure(
         assert pass_result.status is OperationStatus.SUCCEEDED
         assert pass_result.value is not None and pass_result.value.passed
         assert not any(
-            item.code == "enterprise.cleanup-unconfirmed"
-            for item in pass_result.diagnostics
+            item.code == "enterprise.cleanup-unconfirmed" for item in pass_result.diagnostics
         )
         pass_payload = _structured_payload(pass_result)
         assert pass_payload["outcome"] == "passed"
@@ -324,8 +319,7 @@ async def test_enterprise_acceptance_pass_and_controlled_failure(
         assert fail_result.failure is not None
         assert fail_result.failure.kind is FailureKind.ACCEPTANCE_TEST
         assert not any(
-            item.code == "enterprise.cleanup-unconfirmed"
-            for item in fail_result.diagnostics
+            item.code == "enterprise.cleanup-unconfirmed" for item in fail_result.diagnostics
         )
         fail_payload = _structured_payload(fail_result)
         assert fail_payload["outcome"] == "assertion-failed"
