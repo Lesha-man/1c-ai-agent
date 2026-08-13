@@ -1,100 +1,72 @@
 from __future__ import annotations
 
-import hashlib
 import os
+import sys
 from pathlib import Path
-from typing import cast
 
 import pytest
 
 from agent.discovery import DiscoveryBudget, DiscoveryEngine, DiscoveryRequest
-from tools.onec import (
-    CapabilityName,
-    OneCTools,
-    OperationResult,
-    OperationScope,
-    OperationStatus,
-    ResourceRef,
-    SearchMatch,
-    SourcePath,
-    TextSnapshot,
-)
+from integrations.onec_mcp import OneCMcpSettings, OneCMcpTools, materialize_onec_mcp
+from tools.onec import CapabilityName, MutationEffect, OperationControls
 
 ROOT = Path(__file__).resolve().parents[2]
 FIXTURE = ROOT / "fixtures" / "onec" / "TestConfiguration"
 
 
-class FixtureSourceTools:
-    """Read-only semantic test double over the repository's real 1C fixture dump."""
-
-    def __init__(self, root: Path) -> None:
-        self._root = root
-        self.read_paths: list[str] = []
-
-    async def search_code(
-        self,
-        query: str,
-        controls: object = None,
-    ) -> OperationResult[tuple[SearchMatch, ...]]:
-        del controls
-        matches: list[SearchMatch] = []
-        folded = query.casefold()
-        for path in sorted(self._root.rglob("*")):
-            if path.suffix.lower() not in {".bsl", ".xml"}:
-                continue
-            content = path.read_text(encoding="utf-8-sig")
-            relative = SourcePath(path.relative_to(self._root).as_posix())
-            for number, line in enumerate(content.splitlines(), start=1):
-                if folded in line.casefold():
-                    matches.append(SearchMatch(relative, line.strip(), number))
-        return OperationResult(
-            CapabilityName.SEARCH_CODE,
-            OperationStatus.SUCCEEDED,
-            0.0,
-            OperationScope.full(),
-            value=tuple(matches),
-        )
-
-    async def read_text(
-        self,
-        path: SourcePath,
-        controls: object = None,
-    ) -> OperationResult[TextSnapshot]:
-        del controls
-        self.read_paths.append(path.value)
-        content = (self._root / path.value).read_text(encoding="utf-8-sig")
-        digest = hashlib.sha256(content.encode("utf-8")).hexdigest()
-        return OperationResult(
-            CapabilityName.READ_TEXT,
-            OperationStatus.SUCCEEDED,
-            0.0,
-            OperationScope.partial((ResourceRef.from_source_path(path),)),
-            value=TextSnapshot(path, content, digest),
-        )
-
-
 @pytest.mark.integration
 @pytest.mark.onec
 @pytest.mark.asyncio
-async def test_discovery_targets_relevant_real_fixture_module() -> None:
-    tools = FixtureSourceTools(FIXTURE)
-    engine = DiscoveryEngine(
-        cast(OneCTools, tools),
-        source_revision=os.environ.get("GITHUB_SHA", "repository-fixture"),
-        source_origin="fixtures/onec/TestConfiguration",
-    )
+async def test_discovery_uses_mapped_mcp_on_repository_fixture(tmp_path: Path) -> None:
+    run_root = tmp_path / "discovery-mcp"
+    upstream = run_root / "vendor" / "1C_mcp"
+    workspace = run_root / "workspace"
+    evidence = run_root / "evidence"
+    workspace.mkdir(parents=True)
+    evidence.mkdir()
+    materialize_onec_mcp(upstream)
 
-    bundle = await engine.discover(
-        DiscoveryRequest(
-            "Find the fixture module that returns the baseline value",
-            ("baseline",),
-            budget=DiscoveryBudget(max_candidates=4, max_dependency_depth=0),
+    tools = OneCMcpTools(
+        OneCMcpSettings(
+            upstream_root=upstream,
+            python_executable=Path(sys.executable).resolve(),
+            source_root=FIXTURE,
+            workspace_root=workspace,
+            evidence_root=evidence,
         )
     )
+    controls = OperationControls(timeout_seconds=90.0)
+    try:
+        manifest = await tools.probe_capabilities(controls)
+        search = manifest.require(CapabilityName.SEARCH_CODE)
+        read = manifest.require(CapabilityName.READ_TEXT)
+        assert search.mutation_effect is MutationEffect.READ_ONLY
+        assert read.mutation_effect is MutationEffect.READ_ONLY
+        for name in (CapabilityName.DUMP_OBJECTS, CapabilityName.LOAD_CHANGES):
+            item = manifest.get(name)
+            assert item is not None and not item.available
+
+        engine = DiscoveryEngine(
+            tools,
+            source_revision=os.environ.get("GITHUB_SHA", "repository-fixture"),
+            source_origin="fixtures/onec/TestConfiguration",
+        )
+        bundle = await engine.discover(
+            DiscoveryRequest(
+                "Find the fixture module that returns the baseline value",
+                ("baseline",),
+                budget=DiscoveryBudget(max_candidates=4, max_dependency_depth=0),
+            ),
+            controls,
+        )
+    finally:
+        await tools.close()
 
     relevant = "CommonModules/М/Ext/Module.bsl"
     unrelated = "CommonModules/Второй/Ext/Module.bsl"
     assert any(item.source_path.value == relevant for item in bundle.candidates)
     assert any(item.provenance.path == relevant for item in bundle.snippets)
-    assert unrelated not in tools.read_paths
     assert all(item.provenance.sha256 for item in bundle.snippets)
+    assert all(item.source_path.value != unrelated for item in bundle.candidates)
+    assert all(item.provenance.path != unrelated for item in bundle.snippets)
+    assert bundle.unresolved_questions == ()
