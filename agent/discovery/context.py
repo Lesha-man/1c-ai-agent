@@ -98,7 +98,9 @@ def assemble_context(
             truncation.add("context-budget")
             break
         provenance = _bounded_external_provenance(
-            external.provenance, bounded, was_truncated
+            external.provenance,
+            bounded,
+            was_truncated,
         )
         snippets.append(
             DiscoverySnippet(

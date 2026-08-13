@@ -59,13 +59,18 @@ class SameRootTools:
         )
 
 
+def _engine(tools: SameRootTools) -> DiscoveryEngine:
+    return DiscoveryEngine(
+        cast(OneCTools, tools),
+        source_revision="rev",
+        source_origin="fixture",
+    )
+
+
 @pytest.mark.asyncio
 async def test_child_files_of_same_metadata_root_are_not_ambiguous() -> None:
     tools = SameRootTools()
-    engine = DiscoveryEngine(
-        cast(OneCTools, tools), source_revision="rev", source_origin="fixture"
-    )
-    bundle = await engine.discover(DiscoveryRequest("goal", ("Shared",)))
+    bundle = await _engine(tools).discover(DiscoveryRequest("goal", ("Shared",)))
     assert len(bundle.candidates) == 2
     assert not any(item.ambiguous for item in bundle.candidates)
     assert not any("multiple plausible resources" in q for q in bundle.unresolved_questions)
