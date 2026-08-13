@@ -94,7 +94,11 @@ class DiscoveryEngine:
                 truncation,
             )
 
-        omitted = [candidate for candidate in direct_ranked[initial_limit:] if candidate.source_path.value not in selected]
+        omitted = [
+            candidate
+            for candidate in direct_ranked[initial_limit:]
+            if candidate.source_path.value not in selected
+        ]
         if not cancelled and omitted and len(selected) < request.budget.max_candidates:
             capacity = request.budget.max_candidates - len(selected)
             backfill = omitted[:capacity]

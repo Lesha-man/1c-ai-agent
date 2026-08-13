@@ -22,10 +22,7 @@ def source_windows(
             intervals[-1] = (intervals[-1][0], max(intervals[-1][1], end))
         else:
             intervals.append((start, end))
-    return tuple(
-        ("\n".join(split[start - 1 : end]), start, end)
-        for start, end in intervals
-    )
+    return tuple(("\n".join(split[start - 1 : end]), start, end) for start, end in intervals)
 
 
 def source_excerpt(

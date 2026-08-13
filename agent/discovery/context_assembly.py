@@ -102,9 +102,7 @@ def assemble_context(
         if bounded is None:
             truncation.add("context-budget")
             break
-        provenance = _bounded_external_provenance(
-            external.provenance, bounded, was_truncated
-        )
+        provenance = _bounded_external_provenance(external.provenance, bounded, was_truncated)
         snippets.append(
             DiscoverySnippet(
                 snippet_id(provenance, bounded),
@@ -161,7 +159,7 @@ def _bounded_external_provenance(
         provenance.sha256,
         provenance.line_start,
         min(provenance.line_end, provenance.line_start + bounded.count("\n")),
-     )
+    )
 
 
 def _truncate_utf8(text: str, max_bytes: int) -> tuple[str, bool]:

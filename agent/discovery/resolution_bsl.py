@@ -4,11 +4,11 @@ import re
 from dataclasses import dataclass
 
 _MEMBER_CALL = re.compile(
-    r"(?<!\\w)([^\\W\\d]\\w*)\\s*\\.\\s*([^\\W\\d]\\w*)\\s*\\(",
+    r"(?<!\w)([^\W\d]\w*)\s*\.\s*([^\W\d]\w*)\s*\(",
     re.UNICODE,
 )
 _DEFINITION = re.compile(
-    r"^\\s*(?:Процедура|Функция|Procedure|Function)\\s+([^\\W\\d]\\w*)\\b",
+    r"^\s*(?:Процедура|Функция|Procedure|Function)\s+([^\W\d]\w*)\b",
     re.IGNORECASE | re.UNICODE,
 )
 _RESERVED_REFERENCE_PREFIXES = frozenset(
@@ -82,7 +82,7 @@ def _strip_bsl_non_code(content: str) -> str:
                 in_string = False
                 output.append(" ")
             else:
-                output.append("\\n" if char == "\\n" else " ")
+                output.append("\n" if char == "\n" else " ")
             index += 1
             continue
 
@@ -94,7 +94,7 @@ def _strip_bsl_non_code(content: str) -> str:
         if char == "/" and index + 1 < len(content) and content[index + 1] == "/":
             output.extend((" ", " "))
             index += 2
-            while index < len(content) and content[index] != "\\n":
+            while index < len(content) and content[index] != "\n":
                 output.append(" ")
                 index += 1
             continue
