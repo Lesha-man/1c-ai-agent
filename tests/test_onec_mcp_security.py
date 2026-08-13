@@ -193,7 +193,7 @@ async def test_success_evidence_drops_untrusted_native_text(tmp_path: Path) -> N
     assert result.status is OperationStatus.SUCCEEDED
     assert result.evidence
     payload = Path(result.evidence[0].location).read_text(encoding="utf-8")
-    assert '"step":"done"' in payload
+    assert '"step"' not in payload
     assert '"exitCode":0' in payload
     for secret in (
         "super-secret",

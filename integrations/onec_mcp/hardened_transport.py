@@ -51,7 +51,7 @@ class DevNullStdioTransport(SdkStdioTransport):
         params_type: Any = stdio.StdioServerParameters
         stdio_client: Any = stdio.stdio_client
         session_type: Any = mcp.ClientSession
-        with open(os.devnull, mode="w", encoding="utf-8", errors="replace") as errlog:
+        with open(os.devnull, mode="w", encoding="utf-8", errors="replace") as errlog:  # noqa: ASYNC230
             try:
                 params = params_type(
                     command=str(server.python_executable),

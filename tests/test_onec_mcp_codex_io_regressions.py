@@ -212,5 +212,3 @@ async def test_evidence_write_failure_after_native_success_requires_reconciliati
     combined = result.failure.message + " ".join(item.raw_excerpt for item in result.diagnostics)
     assert "private path" not in combined
     assert "exitCode=0" in combined
-
-

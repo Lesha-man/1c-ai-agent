@@ -13,12 +13,10 @@ from integrations.onec_mcp.transport import (
     NativeReply,
     NativeServer,
     NativeTool,
-    TransportFailureKind,
 )
 from tools.onec import (
     CapabilityName,
     ConfigurationTarget,
-    FailureKind,
     OperationControls,
     OperationScope,
     OperationStatus,

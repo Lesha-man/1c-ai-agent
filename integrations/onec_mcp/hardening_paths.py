@@ -174,7 +174,7 @@ def _path_matches_object(source_path: SourcePath, reference: str) -> bool:
     parts = PurePosixPath(source_path.value).parts
     if object_type.casefold() == "configuration":
         return source_path.value.casefold() == "configuration.xml" or (
-            parts and parts[0].casefold() == "ext"
+            bool(parts) and parts[0].casefold() == "ext"
         )
     if len(parts) < 2 or not parts[0].casefold().startswith(object_type.casefold()):
         return False
