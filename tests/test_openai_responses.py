@@ -68,6 +68,11 @@ class AuthenticationError(OpenAIError):
     request_id = "req-auth"
 
 
+class NotFoundError(OpenAIError):
+    status_code = 404
+    request_id = "req-not-found"
+
+
 class BadRequestError(OpenAIError):
     status_code = 400
     request_id = "req-context"
@@ -121,13 +126,22 @@ def _request(*, with_tools: bool = True, output: bool = False) -> ModelRequest:
     )
 
 
+def _request_with_schema(schema: JsonSchema) -> ModelRequest:
+    return ModelRequest(
+        request_id="request-schema",
+        segments=_segments(),
+        output_schema=schema,
+    )
+
+
 def _usage() -> dict[str, int]:
     return {"input_tokens": 10, "output_tokens": 5, "total_tokens": 15}
 
 
-def _completed(*output: object, request_id: str = "resp-1") -> dict[str, object]:
+def _completed(*output: object, request_id: str = "req-resp-1") -> dict[str, object]:
     return {
-        "id": request_id,
+        "id": "resp-resource-1",
+        "_request_id": request_id,
         "status": "completed",
         "output": list(output),
         "usage": _usage(),
@@ -189,11 +203,24 @@ async def test_request_uses_only_internal_functions_and_explicit_data_controls()
     }
     dump = next(item for item in tools if item["name"] == CapabilityName.DUMP_OBJECTS.value)
     assert dump["strict"] is False
+    assert call["parallel_tool_calls"] is False
     assert "web_search" not in repr(call) and "mcp" not in repr(tools).lower()
     messages = call["input"]
     assert isinstance(messages, list)
     assert messages[0]["role"] == "developer"
     assert messages[-1]["role"] == "user"
+
+
+def test_retry_enabled_settings_require_positive_backoff() -> None:
+    with pytest.raises(ValueError, match="positive when retries are enabled"):
+        OpenAIResponsesSettings("model", max_transport_retries=1, retry_backoff_seconds=0)
+
+    assert (
+        OpenAIResponsesSettings(
+            "model", max_transport_retries=0, retry_backoff_seconds=0
+        ).retry_backoff_seconds
+        == 0
+    )
 
 
 def test_provenance_is_safe_and_contains_no_credential_value() -> None:
@@ -220,7 +247,7 @@ async def test_structured_output_is_normalized_and_usage_is_preserved() -> None:
 
     assert result.status is ModelStatus.SUCCEEDED
     assert result.structured_output_json == '{"decision":"continue"}'
-    assert result.provider_request_id == "resp-1"
+    assert result.provider_request_id == "req-resp-1"
     assert result.usage is not None and result.usage.total_tokens == 15
     text = fake.responses.calls[0]["text"]
     assert isinstance(text, Mapping)
@@ -228,6 +255,64 @@ async def test_structured_output_is_normalized_and_usage_is_preserved() -> None:
     assert isinstance(text_format, Mapping)
     assert text_format["type"] == "json_schema"
     assert text_format["strict"] is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("schema", "provider_json", "expected"),
+    [
+        (
+            JsonSchema(JsonType.STRING, max_length=32),
+            '{"value":"continue"}',
+            '"continue"',
+        ),
+        (
+            JsonSchema(
+                JsonType.ARRAY,
+                items=JsonSchema(JsonType.STRING, max_length=8),
+                max_items=4,
+            ),
+            '{"value":["a","b"]}',
+            '["a","b"]',
+        ),
+    ],
+)
+async def test_non_object_output_schema_is_wrapped_for_provider_and_unwrapped_for_contract(
+    schema: JsonSchema,
+    provider_json: str,
+    expected: str,
+) -> None:
+    fake = _FakeClient([_completed(_message(provider_json))])
+    model = OpenAIResponsesModel(
+        OpenAIResponsesSettings("model", max_transport_retries=0), client=fake
+    )
+
+    result = await model.invoke(_request_with_schema(schema))
+
+    assert result.succeeded
+    assert result.structured_output_json == expected
+    text = fake.responses.calls[0]["text"]
+    assert isinstance(text, Mapping)
+    text_format = text["format"]
+    assert isinstance(text_format, Mapping)
+    provider_schema = text_format["schema"]
+    assert isinstance(provider_schema, Mapping)
+    assert provider_schema["type"] == "object"
+    assert provider_schema["required"] == ["value"]
+
+
+@pytest.mark.asyncio
+async def test_malformed_wrapped_non_object_output_fails_closed() -> None:
+    schema = JsonSchema(JsonType.STRING, max_length=32)
+    fake = _FakeClient([_completed(_message('{"value":"ok","extra":true}'))])
+    model = OpenAIResponsesModel(
+        OpenAIResponsesSettings("model", max_transport_retries=0), client=fake
+    )
+
+    result = await model.invoke(_request_with_schema(schema))
+
+    assert result.failure is not None
+    assert result.failure.kind is ModelFailureKind.MALFORMED_OUTPUT
 
 
 @pytest.mark.asyncio
@@ -335,7 +420,8 @@ async def test_namespaced_function_call_is_rejected_as_provider_schema_drift() -
 @pytest.mark.asyncio
 async def test_unknown_incomplete_reason_fails_closed() -> None:
     response = {
-        "id": "r-unknown",
+        "id": "response-resource",
+        "_request_id": "req-incomplete",
         "status": "incomplete",
         "incomplete_details": {"reason": "provider-new-reason"},
         "usage": _usage(),
@@ -349,6 +435,7 @@ async def test_unknown_incomplete_reason_fails_closed() -> None:
 
     assert result.failure is not None
     assert result.failure.kind is ModelFailureKind.MALFORMED_OUTPUT
+    assert result.provider_request_id == "req-incomplete"
 
 
 @pytest.mark.asyncio
@@ -357,7 +444,7 @@ async def test_unknown_incomplete_reason_fails_closed() -> None:
     [
         (
             {
-                "id": "r1",
+                "_request_id": "req-1",
                 "status": "incomplete",
                 "incomplete_details": {"reason": "max_output_tokens"},
                 "usage": _usage(),
@@ -366,7 +453,7 @@ async def test_unknown_incomplete_reason_fails_closed() -> None:
         ),
         (
             {
-                "id": "r2",
+                "_request_id": "req-2",
                 "status": "incomplete",
                 "incomplete_details": {"reason": "content_filter"},
                 "usage": _usage(),
@@ -374,7 +461,7 @@ async def test_unknown_incomplete_reason_fails_closed() -> None:
             ModelFailureKind.REFUSAL,
         ),
         (
-            {"id": "r3", "status": "cancelled", "usage": _usage()},
+            {"_request_id": "req-3", "status": "cancelled", "usage": _usage()},
             ModelFailureKind.CANCELLED,
         ),
     ],
@@ -389,6 +476,8 @@ async def test_terminal_non_success_statuses_are_distinct(
     result = await model.invoke(_request())
 
     assert result.failure is not None and result.failure.kind is kind
+    assert result.provider_request_id is not None
+    assert result.provider_request_id.startswith("req-")
 
 
 @pytest.mark.asyncio
@@ -400,7 +489,7 @@ async def test_rate_limit_is_bounded_and_retried_without_provider_text() -> None
         ]
     )
     model = OpenAIResponsesModel(
-        OpenAIResponsesSettings("model", max_transport_retries=1, retry_backoff_seconds=0),
+        OpenAIResponsesSettings("model", max_transport_retries=1, retry_backoff_seconds=0.001),
         client=fake,
     )
 
@@ -412,10 +501,10 @@ async def test_rate_limit_is_bounded_and_retried_without_provider_text() -> None
 
 
 @pytest.mark.asyncio
-async def test_authentication_and_context_failures_are_not_retried() -> None:
+async def test_authentication_context_and_model_not_found_fail_without_retry() -> None:
     auth = _FakeClient([AuthenticationError("api-key=secret")])
     auth_model = OpenAIResponsesModel(
-        OpenAIResponsesSettings("model", max_transport_retries=3, retry_backoff_seconds=0),
+        OpenAIResponsesSettings("model", max_transport_retries=3, retry_backoff_seconds=0.001),
         client=auth,
     )
     auth_result = await auth_model.invoke(_request())
@@ -426,7 +515,7 @@ async def test_authentication_and_context_failures_are_not_retried() -> None:
 
     context = _FakeClient([BadRequestError("context_length_exceeded")])
     context_model = OpenAIResponsesModel(
-        OpenAIResponsesSettings("model", max_transport_retries=3, retry_backoff_seconds=0),
+        OpenAIResponsesSettings("model", max_transport_retries=3, retry_backoff_seconds=0.001),
         client=context,
     )
     context_result = await context_model.invoke(_request())
@@ -434,12 +523,23 @@ async def test_authentication_and_context_failures_are_not_retried() -> None:
     assert context_result.failure.kind is ModelFailureKind.CONTEXT_LIMIT
     assert len(context.responses.calls) == 1
 
+    missing = _FakeClient([NotFoundError("model does not exist")])
+    missing_model = OpenAIResponsesModel(
+        OpenAIResponsesSettings("bad-model", max_transport_retries=3, retry_backoff_seconds=0.001),
+        client=missing,
+    )
+    missing_result = await missing_model.invoke(_request())
+    assert missing_result.failure is not None
+    assert missing_result.failure.kind is ModelFailureKind.CONFIGURATION
+    assert missing_result.provider_request_id == "req-not-found"
+    assert len(missing.responses.calls) == 1
+
 
 @pytest.mark.asyncio
 async def test_non_provider_programming_error_is_not_normalized_or_retried() -> None:
     fake = _FakeClient([RuntimeError("programming bug")])
     model = OpenAIResponsesModel(
-        OpenAIResponsesSettings("model", max_transport_retries=3, retry_backoff_seconds=0),
+        OpenAIResponsesSettings("model", max_transport_retries=3, retry_backoff_seconds=0.001),
         client=fake,
     )
 
@@ -460,7 +560,7 @@ async def test_deadline_timeout_is_bounded_across_retries() -> None:
         ]
     )
     model = OpenAIResponsesModel(
-        OpenAIResponsesSettings("model", max_transport_retries=3, retry_backoff_seconds=0),
+        OpenAIResponsesSettings("model", max_transport_retries=3, retry_backoff_seconds=0.001),
         client=fake,
     )
 

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import importlib
+import json
 from collections.abc import Mapping
 from dataclasses import dataclass
 from math import isfinite
@@ -32,6 +33,7 @@ _MAX_API_KEY_ENV_CHARS = 128
 _MAX_REASONING_EFFORT_CHARS = 32
 _MAX_PROVIDER_OUTPUT_ITEMS = 64
 _MAX_PROVIDER_CONTENT_ITEMS = 64
+_STRUCTURED_VALUE_FIELD = "value"
 _RETRYABLE_FAILURES = frozenset(
     {ModelFailureKind.RATE_LIMIT, ModelFailureKind.TIMEOUT, ModelFailureKind.UNAVAILABLE}
 )
@@ -103,6 +105,8 @@ class OpenAIResponsesSettings:
             or self.retry_backoff_seconds > 30
         ):
             raise ValueError("retry_backoff_seconds must be finite and between 0 and 30")
+        if self.max_transport_retries and self.retry_backoff_seconds == 0:
+            raise ValueError("retry_backoff_seconds must be positive when retries are enabled")
         object.__setattr__(self, "model", model)
         object.__setattr__(self, "api_key_env", api_key_env)
         object.__setattr__(self, "reasoning_effort", reasoning_effort)
@@ -221,15 +225,14 @@ class OpenAIResponsesModel:
             ):
                 return result.with_duration(monotonic() - started)
             delay = self._settings.retry_backoff_seconds * (2**attempt)
-            if delay:
-                remaining = deadline - monotonic()
-                if remaining <= delay:
-                    return ModelTurnResult.failed(
-                        kind=ModelFailureKind.TIMEOUT,
-                        message="OpenAI model retry budget exhausted by deadline",
-                        duration_seconds=monotonic() - started,
-                    )
-                await asyncio.sleep(delay)
+            remaining = deadline - monotonic()
+            if remaining <= delay:
+                return ModelTurnResult.failed(
+                    kind=ModelFailureKind.TIMEOUT,
+                    message="OpenAI model retry budget exhausted by deadline",
+                    duration_seconds=monotonic() - started,
+                )
+            await asyncio.sleep(delay)
         raise AssertionError("OpenAI retry loop exhausted without a result")
 
     async def close(self) -> None:
@@ -290,26 +293,43 @@ def _build_request_payload(
         "background": False,
         "stream": False,
         "truncation": "disabled",
-        "parallel_tool_calls": True,
         "max_output_tokens": settings.max_output_tokens,
     }
     if tools:
         payload["tools"] = tools
         payload["tool_choice"] = "auto"
+        payload["parallel_tool_calls"] = not any(bool(item["strict"]) for item in tools)
     if request.output_schema is not None:
+        schema, strict = _provider_output_schema(request.output_schema, request)
         payload["text"] = {
             "format": {
                 "type": "json_schema",
                 "name": "onec_agent_output",
-                "schema": request.output_schema.to_json_schema(
-                    max_expansion_chars=request.budget.max_output_schema_chars
-                ),
-                "strict": _supports_openai_strict(request.output_schema),
+                "schema": schema,
+                "strict": strict,
             }
         }
     if settings.reasoning_effort is not None:
         payload["reasoning"] = {"effort": settings.reasoning_effort}
     return payload
+
+
+def _provider_output_schema(
+    schema: JsonSchema,
+    request: ModelRequest,
+) -> tuple[dict[str, object], bool]:
+    provider_schema = schema.to_json_schema(
+        max_expansion_chars=request.budget.max_output_schema_chars
+    )
+    if schema.type is JsonType.OBJECT:
+        return provider_schema, _supports_openai_strict(schema)
+    wrapped = {
+        "type": "object",
+        "properties": {_STRUCTURED_VALUE_FIELD: provider_schema},
+        "required": [_STRUCTURED_VALUE_FIELD],
+        "additionalProperties": False,
+    }
+    return wrapped, _supports_openai_strict(schema)
 
 
 def _supports_openai_strict(schema: JsonSchema) -> bool:
@@ -332,7 +352,7 @@ def _supports_openai_strict(schema: JsonSchema) -> bool:
 
 def _normalize_provider_response(request: ModelRequest, response: object) -> ModelTurnResult:
     status = _string_field(response, "status")
-    provider_id = _bounded_provider_id(_optional_string_field(response, "id"))
+    provider_id = _bounded_provider_id(_optional_string_field(response, "_request_id"))
     usage = _normalize_usage(_field(response, "usage", None))
     if status == "cancelled":
         return ModelTurnResult.failed(
@@ -455,6 +475,15 @@ def _normalize_provider_response(request: ModelRequest, response: object) -> Mod
         structured = "".join(output_text)
         if len(structured) > request.budget.max_structured_output_chars:
             return _malformed(usage, provider_id, "OpenAI structured output exceeded its bound")
+        if request.output_schema.type is not JsonType.OBJECT:
+            try:
+                structured = _unwrap_structured_output(structured)
+            except (TypeError, ValueError):
+                return _malformed(
+                    usage,
+                    provider_id,
+                    "OpenAI wrapped structured output was invalid",
+                )
     finish = ModelFinishReason.TOOL_CALLS if tool_calls else ModelFinishReason.STOP
     try:
         raw = RawModelResponse(
@@ -467,6 +496,36 @@ def _normalize_provider_response(request: ModelRequest, response: object) -> Mod
     except (TypeError, ValueError):
         return _malformed(usage, provider_id, "OpenAI response fields exceeded contract bounds")
     return normalize_response(request, raw, duration_seconds=0.0)
+
+
+def _unwrap_structured_output(payload: str) -> str:
+    value = json.loads(
+        payload,
+        parse_constant=_reject_json_constant,
+        object_pairs_hook=_strict_json_object,
+    )
+    if not isinstance(value, dict) or set(value) != {_STRUCTURED_VALUE_FIELD}:
+        raise ValueError("wrapped structured output must contain exactly one value field")
+    return json.dumps(
+        value[_STRUCTURED_VALUE_FIELD],
+        ensure_ascii=False,
+        allow_nan=False,
+        separators=(",", ":"),
+        sort_keys=True,
+    )
+
+
+def _strict_json_object(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    result: dict[str, object] = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError(f"duplicate JSON key is not allowed: {key}")
+        result[key] = value
+    return result
+
+
+def _reject_json_constant(value: str) -> None:
+    raise ValueError(f"non-standard JSON constant is not allowed: {value}")
 
 
 def _normalize_failed_response(
@@ -511,6 +570,8 @@ def _normalize_provider_exception(exc: OpenAIError) -> ModelTurnResult:
         kind = ModelFailureKind.TIMEOUT
     elif class_name == "APIResponseValidationError":
         kind = ModelFailureKind.MALFORMED_OUTPUT
+    elif class_name == "NotFoundError" or status_code == 404:
+        kind = ModelFailureKind.CONFIGURATION
     elif class_name == "BadRequestError" or status_code in {400, 422}:
         code_text = code if isinstance(code, str) else ""
         kind = (
@@ -521,7 +582,6 @@ def _normalize_provider_exception(exc: OpenAIError) -> ModelTurnResult:
     elif class_name in {
         "APIConnectionError",
         "InternalServerError",
-        "NotFoundError",
         "ConflictError",
     } or (isinstance(status_code, int) and status_code >= 500):
         kind = ModelFailureKind.UNAVAILABLE
