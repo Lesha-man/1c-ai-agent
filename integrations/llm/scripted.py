@@ -34,7 +34,9 @@ class ScriptedStep:
             raise TypeError("scripted response must be RawModelResponse")
         if self.failure is not None and not isinstance(self.failure, ModelFailure):
             raise TypeError("scripted failure must be ModelFailure")
-        if self.expected_request is not None and not isinstance(self.expected_request, ModelRequest):
+        if self.expected_request is not None and not isinstance(
+            self.expected_request, ModelRequest
+        ):
             raise TypeError("scripted expected_request must be ModelRequest")
         if isinstance(self.delay_seconds, bool) or not isinstance(self.delay_seconds, (int, float)):
             raise TypeError("scripted delay_seconds must be a number")
@@ -46,7 +48,9 @@ class ScriptedModel(ModelGateway):
     """Deterministic offline model used by orchestrator and gateway tests."""
 
     def __init__(self, steps: tuple[ScriptedStep, ...]) -> None:
-        if not isinstance(steps, tuple) or any(not isinstance(item, ScriptedStep) for item in steps):
+        if not isinstance(steps, tuple) or any(
+            not isinstance(item, ScriptedStep) for item in steps
+        ):
             raise TypeError("scripted model steps must be a tuple of ScriptedStep values")
         self._steps = deque(steps)
         self._received: list[ModelRequest] = []
