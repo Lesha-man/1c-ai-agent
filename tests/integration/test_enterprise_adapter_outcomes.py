@@ -9,6 +9,8 @@ from integrations.enterprise import (
     AcceptanceStep,
     AcceptanceStepKind,
     EnterpriseAcceptanceAdapter,
+)
+from integrations.enterprise._types import (
     EnterpriseBackendResult,
     EnterpriseOutcome,
     EnterpriseStepResult,
