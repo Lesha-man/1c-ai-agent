@@ -102,6 +102,9 @@ def _evidence_to_dict(item: EvidenceRef) -> dict[str, object]:
         "artifact_ref": item.artifact_ref,
         "criterion_id": item.criterion_id,
         "criterion_revision": item.criterion_revision,
+        "verification_kind": None if item.verification_kind is None else item.verification_kind.value,
+        "attempt_id": item.attempt_id,
+        "operation_id": item.operation_id,
         "authoritative": item.authoritative,
     }
 
@@ -119,6 +122,9 @@ def _evidence_from_dict(value: object) -> EvidenceRef:
             "artifact_ref",
             "criterion_id",
             "criterion_revision",
+            "verification_kind",
+            "attempt_id",
+            "operation_id",
             "authoritative",
         },
         "evidence",
@@ -132,6 +138,11 @@ def _evidence_from_dict(value: object) -> EvidenceRef:
         artifact_ref=_optional_string(data["artifact_ref"], "evidence artifact_ref"),
         criterion_id=_optional_string(data["criterion_id"], "criterion_id"),
         criterion_revision=_optional_integer(data["criterion_revision"], "criterion_revision"),
+        verification_kind=_optional_enum(
+            VerificationKind, data["verification_kind"], "evidence verification_kind"
+        ),
+        attempt_id=_optional_string(data["attempt_id"], "evidence attempt_id"),
+        operation_id=_optional_string(data["operation_id"], "evidence operation_id"),
         authoritative=_boolean(data["authoritative"], "evidence authoritative"),
     )
 

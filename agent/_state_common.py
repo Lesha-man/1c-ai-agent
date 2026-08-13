@@ -63,6 +63,7 @@ class AttemptStatus(StrEnum):
 class ToolOutcomeStatus(StrEnum):
     SUCCEEDED = "succeeded"
     FAILED = "failed"
+    UNAVAILABLE = "unavailable"
     CANCELLED = "cancelled"
     UNKNOWN = "unknown"
 

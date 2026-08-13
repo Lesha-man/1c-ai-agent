@@ -44,7 +44,15 @@ def test_changed_resources_require_timestamped_mutating_tool_outcome() -> None:
 
 def test_attempt_numbers_and_plan_revisions_are_contiguous() -> None:
     plan = PlanRevision(1, "plan-1", T0, "Plan")
-    bad_attempt = AttemptRecord(2, "a2", 1, T1, T2, AttemptStatus.FAILED)
+    bad_attempt = AttemptRecord(
+        2,
+        "a2",
+        1,
+        T1,
+        T2,
+        AttemptStatus.FAILED,
+        failure_diagnosis="invalid historical attempt number",
+    )
     with pytest.raises(TaskStateError, match="attempt numbers"):
         TaskState(
             task_id="task-1",
@@ -96,7 +104,12 @@ def test_unknown_mutation_blocks_completion_until_evidence_backed_reconciliation
     state = _executing_state()
     implementation = _implementation_evidence("unknown-op", recorded_at=T2)
     acceptance = _acceptance_evidence("acceptance", recorded_at=T3)
-    reconciliation = _implementation_evidence("reconcile", recorded_at=T4)
+    reconciliation = _implementation_evidence(
+        "reconcile",
+        recorded_at=T4,
+        attempt_id="a1",
+        operation_id="load-1",
+    )
     for evidence in (implementation, acceptance, reconciliation):
         state = state.add_evidence(evidence, updated_at=evidence.recorded_at)
     state = state.start_attempt(attempt_id="a1", plan_revision=1, started_at=T1)
@@ -138,7 +151,12 @@ def test_mutation_resolution_must_target_prior_unknown_operation() -> None:
     evidence = _implementation_evidence("reconcile")
     state = state.add_evidence(evidence, updated_at=T2)
     state = state.start_attempt(attempt_id="a1", plan_revision=1, started_at=T1)
-    state = state.finish_attempt(attempt_id="a1", finished_at=T2, status=AttemptStatus.FAILED)
+    state = state.finish_attempt(
+        attempt_id="a1",
+        finished_at=T2,
+        status=AttemptStatus.FAILED,
+        failure_diagnosis="expected operation was not recorded",
+    )
 
     with pytest.raises(TaskStateError, match="reference an unknown tool mutation"):
         state.add_mutation_resolution(

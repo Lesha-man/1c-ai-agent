@@ -10,6 +10,7 @@ from tests.task_state_helpers import (
     TASK_STATE_SCHEMA_VERSION,
     AcceptanceCriterion,
     AttemptStatus,
+    CapabilityName,
     CriterionResult,
     EvidenceKind,
     EvidenceRef,
@@ -29,7 +30,7 @@ from tests.task_state_helpers import (
 def test_failed_tool_outcome_persists_failure_kind_and_retryability() -> None:
     outcome = ToolOutcome(
         operation_id="load-1",
-        capability="load_changes",
+        capability=CapabilityName.LOAD_CHANGES,
         status=ToolOutcomeStatus.FAILED,
         mutation_state=MutationState.KNOWN_FAILED,
         recorded_at=T2,
@@ -48,13 +49,14 @@ def test_failed_tool_outcome_persists_failure_kind_and_retryability() -> None:
     restored = TaskState.from_json(state.to_json()).attempts[0].tool_outcomes[0]
     assert restored.failure_kind is FailureKind.LOCK_CONFLICT
     assert restored.retryability is Retryability.SAFE
+    assert restored.capability is CapabilityName.LOAD_CHANGES
 
 
 def test_successful_tool_outcome_cannot_claim_failed_mutation() -> None:
     with pytest.raises(TaskStateError, match="known-failed mutation state"):
         ToolOutcome(
             operation_id="write-1",
-            capability="write_text",
+            capability=CapabilityName.WRITE_TEXT,
             status=ToolOutcomeStatus.SUCCEEDED,
             mutation_state=MutationState.KNOWN_FAILED,
             recorded_at=T2,
@@ -65,7 +67,7 @@ def test_non_success_tool_outcome_requires_structured_failure_classification() -
     with pytest.raises(TaskStateError, match="failure kind and retryability"):
         ToolOutcome(
             operation_id="op",
-            capability="load_changes",
+            capability=CapabilityName.LOAD_CHANGES,
             status=ToolOutcomeStatus.FAILED,
             mutation_state=MutationState.KNOWN_FAILED,
             recorded_at=T2,
@@ -77,7 +79,7 @@ def test_tool_diagnostic_is_bounded_with_truncation_metadata_and_artifact_refere
     full = "x" * (MAX_TOOL_DIAGNOSTIC_CHARS + 100)
     outcome = ToolOutcome.bounded(
         operation_id="op",
-        capability="load_changes",
+        capability=CapabilityName.LOAD_CHANGES,
         status=ToolOutcomeStatus.FAILED,
         mutation_state=MutationState.KNOWN_FAILED,
         recorded_at=T2,
@@ -92,7 +94,7 @@ def test_tool_diagnostic_is_bounded_with_truncation_metadata_and_artifact_refere
     with pytest.raises(TaskStateError, match="referenced full diagnostic evidence"):
         ToolOutcome.bounded(
             operation_id="op2",
-            capability="load_changes",
+            capability=CapabilityName.LOAD_CHANGES,
             status=ToolOutcomeStatus.FAILED,
             mutation_state=MutationState.KNOWN_FAILED,
             recorded_at=T2,
@@ -180,7 +182,7 @@ def test_timestamps_must_be_timezone_aware_and_ordered() -> None:
 
 
 def test_acceptance_and_implementation_evidence_types_cannot_be_conflated() -> None:
-    with pytest.raises(TaskStateError, match="criterion ID and revision"):
+    with pytest.raises(TaskStateError, match="criterion ID, revision, and verification kind"):
         EvidenceRef(
             evidence_id="acceptance",
             kind=EvidenceKind.ACCEPTANCE,

@@ -18,7 +18,7 @@ from ._state_common import (
     _require_unique,
     _validate_timestamp,
 )
-from ._state_evidence import CriterionVerification, EvidenceRef
+from ._state_evidence import AcceptanceCriterion, CriterionVerification, EvidenceRef
 from ._state_outcomes import MutationResolution, ToolOutcome
 
 if TYPE_CHECKING:
@@ -90,13 +90,13 @@ def _validate_criteria(state: TaskState, evidence_by_id: Mapping[str, EvidenceRe
             )
     for criterion in (*state.criterion_history, *state.acceptance_criteria):
         _require_evidence_refs(criterion.evidence_ids, evidence_by_id, "criterion")
-        if criterion.result is CriterionResult.PASSED:
-            _require_authoritative_acceptance_evidence(
-                criterion.criterion_id,
-                criterion.revision,
+        if criterion.result is not CriterionResult.UNKNOWN:
+            _require_matching_acceptance_evidence(
+                criterion,
                 criterion.evidence_ids,
                 evidence_by_id,
-                owner=f"passed criterion {criterion.criterion_id}",
+                owner=f"criterion {criterion.criterion_id}",
+                authoritative_required=criterion.result is CriterionResult.PASSED,
             )
 
 
@@ -111,6 +111,8 @@ def _validate_attempts(
     attempt_ids = tuple(item.attempt_id for item in state.attempts)
     _require_unique(attempt_ids, "attempt IDs")
     outcome_by_key: dict[tuple[str, str], ToolOutcome] = {}
+    previous_end = _validate_timestamp(state.created_at, "created_at")
+    state_updated = _validate_timestamp(state.updated_at, "updated_at")
     for index, attempt in enumerate(state.attempts, start=1):
         if attempt.attempt_number != index:
             raise TaskStateError("attempt numbers must be contiguous and ordered from 1")
@@ -119,6 +121,22 @@ def _validate_attempts(
                 f"attempt {attempt.attempt_id} references unknown plan revision "
                 f"{attempt.plan_revision}"
             )
+        started = _validate_timestamp(attempt.started_at, "attempt started_at")
+        if started < previous_end:
+            raise TaskStateError("attempts must be chronologically ordered and non-overlapping")
+        if state.plan_revisions:
+            plan_created = _validate_timestamp(
+                state.plan_revisions[attempt.plan_revision - 1].created_at,
+                "plan created_at",
+            )
+            if plan_created > started:
+                raise TaskStateError("attempt cannot start before its referenced plan revision")
+        if attempt.finished_at is None:
+            attempt_end = state_updated
+        else:
+            attempt_end = _validate_timestamp(attempt.finished_at, "attempt finished_at")
+        if attempt_end < started:
+            raise TaskStateError("attempt end cannot precede attempt start")
         if attempt.status is AttemptStatus.IN_PROGRESS and index != len(state.attempts):
             raise TaskStateError("only the latest attempt may be in progress")
         _require_evidence_refs(attempt.diff_evidence_ids, evidence_by_id, "attempt diff")
@@ -128,15 +146,28 @@ def _validate_attempts(
                 evidence_by_id,
                 f"tool outcome {outcome.operation_id}",
             )
+            outcome_time = _validate_timestamp(outcome.recorded_at, "tool outcome recorded_at")
+            if outcome_time < started or outcome_time > attempt_end:
+                raise TaskStateError(
+                    f"tool outcome {outcome.operation_id} timestamp must fall within its attempt"
+                )
             outcome_by_key[(attempt.attempt_id, outcome.operation_id)] = outcome
         for verification in attempt.verification_results:
             key = (verification.criterion_id, verification.criterion_revision)
-            if key not in criterion_by_revision:
+            criterion = criterion_by_revision.get(key)
+            if criterion is None:
                 raise TaskStateError(
                     "attempt verification references unknown criterion revision "
                     f"{verification.criterion_id}@{verification.criterion_revision}"
                 )
-            _require_verification_evidence(verification, evidence_by_id)
+            _require_verification_evidence(
+                verification,
+                criterion,
+                evidence_by_id,
+                started=started,
+                finished=attempt_end,
+            )
+        previous_end = attempt_end
     return outcome_by_key
 
 
@@ -161,11 +192,32 @@ def _validate_mutation_resolutions(
         outcome = outcome_by_key.get(key)
         if outcome is None or outcome.mutation_state is not MutationState.UNKNOWN:
             raise TaskStateError("mutation resolution must reference an unknown tool mutation")
-        if _validate_timestamp(
+        outcome_time = _validate_timestamp(outcome.recorded_at, "tool outcome recorded_at")
+        resolution_time = _validate_timestamp(
             resolution.recorded_at,
             "mutation resolution recorded_at",
-        ) < _validate_timestamp(outcome.recorded_at, "tool outcome recorded_at"):
+        )
+        if resolution_time < outcome_time:
             raise TaskStateError("mutation resolution cannot precede the unknown operation")
+        matching = [
+            evidence_by_id[item]
+            for item in resolution.evidence_ids
+            if evidence_by_id[item].kind is EvidenceKind.IMPLEMENTATION
+            and evidence_by_id[item].attempt_id == resolution.attempt_id
+            and evidence_by_id[item].operation_id == resolution.operation_id
+        ]
+        if not matching:
+            raise TaskStateError(
+                "mutation resolution requires implementation evidence bound to its attempt/operation"
+            )
+        if any(
+            _validate_timestamp(item.recorded_at, "evidence recorded_at") < outcome_time
+            or _validate_timestamp(item.recorded_at, "evidence recorded_at") > resolution_time
+            for item in matching
+        ):
+            raise TaskStateError(
+                "mutation resolution evidence timestamp must fall between operation and resolution"
+            )
 
 
 def _validate_terminal_details(state: TaskState, evidence_by_id: Mapping[str, EvidenceRef]) -> None:
@@ -225,6 +277,7 @@ def _validate_completion(
             if evidence_by_id[item].kind is EvidenceKind.ACCEPTANCE
             and evidence_by_id[item].criterion_id == criterion.criterion_id
             and evidence_by_id[item].criterion_revision == criterion.revision
+            and evidence_by_id[item].verification_kind is criterion.verification_kind
             and evidence_by_id[item].authoritative
         ]
         if (
@@ -274,49 +327,54 @@ def _require_evidence_refs(
         raise TaskStateError(f"{owner} references unknown evidence: {', '.join(missing)}")
 
 
-def _require_authoritative_acceptance_evidence(
-    criterion_id: str,
-    criterion_revision: int,
+def _require_matching_acceptance_evidence(
+    criterion: AcceptanceCriterion,
     evidence_ids: tuple[str, ...],
     evidence_by_id: Mapping[str, EvidenceRef],
     *,
     owner: str,
+    authoritative_required: bool,
 ) -> None:
-    matching = [
-        evidence_by_id[item]
-        for item in evidence_ids
-        if evidence_by_id[item].kind is EvidenceKind.ACCEPTANCE
-        and evidence_by_id[item].criterion_id == criterion_id
-        and evidence_by_id[item].criterion_revision == criterion_revision
-        and evidence_by_id[item].authoritative
-    ]
-    if not matching:
+    items = [evidence_by_id[item] for item in evidence_ids]
+    if any(
+        item.kind is not EvidenceKind.ACCEPTANCE
+        or item.criterion_id != criterion.criterion_id
+        or item.criterion_revision != criterion.revision
+        or item.verification_kind is not criterion.verification_kind
+        for item in items
+    ):
+        raise TaskStateError(
+            f"{owner} requires criterion/revision/verification-kind matching acceptance evidence"
+        )
+    if authoritative_required and not any(item.authoritative for item in items):
         raise TaskStateError(f"{owner} requires authoritative acceptance evidence")
 
 
 def _require_verification_evidence(
     verification: CriterionVerification,
+    criterion: AcceptanceCriterion,
     evidence_by_id: Mapping[str, EvidenceRef],
+    *,
+    started: datetime,
+    finished: datetime,
 ) -> None:
     _require_evidence_refs(
         verification.evidence_ids,
         evidence_by_id,
         f"verification {verification.criterion_id}",
     )
-    items = [evidence_by_id[item] for item in verification.evidence_ids]
+    _require_matching_acceptance_evidence(
+        criterion,
+        verification.evidence_ids,
+        evidence_by_id,
+        owner=f"verification {verification.criterion_id}",
+        authoritative_required=verification.result is CriterionResult.PASSED,
+    )
     if any(
-        item.kind is not EvidenceKind.ACCEPTANCE
-        or item.criterion_id != verification.criterion_id
-        or item.criterion_revision != verification.criterion_revision
-        for item in items
+        _validate_timestamp(evidence_by_id[item].recorded_at, "evidence recorded_at") < started
+        or _validate_timestamp(evidence_by_id[item].recorded_at, "evidence recorded_at") > finished
+        for item in verification.evidence_ids
     ):
         raise TaskStateError(
-            f"verification {verification.criterion_id} requires "
-            "criterion-matching acceptance evidence"
-        )
-    if verification.result is CriterionResult.PASSED and not any(
-        item.authoritative for item in items
-    ):
-        raise TaskStateError(
-            f"passed verification {verification.criterion_id} requires authoritative evidence"
+            f"verification {verification.criterion_id} evidence timestamp must fall within its attempt"
         )

@@ -24,6 +24,9 @@ class EvidenceRef:
     artifact_ref: str | None = None
     criterion_id: str | None = None
     criterion_revision: int | None = None
+    verification_kind: VerificationKind | None = None
+    attempt_id: str | None = None
+    operation_id: str | None = None
     authoritative: bool = False
 
     def __post_init__(self) -> None:
@@ -33,18 +36,38 @@ class EvidenceRef:
         _validate_timestamp(self.recorded_at, "evidence recorded_at")
         if self.artifact_ref is not None:
             _require_text(self.artifact_ref, "evidence artifact_ref")
+        if (self.attempt_id is None) != (self.operation_id is None):
+            raise TaskStateError(
+                "operation evidence provenance requires both attempt_id and operation_id"
+            )
+        if self.attempt_id is not None:
+            _require_text(self.attempt_id, "evidence attempt_id")
+            _require_text(self.operation_id or "", "evidence operation_id")
         if self.kind is EvidenceKind.ACCEPTANCE:
-            if self.criterion_id is None or self.criterion_revision is None:
+            if (
+                self.criterion_id is None
+                or self.criterion_revision is None
+                or self.verification_kind is None
+            ):
                 raise TaskStateError(
-                    "acceptance evidence must identify a criterion ID and revision"
+                    "acceptance evidence must identify criterion ID, revision, and verification kind"
                 )
             _require_text(self.criterion_id, "criterion_id")
             if self.criterion_revision < 1:
                 raise TaskStateError("acceptance evidence criterion_revision must be positive")
-        elif self.criterion_id is not None or self.criterion_revision is not None:
-            raise TaskStateError(
-                "implementation evidence cannot be attached to a criterion revision"
-            )
+            if self.attempt_id is not None or self.operation_id is not None:
+                raise TaskStateError(
+                    "acceptance evidence cannot claim tool-operation provenance"
+                )
+        else:
+            if (
+                self.criterion_id is not None
+                or self.criterion_revision is not None
+                or self.verification_kind is not None
+            ):
+                raise TaskStateError(
+                    "implementation evidence cannot be attached to a criterion revision"
+                )
         if self.authoritative and self.kind is not EvidenceKind.ACCEPTANCE:
             raise TaskStateError("only acceptance evidence can be authoritative")
 

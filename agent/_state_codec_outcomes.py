@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from tools.onec import FailureKind, Retryability
+from tools.onec import CapabilityName, FailureKind, Retryability
 
 from ._state_codec_common import (
     _boolean,
@@ -35,7 +35,7 @@ from ._state_outcomes import (
 def _tool_outcome_to_dict(item: ToolOutcome) -> dict[str, object]:
     return {
         "operation_id": item.operation_id,
-        "capability": item.capability,
+        "capability": item.capability.value,
         "status": item.status.value,
         "mutation_state": item.mutation_state.value,
         "recorded_at": item.recorded_at,
@@ -67,7 +67,7 @@ def _tool_outcome_from_dict(value: object) -> ToolOutcome:
     )
     return ToolOutcome(
         operation_id=_string(data["operation_id"], "operation_id"),
-        capability=_string(data["capability"], "capability"),
+        capability=_enum(CapabilityName, data["capability"], "capability"),
         status=_enum(ToolOutcomeStatus, data["status"], "tool outcome status"),
         mutation_state=_enum(MutationState, data["mutation_state"], "mutation_state"),
         recorded_at=_string(data["recorded_at"], "tool outcome recorded_at"),

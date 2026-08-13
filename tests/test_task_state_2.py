@@ -15,6 +15,7 @@ from tests.task_state_helpers import (
     AttemptStatus,
     Blocker,
     BlockerKind,
+    CapabilityName,
     CriterionResult,
     MutationState,
     TaskFailureKind,
@@ -143,7 +144,12 @@ def test_attempt_requires_execution_known_plan_and_budget() -> None:
         executing.start_attempt(attempt_id="a1", plan_revision=2, started_at=T1)
 
     state = executing.start_attempt(attempt_id="a1", plan_revision=1, started_at=T1)
-    state = state.finish_attempt(attempt_id="a1", finished_at=T2, status=AttemptStatus.FAILED)
+    state = state.finish_attempt(
+        attempt_id="a1",
+        finished_at=T2,
+        status=AttemptStatus.FAILED,
+        failure_diagnosis="first attempt failed",
+    )
     state = state.transition(TaskStatus.VERIFYING, updated_at=T2)
     state = state.transition(TaskStatus.RETRYING, updated_at=T2)
     state = state.transition(TaskStatus.EXECUTING, updated_at=T2)
@@ -164,7 +170,7 @@ def test_failed_attempt_remains_immutable_after_later_retry() -> None:
         tool_outcomes=(
             ToolOutcome(
                 operation_id="write-a1",
-                capability="write_text",
+                capability=CapabilityName.WRITE_TEXT,
                 status=ToolOutcomeStatus.SUCCEEDED,
                 mutation_state=MutationState.KNOWN_SUCCEEDED,
                 recorded_at=T2,

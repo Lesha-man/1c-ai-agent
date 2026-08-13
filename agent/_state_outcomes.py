@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from tools.onec import FailureKind, Retryability
+from tools.onec import CapabilityName, FailureKind, Retryability
 
 from ._state_common import (
     MAX_FAILURE_DIAGNOSIS_CHARS,
@@ -20,11 +20,52 @@ from ._state_common import (
 )
 from ._state_evidence import CriterionVerification
 
+_NON_RETRYABLE_FAILURE_KINDS = frozenset(
+    {
+        FailureKind.INVALID_INPUT,
+        FailureKind.CAPABILITY_UNAVAILABLE,
+        FailureKind.SOURCE_VALIDATION,
+        FailureKind.CANCELLED,
+        FailureKind.CONFIGURATION_CHECK,
+        FailureKind.ACCEPTANCE_TEST,
+    }
+)
+_NON_MUTATING_FAILURE_KINDS = frozenset(
+    {
+        FailureKind.INVALID_INPUT,
+        FailureKind.CAPABILITY_UNAVAILABLE,
+        FailureKind.SOURCE_VALIDATION,
+        FailureKind.PLATFORM_STARTUP,
+        FailureKind.TOOL_STARTUP,
+    }
+)
+_DOMAIN_FAILURE_OPERATION = {
+    FailureKind.DUMP: CapabilityName.DUMP_OBJECTS,
+    FailureKind.LOAD: CapabilityName.LOAD_CHANGES,
+    FailureKind.CONFIGURATION_CHECK: CapabilityName.CHECK_CONFIGURATION,
+    FailureKind.DATABASE_UPDATE: CapabilityName.UPDATE_DATABASE,
+    FailureKind.ACCEPTANCE_TEST: CapabilityName.RUN_TEST,
+}
+_READ_ONLY_CAPABILITIES = frozenset(
+    {
+        CapabilityName.SEARCH_CODE,
+        CapabilityName.READ_TEXT,
+        CapabilityName.CHECK_CONFIGURATION,
+    }
+)
+_SPECIAL_STATUS_FAILURE_KIND = {
+    ToolOutcomeStatus.UNAVAILABLE: FailureKind.CAPABILITY_UNAVAILABLE,
+    ToolOutcomeStatus.CANCELLED: FailureKind.CANCELLED,
+    ToolOutcomeStatus.UNKNOWN: FailureKind.UNKNOWN_STATE,
+}
+_SPECIAL_FAILURE_KINDS = frozenset(_SPECIAL_STATUS_FAILURE_KIND.values())
+_NON_MUTATION_STATES = frozenset({MutationState.NOT_APPLICABLE, MutationState.NOT_RUN})
+
 
 @dataclass(frozen=True, slots=True)
 class ToolOutcome:
     operation_id: str
-    capability: str
+    capability: CapabilityName
     status: ToolOutcomeStatus
     mutation_state: MutationState
     recorded_at: str
@@ -36,7 +77,8 @@ class ToolOutcome:
 
     def __post_init__(self) -> None:
         _require_text(self.operation_id, "operation_id")
-        _require_text(self.capability, "capability")
+        if not isinstance(self.capability, CapabilityName):
+            raise TaskStateError("capability must be a repository-owned CapabilityName")
         _validate_timestamp(self.recorded_at, "tool outcome recorded_at")
         _require_unique(self.evidence_ids, "tool outcome evidence_ids")
         if self.diagnostic is not None:
@@ -51,6 +93,10 @@ class ToolOutcome:
             raise TaskStateError(
                 "truncated tool diagnostic requires referenced full diagnostic evidence"
             )
+        if self.capability in _READ_ONLY_CAPABILITIES and self.mutation_state not in _NON_MUTATION_STATES:
+            raise TaskStateError(
+                f"{self.capability.value} is read-only and cannot report a mutation outcome"
+            )
         if self.status is ToolOutcomeStatus.SUCCEEDED:
             if self.failure_kind is not None or self.retryability is not None:
                 raise TaskStateError("successful tool outcome cannot carry failure classification")
@@ -60,37 +106,49 @@ class ToolOutcome:
                 )
         else:
             if self.failure_kind is None or self.retryability is None:
-                raise TaskStateError(
-                    "non-success tool outcome requires failure kind and retryability"
-                )
+                raise TaskStateError("non-success tool outcome requires failure kind and retryability")
             if self.diagnostic is None and not self.evidence_ids:
                 raise TaskStateError("non-success tool outcome requires diagnostic evidence")
-        if (
-            self.status is ToolOutcomeStatus.CANCELLED
-            and self.failure_kind is not FailureKind.CANCELLED
-        ):
-            raise TaskStateError("cancelled tool outcome requires CANCELLED failure kind")
+            expected_kind = _SPECIAL_STATUS_FAILURE_KIND.get(self.status)
+            if expected_kind is not None and self.failure_kind is not expected_kind:
+                raise TaskStateError(
+                    f"{self.status.value} tool outcome requires {expected_kind.value} failure kind"
+                )
+            if self.status is ToolOutcomeStatus.FAILED and self.failure_kind in _SPECIAL_FAILURE_KINDS:
+                raise TaskStateError(
+                    f"{self.failure_kind.value} failure kind requires its dedicated tool outcome status"
+                )
+            expected_capability = _DOMAIN_FAILURE_OPERATION.get(self.failure_kind)
+            if expected_capability is not None and self.capability is not expected_capability:
+                raise TaskStateError(
+                    f"{self.failure_kind.value} failure kind requires {expected_capability.value} capability"
+                )
+            if (
+                self.failure_kind in _NON_RETRYABLE_FAILURE_KINDS
+                and self.retryability is not Retryability.NEVER
+            ):
+                raise TaskStateError(
+                    f"{self.failure_kind.value} failure must use Retryability.NEVER"
+                )
+            if (
+                self.failure_kind in _NON_MUTATING_FAILURE_KINDS
+                and self.mutation_state not in _NON_MUTATION_STATES
+            ):
+                raise TaskStateError(f"{self.failure_kind.value} failure must be non-mutating")
         if self.status is ToolOutcomeStatus.UNKNOWN:
-            if self.failure_kind is not FailureKind.UNKNOWN_STATE:
-                raise TaskStateError("unknown tool outcome requires UNKNOWN_STATE failure kind")
             if self.mutation_state is not MutationState.UNKNOWN:
                 raise TaskStateError("unknown tool outcome requires unknown mutation state")
             if self.retryability is Retryability.SAFE:
                 raise TaskStateError("unknown mutation state cannot be safely retried")
         elif self.mutation_state is MutationState.UNKNOWN:
             raise TaskStateError("unknown mutation state requires unknown tool outcome")
-        if self.status is ToolOutcomeStatus.FAILED and self.failure_kind in {
-            FailureKind.CANCELLED,
-            FailureKind.UNKNOWN_STATE,
-        }:
-            raise TaskStateError("special failure kind requires dedicated tool outcome status")
 
     @classmethod
     def bounded(
         cls,
         *,
         operation_id: str,
-        capability: str,
+        capability: CapabilityName,
         status: ToolOutcomeStatus,
         mutation_state: MutationState,
         recorded_at: str,
@@ -151,8 +209,7 @@ class AttemptRecord:
         operation_ids = tuple(item.operation_id for item in self.tool_outcomes)
         _require_unique(operation_ids, "attempt operation IDs")
         if self.changed_resources and not any(
-            item.mutation_state not in {MutationState.NOT_APPLICABLE, MutationState.NOT_RUN}
-            for item in self.tool_outcomes
+            item.mutation_state not in _NON_MUTATION_STATES for item in self.tool_outcomes
         ):
             raise TaskStateError("changed_resources require a timestamped mutating tool outcome")
         verification_keys = tuple(
@@ -164,6 +221,15 @@ class AttemptRecord:
                 self.failure_diagnosis,
                 "failure_diagnosis",
                 MAX_FAILURE_DIAGNOSIS_CHARS,
+            )
+        if self.status not in {AttemptStatus.IN_PROGRESS, AttemptStatus.SUCCEEDED} and not (
+            self.failure_diagnosis
+            or self.tool_outcomes
+            or self.diff_evidence_ids
+            or self.verification_results
+        ):
+            raise TaskStateError(
+                "unsuccessful attempt requires diagnostic or evidence-bearing failure information"
             )
 
 

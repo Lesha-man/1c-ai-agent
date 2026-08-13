@@ -118,7 +118,7 @@ def test_optional_unknown_criterion_does_not_block_verified_completion() -> None
 def test_implementation_or_non_authoritative_evidence_cannot_prove_pass() -> None:
     implementation = _implementation_evidence()
     state = _planned_state().add_evidence(implementation, updated_at=T2)
-    with pytest.raises(TaskStateError, match="authoritative acceptance evidence"):
+    with pytest.raises(TaskStateError, match="matching acceptance evidence|authoritative acceptance evidence"):
         state.set_criterion_result(
             "criterion-1",
             CriterionResult.PASSED,
@@ -128,7 +128,7 @@ def test_implementation_or_non_authoritative_evidence_cannot_prove_pass() -> Non
 
     weak = _acceptance_evidence("weak", authoritative=False)
     state = state.add_evidence(weak, updated_at=T3)
-    with pytest.raises(TaskStateError, match="authoritative acceptance evidence"):
+    with pytest.raises(TaskStateError, match="matching acceptance evidence|authoritative acceptance evidence"):
         state.set_criterion_result(
             "criterion-1",
             CriterionResult.PASSED,
@@ -143,7 +143,7 @@ def test_acceptance_evidence_provenance_includes_criterion_revision() -> None:
     wrong_revision = _acceptance_evidence("wrong-revision", criterion_revision=2)
     for evidence in (wrong_id, wrong_revision):
         candidate = state.add_evidence(evidence, updated_at=T3)
-        with pytest.raises(TaskStateError, match="authoritative acceptance evidence"):
+        with pytest.raises(TaskStateError, match="matching acceptance evidence|authoritative acceptance evidence"):
             candidate.set_criterion_result(
                 "criterion-1",
                 CriterionResult.PASSED,
@@ -161,7 +161,7 @@ def test_attempt_verification_requires_matching_acceptance_provenance() -> None:
     state = state.start_attempt(attempt_id="a1", plan_revision=1, started_at=T1)
 
     for evidence_id in (implementation.evidence_id, wrong.evidence_id):
-        with pytest.raises(TaskStateError, match="criterion-matching acceptance evidence"):
+        with pytest.raises(TaskStateError, match="matching acceptance evidence"):
             state.finish_attempt(
                 attempt_id="a1",
                 finished_at=T3,
@@ -183,7 +183,7 @@ def test_passed_attempt_verification_requires_authoritative_evidence() -> None:
     state = state.add_evidence(weak, updated_at=T3)
     state = state.start_attempt(attempt_id="a1", plan_revision=1, started_at=T1)
 
-    with pytest.raises(TaskStateError, match="passed verification.*authoritative"):
+    with pytest.raises(TaskStateError, match="verification criterion-1 requires authoritative acceptance evidence"):
         state.finish_attempt(
             attempt_id="a1",
             finished_at=T3,

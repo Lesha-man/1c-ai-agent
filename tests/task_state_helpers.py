@@ -24,7 +24,7 @@ from agent.state import (
     ToolOutcomeStatus,
     VerificationKind,
 )
-from tools.onec import FailureKind, Retryability
+from tools.onec import CapabilityName, FailureKind, Retryability
 
 T0 = "2026-08-12T17:00:00+00:00"
 T1 = "2026-08-12T17:01:00+00:00"
@@ -57,6 +57,7 @@ def _acceptance_evidence(
     criterion_revision: int = 1,
     authoritative: bool = True,
     recorded_at: str = T3,
+    verification_kind: VerificationKind = VerificationKind.ENTERPRISE,
 ) -> EvidenceRef:
     return EvidenceRef(
         evidence_id=evidence_id,
@@ -67,6 +68,7 @@ def _acceptance_evidence(
         artifact_ref=f"artifacts/{evidence_id}.json",
         criterion_id=criterion_id,
         criterion_revision=criterion_revision,
+        verification_kind=verification_kind,
         authoritative=authoritative,
     )
 
@@ -75,6 +77,8 @@ def _implementation_evidence(
     evidence_id: str = "implementation-1",
     *,
     recorded_at: str = T2,
+    attempt_id: str | None = None,
+    operation_id: str | None = None,
 ) -> EvidenceRef:
     return EvidenceRef(
         evidence_id=evidence_id,
@@ -83,6 +87,8 @@ def _implementation_evidence(
         recorded_at=recorded_at,
         summary="Implementation operation evidence",
         artifact_ref=f"artifacts/{evidence_id}.json",
+        attempt_id=attempt_id,
+        operation_id=operation_id,
     )
 
 
@@ -129,7 +135,7 @@ def _successful_mutation(
 ) -> ToolOutcome:
     return ToolOutcome(
         operation_id=operation_id,
-        capability="write_text",
+        capability=CapabilityName.WRITE_TEXT,
         status=ToolOutcomeStatus.SUCCEEDED,
         mutation_state=MutationState.KNOWN_SUCCEEDED,
         recorded_at=recorded_at,
@@ -145,7 +151,7 @@ def _unknown_mutation(
 ) -> ToolOutcome:
     return ToolOutcome(
         operation_id=operation_id,
-        capability="load_changes",
+        capability=CapabilityName.LOAD_CHANGES,
         status=ToolOutcomeStatus.UNKNOWN,
         mutation_state=MutationState.UNKNOWN,
         recorded_at=recorded_at,
@@ -188,6 +194,7 @@ __all__ = [
     "BlockerKind",
     "CriterionResult",
     "CriterionVerification",
+    "CapabilityName",
     "EvidenceKind",
     "EvidenceRef",
     "FailureKind",
