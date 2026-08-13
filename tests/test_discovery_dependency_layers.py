@@ -25,9 +25,9 @@ class LayerTools:
         self.search_calls: list[str] = []
         self.document = SourcePath("Documents/Sale/Ext/ObjectModule.bsl")
         self.main = SourcePath("CommonModules/Shared/Ext/Module.bsl")
-        self.extension = SourcePath(
-            "Extensions/Vendor/CommonModules/Shared/Ext/Module.bsl"
-        )
+        root = "Extensions/Vendor/CommonModules/Shared"
+        self.extension = SourcePath(f"{root}/Ext/Module.bsl")
+        self.extension_descriptor = SourcePath(f"{root}.xml")
         self.files = {
             self.document.value: "Shared.Validate();\n",
             self.main.value: "Процедура Validate() Экспорт\nКонецПроцедуры\n",
@@ -48,11 +48,7 @@ class LayerTools:
         elif query == "Shared":
             matches = (
                 SearchMatch(SourcePath("CommonModules/Shared.xml"), "Shared", 1),
-                SearchMatch(
-                    SourcePath("Extensions/Vendor/CommonModules/Shared.xml"),
-                    "Shared",
-                    1,
-                ),
+                SearchMatch(self.extension_descriptor, "Shared", 1),
             )
         else:
             matches = ()
@@ -79,21 +75,22 @@ class LayerTools:
         )
 
 
-@pytest.mark.asyncio
-async def test_dependency_lookup_verifies_all_layers_even_with_existing_candidate() -> None:
-    tools = LayerTools()
-    engine = DiscoveryEngine(
+def _engine(tools: LayerTools) -> DiscoveryEngine:
+    return DiscoveryEngine(
         cast(OneCTools, tools),
         source_revision="rev",
         source_origin="fixture",
     )
-    bundle = await engine.discover(DiscoveryRequest("goal", ("task",)))
+
+
+@pytest.mark.asyncio
+async def test_dependency_lookup_verifies_all_layers_even_with_existing_candidate() -> None:
+    tools = LayerTools()
+    bundle = await _engine(tools).discover(DiscoveryRequest("goal", ("task",)))
     assert tools.search_calls == ["task", "Shared"]
     candidates = {item.source_path.value: item for item in bundle.candidates}
     assert tools.main.value in candidates and tools.extension.value in candidates
     assert candidates[tools.main.value].ambiguous
     assert candidates[tools.extension.value].ambiguous
-    assert any(
-        "ambiguous across configuration layers" in q
-        for q in bundle.unresolved_questions
-    )
+    questions = bundle.unresolved_questions
+    assert any("ambiguous across configuration layers" in item for item in questions)
