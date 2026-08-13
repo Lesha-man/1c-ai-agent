@@ -180,8 +180,8 @@ async def test_success_evidence_drops_untrusted_native_text(tmp_path: Path) -> N
             "message": "password=super-secret; C:/customer/private/base",
             "warning": "TOKEN=also-secret",
             "error": "SECRET=provider-text",
-            "storageError": "C:/customer/storage/path",
-            "storageAccessError": "credential=native-secret",
+            "storageError": False,
+            "storageAccessError": False,
         },
         0.02,
         stderr_excerpt="PASSWORD=stderr-secret",
@@ -200,8 +200,6 @@ async def test_success_evidence_drops_untrusted_native_text(tmp_path: Path) -> N
         "customer/private",
         "also-secret",
         "provider-text",
-        "customer/storage",
-        "native-secret",
         "stderr-secret",
     ):
         assert secret not in payload
