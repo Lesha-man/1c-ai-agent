@@ -144,8 +144,16 @@ def _function_call(call_id: str, name: CapabilityName, arguments: str) -> dict[s
     }
 
 
-def _message(text: str) -> dict[str, object]:
-    return {"type": "message", "content": [{"type": "output_text", "text": text}]}
+def _message(text: str, *, phase: str | None = None) -> dict[str, object]:
+    result: dict[str, object] = {
+        "type": "message",
+        "role": "assistant",
+        "status": "completed",
+        "content": [{"type": "output_text", "text": text}],
+    }
+    if phase is not None:
+        result["phase"] = phase
+    return result
 
 
 @pytest.mark.asyncio
@@ -220,6 +228,39 @@ async def test_structured_output_is_normalized_and_usage_is_preserved() -> None:
     assert isinstance(text_format, Mapping)
     assert text_format["type"] == "json_schema"
     assert text_format["strict"] is True
+
+
+@pytest.mark.asyncio
+async def test_output_message_role_status_and_phase_are_fail_closed() -> None:
+    for field, value in (("role", "user"), ("status", "incomplete"), ("phase", "new-phase")):
+        message = _message('{"decision":"continue"}')
+        message[field] = value
+        model = OpenAIResponsesModel(
+            OpenAIResponsesSettings("model", max_transport_retries=0),
+            client=_FakeClient([_completed(message)]),
+        )
+
+        result = await model.invoke(_request(with_tools=False, output=True))
+
+        assert result.failure is not None
+        assert result.failure.kind is ModelFailureKind.MALFORMED_OUTPUT
+
+    model = OpenAIResponsesModel(
+        OpenAIResponsesSettings("model", max_transport_retries=0),
+        client=_FakeClient(
+            [
+                _completed(
+                    _message('{"decision":"ignore"}', phase="commentary"),
+                    _message('{"decision":"continue"}', phase="final_answer"),
+                )
+            ]
+        ),
+    )
+
+    result = await model.invoke(_request(with_tools=False, output=True))
+
+    assert result.succeeded
+    assert result.structured_output_json == '{"decision":"continue"}'
 
 
 @pytest.mark.asyncio

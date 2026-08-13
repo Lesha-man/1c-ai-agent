@@ -31,6 +31,7 @@ _MAX_MODEL_ID_CHARS = 256
 _MAX_API_KEY_ENV_CHARS = 128
 _MAX_REASONING_EFFORT_CHARS = 32
 _MAX_PROVIDER_OUTPUT_ITEMS = 64
+_MAX_PROVIDER_CONTENT_ITEMS = 64
 _RETRYABLE_FAILURES = frozenset(
     {ModelFailureKind.RATE_LIMIT, ModelFailureKind.TIMEOUT, ModelFailureKind.UNAVAILABLE}
 )
@@ -404,8 +405,22 @@ def _normalize_provider_response(request: ModelRequest, response: object) -> Mod
                 return _malformed(usage, provider_id, "OpenAI function-call shape was invalid")
             continue
         if item_type == "message":
+            role = _optional_string_field(item, "role")
+            message_status = _optional_string_field(item, "status")
+            phase = _optional_string_field(item, "phase")
+            if role != "assistant" or message_status != "completed":
+                return _malformed(
+                    usage, provider_id, "OpenAI output message role/status was invalid"
+                )
+            if phase not in {None, "commentary", "final_answer"}:
+                return _malformed(usage, provider_id, "OpenAI output message phase was invalid")
+            if phase == "commentary":
+                continue
             content = _field(item, "content", None)
-            if not isinstance(content, list):
+            if (
+                not isinstance(content, list)
+                or len(content) > _MAX_PROVIDER_CONTENT_ITEMS
+            ):
                 return _malformed(usage, provider_id, "OpenAI message content shape was invalid")
             for part in content:
                 part_type = _optional_string_field(part, "type")
