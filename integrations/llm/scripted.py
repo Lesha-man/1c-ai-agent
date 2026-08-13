@@ -13,7 +13,6 @@ from tools.model import (
     ModelFailureKind,
     ModelGateway,
     ModelRequest,
-    ModelStatus,
     ModelTurnResult,
     RawModelResponse,
     normalize_response,
@@ -91,19 +90,23 @@ class ScriptedModel(ModelGateway):
             async with asyncio.timeout(timeout):
                 if step.delay_seconds:
                     await asyncio.sleep(step.delay_seconds)
+                if step.failure is not None:
+                    return ModelTurnResult.failed(
+                        kind=step.failure.kind,
+                        message=step.failure.message,
+                        duration_seconds=monotonic() - started,
+                    )
+                assert step.response is not None
+                result = await asyncio.to_thread(
+                    normalize_response,
+                    request,
+                    step.response,
+                    duration_seconds=0.0,
+                )
         except TimeoutError:
             return ModelTurnResult.failed(
                 kind=ModelFailureKind.TIMEOUT,
                 message="model invocation exceeded its timeout/deadline",
                 duration_seconds=monotonic() - started,
             )
-
-        duration = monotonic() - started
-        if step.failure is not None:
-            return ModelTurnResult(
-                status=ModelStatus.FAILED,
-                duration_seconds=duration,
-                failure=step.failure,
-            )
-        assert step.response is not None
-        return normalize_response(request, step.response, duration_seconds=duration)
+        return result.with_duration(monotonic() - started)

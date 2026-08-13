@@ -8,6 +8,9 @@ from math import isfinite
 from ._model_base import (
     MAX_DESCRIPTION_CHARS,
     MAX_JSON_DEPTH,
+    MAX_MODEL_JSON_CHARS,
+    MAX_SCHEMA_ENUM_VALUES,
+    MAX_SCHEMA_PROPERTIES,
     _require_enum,
     _require_finite_number,
     _require_identifier,
@@ -53,8 +56,8 @@ class JsonSchema:
     max_length: int | None = None
     max_items: int | None = None
     max_properties: int | None = None
-    minimum: float | None = None
-    maximum: float | None = None
+    minimum: int | float | None = None
+    maximum: int | float | None = None
 
     def __post_init__(self) -> None:
         _require_enum(self.type, JsonType, "JSON schema type")
@@ -66,12 +69,16 @@ class JsonSchema:
             not isinstance(item, JsonProperty) for item in self.properties
         ):
             raise TypeError("JSON schema properties must be a tuple of JsonProperty values")
+        if len(self.properties) > MAX_SCHEMA_PROPERTIES:
+            raise ValueError("JSON schema contains too many properties")
         if self.items is not None and not isinstance(self.items, JsonSchema):
             raise TypeError("JSON schema items must be a JsonSchema")
         if not isinstance(self.enum_values, tuple) or any(
             not isinstance(item, str) for item in self.enum_values
         ):
             raise TypeError("JSON schema enum_values must be a tuple of strings")
+        if len(self.enum_values) > MAX_SCHEMA_ENUM_VALUES:
+            raise ValueError("JSON schema contains too many enum values")
 
         names = tuple(item.name for item in self.properties)
         if len(names) != len(set(names)):
@@ -133,6 +140,7 @@ class JsonSchema:
             or self.maximum is not None
         ):
             raise ValueError(f"{self.type.value} schema cannot carry extra constraints")
+        _validate_schema_depth(self)
 
     def validate_json(self, payload: str, *, max_chars: int) -> str:
         if not isinstance(payload, str):
@@ -141,6 +149,8 @@ class JsonSchema:
             raise TypeError("max_chars must be an integer")
         if max_chars <= 0:
             raise ValueError("max_chars must be positive")
+        if max_chars > MAX_MODEL_JSON_CHARS:
+            raise ValueError("max_chars exceeds the hard model JSON bound")
         if len(payload) > max_chars:
             raise JsonValidationError(f"JSON payload exceeds {max_chars} characters")
         try:
@@ -192,6 +202,17 @@ class JsonSchema:
         return result
 
 
+def _validate_schema_depth(root: JsonSchema) -> None:
+    stack: list[tuple[JsonSchema, int]] = [(root, 0)]
+    while stack:
+        schema, depth = stack.pop()
+        if depth > MAX_JSON_DEPTH:
+            raise ValueError("JSON schema exceeds the maximum nesting depth")
+        if schema.items is not None:
+            stack.append((schema.items, depth + 1))
+        stack.extend((item.schema, depth + 1) for item in schema.properties)
+
+
 def _validate_json_value(schema: JsonSchema, value: object, *, path: str, depth: int) -> None:
     if depth > MAX_JSON_DEPTH:
         raise JsonValidationError(f"{path} exceeds the maximum JSON nesting depth")
@@ -239,22 +260,14 @@ def _validate_json_value(schema: JsonSchema, value: object, *, path: str, depth:
     if schema.type is JsonType.INTEGER:
         if isinstance(value, bool) or not isinstance(value, int):
             raise JsonValidationError(f"{path} must be an integer")
-        try:
-            numeric = float(value)
-        except OverflowError as exc:
-            raise JsonValidationError(f"{path} exceeds the numeric range") from exc
-        _validate_numeric_bounds(schema, numeric, path)
+        _validate_numeric_bounds(schema, value, path)
         return
     if schema.type is JsonType.NUMBER:
         if isinstance(value, bool) or not isinstance(value, (int, float)):
             raise JsonValidationError(f"{path} must be a number")
-        try:
-            numeric = float(value)
-        except OverflowError as exc:
-            raise JsonValidationError(f"{path} exceeds the numeric range") from exc
-        if not isfinite(numeric):
+        if isinstance(value, float) and not isfinite(value):
             raise JsonValidationError(f"{path} must be finite")
-        _validate_numeric_bounds(schema, numeric, path)
+        _validate_numeric_bounds(schema, value, path)
         return
     if schema.type is JsonType.BOOLEAN:
         if not isinstance(value, bool):
@@ -264,7 +277,7 @@ def _validate_json_value(schema: JsonSchema, value: object, *, path: str, depth:
         raise JsonValidationError(f"{path} must be null")
 
 
-def _validate_numeric_bounds(schema: JsonSchema, value: float, path: str) -> None:
+def _validate_numeric_bounds(schema: JsonSchema, value: int | float, path: str) -> None:
     if schema.minimum is not None and value < schema.minimum:
         raise JsonValidationError(f"{path} is below its minimum")
     if schema.maximum is not None and value > schema.maximum:

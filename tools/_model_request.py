@@ -6,6 +6,7 @@ from enum import StrEnum
 
 from ._model_base import (
     MAX_DESCRIPTION_CHARS,
+    MAX_MODEL_JSON_CHARS,
     MODEL_GATEWAY_SCHEMA_VERSION,
     ModelContractError,
     ModelFailureKind,
@@ -19,14 +20,34 @@ from ._model_json import JsonSchema, JsonType, _canonical_json
 from .onec import CapabilityName, MutationEffect
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True, slots=True, init=False)
 class ToolSchema:
     name: CapabilityName
     description: str
     arguments: JsonSchema
     mutation_effect: MutationEffect
 
-    def __post_init__(self) -> None:
+    def __init__(self, *_args: object, **_kwargs: object) -> None:
+        raise TypeError("ToolSchema values must be created by semantic_tool_schemas()")
+
+    @classmethod
+    def _validated(
+        cls,
+        *,
+        name: CapabilityName,
+        description: str,
+        arguments: JsonSchema,
+        mutation_effect: MutationEffect,
+    ) -> ToolSchema:
+        instance = object.__new__(cls)
+        object.__setattr__(instance, "name", name)
+        object.__setattr__(instance, "description", description)
+        object.__setattr__(instance, "arguments", arguments)
+        object.__setattr__(instance, "mutation_effect", mutation_effect)
+        instance._validate()
+        return instance
+
+    def _validate(self) -> None:
         _require_enum(self.name, CapabilityName, "tool name")
         _require_text(self.description, "tool description", MAX_DESCRIPTION_CHARS)
         if not isinstance(self.arguments, JsonSchema):
@@ -92,6 +113,14 @@ class ContextBudget:
             ("max_tool_calls", self.max_tool_calls),
         ):
             _require_positive_int(value, name)
+        for name, value in (
+            ("max_tool_schema_chars", self.max_tool_schema_chars),
+            ("max_output_schema_chars", self.max_output_schema_chars),
+            ("max_structured_output_chars", self.max_structured_output_chars),
+            ("max_tool_argument_chars", self.max_tool_argument_chars),
+        ):
+            if value > MAX_MODEL_JSON_CHARS:
+                raise ValueError(f"{name} exceeds the hard model JSON bound")
 
 
 @dataclass(frozen=True, slots=True)

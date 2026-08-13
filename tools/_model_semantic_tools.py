@@ -108,7 +108,7 @@ def _schema_for_capability(capability: Capability) -> ToolSchema:
         raise ValueError(
             f"no model-facing schema is registered for semantic capability {capability.name.value}"
         ) from exc
-    return ToolSchema(
+    return ToolSchema._validated(
         name=capability.name,
         description=description,
         arguments=arguments,

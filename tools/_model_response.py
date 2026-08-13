@@ -10,6 +10,7 @@ from ._model_base import (
     _DEFAULT_RETRYABILITY,
     MAX_FAILURE_MESSAGE_CHARS,
     MAX_IDENTIFIER_CHARS,
+    MAX_MODEL_JSON_CHARS,
     MAX_PROVIDER_REQUEST_ID_CHARS,
     MODEL_GATEWAY_SCHEMA_VERSION,
     ModelFailureKind,
@@ -67,16 +68,6 @@ class ModelFinishReason(StrEnum):
     OTHER = "other"
 
 
-_FAILURE_FINISH_REASONS = frozenset(
-    {
-        ModelFinishReason.LENGTH,
-        ModelFinishReason.REFUSAL,
-        ModelFinishReason.CANCELLED,
-        ModelFinishReason.ERROR,
-    }
-)
-
-
 @dataclass(frozen=True, slots=True)
 class ModelFailure:
     kind: ModelFailureKind
@@ -113,19 +104,33 @@ class RawToolCall:
     def __post_init__(self) -> None:
         _require_identifier(self.call_id, "tool call id")
         _require_text(self.name, "tool call name", MAX_IDENTIFIER_CHARS)
-        _require_text(self.arguments_json, "tool call arguments_json", 1_000_000)
+        _require_text(self.arguments_json, "tool call arguments_json", MAX_MODEL_JSON_CHARS)
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True, slots=True, init=False)
 class ToolCallIntent:
     call_id: str
     name: CapabilityName
     arguments_json: str
 
-    def __post_init__(self) -> None:
-        _require_identifier(self.call_id, "tool call id")
-        _require_enum(self.name, CapabilityName, "tool call semantic name")
-        payload = _require_text(self.arguments_json, "tool call arguments_json", 1_000_000)
+    def __init__(self, *_args: object, **_kwargs: object) -> None:
+        raise TypeError("ToolCallIntent values are produced only by normalize_response()")
+
+    @classmethod
+    def _validated(
+        cls,
+        *,
+        call_id: str,
+        name: CapabilityName,
+        arguments_json: str,
+    ) -> ToolCallIntent:
+        _require_identifier(call_id, "tool call id")
+        _require_enum(name, CapabilityName, "tool call semantic name")
+        payload = _require_text(
+            arguments_json,
+            "tool call arguments_json",
+            MAX_MODEL_JSON_CHARS,
+        )
         try:
             value = json.loads(
                 payload,
@@ -136,7 +141,11 @@ class ToolCallIntent:
             raise ValueError("tool call intent arguments must be strict JSON") from exc
         if not isinstance(value, dict):
             raise TypeError("tool call intent arguments must be an object")
-        object.__setattr__(self, "arguments_json", _canonical_json(value))
+        instance = object.__new__(cls)
+        object.__setattr__(instance, "call_id", call_id)
+        object.__setattr__(instance, "name", name)
+        object.__setattr__(instance, "arguments_json", _canonical_json(value))
+        return instance
 
     def arguments(self) -> dict[str, object]:
         value = json.loads(
@@ -160,7 +169,11 @@ class RawModelResponse:
     def __post_init__(self) -> None:
         _require_enum(self.finish_reason, ModelFinishReason, "model finish_reason")
         if self.structured_output_json is not None:
-            _require_text(self.structured_output_json, "raw structured output", 1_000_000)
+            _require_text(
+                self.structured_output_json,
+                "raw structured output",
+                MAX_MODEL_JSON_CHARS,
+            )
         if not isinstance(self.tool_calls, tuple) or any(
             not isinstance(item, RawToolCall) for item in self.tool_calls
         ):
@@ -180,19 +193,49 @@ class ModelStatus(StrEnum):
     FAILED = "failed"
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True, slots=True, init=False)
 class ModelTurnResult:
     status: ModelStatus
     duration_seconds: float
-    schema_version: int = MODEL_GATEWAY_SCHEMA_VERSION
-    finish_reason: ModelFinishReason | None = None
-    structured_output_json: str | None = None
-    tool_calls: tuple[ToolCallIntent, ...] = ()
-    usage: ModelUsage | None = None
-    provider_request_id: str | None = None
-    failure: ModelFailure | None = None
+    schema_version: int
+    finish_reason: ModelFinishReason | None
+    structured_output_json: str | None
+    tool_calls: tuple[ToolCallIntent, ...]
+    usage: ModelUsage | None
+    provider_request_id: str | None
+    failure: ModelFailure | None
 
-    def __post_init__(self) -> None:
+    def __init__(self, *_args: object, **_kwargs: object) -> None:
+        raise TypeError("successful ModelTurnResult values are produced by normalize_response()")
+
+    @classmethod
+    def _create(
+        cls,
+        *,
+        status: ModelStatus,
+        duration_seconds: float,
+        finish_reason: ModelFinishReason | None = None,
+        structured_output_json: str | None = None,
+        tool_calls: tuple[ToolCallIntent, ...] = (),
+        usage: ModelUsage | None = None,
+        provider_request_id: str | None = None,
+        failure: ModelFailure | None = None,
+        schema_version: int = MODEL_GATEWAY_SCHEMA_VERSION,
+    ) -> ModelTurnResult:
+        instance = object.__new__(cls)
+        object.__setattr__(instance, "status", status)
+        object.__setattr__(instance, "duration_seconds", duration_seconds)
+        object.__setattr__(instance, "schema_version", schema_version)
+        object.__setattr__(instance, "finish_reason", finish_reason)
+        object.__setattr__(instance, "structured_output_json", structured_output_json)
+        object.__setattr__(instance, "tool_calls", tool_calls)
+        object.__setattr__(instance, "usage", usage)
+        object.__setattr__(instance, "provider_request_id", provider_request_id)
+        object.__setattr__(instance, "failure", failure)
+        instance._validate()
+        return instance
+
+    def _validate(self) -> None:
         _require_positive_int(self.schema_version, "model result schema_version")
         if self.schema_version != MODEL_GATEWAY_SCHEMA_VERSION:
             raise ValueError(f"unsupported model result schema version: {self.schema_version}")
@@ -201,24 +244,15 @@ class ModelTurnResult:
         if self.finish_reason is not None:
             _require_enum(self.finish_reason, ModelFinishReason, "model result finish_reason")
         if self.structured_output_json is not None:
-            payload = _require_text(
+            _require_text(
                 self.structured_output_json,
                 "structured model output",
-                1_000_000,
+                MAX_MODEL_JSON_CHARS,
             )
-            try:
-                value = json.loads(
-                    payload,
-                    parse_constant=_reject_json_constant,
-                    object_pairs_hook=_strict_json_object,
-                )
-            except (json.JSONDecodeError, ValueError) as exc:
-                raise ValueError("structured model output must be strict JSON") from exc
-            object.__setattr__(self, "structured_output_json", _canonical_json(value))
         if not isinstance(self.tool_calls, tuple) or any(
             not isinstance(item, ToolCallIntent) for item in self.tool_calls
         ):
-            raise TypeError("model result tool_calls must be a tuple of ToolCallIntent values")
+            raise TypeError("model result tool_calls must be validated ToolCallIntent values")
         if self.usage is not None and not isinstance(self.usage, ModelUsage):
             raise TypeError("model result usage must be ModelUsage")
         if self.failure is not None and not isinstance(self.failure, ModelFailure):
@@ -234,21 +268,34 @@ class ModelTurnResult:
                 raise ValueError("successful model result cannot carry a failure")
             if self.finish_reason is None:
                 raise ValueError("successful model result requires a finish_reason")
-            if self.finish_reason in _FAILURE_FINISH_REASONS:
-                raise ValueError("successful model result cannot use a failure finish_reason")
             if self.structured_output_json is None and not self.tool_calls:
                 raise ValueError("successful model result requires output or tool calls")
-            if self.finish_reason is ModelFinishReason.TOOL_CALLS and not self.tool_calls:
-                raise ValueError("tool-calls finish_reason requires at least one tool call")
         else:
             if self.failure is None:
                 raise ValueError("failed model result requires a normalized failure")
             if self.structured_output_json is not None or self.tool_calls:
                 raise ValueError("failed model result cannot expose partial model output")
 
-    @property
-    def succeeded(self) -> bool:
-        return self.status is ModelStatus.SUCCEEDED
+    @classmethod
+    def _succeeded(
+        cls,
+        *,
+        duration_seconds: float,
+        finish_reason: ModelFinishReason,
+        structured_output_json: str | None,
+        tool_calls: tuple[ToolCallIntent, ...],
+        usage: ModelUsage | None,
+        provider_request_id: str | None,
+    ) -> ModelTurnResult:
+        return cls._create(
+            status=ModelStatus.SUCCEEDED,
+            duration_seconds=duration_seconds,
+            finish_reason=finish_reason,
+            structured_output_json=structured_output_json,
+            tool_calls=tool_calls,
+            usage=usage,
+            provider_request_id=provider_request_id,
+        )
 
     @classmethod
     def failed(
@@ -261,7 +308,7 @@ class ModelTurnResult:
         usage: ModelUsage | None = None,
         provider_request_id: str | None = None,
     ) -> ModelTurnResult:
-        return cls(
+        return cls._create(
             status=ModelStatus.FAILED,
             duration_seconds=duration_seconds,
             finish_reason=finish_reason,
@@ -269,6 +316,23 @@ class ModelTurnResult:
             provider_request_id=provider_request_id,
             failure=ModelFailure.normalized(kind, message),
         )
+
+    def with_duration(self, duration_seconds: float) -> ModelTurnResult:
+        return self._create(
+            status=self.status,
+            duration_seconds=duration_seconds,
+            finish_reason=self.finish_reason,
+            structured_output_json=self.structured_output_json,
+            tool_calls=self.tool_calls,
+            usage=self.usage,
+            provider_request_id=self.provider_request_id,
+            failure=self.failure,
+            schema_version=self.schema_version,
+        )
+
+    @property
+    def succeeded(self) -> bool:
+        return self.status is ModelStatus.SUCCEEDED
 
 
 class ModelGateway(Protocol):
@@ -364,7 +428,11 @@ def normalize_response(
                 f"invalid arguments for {name.value}: {exc}",
             )
         validated_calls.append(
-            ToolCallIntent(call_id=raw_call.call_id, name=name, arguments_json=canonical)
+            ToolCallIntent._validated(
+                call_id=raw_call.call_id,
+                name=name,
+                arguments_json=canonical,
+            )
         )
 
     output_json: str | None = None
@@ -396,8 +464,7 @@ def normalize_response(
     if output_json is None and not validated_calls:
         return _malformed_result(response, duration_seconds, "model returned no usable output")
 
-    return ModelTurnResult(
-        status=ModelStatus.SUCCEEDED,
+    return ModelTurnResult._succeeded(
         duration_seconds=duration_seconds,
         finish_reason=response.finish_reason,
         structured_output_json=output_json,
