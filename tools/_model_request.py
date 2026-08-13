@@ -16,7 +16,12 @@ from ._model_base import (
     _require_positive_number,
     _require_text,
 )
-from ._model_json import JsonSchema, JsonType, _canonical_json
+from ._model_json import (
+    JsonSchema,
+    JsonSchemaExpansionError,
+    JsonType,
+    _canonical_json,
+)
 from .onec import CapabilityName, MutationEffect
 
 
@@ -56,11 +61,17 @@ class ToolSchema:
             raise ValueError("tool argument schema root must be an object")
         _require_enum(self.mutation_effect, MutationEffect, "tool mutation_effect")
 
-    def to_dict(self) -> dict[str, object]:
+    def to_dict(
+        self,
+        *,
+        max_expansion_chars: int = MAX_MODEL_JSON_CHARS,
+    ) -> dict[str, object]:
         return {
             "name": self.name.value,
             "description": self.description,
-            "arguments": self.arguments.to_json_schema(),
+            "arguments": self.arguments.to_json_schema(
+                max_expansion_chars=max_expansion_chars
+            ),
             "mutation_effect": self.mutation_effect.value,
         }
 
@@ -188,6 +199,11 @@ class ModelRequest:
                 ModelFailureKind.CONTEXT_LIMIT,
                 "model request context exceeds the total context budget",
             )
+        if not self.tools and self.output_schema is None:
+            raise ModelContractError(
+                ModelFailureKind.CONFIGURATION,
+                "model request requires at least one tool or a structured output schema",
+            )
 
         names = tuple(item.name for item in self.tools)
         if len(names) != len(set(names)):
@@ -197,15 +213,69 @@ class ModelRequest:
             )
         if len(self.tools) > self.budget.max_tools:
             raise ModelContractError(ModelFailureKind.CONTEXT_LIMIT, "too many model tools")
-        tool_schema_chars = sum(len(_canonical_json(tool.to_dict())) for tool in self.tools)
-        if tool_schema_chars > self.budget.max_tool_schema_chars:
-            raise ModelContractError(
-                ModelFailureKind.CONTEXT_LIMIT,
-                "model tool schemas exceed their context budget",
-            )
+
+        tool_schema_chars = 0
+        total_schema_room = self.budget.max_total_chars - context_chars
+        for tool in self.tools:
+            tool_room = self.budget.max_tool_schema_chars - tool_schema_chars
+            total_room = total_schema_room - tool_schema_chars
+            remaining = min(tool_room, total_room)
+            if remaining <= 0:
+                _raise_schema_budget(tool_room=tool_room, total_room=total_room)
+            try:
+                payload = tool.to_dict(max_expansion_chars=remaining)
+            except JsonSchemaExpansionError as exc:
+                if total_room <= tool_room:
+                    raise ModelContractError(
+                        ModelFailureKind.CONTEXT_LIMIT,
+                        "model request context and schemas exceed the total input budget",
+                    ) from exc
+                raise ModelContractError(
+                    ModelFailureKind.CONTEXT_LIMIT,
+                    "model tool schema expansion exceeds its context budget",
+                ) from exc
+            tool_schema_chars += len(_canonical_json(payload))
+            if tool_schema_chars > self.budget.max_tool_schema_chars:
+                raise ModelContractError(
+                    ModelFailureKind.CONTEXT_LIMIT,
+                    "model tool schemas exceed their context budget",
+                )
+            if tool_schema_chars > total_schema_room:
+                raise ModelContractError(
+                    ModelFailureKind.CONTEXT_LIMIT,
+                    "model request context and schemas exceed the total input budget",
+                )
+
         output_schema_chars = 0
         if self.output_schema is not None:
-            output_schema_chars = len(_canonical_json(self.output_schema.to_json_schema()))
+            per_output_room = self.budget.max_output_schema_chars
+            total_output_room = total_schema_room - tool_schema_chars
+            output_room = min(per_output_room, total_output_room)
+            if output_room <= 0:
+                if total_output_room <= per_output_room:
+                    raise ModelContractError(
+                        ModelFailureKind.CONTEXT_LIMIT,
+                        "model request context and schemas exceed the total input budget",
+                    )
+                raise ModelContractError(
+                    ModelFailureKind.CONTEXT_LIMIT,
+                    "structured output schema exceeds its context budget",
+                )
+            try:
+                output_payload = self.output_schema.to_json_schema(
+                    max_expansion_chars=output_room
+                )
+            except JsonSchemaExpansionError as exc:
+                if total_output_room <= per_output_room:
+                    raise ModelContractError(
+                        ModelFailureKind.CONTEXT_LIMIT,
+                        "model request context and schemas exceed the total input budget",
+                    ) from exc
+                raise ModelContractError(
+                    ModelFailureKind.CONTEXT_LIMIT,
+                    "structured output schema expansion exceeds its context budget",
+                ) from exc
+            output_schema_chars = len(_canonical_json(output_payload))
             if output_schema_chars > self.budget.max_output_schema_chars:
                 raise ModelContractError(
                     ModelFailureKind.CONTEXT_LIMIT,
@@ -247,6 +317,18 @@ class ModelControls:
             current = now or datetime.now(UTC)
             limits.append((self.deadline - current).total_seconds())
         return min(limits)
+
+
+def _raise_schema_budget(*, tool_room: int, total_room: int) -> None:
+    if total_room <= tool_room:
+        raise ModelContractError(
+            ModelFailureKind.CONTEXT_LIMIT,
+            "model request context and schemas exceed the total input budget",
+        )
+    raise ModelContractError(
+        ModelFailureKind.CONTEXT_LIMIT,
+        "model tool schemas exceed their context budget",
+    )
 
 
 DEFAULT_MODEL_CONTROLS = ModelControls()

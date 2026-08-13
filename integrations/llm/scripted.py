@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 from collections import deque
+from contextlib import suppress
 from dataclasses import dataclass
 from math import isfinite
 from time import monotonic
@@ -86,6 +87,8 @@ class ScriptedModel(ModelGateway):
                 message="model deadline elapsed before invocation",
                 duration_seconds=0.0,
             )
+
+        normalization_task: asyncio.Task[ModelTurnResult] | None = None
         try:
             async with asyncio.timeout(timeout):
                 if step.delay_seconds:
@@ -97,16 +100,40 @@ class ScriptedModel(ModelGateway):
                         duration_seconds=monotonic() - started,
                     )
                 assert step.response is not None
-                result = await asyncio.to_thread(
-                    normalize_response,
-                    request,
-                    step.response,
-                    duration_seconds=0.0,
+                normalization_task = asyncio.create_task(
+                    asyncio.to_thread(
+                        normalize_response,
+                        request,
+                        step.response,
+                        duration_seconds=0.0,
+                    )
                 )
+                result = await asyncio.shield(normalization_task)
         except TimeoutError:
+            if normalization_task is not None:
+                await _drain_owned_worker(normalization_task)
             return ModelTurnResult.failed(
                 kind=ModelFailureKind.TIMEOUT,
                 message="model invocation exceeded its timeout/deadline",
                 duration_seconds=monotonic() - started,
             )
+        except asyncio.CancelledError:
+            if normalization_task is not None:
+                await _drain_owned_worker(normalization_task)
+            raise
         return result.with_duration(monotonic() - started)
+
+
+async def _drain_owned_worker(task: asyncio.Task[ModelTurnResult]) -> None:
+    """Do not return while an invocation-owned to_thread normalization is still running."""
+
+    while not task.done():
+        try:
+            await asyncio.shield(task)
+        except asyncio.CancelledError:
+            continue
+        except Exception:
+            return
+    if not task.cancelled():
+        with suppress(Exception):
+            task.result()

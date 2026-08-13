@@ -99,10 +99,9 @@ def _require_non_negative_int(value: object, field_name: str) -> int:
 def _require_finite_number(value: object, field_name: str) -> float:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise TypeError(f"{field_name} must be a number")
-    numeric = float(value)
-    if not isfinite(numeric):
+    if isinstance(value, float) and not isfinite(value):
         raise ValueError(f"{field_name} must be finite")
-    return numeric
+    return value
 
 
 def _require_positive_number(value: object, field_name: str) -> float:

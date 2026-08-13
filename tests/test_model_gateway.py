@@ -235,7 +235,11 @@ def test_refusal_length_and_scripted_failure_are_distinguishable() -> None:
 @pytest.mark.asyncio
 async def test_scripted_model_reproduces_multiple_turns_and_records_requests() -> None:
     first = _request()
-    second = ModelRequest(request_id="request-2", segments=_segments("Second goal"))
+    second = ModelRequest(
+        request_id="request-2",
+        segments=_segments("Second goal"),
+        tools=semantic_tool_schemas(_manifest()),
+    )
     model = ScriptedModel(
         (
             ScriptedStep(

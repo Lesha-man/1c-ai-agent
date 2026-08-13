@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass
+from decimal import Decimal
 from enum import StrEnum
 from math import isfinite
 
@@ -17,8 +18,14 @@ from ._model_base import (
     _require_non_negative_int,
 )
 
+_SCHEMA_NODE_OVERHEAD_CHARS = 96
+
 
 class JsonValidationError(ValueError):
+    pass
+
+
+class JsonSchemaExpansionError(ValueError):
     pass
 
 
@@ -154,11 +161,7 @@ class JsonSchema:
         if len(payload) > max_chars:
             raise JsonValidationError(f"JSON payload exceeds {max_chars} characters")
         try:
-            value = json.loads(
-                payload,
-                parse_constant=_reject_json_constant,
-                object_pairs_hook=_strict_json_object,
-            )
+            value = _strict_json_loads(payload)
         except (json.JSONDecodeError, ValueError) as exc:
             raise JsonValidationError("payload is not strict JSON") from exc
         self.validate(value)
@@ -170,44 +173,91 @@ class JsonSchema:
     def validate(self, value: object) -> None:
         _validate_json_value(self, value, path="$", depth=0)
 
-    def to_json_schema(self) -> dict[str, object]:
-        result: dict[str, object] = {"type": self.type.value}
-        if self.description:
-            result["description"] = self.description
-        if self.type is JsonType.OBJECT:
-            result["properties"] = {
-                item.name: item.schema.to_json_schema() for item in self.properties
-            }
-            required = [item.name for item in self.properties if item.required]
-            if required:
-                result["required"] = required
-            result["additionalProperties"] = False
-            if self.max_properties is not None:
-                result["maxProperties"] = self.max_properties
-        elif self.type is JsonType.ARRAY:
-            assert self.items is not None
-            result["items"] = self.items.to_json_schema()
-            if self.max_items is not None:
-                result["maxItems"] = self.max_items
-        elif self.type is JsonType.STRING:
-            if self.enum_values:
-                result["enum"] = list(self.enum_values)
-            if self.max_length is not None:
-                result["maxLength"] = self.max_length
-        elif self.type in {JsonType.INTEGER, JsonType.NUMBER}:
-            if self.minimum is not None:
-                result["minimum"] = self.minimum
-            if self.maximum is not None:
-                result["maximum"] = self.maximum
-        return result
+    def to_json_schema(
+        self,
+        *,
+        max_expansion_chars: int = MAX_MODEL_JSON_CHARS,
+    ) -> dict[str, object]:
+        if isinstance(max_expansion_chars, bool) or not isinstance(max_expansion_chars, int):
+            raise TypeError("max_expansion_chars must be an integer")
+        if max_expansion_chars <= 0 or max_expansion_chars > MAX_MODEL_JSON_CHARS:
+            raise ValueError("max_expansion_chars must be within the hard model JSON bound")
+        budget = _SchemaExpansionBudget(max_expansion_chars)
+        return _to_json_schema(self, budget)
+
+
+@dataclass(slots=True)
+class _SchemaExpansionBudget:
+    remaining: int
+
+    def consume(self, amount: int) -> None:
+        self.remaining -= amount
+        if self.remaining < 0:
+            raise JsonSchemaExpansionError("JSON schema expansion exceeds its traversal budget")
+
+
+def _schema_local_cost(schema: JsonSchema) -> int:
+    cost = _SCHEMA_NODE_OVERHEAD_CHARS + len(schema.type.value) + len(schema.description)
+    cost += sum(len(item.name) + 16 for item in schema.properties)
+    cost += sum(len(item) + 8 for item in schema.enum_values)
+    for value in (
+        schema.max_length,
+        schema.max_items,
+        schema.max_properties,
+        schema.minimum,
+        schema.maximum,
+    ):
+        if value is not None:
+            cost += len(str(value)) + 16
+    return cost
+
+
+def _to_json_schema(schema: JsonSchema, budget: _SchemaExpansionBudget) -> dict[str, object]:
+    budget.consume(_schema_local_cost(schema))
+    result: dict[str, object] = {"type": schema.type.value}
+    if schema.description:
+        result["description"] = schema.description
+    if schema.type is JsonType.OBJECT:
+        properties: dict[str, object] = {}
+        for item in schema.properties:
+            properties[item.name] = _to_json_schema(item.schema, budget)
+        result["properties"] = properties
+        required = [item.name for item in schema.properties if item.required]
+        if required:
+            result["required"] = required
+        result["additionalProperties"] = False
+        if schema.max_properties is not None:
+            result["maxProperties"] = schema.max_properties
+    elif schema.type is JsonType.ARRAY:
+        assert schema.items is not None
+        result["items"] = _to_json_schema(schema.items, budget)
+        if schema.max_items is not None:
+            result["maxItems"] = schema.max_items
+    elif schema.type is JsonType.STRING:
+        if schema.enum_values:
+            result["enum"] = list(schema.enum_values)
+        if schema.max_length is not None:
+            result["maxLength"] = schema.max_length
+    elif schema.type in {JsonType.INTEGER, JsonType.NUMBER}:
+        if schema.minimum is not None:
+            result["minimum"] = schema.minimum
+        if schema.maximum is not None:
+            result["maximum"] = schema.maximum
+    return result
 
 
 def _validate_schema_depth(root: JsonSchema) -> None:
     stack: list[tuple[JsonSchema, int]] = [(root, 0)]
+    deepest_seen: dict[int, int] = {}
     while stack:
         schema, depth = stack.pop()
         if depth > MAX_JSON_DEPTH:
             raise ValueError("JSON schema exceeds the maximum nesting depth")
+        identity = id(schema)
+        previous_depth = deepest_seen.get(identity)
+        if previous_depth is not None and depth <= previous_depth:
+            continue
+        deepest_seen[identity] = depth
         if schema.items is not None:
             stack.append((schema.items, depth + 1))
         stack.extend((item.schema, depth + 1) for item in schema.properties)
@@ -263,9 +313,11 @@ def _validate_json_value(schema: JsonSchema, value: object, *, path: str, depth:
         _validate_numeric_bounds(schema, value, path)
         return
     if schema.type is JsonType.NUMBER:
-        if isinstance(value, bool) or not isinstance(value, (int, float)):
+        if isinstance(value, bool) or not isinstance(value, (int, float, Decimal)):
             raise JsonValidationError(f"{path} must be a number")
         if isinstance(value, float) and not isfinite(value):
+            raise JsonValidationError(f"{path} must be finite")
+        if isinstance(value, Decimal) and not value.is_finite():
             raise JsonValidationError(f"{path} must be finite")
         _validate_numeric_bounds(schema, value, path)
         return
@@ -277,11 +329,21 @@ def _validate_json_value(schema: JsonSchema, value: object, *, path: str, depth:
         raise JsonValidationError(f"{path} must be null")
 
 
-def _validate_numeric_bounds(schema: JsonSchema, value: float, path: str) -> None:
+def _validate_numeric_bounds(schema: JsonSchema, value: float | Decimal, path: str) -> None:
     if schema.minimum is not None and value < schema.minimum:
         raise JsonValidationError(f"{path} is below its minimum")
     if schema.maximum is not None and value > schema.maximum:
         raise JsonValidationError(f"{path} exceeds its maximum")
+
+
+def _strict_json_loads(payload: str) -> object:
+    value: object = json.loads(
+        payload,
+        parse_float=Decimal,
+        parse_constant=_reject_json_constant,
+        object_pairs_hook=_strict_json_object,
+    )
+    return value
 
 
 def _strict_json_object(pairs: list[tuple[str, object]]) -> dict[str, object]:
@@ -298,4 +360,30 @@ def _reject_json_constant(value: str) -> None:
 
 
 def _canonical_json(value: object) -> str:
-    return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    if value is None:
+        return "null"
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, str):
+        return json.dumps(value, ensure_ascii=False)
+    if isinstance(value, int):
+        return str(value)
+    if isinstance(value, Decimal):
+        if not value.is_finite():
+            raise ValueError("non-finite decimal is not valid JSON")
+        return str(value)
+    if isinstance(value, float):
+        if not isfinite(value):
+            raise ValueError("non-finite float is not valid JSON")
+        return json.dumps(value, ensure_ascii=False, allow_nan=False)
+    if isinstance(value, list):
+        return "[" + ",".join(_canonical_json(item) for item in value) + "]"
+    if isinstance(value, dict):
+        if any(not isinstance(key, str) for key in value):
+            raise TypeError("JSON object keys must be strings")
+        items = (
+            json.dumps(key, ensure_ascii=False) + ":" + _canonical_json(value[key])
+            for key in sorted(value)
+        )
+        return "{" + ",".join(items) + "}"
+    raise TypeError(f"unsupported JSON value type: {type(value).__name__}")
