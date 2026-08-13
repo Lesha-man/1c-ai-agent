@@ -5,7 +5,14 @@ from dataclasses import dataclass
 from enum import StrEnum
 from math import isfinite
 
-from ._model_base import MAX_DESCRIPTION_CHARS, MAX_JSON_DEPTH, _require_identifier
+from ._model_base import (
+    MAX_DESCRIPTION_CHARS,
+    MAX_JSON_DEPTH,
+    _require_enum,
+    _require_finite_number,
+    _require_identifier,
+    _require_non_negative_int,
+)
 
 
 class JsonValidationError(ValueError):
@@ -30,6 +37,10 @@ class JsonProperty:
 
     def __post_init__(self) -> None:
         _require_identifier(self.name, "JSON property name")
+        if not isinstance(self.schema, JsonSchema):
+            raise TypeError("JSON property schema must be a JsonSchema")
+        if not isinstance(self.required, bool):
+            raise TypeError("JSON property required must be a boolean")
 
 
 @dataclass(frozen=True, slots=True)
@@ -46,8 +57,22 @@ class JsonSchema:
     maximum: float | None = None
 
     def __post_init__(self) -> None:
+        _require_enum(self.type, JsonType, "JSON schema type")
+        if not isinstance(self.description, str):
+            raise TypeError("JSON schema description must be a string")
         if len(self.description) > MAX_DESCRIPTION_CHARS:
             raise ValueError("JSON schema description exceeds the contract bound")
+        if not isinstance(self.properties, tuple) or any(
+            not isinstance(item, JsonProperty) for item in self.properties
+        ):
+            raise TypeError("JSON schema properties must be a tuple of JsonProperty values")
+        if self.items is not None and not isinstance(self.items, JsonSchema):
+            raise TypeError("JSON schema items must be a JsonSchema")
+        if not isinstance(self.enum_values, tuple) or any(
+            not isinstance(item, str) for item in self.enum_values
+        ):
+            raise TypeError("JSON schema enum_values must be a tuple of strings")
+
         names = tuple(item.name for item in self.properties)
         if len(names) != len(set(names)):
             raise ValueError("JSON object schema contains duplicate property names")
@@ -56,12 +81,12 @@ class JsonSchema:
             ("max_items", self.max_items),
             ("max_properties", self.max_properties),
         ):
-            if value is not None and value < 0:
-                raise ValueError(f"{bound_name} must be non-negative")
-        if self.minimum is not None and not isfinite(self.minimum):
-            raise ValueError("minimum must be finite")
-        if self.maximum is not None and not isfinite(self.maximum):
-            raise ValueError("maximum must be finite")
+            if value is not None:
+                _require_non_negative_int(value, bound_name)
+        if self.minimum is not None:
+            _require_finite_number(self.minimum, "minimum")
+        if self.maximum is not None:
+            _require_finite_number(self.maximum, "maximum")
         if self.minimum is not None and self.maximum is not None and self.minimum > self.maximum:
             raise ValueError("minimum cannot exceed maximum")
         if len(self.enum_values) != len(set(self.enum_values)):
@@ -97,20 +122,25 @@ class JsonSchema:
                 or self.max_properties is not None
             ):
                 raise ValueError("numeric schema has incompatible size bounds")
-        else:
-            if (
-                self.properties
-                or self.items is not None
-                or self.enum_values
-                or self.max_length is not None
-                or self.max_items is not None
-                or self.max_properties is not None
-                or self.minimum is not None
-                or self.maximum is not None
-            ):
-                raise ValueError(f"{self.type.value} schema cannot carry extra constraints")
+        elif (
+            self.properties
+            or self.items is not None
+            or self.enum_values
+            or self.max_length is not None
+            or self.max_items is not None
+            or self.max_properties is not None
+            or self.minimum is not None
+            or self.maximum is not None
+        ):
+            raise ValueError(f"{self.type.value} schema cannot carry extra constraints")
 
     def validate_json(self, payload: str, *, max_chars: int) -> str:
+        if not isinstance(payload, str):
+            raise TypeError("JSON payload must be a string")
+        if isinstance(max_chars, bool) or not isinstance(max_chars, int):
+            raise TypeError("max_chars must be an integer")
+        if max_chars <= 0:
+            raise ValueError("max_chars must be positive")
         if len(payload) > max_chars:
             raise JsonValidationError(f"JSON payload exceeds {max_chars} characters")
         try:

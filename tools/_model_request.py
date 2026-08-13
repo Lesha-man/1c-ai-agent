@@ -3,14 +3,16 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from enum import StrEnum
-from math import isfinite
 
 from ._model_base import (
     MAX_DESCRIPTION_CHARS,
     MODEL_GATEWAY_SCHEMA_VERSION,
     ModelContractError,
     ModelFailureKind,
+    _require_enum,
     _require_identifier,
+    _require_positive_int,
+    _require_positive_number,
     _require_text,
 )
 from ._model_json import JsonSchema, JsonType, _canonical_json
@@ -25,9 +27,13 @@ class ToolSchema:
     mutation_effect: MutationEffect
 
     def __post_init__(self) -> None:
+        _require_enum(self.name, CapabilityName, "tool name")
         _require_text(self.description, "tool description", MAX_DESCRIPTION_CHARS)
+        if not isinstance(self.arguments, JsonSchema):
+            raise TypeError("tool arguments must be a JsonSchema")
         if self.arguments.type is not JsonType.OBJECT:
             raise ValueError("tool argument schema root must be an object")
+        _require_enum(self.mutation_effect, MutationEffect, "tool mutation_effect")
 
     def to_dict(self) -> dict[str, object]:
         return {
@@ -55,6 +61,7 @@ class ContextSegment:
 
     def __post_init__(self) -> None:
         _require_identifier(self.segment_id, "context segment id")
+        _require_enum(self.kind, ContextSegmentKind, "context segment kind")
         _require_text(self.content, "context segment content", 1_000_000)
         if self.provenance is not None:
             _require_text(self.provenance, "context segment provenance", 2048)
@@ -84,8 +91,7 @@ class ContextBudget:
             ("max_tool_argument_chars", self.max_tool_argument_chars),
             ("max_tool_calls", self.max_tool_calls),
         ):
-            if value <= 0:
-                raise ValueError(f"{name} must be positive")
+            _require_positive_int(value, name)
 
 
 @dataclass(frozen=True, slots=True)
@@ -98,12 +104,26 @@ class ModelRequest:
     schema_version: int = MODEL_GATEWAY_SCHEMA_VERSION
 
     def __post_init__(self) -> None:
+        _require_positive_int(self.schema_version, "model request schema_version")
         if self.schema_version != MODEL_GATEWAY_SCHEMA_VERSION:
             raise ModelContractError(
                 ModelFailureKind.CONFIGURATION,
                 f"unsupported model request schema version: {self.schema_version}",
             )
         _require_identifier(self.request_id, "model request id")
+        if not isinstance(self.segments, tuple) or any(
+            not isinstance(item, ContextSegment) for item in self.segments
+        ):
+            raise TypeError("model request segments must be a tuple of ContextSegment values")
+        if not isinstance(self.tools, tuple) or any(
+            not isinstance(item, ToolSchema) for item in self.tools
+        ):
+            raise TypeError("model request tools must be a tuple of ToolSchema values")
+        if self.output_schema is not None and not isinstance(self.output_schema, JsonSchema):
+            raise TypeError("model request output_schema must be a JsonSchema")
+        if not isinstance(self.budget, ContextBudget):
+            raise TypeError("model request budget must be a ContextBudget")
+
         segment_ids = tuple(item.segment_id for item in self.segments)
         if len(segment_ids) != len(set(segment_ids)):
             raise ModelContractError(
@@ -177,19 +197,23 @@ class ModelControls:
     def __post_init__(self) -> None:
         if self.timeout_seconds is None and self.deadline is None:
             raise ValueError("model controls require a timeout or deadline")
-        if self.timeout_seconds is not None and (
-            not isfinite(self.timeout_seconds) or self.timeout_seconds <= 0
-        ):
-            raise ValueError("timeout_seconds must be finite and positive")
-        if self.deadline is not None and (
-            self.deadline.tzinfo is None or self.deadline.utcoffset() is None
-        ):
-            raise ValueError("deadline must have a defined UTC offset")
+        if self.timeout_seconds is not None:
+            _require_positive_number(self.timeout_seconds, "timeout_seconds")
+        if self.deadline is not None:
+            if not isinstance(self.deadline, datetime):
+                raise TypeError("deadline must be a datetime")
+            if self.deadline.tzinfo is None or self.deadline.utcoffset() is None:
+                raise ValueError("deadline must have a defined UTC offset")
 
     def effective_timeout_seconds(self, *, now: datetime | None = None) -> float:
+        if now is not None:
+            if not isinstance(now, datetime):
+                raise TypeError("now must be a datetime")
+            if now.tzinfo is None or now.utcoffset() is None:
+                raise ValueError("now must have a defined UTC offset")
         limits: list[float] = []
         if self.timeout_seconds is not None:
-            limits.append(self.timeout_seconds)
+            limits.append(float(self.timeout_seconds))
         if self.deadline is not None:
             current = now or datetime.now(UTC)
             limits.append((self.deadline - current).total_seconds())
