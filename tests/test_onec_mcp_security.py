@@ -11,7 +11,6 @@ from integrations.onec_mcp.transport import (
     McpServerSpec,
     McpTransportError,
     NativeReply,
-    NativeServer,
     NativeTool,
     TransportFailureKind,
 )

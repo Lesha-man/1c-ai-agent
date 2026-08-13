@@ -130,10 +130,16 @@ async def test_search_and_read_map_only_fixed_native_tools_and_hide_secret_envir
     tmp_path: Path,
 ) -> None:
     settings = _settings(tmp_path)
-    (settings.source_root / "module.bsl").write_text("Procedure Test()\nEndProcedure", encoding="utf-8")
+    (settings.source_root / "module.bsl").write_text(
+        "Procedure Test()\nEndProcedure", encoding="utf-8"
+    )
     fake = FakeTransport()
     fake.replies[NativeTool.FILES_SEARCH] = NativeReply(
-        {"ok": True, "count": 1, "hits": [{"rel": "module.bsl", "line": 1, "text": "Procedure Test()"}]},
+        {
+            "ok": True,
+            "count": 1,
+            "hits": [{"rel": "module.bsl", "line": 1, "text": "Procedure Test()"}],
+        },
         0.1,
     )
     fake.replies[NativeTool.FILES_READ] = NativeReply(
@@ -164,7 +170,9 @@ async def test_search_and_read_map_only_fixed_native_tools_and_hide_secret_envir
     env = dict(fake.calls[0][0].environment)
     assert "SECRET_TOKEN" not in env
     assert env["MCP_TRANSPORT"] == "stdio"
-    assert env["PYTHONPATH"].endswith("packages/shared")
+    assert Path(env["PYTHONPATH"].split(os.pathsep)[0]) == (
+        settings.upstream_root / "packages/shared"
+    )
 
 
 @pytest.mark.asyncio
@@ -234,7 +242,9 @@ async def test_dump_and_load_use_fixed_test_only_native_arguments_and_semantic_e
     adapter = OneCMcpTools(settings, transport=fake)
 
     dump = await adapter.dump_objects((target,), scope)
-    load = await adapter.load_changes((SourcePath("Catalogs/Items/Ext/ManagerModule.bsl"),), scope)
+    load = await adapter.load_changes(
+        (SourcePath("Catalogs/Items/Ext/ManagerModule.bsl"),), scope
+    )
 
     assert dump.status is OperationStatus.SUCCEEDED
     assert dump.value == (SourcePath("Catalogs/Items/Ext/ManagerModule.bsl"),)

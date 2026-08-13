@@ -5,20 +5,22 @@ import importlib
 import json
 import os
 import tempfile
-from collections.abc import Mapping
+from collections.abc import Coroutine, Mapping
 from contextlib import suppress
 from dataclasses import dataclass
 from datetime import datetime
 from enum import StrEnum
 from pathlib import Path
 from time import monotonic
-from typing import Any, Protocol
+from typing import Any, Protocol, TypeVar
 
 from tools.onec import OperationControls
 
 MAX_NATIVE_RESPONSE_CHARS = 262_144
 MAX_STDERR_CHARS = 8_192
 _CANCEL_POLL_SECONDS = 0.05
+
+T = TypeVar("T")
 
 
 class NativeServer(StrEnum):
@@ -198,10 +200,9 @@ class SdkStdioTransport:
                 "pinned MCP runtime is not installed",
             ) from exc
 
-        params_type: Any = getattr(stdio, "StdioServerParameters")
-        stdio_client: Any = getattr(stdio, "stdio_client")
-        session_type: Any = getattr(mcp, "ClientSession")
-        stderr_excerpt = ""
+        params_type: Any = stdio.StdioServerParameters
+        stdio_client: Any = stdio.stdio_client
+        session_type: Any = mcp.ClientSession
         with tempfile.TemporaryFile(mode="w+", encoding="utf-8", errors="replace") as errlog:
             try:
                 params = params_type(
@@ -210,33 +211,35 @@ class SdkStdioTransport:
                     env=server.env_dict(),
                     cwd=str(server.cwd),
                 )
-                async with stdio_client(params, errlog=errlog) as (read_stream, write_stream):
-                    async with session_type(read_stream, write_stream) as session:
-                        await session.initialize()
-                        listed = await session.list_tools()
-                        names = frozenset(
-                            name
-                            for item in listed.tools
-                            if isinstance((name := getattr(item, "name", None)), str)
+                async with (
+                    stdio_client(params, errlog=errlog) as (read_stream, write_stream),
+                    session_type(read_stream, write_stream) as session,
+                ):
+                    await session.initialize()
+                    listed = await session.list_tools()
+                    names = frozenset(
+                        name
+                        for item in listed.tools
+                        if isinstance((name := getattr(item, "name", None)), str)
+                    )
+                    if tool is None:
+                        return names, None
+                    if tool.value not in names:
+                        raise McpTransportError(
+                            TransportFailureKind.MISSING_TOOL,
+                            f"pinned MCP server does not expose required tool {tool.value}",
                         )
-                        if tool is None:
-                            return names, None
-                        if tool.value not in names:
-                            raise McpTransportError(
-                                TransportFailureKind.MISSING_TOOL,
-                                f"pinned MCP server does not expose required tool {tool.value}",
-                            )
-                        request_started[0] = True
-                        result = await session.call_tool(tool.value, arguments=arguments)
-                        raw = _extract_text_result(result, self._max_response_chars)
-                        if bool(getattr(result, "isError", False)):
-                            raise McpTransportError(
-                                TransportFailureKind.PROTOCOL,
-                                "MCP server returned a tool-level protocol error",
-                                request_started=True,
-                                stderr_excerpt=raw,
-                            )
-                        return names, raw
+                    request_started[0] = True
+                    result = await session.call_tool(tool.value, arguments=arguments)
+                    raw = _extract_text_result(result, self._max_response_chars)
+                    if bool(getattr(result, "isError", False)):
+                        raise McpTransportError(
+                            TransportFailureKind.PROTOCOL,
+                            "MCP server returned a tool-level protocol error",
+                            request_started=True,
+                            stderr_excerpt=raw,
+                        )
+                    return names, raw
             except McpTransportError:
                 raise
             except (FileNotFoundError, PermissionError, OSError) as exc:
@@ -349,21 +352,19 @@ def _effective_timeout(controls: OperationControls) -> float:
 
 
 async def _run_controlled(
-    awaitable: Any,
+    awaitable: Coroutine[Any, Any, T],
     controls: OperationControls,
     request_started: list[bool],
-) -> Any:
+) -> T:
     timeout = _effective_timeout(controls)
     if timeout <= 0:
-        if hasattr(awaitable, "close"):
-            awaitable.close()
+        awaitable.close()
         raise McpTransportError(TransportFailureKind.TIMEOUT, "MCP deadline already elapsed")
     if controls.cancellation is not None and controls.cancellation.is_cancelled:
-        if hasattr(awaitable, "close"):
-            awaitable.close()
+        awaitable.close()
         raise McpTransportError(TransportFailureKind.CANCELLED, "MCP operation was cancelled")
 
-    task = asyncio.create_task(awaitable)
+    task: asyncio.Task[T] = asyncio.create_task(awaitable)
     started_at = monotonic()
     try:
         while True:
@@ -386,9 +387,7 @@ async def _run_controlled(
                     "MCP operation exceeded its timeout/deadline",
                     request_started=request_started[0],
                 )
-            done, _ = await asyncio.wait(
-                {task}, timeout=min(_CANCEL_POLL_SECONDS, remaining)
-            )
+            done, _ = await asyncio.wait({task}, timeout=min(_CANCEL_POLL_SECONDS, remaining))
             if done:
                 return await task
     except asyncio.CancelledError:
