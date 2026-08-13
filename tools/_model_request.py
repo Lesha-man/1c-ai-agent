@@ -131,10 +131,10 @@ class ModelRequest:
                     ModelFailureKind.CONTEXT_LIMIT,
                     f"context segment {segment.segment_id!r} exceeds the per-segment budget",
                 )
-        if (
-            sum(len(item.content) + len(item.provenance or "") for item in self.segments)
-            > self.budget.max_total_chars
-        ):
+        context_chars = sum(
+            len(item.content) + len(item.provenance or "") for item in self.segments
+        )
+        if context_chars > self.budget.max_total_chars:
             raise ModelContractError(
                 ModelFailureKind.CONTEXT_LIMIT,
                 "model request context exceeds the total context budget",
@@ -154,6 +154,7 @@ class ModelRequest:
                 ModelFailureKind.CONTEXT_LIMIT,
                 "model tool schemas exceed their context budget",
             )
+        output_schema_chars = 0
         if self.output_schema is not None:
             output_schema_chars = len(_canonical_json(self.output_schema.to_json_schema()))
             if output_schema_chars > self.budget.max_output_schema_chars:
@@ -161,6 +162,11 @@ class ModelRequest:
                     ModelFailureKind.CONTEXT_LIMIT,
                     "structured output schema exceeds its context budget",
                 )
+        if context_chars + tool_schema_chars + output_schema_chars > self.budget.max_total_chars:
+            raise ModelContractError(
+                ModelFailureKind.CONTEXT_LIMIT,
+                "model request context and schemas exceed the total input budget",
+            )
 
 
 @dataclass(frozen=True, slots=True)
