@@ -1,0 +1,25 @@
+{
+  "schema_version": 1,
+  "repository": "Adam-Rubinstein/1C_mcp",
+  "revision": "a838104bd9ed0083892fc5519d09662b821edeff",
+  "license": "MIT",
+  "runtime": {
+    "mcp_sdk": "mcp==1.29.0",
+    "mcp_sdk_tag_revision": "98b7159cb89274964055d2c016e3360a551280d0"
+  },
+  "materialized_paths": [
+    "LICENSE",
+    "requirements.txt",
+    "packages/shared",
+    "packages/mcp-1c-files",
+    "packages/mcp-1c-dump",
+    "packages/mcp-1c-load"
+  ],
+  "audited_allowlist": {
+    "search_code": "mcp-1c-files/files_search",
+    "read_text": "mcp-1c-files/files_read",
+    "dump_objects": "mcp-1c-dump/dump_objects",
+    "load_changes": "mcp-1c-load/load_objects"
+  },
+  "update_policy": "explicit-review-only"
+}
