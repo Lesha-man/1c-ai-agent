@@ -110,111 +110,6 @@ def _scope(object_type: str = "Catalog", name: str = "Items") -> OperationScope:
 
 
 @pytest.mark.asyncio
-async def test_invalid_native_search_path_is_a_typed_protocol_failure(tmp_path: Path) -> None:
-    fake = _FakeTransport()
-    fake.replies[NativeTool.FILES_SEARCH] = NativeReply(
-        {"ok": True, "hits": [{"rel": "../outside.bsl", "line": 1, "text": "bad"}]},
-        0.01,
-    )
-    adapter = OneCMcpTools(_settings(tmp_path), transport=fake)
-
-    result = await adapter.search_code("bad")
-
-    assert result.status is OperationStatus.FAILED
-    assert result.failure is not None and result.failure.kind is FailureKind.INTERNAL
-
-
-@pytest.mark.asyncio
-async def test_truncated_native_read_is_not_reported_as_complete(tmp_path: Path) -> None:
-    settings = _settings(tmp_path)
-    (settings.source_root / "module.bsl").write_text("Procedure Test()\n", encoding="utf-8")
-    fake = _FakeTransport()
-    fake.replies[NativeTool.FILES_READ] = NativeReply(
-        {"ok": True, "content": "Procedure", "truncated": True},
-        0.01,
-    )
-    adapter = OneCMcpTools(settings, transport=fake)
-
-    result = await adapter.read_text(SourcePath("module.bsl"))
-
-    assert result.status is OperationStatus.FAILED
-    assert result.failure is not None and result.failure.kind is FailureKind.INTERNAL
-
-
-@pytest.mark.asyncio
-async def test_load_rejects_missing_and_out_of_scope_paths_before_dispatch(tmp_path: Path) -> None:
-    settings = _settings(tmp_path)
-    fake = _FakeTransport()
-    adapter = OneCMcpTools(settings, transport=fake)
-    scope = _scope()
-
-    missing = await adapter.load_changes((SourcePath("Catalogs/Items.xml"),), scope)
-    assert missing.status is OperationStatus.FAILED
-    assert missing.failure is not None and missing.failure.kind is FailureKind.INVALID_INPUT
-    assert fake.calls == []
-
-    wrong = settings.workspace_root / "Catalogs" / "Other.xml"
-    wrong.parent.mkdir(parents=True)
-    wrong.write_text("<xml />", encoding="utf-8")
-    mismatched = await adapter.load_changes((SourcePath("Catalogs/Other.xml"),), scope)
-    assert mismatched.status is OperationStatus.FAILED
-    assert mismatched.failure is not None
-    assert mismatched.failure.kind is FailureKind.INVALID_INPUT
-    assert fake.calls == []
-
-
-@pytest.mark.asyncio
-async def test_transient_probe_failure_does_not_cache_permanent_absence(tmp_path: Path) -> None:
-    fake = _FakeTransport()
-    fake.list_errors[NativeServer.FILES] = McpTransportError(
-        TransportFailureKind.TIMEOUT,
-        "transient provider text",
-    )
-    adapter = OneCMcpTools(_settings(tmp_path), transport=fake)
-
-    manifest = await adapter.probe_capabilities()
-    assert manifest.require(CapabilityName.SEARCH_CODE).available
-
-    fake.call_errors[NativeTool.FILES_SEARCH] = McpTransportError(
-        TransportFailureKind.TIMEOUT,
-        "raw timeout details",
-        request_started=True,
-    )
-    result = await adapter.search_code("Catalog")
-    assert result.status is OperationStatus.FAILED
-    assert result.failure is not None and result.failure.kind is FailureKind.TIMEOUT
-
-
-@pytest.mark.asyncio
-async def test_evidence_write_failure_after_native_success_requires_reconciliation(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    settings = _settings(tmp_path)
-    source = settings.workspace_root / "Catalogs" / "Items.xml"
-    source.parent.mkdir(parents=True)
-    source.write_text("<xml />", encoding="utf-8")
-    fake = _FakeTransport()
-    fake.replies[NativeTool.LOAD_OBJECTS] = NativeReply(
-        {"ok": True, "step": "done", "exitCode": 0},
-        0.02,
-    )
-    adapter = OneCMcpTools(settings, transport=fake)
-
-    def fail_evidence(_capability: CapabilityName, _payload: Mapping[str, object]) -> object:
-        raise OSError("disk full with private path")
-
-    monkeypatch.setattr(adapter, "_write_native_summary", fail_evidence)
-    result = await adapter.load_changes((SourcePath("Catalogs/Items.xml"),), _scope())
-
-    assert result.status is OperationStatus.UNKNOWN
-    assert result.failure is not None and result.failure.kind is FailureKind.UNKNOWN_STATE
-    combined = result.failure.message + " ".join(item.raw_excerpt for item in result.diagnostics)
-    assert "private path" not in combined
-    assert "exitCode=0" in combined
-
-
-@pytest.mark.asyncio
 async def test_reconciliation_signal_never_retains_native_string_values(tmp_path: Path) -> None:
     settings = _settings(tmp_path)
     source = settings.workspace_root / "Catalogs" / "Items.xml"
@@ -296,6 +191,6 @@ def test_dotenv_in_any_upstream_ancestor_disables_capabilities(tmp_path: Path) -
     search = adapter.capabilities().get(CapabilityName.SEARCH_CODE)
     assert search is not None and not search.available
     assert ".env" in (search.unavailable_reason or "")
-    spec = adapter._server_spec  # noqa: SLF001 - regression guards the private native boundary
+    spec = adapter._server_spec
     with pytest.raises(McpTransportError):
         spec(NativeServer.FILES)

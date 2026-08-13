@@ -125,7 +125,7 @@ class HardeningTransport:
         self,
         server: McpServerSpec,
         controls: OperationControls,
-    ) -> frozenset{NativeTool}:
+    ) -> frozenset[NativeTool]:
         self._outcome_signal.set(None)
         return await self._inner.list_tools(server, controls)
 
