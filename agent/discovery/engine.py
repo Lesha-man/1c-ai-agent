@@ -53,14 +53,14 @@ class DiscoveryEngine:
         for term in search_terms:
             result = await self._tools.search_code(term, controls)
             if result.status is not OperationStatus.SUCCEEDED or result.value is None:
-                item, cancelled = record_operation_failure(
+                failure_item, cancelled = record_operation_failure(
                     failures,
                     truncation,
                     request.budget,
                     term,
                     result,
                 )
-                unresolved.add(failure_question("search", term, item))
+                unresolved.add(failure_question("search", term, failure_item))
                 if cancelled:
                     break
                 continue
@@ -78,7 +78,7 @@ class DiscoveryEngine:
         reserve = _dependency_reserve(request)
         initial_limit = max(1, request.budget.max_candidates - reserve)
         pending = direct_ranked[:initial_limit]
-        selected = {item.source_path.value: item for item in pending}
+        selected = {candidate.source_path.value: candidate for candidate in pending}
 
         snapshots: dict[str, str] = {}
         digests: dict[str, str] = {}
@@ -94,16 +94,12 @@ class DiscoveryEngine:
                 truncation,
             )
 
-        omitted = [
-            item
-            for item in direct_ranked[initial_limit:]
-            if item.source_path.value not in selected
-        ]
+        omitted = [candidate for candidate in direct_ranked[initial_limit:] if candidate.source_path.value not in selected]
         if not cancelled and omitted and len(selected) < request.budget.max_candidates:
             capacity = request.budget.max_candidates - len(selected)
             backfill = omitted[:capacity]
-            for item in backfill:
-                selected[item.source_path.value] = item
+            for candidate in backfill:
+                selected[candidate.source_path.value] = candidate
 
             no_expand = replace(
                 request.budget,

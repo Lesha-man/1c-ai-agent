@@ -162,9 +162,7 @@ async def test_dependency_snippet_is_centered_on_referenced_member() -> None:
     )
     tools = ReviewTools(
         {
-            "sale validation": (
-                SearchMatch(document, "SharedChecks.Validate();", 1),
-            ),
+            "sale validation": (SearchMatch(document, "SharedChecks.Validate();", 1),),
             "SharedChecks": (SearchMatch(metadata, "SharedChecks", 1),),
         },
         {
@@ -196,12 +194,7 @@ async def test_dependency_snippet_is_centered_on_referenced_member() -> None:
 async def test_unused_dependency_reserve_is_backfilled_with_direct_candidates() -> None:
     paths = tuple(SourcePath(f"Catalogs/C{index}.xml") for index in range(4))
     tools = ReviewTools(
-        {
-            "customer": tuple(
-                SearchMatch(path, "customer", 1)
-                for path in paths
-            )
-        },
+        {"customer": tuple(SearchMatch(path, "customer", 1) for path in paths)},
         {path.value: "<Catalog/>\n" for path in paths},
     )
 
