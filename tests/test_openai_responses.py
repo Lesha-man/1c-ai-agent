@@ -6,6 +6,7 @@ from collections.abc import Mapping
 from typing import Any
 
 import pytest
+from openai import OpenAIError
 
 import integrations.llm.openai.adapter as adapter_module
 from integrations.llm.openai import OpenAIResponsesModel, OpenAIResponsesSettings
@@ -57,17 +58,17 @@ class _Delay:
         self.response = response
 
 
-class RateLimitError(Exception):
+class RateLimitError(OpenAIError):
     status_code = 429
     request_id = "req-rate"
 
 
-class AuthenticationError(Exception):
+class AuthenticationError(OpenAIError):
     status_code = 401
     request_id = "req-auth"
 
 
-class BadRequestError(Exception):
+class BadRequestError(OpenAIError):
     status_code = 400
     request_id = "req-context"
 
@@ -215,8 +216,10 @@ async def test_structured_output_is_normalized_and_usage_is_preserved() -> None:
     assert result.usage is not None and result.usage.total_tokens == 15
     text = fake.responses.calls[0]["text"]
     assert isinstance(text, Mapping)
-    assert text["format"]["type"] == "json_schema"  # type: ignore[index]
-    assert text["format"]["strict"] is True  # type: ignore[index]
+    text_format = text["format"]
+    assert isinstance(text_format, Mapping)
+    assert text_format["type"] == "json_schema"
+    assert text_format["strict"] is True
 
 
 @pytest.mark.asyncio
@@ -389,6 +392,20 @@ async def test_authentication_and_context_failures_are_not_retried() -> None:
     assert context_result.failure is not None
     assert context_result.failure.kind is ModelFailureKind.CONTEXT_LIMIT
     assert len(context.responses.calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_non_provider_programming_error_is_not_normalized_or_retried() -> None:
+    fake = _FakeClient([RuntimeError("programming bug")])
+    model = OpenAIResponsesModel(
+        OpenAIResponsesSettings("model", max_transport_retries=3, retry_backoff_seconds=0),
+        client=fake,
+    )
+
+    with pytest.raises(RuntimeError, match="programming bug"):
+        await model.invoke(_request())
+
+    assert len(fake.responses.calls) == 1
 
 
 @pytest.mark.asyncio

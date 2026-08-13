@@ -8,6 +8,8 @@ from math import isfinite
 from time import monotonic
 from typing import Any, Protocol, cast
 
+from openai import OpenAIError
+
 from tools.model import (
     DEFAULT_MODEL_CONTROLS,
     ContextSegmentKind,
@@ -208,7 +210,7 @@ class OpenAIResponsesModel:
                     message="OpenAI model invocation exceeded its timeout/deadline",
                     duration_seconds=0.0,
                 )
-            except Exception as exc:
+            except OpenAIError as exc:
                 result = _normalize_provider_exception(exc)
 
             if (
@@ -465,11 +467,15 @@ def _normalize_failed_response(
     if isinstance(code, str) and "context" in code.lower():
         kind = ModelFailureKind.CONTEXT_LIMIT
     else:
-        kind = {
-            "rate_limit_exceeded": ModelFailureKind.RATE_LIMIT,
-            "server_error": ModelFailureKind.UNAVAILABLE,
-            "invalid_prompt": ModelFailureKind.CONFIGURATION,
-        }.get(code, ModelFailureKind.UNKNOWN)
+        kind = (
+            {
+                "rate_limit_exceeded": ModelFailureKind.RATE_LIMIT,
+                "server_error": ModelFailureKind.UNAVAILABLE,
+                "invalid_prompt": ModelFailureKind.CONFIGURATION,
+            }.get(code, ModelFailureKind.UNKNOWN)
+            if code is not None
+            else ModelFailureKind.UNKNOWN
+        )
     return ModelTurnResult.failed(
         kind=kind,
         message=f"OpenAI response failed ({kind.value})",
@@ -479,7 +485,7 @@ def _normalize_failed_response(
     )
 
 
-def _normalize_provider_exception(exc: Exception) -> ModelTurnResult:
+def _normalize_provider_exception(exc: OpenAIError) -> ModelTurnResult:
     class_name = type(exc).__name__
     code = getattr(exc, "code", None)
     status_code = getattr(exc, "status_code", None)
