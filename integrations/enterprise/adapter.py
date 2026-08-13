@@ -102,7 +102,17 @@ class EnterpriseAcceptanceAdapter(EnterpriseSurface):
                 "Enterprise evidence validation failed",
             )
 
-        diagnostics = (Diagnostic.bounded(f"enterprise.{result.outcome.value}", result.summary),)
+        diagnostics_items = [
+            Diagnostic.bounded(f"enterprise.{result.outcome.value}", result.summary)
+        ]
+        if not result.cleanup_confirmed:
+            diagnostics_items.append(
+                Diagnostic.bounded(
+                    "enterprise.cleanup-unconfirmed",
+                    "Enterprise resource cleanup could not be fully confirmed",
+                )
+            )
+        diagnostics = tuple(diagnostics_items)
         if result.outcome is EnterpriseOutcome.PASSED:
             return OperationResult(
                 operation=CapabilityName.RUN_TEST,
