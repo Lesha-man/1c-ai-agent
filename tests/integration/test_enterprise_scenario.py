@@ -10,7 +10,7 @@ from integrations.enterprise import (
     AcceptanceStep,
     AcceptanceStepKind,
 )
-from tools.onec import TestScenarioId
+from tools.onec import TestScenarioId as ScenarioId
 
 
 def _scenario(
@@ -24,7 +24,7 @@ def _scenario(
     schema_version: int = ACCEPTANCE_SCENARIO_SCHEMA_VERSION,
 ) -> AcceptanceScenario:
     return AcceptanceScenario(
-        scenario_id=TestScenarioId("fixture.web-ready"),
+        scenario_id=ScenarioId("fixture.web-ready"),
         name=name,
         steps=steps or (AcceptanceStep("ready", AcceptanceStepKind.WEB_CLIENT_READY),),
         timeout_seconds=timeout_seconds,

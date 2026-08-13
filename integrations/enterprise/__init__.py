@@ -1,5 +1,7 @@
-"""Structured 1C:Enterprise acceptance scenario contracts."""
+"""Structured 1C:Enterprise acceptance testing behind the stable OneCTools boundary."""
 
+from ._types import EnterpriseBackend, EnterpriseBackendResult, EnterpriseOutcome, EnterpriseStepResult
+from .adapter import EnterpriseAcceptanceAdapter
 from .scenario import (
     ACCEPTANCE_SCENARIO_SCHEMA_VERSION,
     AcceptanceCapability,
@@ -18,4 +20,9 @@ __all__ = [
     "AcceptanceScenario",
     "AcceptanceStep",
     "AcceptanceStepKind",
+    "EnterpriseAcceptanceAdapter",
+    "EnterpriseBackend",
+    "EnterpriseBackendResult",
+    "EnterpriseOutcome",
+    "EnterpriseStepResult",
 ]
