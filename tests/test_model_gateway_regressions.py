@@ -27,6 +27,7 @@ from tools.model import (
     RawToolCall,
     ToolCallIntent,
     ToolSchema,
+    normalize_response,
     semantic_tool_schemas,
 )
 from tools.onec import Capability, CapabilityManifest, CapabilityName, MutationEffect
@@ -191,7 +192,7 @@ async def test_scripted_deadline_covers_response_normalization(
         ModelFinishReason.STOP,
         structured_output_json="{}",
     )
-    original = scripted_module.normalize_response
+    original = normalize_response
 
     def slow_normalize(
         request_arg: ModelRequest,

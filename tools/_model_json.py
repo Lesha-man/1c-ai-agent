@@ -277,7 +277,7 @@ def _validate_json_value(schema: JsonSchema, value: object, *, path: str, depth:
         raise JsonValidationError(f"{path} must be null")
 
 
-def _validate_numeric_bounds(schema: JsonSchema, value: int | float, path: str) -> None:
+def _validate_numeric_bounds(schema: JsonSchema, value: float, path: str) -> None:
     if schema.minimum is not None and value < schema.minimum:
         raise JsonValidationError(f"{path} is below its minimum")
     if schema.maximum is not None and value > schema.maximum:
