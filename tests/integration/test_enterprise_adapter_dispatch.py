@@ -4,8 +4,13 @@ from pathlib import Path
 
 import pytest
 
-from integrations.enterprise import AcceptanceScenario, AcceptanceStep, AcceptanceStepKind
-from integrations.enterprise import EnterpriseAcceptanceAdapter, EnterpriseBackendResult, EnterpriseOutcome
+from integrations.enterprise import (
+    AcceptanceScenario,
+    AcceptanceStep,
+    AcceptanceStepKind,
+    EnterpriseAcceptanceAdapter,
+)
+from integrations.enterprise._types import EnterpriseBackendResult, EnterpriseOutcome
 from tools.onec import FailureKind, OperationControls
 from tools.onec import TestScenarioId as ScenarioId
 

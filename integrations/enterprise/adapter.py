@@ -102,9 +102,7 @@ class EnterpriseAcceptanceAdapter(EnterpriseSurface):
                 "Enterprise evidence validation failed",
             )
 
-        diagnostics = (
-            Diagnostic.bounded(f"enterprise.{result.outcome.value}", result.summary),
-        )
+        diagnostics = (Diagnostic.bounded(f"enterprise.{result.outcome.value}", result.summary),)
         if result.outcome is EnterpriseOutcome.PASSED:
             return OperationResult(
                 operation=CapabilityName.RUN_TEST,

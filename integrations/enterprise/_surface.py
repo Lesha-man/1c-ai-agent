@@ -85,9 +85,7 @@ class EnterpriseSurface:
         self, path: SourcePath, controls: OperationControls = DEFAULT_CONTROLS
     ) -> OperationResult[TextSnapshot]:
         del path, controls
-        return cast(
-            OperationResult[TextSnapshot], self._unavailable(CapabilityName.READ_TEXT)
-        )
+        return cast(OperationResult[TextSnapshot], self._unavailable(CapabilityName.READ_TEXT))
 
     async def write_text(
         self,
@@ -123,17 +121,13 @@ class EnterpriseSurface:
         self, controls: OperationControls = DEFAULT_CONTROLS
     ) -> OperationResult[None]:
         del controls
-        return cast(
-            OperationResult[None], self._unavailable(CapabilityName.CHECK_CONFIGURATION)
-        )
+        return cast(OperationResult[None], self._unavailable(CapabilityName.CHECK_CONFIGURATION))
 
     async def update_database(
         self, controls: OperationControls = DEFAULT_CONTROLS
     ) -> OperationResult[None]:
         del controls
-        return cast(
-            OperationResult[None], self._unavailable(CapabilityName.UPDATE_DATABASE)
-        )
+        return cast(OperationResult[None], self._unavailable(CapabilityName.UPDATE_DATABASE))
 
     def _unavailable(
         self,
