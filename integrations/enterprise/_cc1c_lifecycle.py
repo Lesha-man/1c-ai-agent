@@ -1,0 +1,171 @@
+from __future__ import annotations
+
+import os
+import shutil
+from pathlib import Path
+from time import perf_counter
+
+from tools.onec import OperationControls
+
+from ._cc1c_process import TreeProcessOutcome, WindowsOwnedTreeRunner
+from ._cc1c_source import Cc1cWebTestSettings
+
+_CHILD_ENV_ALLOWLIST = frozenset(
+    {
+        "APPDATA",
+        "COMSPEC",
+        "HOME",
+        "HOMEDRIVE",
+        "HOMEPATH",
+        "LOCALAPPDATA",
+        "PATH",
+        "PATHEXT",
+        "SYSTEMROOT",
+        "TEMP",
+        "TMP",
+        "USERPROFILE",
+        "WINDIR",
+    }
+)
+
+
+def child_environment(browser_root: Path) -> dict[str, str]:
+    environment = {
+        key: value
+        for key, value in os.environ.items()
+        if key.upper() in _CHILD_ENV_ALLOWLIST
+    }
+    environment["PLAYWRIGHT_BROWSERS_PATH"] = str(browser_root)
+    environment["WEB_TEST_PRESERVE_CLIPBOARD"] = "0"
+    return environment
+
+
+def remaining_controls(controls: OperationControls, deadline: float) -> OperationControls:
+    remaining = max(0.001, deadline - perf_counter())
+    return OperationControls(
+        timeout_seconds=remaining,
+        deadline=controls.deadline,
+        cancellation=controls.cancellation,
+    )
+
+
+async def publish(
+    settings: Cc1cWebTestSettings,
+    runner: WindowsOwnedTreeRunner,
+    environment: dict[str, str],
+    controls: OperationControls,
+) -> TreeProcessOutcome:
+    seed = settings.runtime_root / "apache-seed"
+    try:
+        shutil.copytree(seed, settings.apache_root, symlinks=False)
+    except OSError as exc:
+        return TreeProcessOutcome(
+            started=False,
+            exit_code=None,
+            stderr=f"could not create run-owned Apache copy: {exc}",
+        )
+    powershell = Path(shutil.which("powershell.exe") or "powershell.exe")
+    web_publish = settings.runtime_root / "web-publish" / "web-publish.ps1"
+    return await runner.run(
+        powershell,
+        (
+            "-NoProfile",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-File",
+            str(web_publish),
+            "-V8Path",
+            str(settings.onec_bin),
+            "-InfoBasePath",
+            str(settings.infobase_path),
+            "-AppName",
+            settings.publication_name,
+            "-ApachePath",
+            str(settings.apache_root),
+            "-Port",
+            str(settings.port),
+        ),
+        controls,
+        cwd=settings.run_root,
+        env=environment,
+    )
+
+
+async def stop_apache(
+    settings: Cc1cWebTestSettings,
+    runner: WindowsOwnedTreeRunner,
+    environment: dict[str, str],
+) -> bool:
+    httpd = settings.apache_root / "bin" / "httpd.exe"
+    powershell = shutil.which("powershell.exe")
+    if not httpd.exists():
+        return True
+    if powershell is None:
+        return False
+    script = (
+        "$target=[System.IO.Path]::GetFullPath($args[0]); "
+        "$p=@(Get-Process httpd -ErrorAction SilentlyContinue | Where-Object { "
+        "try { [System.IO.Path]::GetFullPath($_.Path) -ieq $target } catch { $false } "
+        "}); $p | Stop-Process -Force -ErrorAction SilentlyContinue; "
+        "Start-Sleep -Milliseconds 200; "
+        "$left=@(Get-Process httpd -ErrorAction SilentlyContinue | Where-Object { "
+        "try { [System.IO.Path]::GetFullPath($_.Path) -ieq $target } catch { $false } "
+        "}); if($left.Count -gt 0){exit 2}else{exit 0}"
+    )
+    outcome = await runner.run(
+        Path(powershell),
+        ("-NoProfile", "-Command", script, str(httpd)),
+        OperationControls(timeout_seconds=15.0),
+        env=environment,
+    )
+    return _cleanup_succeeded(outcome)
+
+
+async def stop_browser_children(
+    browser_root: Path,
+    runner: WindowsOwnedTreeRunner,
+    environment: dict[str, str],
+) -> bool:
+    powershell = shutil.which("powershell.exe")
+    if powershell is None or not browser_root.exists():
+        return powershell is not None or not browser_root.exists()
+    script = (
+        "$root=[System.IO.Path]::GetFullPath($args[0]).TrimEnd('\\')+'\\'; "
+        "$p=@(Get-Process -ErrorAction SilentlyContinue | Where-Object { "
+        "try { $path=[System.IO.Path]::GetFullPath($_.Path); "
+        "$path.StartsWith($root,[System.StringComparison]::OrdinalIgnoreCase) } "
+        "catch { $false } }); "
+        "$p | Stop-Process -Force -ErrorAction SilentlyContinue; "
+        "Start-Sleep -Milliseconds 200; "
+        "$left=@(Get-Process -ErrorAction SilentlyContinue | Where-Object { "
+        "try { $path=[System.IO.Path]::GetFullPath($_.Path); "
+        "$path.StartsWith($root,[System.StringComparison]::OrdinalIgnoreCase) } "
+        "catch { $false } }); if($left.Count -gt 0){exit 2}else{exit 0}"
+    )
+    outcome = await runner.run(
+        Path(powershell),
+        ("-NoProfile", "-Command", script, str(browser_root)),
+        OperationControls(timeout_seconds=15.0),
+        env=environment,
+    )
+    return _cleanup_succeeded(outcome)
+
+
+def remove_generated_web_test_artifacts(web_test_dir: Path) -> bool:
+    artifact = web_test_dir / "error-shot.png"
+    try:
+        if artifact.exists() or artifact.is_symlink():
+            artifact.unlink()
+    except OSError:
+        return False
+    return not artifact.exists() and not artifact.is_symlink()
+
+
+def _cleanup_succeeded(outcome: TreeProcessOutcome) -> bool:
+    return (
+        outcome.started
+        and not outcome.timed_out
+        and not outcome.cancelled
+        and outcome.exit_code == 0
+        and outcome.termination_confirmed
+    )

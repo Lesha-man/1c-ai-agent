@@ -1,0 +1,115 @@
+from __future__ import annotations
+
+from ._cc1c_evidence import result_with_evidence
+from ._cc1c_process import TreeProcessOutcome
+from ._cc1c_protocol import _parse_web_test_output
+from ._cc1c_source import Cc1cWebTestSettings
+from ._cc1c_terminal import process_terminal
+from ._types import EnterpriseBackendResult, EnterpriseOutcome
+from .scenario import AcceptanceScenario
+
+
+def normalize_web_execution(
+    settings: Cc1cWebTestSettings,
+    scenario: AcceptanceScenario,
+    started: float,
+    execution: TreeProcessOutcome,
+) -> EnterpriseBackendResult:
+    terminal = _process_failure(started, execution)
+    if terminal is not None:
+        return terminal
+    parsed = _parse_web_test_output(execution.stdout)
+    if parsed is None:
+        return _protocol_or_browser_failure(settings, scenario, started, execution)
+    steps, outer_ok, outer_error = parsed
+    if steps and not steps[-1].passed:
+        outcome = (
+            EnterpriseOutcome.ASSERTION_FAILED
+            if outer_error.startswith("ONEC_AI_ASSERTION:")
+            else EnterpriseOutcome.APPLICATION_ERROR
+        )
+        return result_with_evidence(
+            settings,
+            scenario,
+            outcome,
+            started,
+            steps[-1].summary,
+            steps,
+            execution_started=True,
+        )
+    if not outer_ok or execution.exit_code != 0:
+        return result_with_evidence(
+            settings,
+            scenario,
+            EnterpriseOutcome.APPLICATION_ERROR,
+            started,
+            "1C web client reported an application/runtime error",
+            steps,
+            execution_started=True,
+        )
+    return result_with_evidence(
+        settings,
+        scenario,
+        EnterpriseOutcome.PASSED,
+        started,
+        "Enterprise acceptance scenario passed",
+        steps,
+        execution_started=True,
+    )
+
+
+def _process_failure(
+    started: float,
+    execution: TreeProcessOutcome,
+) -> EnterpriseBackendResult | None:
+    if execution.cancelled:
+        return process_terminal(
+            EnterpriseOutcome.CANCELLED,
+            started,
+            "Enterprise web-test cancelled",
+            execution,
+            execution_started=execution.started,
+        )
+    if execution.timed_out:
+        return process_terminal(
+            EnterpriseOutcome.TIMEOUT,
+            started,
+            "Enterprise web-test timed out",
+            execution,
+            execution_started=execution.started,
+        )
+    if not execution.started:
+        return process_terminal(
+            EnterpriseOutcome.BROWSER_ERROR,
+            started,
+            "Enterprise web-test process could not start",
+            execution,
+        )
+    return None
+
+
+def _protocol_or_browser_failure(
+    settings: Cc1cWebTestSettings,
+    scenario: AcceptanceScenario,
+    started: float,
+    execution: TreeProcessOutcome,
+) -> EnterpriseBackendResult:
+    outcome = (
+        EnterpriseOutcome.BROWSER_ERROR
+        if execution.exit_code not in {0, None} and not execution.stdout.strip()
+        else EnterpriseOutcome.PROTOCOL_ERROR
+    )
+    summary = (
+        "Enterprise web client/browser connection failed"
+        if outcome is EnterpriseOutcome.BROWSER_ERROR
+        else "pinned web-test returned malformed structured output"
+    )
+    return result_with_evidence(
+        settings,
+        scenario,
+        outcome,
+        started,
+        summary,
+        (),
+        execution_started=True,
+    )

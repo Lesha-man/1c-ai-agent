@@ -1,0 +1,88 @@
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+from pathlib import Path
+
+from integrations.cc_1c_skills import SkillCatalog
+
+from ._cc1c_paths import (
+    absolute,
+    port_available,
+    require_child,
+    require_real_directory,
+    require_real_file,
+    runtime_matches_pinned_source,
+)
+
+_SAFE_NAME = re.compile(r"^[a-z0-9][a-z0-9_-]{0,62}$")
+
+
+@dataclass(frozen=True, slots=True)
+class Cc1cWebTestSettings:
+    run_id: str
+    run_root: Path
+    infobase_path: Path
+    evidence_root: Path
+    cc_skills_root: Path
+    runtime_root: Path
+    onec_bin: Path
+    apache_root: Path
+    publication_name: str
+    port: int
+
+    def __post_init__(self) -> None:
+        run_id = self.run_id.strip()
+        if not _SAFE_NAME.fullmatch(run_id):
+            raise ValueError("run_id must be a safe lowercase run-owned identifier")
+        publication = self.publication_name.strip().lower()
+        if not _SAFE_NAME.fullmatch(publication):
+            raise ValueError("publication_name must be a safe lowercase identifier")
+        if (
+            isinstance(self.port, bool)
+            or not isinstance(self.port, int)
+            or not 1024 <= self.port <= 65535
+        ):
+            raise ValueError("publication port must be between 1024 and 65535")
+        run_root = absolute(self.run_root)
+        infobase = absolute(self.infobase_path)
+        evidence = absolute(self.evidence_root)
+        cc_root = absolute(self.cc_skills_root)
+        runtime = absolute(self.runtime_root)
+        onec_bin = absolute(self.onec_bin)
+        apache = absolute(self.apache_root)
+        require_real_directory(run_root, "run_root")
+        require_child(infobase, run_root, "infobase_path")
+        require_child(apache, run_root, "apache_root")
+        require_child(runtime, run_root, "runtime_root")
+        if apache.exists() or apache.is_symlink():
+            raise ValueError(
+                "apache_root must not already exist; backend owns its run-specific copy"
+            )
+        if evidence == run_root or run_root in evidence.parents:
+            raise ValueError("evidence_root must be outside disposable run_root")
+        require_real_directory(evidence, "evidence_root")
+        marker = run_root / ".onec-ai-disposable-test"
+        require_real_file(marker, "disposable run marker")
+        if marker.read_text(encoding="utf-8").strip() != run_id:
+            raise ValueError("run_root is not marked as this adapter's disposable TEST run")
+        require_real_directory(infobase, "infobase_path")
+        require_real_file(infobase / "1Cv8.1CD", "disposable infobase database")
+        if not (onec_bin / "1cv8.exe").is_file() or not (onec_bin / "wsap24.dll").is_file():
+            raise ValueError("onec_bin must contain 1cv8.exe and wsap24.dll")
+        SkillCatalog(cc_root)
+        if not runtime_matches_pinned_source(cc_root, runtime):
+            raise ValueError("Enterprise runtime source does not match pinned cc-1c-skills")
+        object.__setattr__(self, "run_id", run_id)
+        object.__setattr__(self, "publication_name", publication)
+        object.__setattr__(self, "run_root", run_root)
+        object.__setattr__(self, "infobase_path", infobase)
+        object.__setattr__(self, "evidence_root", evidence)
+        object.__setattr__(self, "cc_skills_root", cc_root)
+        object.__setattr__(self, "runtime_root", runtime)
+        object.__setattr__(self, "onec_bin", onec_bin)
+        object.__setattr__(self, "apache_root", apache)
+
+
+def _port_available(port: int) -> bool:
+    return port_available(port)
