@@ -1,0 +1,29 @@
+{
+  "repository": "Adam-Rubinstein/1C_mcp",
+  "revision": "a838104bd9ed0083892fc5519d09662b821edeff",
+  "tree": "77b189154d86994a3e3643ac7805292469319aca",
+  "license": "MIT",
+  "license_file": "LICENSE",
+  "runtime": {
+    "mcp_python_sdk": "1.29.0",
+    "transport": "stdio",
+    "servers": {
+      "files": "packages/mcp-1c-files/server.py",
+      "dump": "packages/mcp-1c-dump/server.py",
+      "load": "packages/mcp-1c-load/server.py"
+    }
+  },
+  "expected_blobs": {
+    "LICENSE": "14fac913ccf80234b1848540089a3bbcb6e5283d",
+    "requirements.txt": "712b0bc3b08683261fc37f7c6862a65c26aebc9c",
+    "packages/mcp-1c-files/server.py": "41dbf430c711b058fb744acb039e1a6a9ce05f34",
+    "packages/mcp-1c-dump/server.py": "b69d4e811ea49f989ddd1bf321b544448f592509",
+    "packages/mcp-1c-load/server.py": "8a6af05c14314e892468ce7e0c1ea147d8f15d79",
+    "packages/shared/onec_mcp_shared/__init__.py": "d4e3a79d4fe0e2481535df07053ac3cee3360828",
+    "packages/shared/onec_mcp_shared/adopt_check.py": "6c404ccb7f4d20bc5e1501ffce67d112cbc5a29e",
+    "packages/shared/onec_mcp_shared/config_root.py": "635e06307b6c2457f980e4a87190614f3b302d92",
+    "packages/shared/onec_mcp_shared/server_run.py": "386dbeeb93ad2104f2e4b032f0f1da09162657aa",
+    "packages/shared/onec_mcp_shared/session.py": "943161740c61789c12b6e06308bfd76f7b589652",
+    "packages/shared/onec_mcp_shared/work_gates.py": "81e5f42818002d3d28e3257db7bc0cb94ff2f9c5"
+  }
+}

@@ -6,6 +6,7 @@ on:
     paths:
       - ".github/workflows/onec-smoke.yml"
       - "integrations/onec_cli/**"
+      - "integrations/onec_mcp/**"
       - "scripts/ci/**"
       - "fixtures/onec/**"
       - "tests/integration/**"
@@ -15,6 +16,7 @@ on:
     paths:
       - ".github/workflows/onec-smoke.yml"
       - "integrations/onec_cli/**"
+      - "integrations/onec_mcp/**"
       - "scripts/ci/**"
       - "fixtures/onec/**"
       - "tests/integration/**"
@@ -85,12 +87,18 @@ jobs:
         continue-on-error: true
         shell: powershell
         run: |
-          $ErrorActionPreference = "Stop"
+          $ErrorActionPreference = "Continue"
           try {
-              $output = (& python -m pip install -e ".[dev]" *>&1 | Out-String)
+              $pythonVersion = (& python --version 2>&1 | Out-String).Trim()
+              $output = (& python -m pip install -e ".[dev]" -r .\integrations\onec_mcp\requirements.txt 2>&1 | Out-String)
               $exitCode = $LASTEXITCODE
+              @"
+          python=$pythonVersion
+          exit_code=$exitCode
+          $output
+          "@ | Set-Content -Path .\ci-results\onec-install.txt -Encoding UTF8
+              Write-Host "python=$pythonVersion"
               Write-Host $output
-              $output | Set-Content -Path .\ci-results\onec-install.txt -Encoding UTF8
               if ($exitCode -ne 0) {
                   throw "pip install failed with exit code $exitCode"
               }
@@ -110,12 +118,15 @@ jobs:
         env:
           CI_RESULTS_DIR: ${{ github.workspace }}\ci-results\fixture
         run: |
-          $ErrorActionPreference = "Stop"
+          $ErrorActionPreference = "Continue"
           try {
-              $output = (& python -m pytest -m "integration and onec" -v *>&1 | Out-String)
+              $output = (& python -m pytest -m "integration and onec" -v 2>&1 | Out-String)
               $exitCode = $LASTEXITCODE
+              @"
+          exit_code=$exitCode
+          $output
+          "@ | Set-Content -Path .\ci-results\onec-integration.txt -Encoding UTF8
               Write-Host $output
-              $output | Set-Content -Path .\ci-results\onec-integration.txt -Encoding UTF8
               if ($exitCode -ne 0) {
                   throw "real 1C pytest failed with exit code $exitCode"
               }
