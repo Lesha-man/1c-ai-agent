@@ -13,7 +13,9 @@ from integrations.onec_mcp.bootstrap import materialize
 from tools.onec import CapabilityName
 
 _ROOT = "Adam-Rubinstein-1C_mcp-pinned"
-_LICENSE = b"MIT License\n\nPermission is hereby granted, free of charge, to any person obtaining a copy\n"
+_LICENSE = (
+    b"MIT License\n\nPermission is hereby granted, free of charge, to any person obtaining a copy\n"
+)
 _FILES: dict[str, bytes] = {
     "LICENSE": _LICENSE,
     "requirements.txt": b"mcp>=1.2.0\n",
@@ -31,14 +33,10 @@ _FILES: dict[str, bytes] = {
 
 def _install_fixture_manifest(monkeypatch: pytest.MonkeyPatch) -> None:
     expected = {
-        PurePosixPath(path): bootstrap_module._git_blob_sha(data)
-        for path, data in _FILES.items()
+        PurePosixPath(path): bootstrap_module._git_blob_sha(data) for path, data in _FILES.items()
     }
     directories = frozenset(
-        parent
-        for path in expected
-        for parent in path.parents
-        if str(parent) != "."
+        parent for path in expected for parent in path.parents if str(parent) != "."
     )
     monkeypatch.setattr(bootstrap_module, "_EXPECTED_BLOBS", expected)
     monkeypatch.setattr(bootstrap_module, "_EXPECTED_DIRECTORIES", directories)

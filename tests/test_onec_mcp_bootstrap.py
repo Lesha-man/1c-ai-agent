@@ -42,10 +42,7 @@ def _install_fixture_manifest(monkeypatch: pytest.MonkeyPatch) -> None:
         for path, data in _REQUIRED.items()
     }
     directories = frozenset(
-        parent
-        for path in expected
-        for parent in path.parents
-        if str(parent) != "."
+        parent for path in expected for parent in path.parents if str(parent) != "."
     )
     monkeypatch.setattr(bootstrap_module, "_EXPECTED_BLOBS", expected)
     monkeypatch.setattr(bootstrap_module, "_EXPECTED_DIRECTORIES", directories)

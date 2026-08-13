@@ -242,9 +242,7 @@ async def test_dump_and_load_use_fixed_test_only_native_arguments_and_semantic_e
     adapter = OneCMcpTools(settings, transport=fake)
 
     dump = await adapter.dump_objects((target,), scope)
-    load = await adapter.load_changes(
-        (SourcePath("Catalogs/Items/Ext/ManagerModule.bsl"),), scope
-    )
+    load = await adapter.load_changes((SourcePath("Catalogs/Items/Ext/ManagerModule.bsl"),), scope)
 
     assert dump.status is OperationStatus.SUCCEEDED
     assert dump.value == (SourcePath("Catalogs/Items/Ext/ManagerModule.bsl"),)

@@ -1,5 +1,6 @@
 from .adapter import MCP_SDK_VERSION, UPSTREAM_REPOSITORY, UPSTREAM_REVISION, OneCMcpSettings
-from .bootstrap import OneCMcpBootstrapError, materialize as materialize_onec_mcp
+from .bootstrap import OneCMcpBootstrapError
+from .bootstrap import materialize as materialize_onec_mcp
 from .safe_adapter import OneCMcpTools
 
 __all__ = [

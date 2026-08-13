@@ -24,18 +24,27 @@ _EXPECTED_BLOBS: dict[PurePosixPath, str] = {
     PurePosixPath("packages/mcp-1c-files/server.py"): "41dbf430c711b058fb744acb039e1a6a9ce05f34",
     PurePosixPath("packages/mcp-1c-dump/server.py"): "b69d4e811ea49f989ddd1bf321b544448f592509",
     PurePosixPath("packages/mcp-1c-load/server.py"): "8a6af05c14314e892468ce7e0c1ea147d8f15d79",
-    PurePosixPath("packages/shared/onec_mcp_shared/__init__.py"): "d4e3a79d4fe0e2481535df07053ac3cee3360828",
-    PurePosixPath("packages/shared/onec_mcp_shared/adopt_check.py"): "6c404ccb7f4d20bc5e1501ffce67d112cbc5a29e",
-    PurePosixPath("packages/shared/onec_mcp_shared/config_root.py"): "635e06307b6c2457f980e4a87190614f3b302d92",
-    PurePosixPath("packages/shared/onec_mcp_shared/server_run.py"): "386dbeeb93ad2104f2e4b032f0f1da09162657aa",
-    PurePosixPath("packages/shared/onec_mcp_shared/session.py"): "943161740c61789c12b6e06308bfd76f7b589652",
-    PurePosixPath("packages/shared/onec_mcp_shared/work_gates.py"): "81e5f42818002d3d28e3257db7bc0cb94ff2f9c5",
+    PurePosixPath(
+        "packages/shared/onec_mcp_shared/__init__.py"
+    ): "d4e3a79d4fe0e2481535df07053ac3cee3360828",
+    PurePosixPath(
+        "packages/shared/onec_mcp_shared/adopt_check.py"
+    ): "6c404ccb7f4d20bc5e1501ffce67d112cbc5a29e",
+    PurePosixPath(
+        "packages/shared/onec_mcp_shared/config_root.py"
+    ): "635e06307b6c2457f980e4a87190614f3b302d92",
+    PurePosixPath(
+        "packages/shared/onec_mcp_shared/server_run.py"
+    ): "386dbeeb93ad2104f2e4b032f0f1da09162657aa",
+    PurePosixPath(
+        "packages/shared/onec_mcp_shared/session.py"
+    ): "943161740c61789c12b6e06308bfd76f7b589652",
+    PurePosixPath(
+        "packages/shared/onec_mcp_shared/work_gates.py"
+    ): "81e5f42818002d3d28e3257db7bc0cb94ff2f9c5",
 }
 _EXPECTED_DIRECTORIES = frozenset(
-    parent
-    for path in _EXPECTED_BLOBS
-    for parent in path.parents
-    if str(parent) != "."
+    parent for path in _EXPECTED_BLOBS for parent in path.parents if str(parent) != "."
 )
 _RUNTIME_PREFIXES = (
     PurePosixPath("packages/shared"),
@@ -86,7 +95,9 @@ def _validate_existing(destination: Path) -> None:
     try:
         info = destination.lstat()
     except OSError as exc:
-        raise OneCMcpBootstrapError(f"cannot inspect existing materialization: {destination}") from exc
+        raise OneCMcpBootstrapError(
+            f"cannot inspect existing materialization: {destination}"
+        ) from exc
     if not _is_real_directory(info):
         raise OneCMcpBootstrapError("existing 1C_mcp materialization must be a real directory")
     _validate_materialization(destination)
@@ -113,7 +124,9 @@ def _validate_materialization(destination: Path) -> None:
         try:
             entries = list(directory.iterdir())
         except OSError as exc:
-            raise OneCMcpBootstrapError(f"cannot inspect materialized directory: {directory}") from exc
+            raise OneCMcpBootstrapError(
+                f"cannot inspect materialized directory: {directory}"
+            ) from exc
         for path in entries:
             relative = PurePosixPath(path.relative_to(destination).as_posix())
             if relative == PurePosixPath(REVISION_MARKER):
@@ -121,9 +134,13 @@ def _validate_materialization(destination: Path) -> None:
             try:
                 info = path.lstat()
             except OSError as exc:
-                raise OneCMcpBootstrapError(f"cannot inspect materialized path: {relative}") from exc
+                raise OneCMcpBootstrapError(
+                    f"cannot inspect materialized path: {relative}"
+                ) from exc
             if path.name.casefold() == ".env":
-                raise OneCMcpBootstrapError("materialized tree must not contain auto-loaded .env files")
+                raise OneCMcpBootstrapError(
+                    "materialized tree must not contain auto-loaded .env files"
+                )
             if relative in _EXPECTED_DIRECTORIES:
                 if not _is_real_directory(info):
                     raise OneCMcpBootstrapError(
@@ -156,7 +173,9 @@ def _validate_materialization(destination: Path) -> None:
     try:
         license_text = (destination / "LICENSE").read_text(encoding="utf-8", errors="strict")
     except (OSError, UnicodeError) as exc:
-        raise OneCMcpBootstrapError("materialized upstream LICENSE cannot be read as UTF-8") from exc
+        raise OneCMcpBootstrapError(
+            "materialized upstream LICENSE cannot be read as UTF-8"
+        ) from exc
     if "MIT License" not in license_text or "Permission is hereby granted" not in license_text:
         raise OneCMcpBootstrapError("materialized upstream LICENSE is not the reviewed MIT license")
 

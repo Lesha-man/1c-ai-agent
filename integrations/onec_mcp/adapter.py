@@ -105,11 +105,7 @@ class OneCMcpSettings:
         source = Path(os.path.abspath(self.source_root))
         workspace = Path(os.path.abspath(self.workspace_root))
         evidence = Path(os.path.abspath(self.evidence_root))
-        onec = (
-            None
-            if self.onec_executable is None
-            else Path(os.path.abspath(self.onec_executable))
-        )
+        onec = None if self.onec_executable is None else Path(os.path.abspath(self.onec_executable))
         infobase = (
             None
             if self.disposable_test_infobase is None
@@ -299,7 +295,9 @@ class OneCMcpTools:
         controls: OperationControls = DEFAULT_CONTROLS,
     ) -> OperationResult[tuple[SearchMatch, ...]]:
         if not query.strip():
-            return _invalid_input(CapabilityName.SEARCH_CODE, OperationScope.full(), "query is empty")
+            return _invalid_input(
+                CapabilityName.SEARCH_CODE, OperationScope.full(), "query is empty"
+            )
         unavailable = self._require_available(CapabilityName.SEARCH_CODE, OperationScope.full())
         if unavailable is not None:
             return unavailable
@@ -430,7 +428,9 @@ class OneCMcpTools:
                 if not isinstance(value, str):
                     raise _protocol("dumped path must be a string")
                 source_path = _workspace_relative(self._settings.workspace_root, Path(value))
-                if source_path.value.endswith(("objects.txt", "designer.out", "ConfigDumpInfo.xml")):
+                if source_path.value.endswith(
+                    ("objects.txt", "designer.out", "ConfigDumpInfo.xml")
+                ):
                     continue
                 paths.append(source_path)
             if not paths:
@@ -720,7 +720,9 @@ def _require_ok(reply: NativeReply, capability: CapabilityName) -> Mapping[str, 
         return reply.payload
     if ok is not False:
         raise _protocol("native MCP response must contain boolean ok")
-    message = reply.payload.get("error") or reply.payload.get("message") or "native operation failed"
+    message = (
+        reply.payload.get("error") or reply.payload.get("message") or "native operation failed"
+    )
     if not isinstance(message, str):
         message = "native operation failed"
     if capability in {CapabilityName.DUMP_OBJECTS, CapabilityName.LOAD_CHANGES}:
@@ -815,7 +817,11 @@ def _transport_failure(
                 MutationState.NOT_MUTATED,
             ),
         )
-    kind = FailureKind.TIMEOUT if exc.kind is TransportFailureKind.TIMEOUT else FailureKind.TOOL_STARTUP
+    kind = (
+        FailureKind.TIMEOUT
+        if exc.kind is TransportFailureKind.TIMEOUT
+        else FailureKind.TOOL_STARTUP
+    )
     retry = Retryability.SAFE
     if exc.kind in {TransportFailureKind.PROTOCOL, TransportFailureKind.CRASH}:
         kind = FailureKind.INTERNAL
