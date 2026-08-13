@@ -228,9 +228,7 @@ def test_branching_schema_expansion_is_bounded_before_materialization() -> None:
     for depth in range(6):
         schema = JsonSchema(
             JsonType.OBJECT,
-            properties=tuple(
-                JsonProperty(f"p{depth}_{index}", schema) for index in range(8)
-            ),
+            properties=tuple(JsonProperty(f"p{depth}_{index}", schema) for index in range(8)),
             max_properties=8,
         )
 

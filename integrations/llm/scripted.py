@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import asyncio
 from collections import deque
-from contextlib import suppress
 from dataclasses import dataclass
 from math import isfinite
 from time import monotonic
@@ -129,11 +128,8 @@ async def _drain_owned_worker(task: asyncio.Task[ModelTurnResult]) -> None:
 
     while not task.done():
         try:
-            await asyncio.shield(task)
+            await asyncio.wait({task})
         except asyncio.CancelledError:
             continue
-        except Exception:
-            return
     if not task.cancelled():
-        with suppress(Exception):
-            task.result()
+        task.exception()

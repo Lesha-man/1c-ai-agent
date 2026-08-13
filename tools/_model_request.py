@@ -69,9 +69,7 @@ class ToolSchema:
         return {
             "name": self.name.value,
             "description": self.description,
-            "arguments": self.arguments.to_json_schema(
-                max_expansion_chars=max_expansion_chars
-            ),
+            "arguments": self.arguments.to_json_schema(max_expansion_chars=max_expansion_chars),
             "mutation_effect": self.mutation_effect.value,
         }
 
@@ -262,9 +260,7 @@ class ModelRequest:
                     "structured output schema exceeds its context budget",
                 )
             try:
-                output_payload = self.output_schema.to_json_schema(
-                    max_expansion_chars=output_room
-                )
+                output_payload = self.output_schema.to_json_schema(max_expansion_chars=output_room)
             except JsonSchemaExpansionError as exc:
                 if total_output_room <= per_output_room:
                     raise ModelContractError(
