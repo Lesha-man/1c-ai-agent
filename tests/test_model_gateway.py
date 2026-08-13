@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import asyncio
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 import pytest
 
@@ -318,7 +318,7 @@ def test_deadline_already_elapsed_returns_timeout() -> None:
     model = ScriptedModel((ScriptedStep(response=response),))
     controls = ModelControls(
         timeout_seconds=None,
-        deadline=datetime.now(timezone.utc) - timedelta(seconds=1),
+        deadline=datetime.now(UTC) - timedelta(seconds=1),
     )
 
     result = asyncio.run(model.invoke(request, controls))
@@ -337,7 +337,9 @@ def test_semantically_invalid_repository_tool_arguments_are_rejected() -> None:
             ScriptedModel(
                 (
                     ScriptedStep(
-                        response=RawModelResponse(ModelFinishReason.TOOL_CALLS, tool_calls=(raw_call,))
+                        response=RawModelResponse(
+                            ModelFinishReason.TOOL_CALLS, tool_calls=(raw_call,)
+                        )
                     ),
                 )
             ).invoke(request)

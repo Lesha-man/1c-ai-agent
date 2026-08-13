@@ -8,24 +8,22 @@ from math import isfinite
 from typing import Protocol
 
 from ._model_base import (
+    _DEFAULT_RETRYABILITY,
     MAX_FAILURE_MESSAGE_CHARS,
     MAX_IDENTIFIER_CHARS,
     MAX_PROVIDER_REQUEST_ID_CHARS,
     MODEL_GATEWAY_SCHEMA_VERSION,
     ModelFailureKind,
     ModelRetryability,
-    _DEFAULT_RETRYABILITY,
     _require_identifier,
     _require_text,
 )
 from ._model_json import (
-    JsonSchema,
     JsonValidationError,
-    _canonical_json,
     _reject_json_constant,
     _strict_json_object,
 )
-from ._model_request import DEFAULT_MODEL_CONTROLS, ModelControls, ModelRequest, ToolSchema
+from ._model_request import DEFAULT_MODEL_CONTROLS, ModelControls, ModelRequest
 from .onec import CapabilityName, ConfigurationTarget, SourcePath, TestScenarioId
 
 
@@ -111,7 +109,7 @@ class ToolCallIntent:
             object_pairs_hook=_strict_json_object,
         )
         if not isinstance(value, dict):
-            raise RuntimeError("validated tool-call arguments lost their object shape")
+            raise TypeError("validated tool-call arguments lost their object shape")
         return {str(key): item for key, item in value.items()}
 
 
@@ -328,7 +326,7 @@ def _validate_semantic_tool_arguments(name: CapabilityName, payload: str) -> Non
         object_pairs_hook=_strict_json_object,
     )
     if not isinstance(value, dict):
-        raise ValueError("semantic tool arguments must be an object")
+        raise TypeError("semantic tool arguments must be an object")
     if name is CapabilityName.SEARCH_CODE:
         query = value["query"]
         if not isinstance(query, str) or not query.strip():
@@ -341,7 +339,7 @@ def _validate_semantic_tool_arguments(name: CapabilityName, payload: str) -> Non
             raise ValueError("dump_objects requires at least one target")
         for target in targets:
             if not isinstance(target, dict):
-                raise ValueError("dump target must be an object")
+                raise TypeError("dump target must be an object")
             child_path = target.get("child_path", [])
             if not isinstance(child_path, list) or any(
                 not isinstance(item, str) for item in child_path
@@ -358,7 +356,7 @@ def _validate_semantic_tool_arguments(name: CapabilityName, payload: str) -> Non
             raise ValueError("load_changes requires at least one source path")
         for path in paths:
             if not isinstance(path, str):
-                raise ValueError("load_changes paths must be strings")
+                raise TypeError("load_changes paths must be strings")
             SourcePath(path)
     elif name is CapabilityName.RUN_TEST:
         TestScenarioId(_required_string_argument(value, "scenario"))

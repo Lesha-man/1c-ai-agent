@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from enum import StrEnum
 from math import isfinite
 
@@ -185,7 +185,7 @@ class ModelControls:
         if self.timeout_seconds is not None:
             limits.append(self.timeout_seconds)
         if self.deadline is not None:
-            current = now or datetime.now(timezone.utc)
+            current = now or datetime.now(UTC)
             limits.append((self.deadline - current).total_seconds())
         return min(limits)
 

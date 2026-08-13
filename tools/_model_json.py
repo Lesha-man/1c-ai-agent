@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping
 from dataclasses import dataclass
 from enum import StrEnum
 from math import isfinite
@@ -63,11 +62,7 @@ class JsonSchema:
             raise ValueError("minimum must be finite")
         if self.maximum is not None and not isfinite(self.maximum):
             raise ValueError("maximum must be finite")
-        if (
-            self.minimum is not None
-            and self.maximum is not None
-            and self.minimum > self.maximum
-        ):
+        if self.minimum is not None and self.maximum is not None and self.minimum > self.maximum:
             raise ValueError("minimum cannot exceed maximum")
         if len(self.enum_values) != len(set(self.enum_values)):
             raise ValueError("JSON string enum values must be unique")
