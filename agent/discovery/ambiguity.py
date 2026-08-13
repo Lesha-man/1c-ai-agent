@@ -11,13 +11,11 @@ RootIdentity = tuple[str, str, str]
 def final_candidates(
     ranked: list[CandidateAccumulator],
 ) -> tuple[DiscoveryCandidate, ...]:
-    exact_names: dict[str, set[RootIdentity]] = defaultdict(set)
     term_targets: dict[str, set[RootIdentity]] = defaultdict(set)
     for item in ranked:
         identity = _root_identity(item)
-        if identity is None or item.target is None:
+        if identity is None:
             continue
-        exact_names[item.target.name.casefold()].add(identity)
         for term in item.matched_terms:
             term_targets[term.casefold()].add(identity)
 
@@ -30,7 +28,7 @@ def final_candidates(
             reasons=tuple(sorted(item.reasons)),
             matched_terms=tuple(sorted(item.matched_terms, key=str.casefold)),
             dependency_depth=item.dependency_depth,
-            ambiguous=_is_ambiguous(item, exact_names, term_targets),
+            ambiguous=_is_ambiguous(item, term_targets),
         )
         for item in ranked
     )
@@ -51,7 +49,8 @@ def ambiguity_questions(
             identities[key].add(identity)
             grouped[key].add(f"{candidate.configuration_layer}:{root_reference}")
     return tuple(
-        f"search term {term!r} matches multiple plausible resources: {', '.join(sorted(grouped[term]))}"
+        f"search term {term!r} matches multiple plausible resources: "
+        f"{', '.join(sorted(grouped[term]))}"
         for term in sorted(grouped)
         if len(identities[term]) > 1
     )
@@ -78,11 +77,11 @@ def _candidate_root_identity(candidate: DiscoveryCandidate) -> RootIdentity:
 
 def _is_ambiguous(
     item: CandidateAccumulator,
-    exact_names: dict[str, set[RootIdentity]],
     term_targets: dict[str, set[RootIdentity]],
 ) -> bool:
     if item.target is None:
         return False
-    if len(exact_names[item.target.name.casefold()]) > 1:
-        return True
-    return any(len(term_targets[term.casefold()]) > 1 for term in item.matched_terms)
+    return any(
+        len(term_targets[term.casefold()]) > 1
+        for term in item.matched_terms
+    )

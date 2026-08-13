@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from dataclasses import replace
+
 from tools.onec import DEFAULT_CONTROLS, OneCTools, OperationControls, OperationStatus
 
 from .ambiguity import ambiguity_questions, final_candidates
@@ -41,11 +43,12 @@ class DiscoveryEngine:
         unresolved: set[str] = set()
         failures: list[DiscoveryFailure] = []
         accumulators: dict[str, CandidateAccumulator] = {}
+
         search_terms = request.search_terms[: request.budget.max_search_terms]
         if len(search_terms) < len(request.search_terms):
             truncation.add("search-term-budget")
+
         budget_hits: set[tuple[str, int, str]] = set()
-        scored_hits: set[tuple[str, str, int, str]] = set()
         cancelled = False
         for term in search_terms:
             result = await self._tools.search_code(term, controls)
@@ -61,6 +64,7 @@ class DiscoveryEngine:
                 if cancelled:
                     break
                 continue
+
             for match in sorted(result.value, key=match_sort_key):
                 hit_key = (match.path.value, match.line or 0, match.excerpt)
                 if hit_key not in budget_hits:
@@ -68,17 +72,14 @@ class DiscoveryEngine:
                         truncation.add("search-hit-budget")
                         continue
                     budget_hits.add(hit_key)
-                score_key = (term.casefold(), *hit_key)
-                if score_key in scored_hits:
-                    continue
-                scored_hits.add(score_key)
                 accumulate_search_hit(accumulators, term, match)
+
+        direct_ranked = rank(accumulators.values())
         reserve = _dependency_reserve(request)
         initial_limit = max(1, request.budget.max_candidates - reserve)
-        pending = rank(accumulators.values())[:initial_limit]
-        if len(accumulators) > initial_limit:
-            truncation.add("candidate-budget")
+        pending = direct_ranked[:initial_limit]
         selected = {item.source_path.value: item for item in pending}
+
         snapshots: dict[str, str] = {}
         digests: dict[str, str] = {}
         if not cancelled:
@@ -92,8 +93,42 @@ class DiscoveryEngine:
                 unresolved,
                 truncation,
             )
+
+        omitted = [
+            item
+            for item in direct_ranked[initial_limit:]
+            if item.source_path.value not in selected
+        ]
+        if not cancelled and omitted and len(selected) < request.budget.max_candidates:
+            capacity = request.budget.max_candidates - len(selected)
+            backfill = omitted[:capacity]
+            for item in backfill:
+                selected[item.source_path.value] = item
+
+            no_expand = replace(
+                request.budget,
+                max_dependency_depth=0,
+                max_dependency_queries=0,
+            )
+            extra_snapshots, extra_digests, cancelled = await read_and_expand(
+                self._tools,
+                selected,
+                list(backfill),
+                no_expand,
+                controls,
+                failures,
+                unresolved,
+                truncation,
+            )
+            snapshots.update(extra_snapshots)
+            digests.update(extra_digests)
+            omitted = omitted[len(backfill) :]
+
+        if omitted:
+            truncation.add("candidate-budget")
         if cancelled:
             unresolved.add("discovery stopped after cancellation")
+
         ranked = rank(selected.values())
         candidates = final_candidates(ranked)
         unresolved.update(ambiguity_questions(candidates))
@@ -117,18 +152,18 @@ class DiscoveryEngine:
             )
         )
         return DiscoveryBundle(
-            schema_version=DISCOVERY_SCHEMA_VERSION,
-            task_goal=request.task_goal,
-            search_terms=request.search_terms,
-            candidates=candidates,
-            snippets=snippets,
-            selected_skill_ids=selected_skills,
-            failures=tuple(failures),
-            unresolved_questions=tuple(sorted(unresolved)),
-            context_bytes=context_bytes,
-            estimated_context_tokens=context_tokens,
-            truncated=bool(truncation),
-            truncation_reasons=tuple(sorted(truncation)),
+            DISCOVERY_SCHEMA_VERSION,
+            request.task_goal,
+            request.search_terms,
+            candidates,
+            snippets,
+            selected_skills,
+            tuple(failures),
+            tuple(sorted(unresolved)),
+            context_bytes,
+            context_tokens,
+            bool(truncation),
+            tuple(sorted(truncation)),
         )
 
 

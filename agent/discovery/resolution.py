@@ -1,10 +1,18 @@
 from __future__ import annotations
 
 import re
+from dataclasses import dataclass
 
 from tools.onec import ConfigurationTarget, SearchMatch, SourcePath
 
-_IDENTIFIER_CALL = re.compile(r"(?<!\w)([^\W\d]\w*)\s*\.", re.UNICODE)
+_MEMBER_CALL = re.compile(
+    r"(?<!\w)([^\W\d]\w*)\s*\.\s*([^\W\d]\w*)\s*\(",
+    re.UNICODE,
+)
+_DEFINITION = re.compile(
+    r"^\s*(?:Процедура|Функция|Procedure|Function)\s+([^\W\d]\w*)\b",
+    re.IGNORECASE | re.UNICODE,
+)
 _OBJECT_DIRS = {
     "AccountingRegisters": "AccountingRegister",
     "AccumulationRegisters": "AccumulationRegister",
@@ -60,6 +68,12 @@ _RESERVED_REFERENCE_PREFIXES = frozenset(
 )
 
 
+@dataclass(frozen=True, slots=True)
+class DependencyReference:
+    receiver: str
+    member: str
+
+
 def resolve_source_resource(path: SourcePath) -> tuple[str, ConfigurationTarget | None]:
     parts = path.value.split("/")
     layer = "main"
@@ -110,17 +124,43 @@ def matching_common_modules(
         ):
             base = ConfigurationTarget("CommonModule", target.name)
             resolved[(layer, base.reference)] = base
-    return tuple((layer, target) for (layer, _), target in sorted(resolved.items()))
+    return tuple(
+        (layer, target)
+        for (layer, _), target in sorted(resolved.items())
+    )
+
+
+def dependency_references(content: str) -> tuple[DependencyReference, ...]:
+    code = _strip_bsl_non_code(content)
+    found: dict[tuple[str, str], DependencyReference] = {}
+    for match in _MEMBER_CALL.finditer(code):
+        receiver = match.group(1)
+        member = match.group(2)
+        if receiver.casefold() in _RESERVED_REFERENCE_PREFIXES:
+            continue
+        key = (receiver.casefold(), member.casefold())
+        found.setdefault(key, DependencyReference(receiver, member))
+    return tuple(found[key] for key in sorted(found))
 
 
 def dependency_identifiers(content: str) -> tuple[str, ...]:
+    values: dict[str, str] = {}
+    for reference in dependency_references(content):
+        values.setdefault(reference.receiver.casefold(), reference.receiver)
+    return tuple(values[key] for key in sorted(values))
+
+
+def member_definition_lines(content: str, members: set[str]) -> set[int]:
+    requested = {member.casefold() for member in members}
+    if not requested:
+        return set()
     code = _strip_bsl_non_code(content)
-    identifiers = {
-        match.group(1)
-        for match in _IDENTIFIER_CALL.finditer(code)
-        if match.group(1).casefold() not in _RESERVED_REFERENCE_PREFIXES
-    }
-    return tuple(sorted(identifiers, key=lambda value: (value.casefold(), value)))
+    lines: set[int] = set()
+    for line_number, line in enumerate(code.splitlines(), 1):
+        match = _DEFINITION.match(line)
+        if match is not None and match.group(1).casefold() in requested:
+            lines.add(line_number)
+    return lines
 
 
 def match_sort_key(match: SearchMatch) -> tuple[str, int, str]:
@@ -145,6 +185,7 @@ def _strip_bsl_non_code(content: str) -> str:
                 output.append("\n" if char == "\n" else " ")
             index += 1
             continue
+
         if char == '"':
             in_string = True
             output.append(" ")

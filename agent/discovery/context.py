@@ -57,41 +57,49 @@ def assemble_context(
 ) -> tuple[tuple[DiscoverySnippet, ...], int, int]:
     state = ContextBudgetState(budget)
     snippets: list[DiscoverySnippet] = []
+    source_exhausted = False
+
     for candidate in ranked:
         content = snapshots.get(candidate.source_path.value)
         if content is None:
             continue
-        excerpt, line_start, line_end = source_excerpt(
-            content, candidate.lines, budget.context_lines
-        )
-        bounded, was_truncated = state.bound(excerpt)
-        if bounded is None:
-            truncation.add("context-budget")
-            break
-        if was_truncated:
-            line_end = min(line_end, line_start + bounded.count("\n"))
-        provenance = DiscoveryProvenance(
-            source_origin,
-            source_revision,
-            candidate.source_path.value,
-            digests[candidate.source_path.value],
-            line_start,
-            line_end,
-        )
-        snippets.append(
-            DiscoverySnippet(
-                snippet_id(provenance, bounded),
-                DiscoverySourceKind.SOURCE,
-                bounded,
-                provenance,
-                primary_reason(candidate),
-                candidate.source_path,
-                candidate.target,
-                was_truncated,
+        for excerpt, line_start, line_end in source_windows(
+            content,
+            candidate.lines,
+            budget.context_lines,
+        ):
+            bounded, was_truncated = state.bound(excerpt)
+            if bounded is None:
+                truncation.add("context-budget")
+                source_exhausted = True
+                break
+            if was_truncated:
+                line_end = min(line_end, line_start + bounded.count("\n"))
+            provenance = DiscoveryProvenance(
+                source_origin,
+                source_revision,
+                candidate.source_path.value,
+                digests[candidate.source_path.value],
+                line_start,
+                line_end,
             )
-        )
-        if was_truncated:
-            truncation.add("snippet-byte-or-token-budget")
+            snippets.append(
+                DiscoverySnippet(
+                    snippet_id(provenance, bounded),
+                    DiscoverySourceKind.SOURCE,
+                    bounded,
+                    provenance,
+                    primary_reason(candidate),
+                    candidate.source_path,
+                    candidate.target,
+                    was_truncated,
+                )
+            )
+            if was_truncated:
+                truncation.add("snippet-byte-or-token-budget")
+        if source_exhausted:
+            break
+
     for external in sorted(external_context, key=external_sort_key):
         bounded, was_truncated = state.bound(external.text)
         if bounded is None:
@@ -114,7 +122,36 @@ def assemble_context(
         )
         if was_truncated:
             truncation.add("snippet-byte-or-token-budget")
+
     return tuple(snippets), state.used_bytes, state.used_tokens
+
+
+def source_windows(
+    content: str,
+    lines: set[int],
+    context: int,
+) -> tuple[tuple[str, int, int], ...]:
+    split = content.splitlines()
+    if not split:
+        return ((content, 1, 1),)
+    if not lines:
+        end = min(len(split), max(1, context * 2 + 1))
+        return (("\n".join(split[:end]), 1, end),)
+
+    clamped = sorted({min(max(line, 1), len(split)) for line in lines})
+    intervals: list[tuple[int, int]] = []
+    for line in clamped:
+        start = max(1, line - context)
+        end = min(len(split), line + context)
+        if intervals and start <= intervals[-1][1] + 1:
+            intervals[-1] = (intervals[-1][0], max(intervals[-1][1], end))
+        else:
+            intervals.append((start, end))
+
+    return tuple(
+        ("\n".join(split[start - 1 : end]), start, end)
+        for start, end in intervals
+    )
 
 
 def source_excerpt(
@@ -122,16 +159,7 @@ def source_excerpt(
     lines: set[int],
     context: int,
 ) -> tuple[str, int, int]:
-    split = content.splitlines()
-    if not split:
-        return content, 1, 1
-    if not lines:
-        end = min(len(split), max(1, context * 2 + 1))
-        return "\n".join(split[:end]), 1, end
-    clamped = {min(max(line, 1), len(split)) for line in lines}
-    start = max(1, min(clamped) - context)
-    end = min(len(split), max(clamped) + context)
-    return "\n".join(split[start - 1 : end]), start, end
+    return source_windows(content, lines, context)[0]
 
 
 def estimate_tokens(text: str) -> int:
@@ -164,7 +192,9 @@ def external_sort_key(item: DiscoveryExternalContext) -> tuple[str, str, str]:
 
 
 def _bounded_external_provenance(
-    provenance: DiscoveryProvenance, bounded: str, truncated: bool
+    provenance: DiscoveryProvenance,
+    bounded: str,
+    truncated: bool,
 ) -> DiscoveryProvenance:
     if not truncated or provenance.line_start is None or provenance.line_end is None:
         return provenance
@@ -174,7 +204,10 @@ def _bounded_external_provenance(
         provenance.path,
         provenance.sha256,
         provenance.line_start,
-        min(provenance.line_end, provenance.line_start + bounded.count("\n")),
+        min(
+            provenance.line_end,
+            provenance.line_start + bounded.count("\n"),
+        ),
     )
 
 
