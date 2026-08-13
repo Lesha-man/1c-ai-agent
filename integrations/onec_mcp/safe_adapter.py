@@ -24,6 +24,7 @@ from tools.onec import (
 
 from .adapter import OneCMcpSettings
 from .adapter import OneCMcpTools as _BaseOneCMcpTools
+from .bootstrap import OneCMcpBootstrapError, _validate_materialization
 from .transport import (
     McpServerSpec,
     McpTransport,
@@ -170,6 +171,14 @@ def _prepare_clean_runtime_cwd(path: Path) -> None:
         )
 
 
+def _runtime_materialization_reason(root: Path) -> str | None:
+    try:
+        _validate_materialization(root)
+    except OneCMcpBootstrapError as exc:
+        return f"pinned MCP runtime validation failed: {exc}"
+    return None
+
+
 class OneCMcpTools(_BaseOneCMcpTools):
     """Secret-safe package entry point around the audited 1C_mcp adapter."""
 
@@ -180,10 +189,13 @@ class OneCMcpTools(_BaseOneCMcpTools):
         transport: McpTransport | None = None,
         environ: Mapping[str, str] | None = None,
     ) -> None:
-        reason = _dotenv_reason(settings.upstream_root)
+        self._validate_runtime = transport is None
         wrapped = _SanitizingTransport(transport or SdkStdioTransport())
         self._sanitizing_transport = wrapped
         super().__init__(settings, transport=wrapped, environ=environ)
+        reason = _dotenv_reason(settings.upstream_root)
+        if reason is None and self._validate_runtime:
+            reason = _runtime_materialization_reason(settings.upstream_root)
         if reason is not None:
             self._materialization_reason = reason
         self._safe_runtime_cwd = settings.evidence_root / "mcp-runtime-cwd"
@@ -236,14 +248,18 @@ class OneCMcpTools(_BaseOneCMcpTools):
 
     def _server_spec(self, server: NativeServer) -> McpServerSpec:
         reason = _dotenv_reason(self._settings.upstream_root)
+        if reason is None and self._validate_runtime:
+            reason = _runtime_materialization_reason(self._settings.upstream_root)
         if reason is not None:
             raise McpTransportError(TransportFailureKind.STARTUP, reason)
         _prepare_clean_runtime_cwd(self._safe_runtime_cwd)
         base = super()._server_spec(server)
+        environment = dict(base.environment)
+        environment["PYTHONDONTWRITEBYTECODE"] = "1"
         return McpServerSpec(
             server=base.server,
             python_executable=base.python_executable,
             script=base.script,
             cwd=self._safe_runtime_cwd,
-            environment=base.environment,
+            environment=tuple(sorted(environment.items())),
         )
