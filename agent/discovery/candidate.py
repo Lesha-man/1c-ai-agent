@@ -3,19 +3,18 @@ from __future__ import annotations
 import hashlib
 from collections.abc import Iterable
 from dataclasses import dataclass, field
-from typing import Any
 
 from tools.onec import (
     ConfigurationTarget,
     OneCTools,
     OperationControls,
-    OperationResult,
     OperationStatus,
     SearchMatch,
     SourcePath,
 )
 
-from .model import DiscoveryBudget
+from .failures import failure_question, record_operation_failure
+from .model import DiscoveryBudget, DiscoveryFailure
 from .resolution import (
     canonical_common_module_path,
     dependency_identifiers,
@@ -79,13 +78,18 @@ async def read_and_expand(
     pending: list[CandidateAccumulator],
     budget: DiscoveryBudget,
     controls: OperationControls,
+    failures: list[DiscoveryFailure],
     unresolved: set[str],
     truncation: set[str],
-) -> tuple[dict[str, str], dict[str, str]]:
+) -> tuple[dict[str, str], dict[str, str], bool]:
     snapshots: dict[str, str] = {}
     digests: dict[str, str] = {}
     processed: set[str] = set()
     dependency_queries = 0
+    dependency_cache: dict[
+        str,
+        tuple[tuple[str, ConfigurationTarget], ...] | None,
+    ] = {}
 
     while pending:
         pending.sort(key=_processing_sort_key)
@@ -97,13 +101,16 @@ async def read_and_expand(
 
         read = await tools.read_text(candidate.source_path, controls)
         if read.status is not OperationStatus.SUCCEEDED or read.value is None:
-            unresolved.add(
-                _operation_question(
-                    "read",
-                    candidate.source_path.value,
-                    _failure_message(read),
-                )
+            item, cancelled = record_operation_failure(
+                failures,
+                truncation,
+                budget,
+                candidate.source_path.value,
+                read,
             )
+            unresolved.add(failure_question("read", candidate.source_path.value, item))
+            if cancelled:
+                return snapshots, digests, True
             continue
 
         content = read.value.content
@@ -117,63 +124,57 @@ async def read_and_expand(
             continue
 
         for identifier in dependency_identifiers(content):
-            reason = f"direct-reference:{candidate.source_path.value}"
-            existing = _common_module_matches(selected.values(), identifier)
-            if len(existing) > 1:
-                layers = ", ".join(sorted(item.configuration_layer for item in existing))
-                unresolved.add(
-                    f"dependency {identifier} is ambiguous across configuration layers: {layers}"
-                )
-                continue
-            if len(existing) == 1:
-                _ensure_canonical_module(
-                    selected,
-                    pending,
-                    existing[0].configuration_layer,
-                    identifier,
-                    candidate,
-                    reason,
-                    budget.max_candidates,
-                    truncation,
-                )
-                continue
-
-            if dependency_queries >= budget.max_dependency_queries:
-                truncation.add("dependency-query-budget")
-                break
-            dependency_queries += 1
-            result = await tools.search_code(identifier, controls)
-            if result.status is not OperationStatus.SUCCEEDED or result.value is None:
-                unresolved.add(
-                    _operation_question(
-                        "dependency search",
-                        identifier,
-                        _failure_message(result),
+            cache_key = identifier.casefold()
+            if cache_key not in dependency_cache:
+                if dependency_queries >= budget.max_dependency_queries:
+                    truncation.add("dependency-query-budget")
+                    unresolved.add(
+                        f"dependency {identifier} was not verified across layers: "
+                        "dependency query budget exhausted"
                     )
+                    dependency_cache[cache_key] = None
+                    continue
+                dependency_queries += 1
+                result = await tools.search_code(identifier, controls)
+                if result.status is not OperationStatus.SUCCEEDED or result.value is None:
+                    item, cancelled = record_operation_failure(
+                        failures,
+                        truncation,
+                        budget,
+                        identifier,
+                        result,
+                    )
+                    unresolved.add(failure_question("dependency search", identifier, item))
+                    dependency_cache[cache_key] = None
+                    if cancelled:
+                        return snapshots, digests, True
+                    continue
+                dependency_cache[cache_key] = matching_common_modules(
+                    result.value,
+                    identifier,
                 )
-                continue
 
-            resolved = matching_common_modules(result.value, identifier)
+            resolved = dependency_cache[cache_key]
+            if not resolved:
+                continue
+            reason = f"direct-reference:{candidate.source_path.value}"
             if len(resolved) > 1:
                 layers = ", ".join(layer for layer, _ in resolved)
                 unresolved.add(
                     f"dependency {identifier} is ambiguous across configuration layers: {layers}"
                 )
-                continue
-            if not resolved:
-                continue
-            layer, target = resolved[0]
-            _ensure_canonical_module(
-                selected,
-                pending,
-                layer,
-                target.name,
-                candidate,
-                reason,
-                budget.max_candidates,
-                truncation,
-            )
-    return snapshots, digests
+            for layer, target in resolved:
+                _ensure_canonical_module(
+                    selected,
+                    pending,
+                    layer,
+                    target.name,
+                    candidate,
+                    reason,
+                    budget.max_candidates,
+                    truncation,
+                )
+    return snapshots, digests, False
 
 
 def _ensure_canonical_module(
@@ -201,7 +202,7 @@ def _ensure_canonical_module(
     created = CandidateAccumulator(
         source_path=module_path,
         configuration_layer=layer,
-        target=ConfigurationTarget("CommonModule", name, ("Module",)),
+        target=ConfigurationTarget("CommonModule", name),
         score=max(1, parent.score - 1),
         reasons={reason},
         matched_terms={name},
@@ -211,37 +212,9 @@ def _ensure_canonical_module(
     pending.append(created)
 
 
-def _common_module_matches(
-    candidates: Iterable[CandidateAccumulator],
-    identifier: str,
-) -> tuple[CandidateAccumulator, ...]:
-    matches: list[CandidateAccumulator] = []
-    seen_layers: set[str] = set()
-    for candidate in candidates:
-        target = candidate.target
-        if (
-            target is not None
-            and target.object_type == "CommonModule"
-            and target.name.casefold() == identifier.casefold()
-            and candidate.configuration_layer not in seen_layers
-        ):
-            seen_layers.add(candidate.configuration_layer)
-            matches.append(candidate)
-    return tuple(matches)
-
-
 def _processing_sort_key(candidate: CandidateAccumulator) -> tuple[int, int, str]:
     return (
         candidate.dependency_depth,
         -candidate.score,
         candidate.source_path.value.casefold(),
     )
-
-
-def _operation_question(operation: str, subject: str, detail: str | None) -> str:
-    suffix = f": {detail}" if detail else ""
-    return f"{operation} unavailable for {subject}{suffix}"
-
-
-def _failure_message(result: OperationResult[Any]) -> str | None:
-    return result.failure.message if result.failure is not None else None

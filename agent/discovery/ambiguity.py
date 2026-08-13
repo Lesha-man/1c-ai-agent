@@ -5,19 +5,21 @@ from collections import defaultdict
 from .candidate import CandidateAccumulator
 from .model import DiscoveryCandidate
 
+RootIdentity = tuple[str, str, str]
+
 
 def final_candidates(
     ranked: list[CandidateAccumulator],
 ) -> tuple[DiscoveryCandidate, ...]:
-    exact_names: dict[str, set[tuple[str, str]]] = defaultdict(set)
-    term_targets: dict[str, set[tuple[str, str]]] = defaultdict(set)
+    exact_names: dict[str, set[RootIdentity]] = defaultdict(set)
+    term_targets: dict[str, set[RootIdentity]] = defaultdict(set)
     for item in ranked:
-        if item.target is None:
+        identity = _root_identity(item)
+        if identity is None or item.target is None:
             continue
-        target_key = (item.configuration_layer, item.target.reference)
-        exact_names[item.target.name.casefold()].add(target_key)
+        exact_names[item.target.name.casefold()].add(identity)
         for term in item.matched_terms:
-            term_targets[term.casefold()].add(target_key)
+            term_targets[term.casefold()].add(identity)
 
     return tuple(
         DiscoveryCandidate(
@@ -38,24 +40,46 @@ def ambiguity_questions(
     candidates: tuple[DiscoveryCandidate, ...],
 ) -> tuple[str, ...]:
     grouped: dict[str, set[str]] = defaultdict(set)
+    identities: dict[str, set[RootIdentity]] = defaultdict(set)
     for candidate in candidates:
         if candidate.target is None:
             continue
+        identity = _candidate_root_identity(candidate)
+        root_reference = f"{candidate.target.object_type}.{candidate.target.name}"
         for term in candidate.matched_terms:
-            grouped[term.casefold()].add(
-                f"{candidate.configuration_layer}:{candidate.target.reference}"
-            )
+            key = term.casefold()
+            identities[key].add(identity)
+            grouped[key].add(f"{candidate.configuration_layer}:{root_reference}")
     return tuple(
-        f"search term {term!r} matches multiple plausible resources: {', '.join(sorted(resources))}"
-        for term, resources in sorted(grouped.items())
-        if len(resources) > 1
+        f"search term {term!r} matches multiple plausible resources: {', '.join(sorted(grouped[term]))}"
+        for term in sorted(grouped)
+        if len(identities[term]) > 1
+    )
+
+
+def _root_identity(item: CandidateAccumulator) -> RootIdentity | None:
+    if item.target is None:
+        return None
+    return (
+        item.configuration_layer,
+        item.target.object_type.casefold(),
+        item.target.name.casefold(),
+    )
+
+
+def _candidate_root_identity(candidate: DiscoveryCandidate) -> RootIdentity:
+    assert candidate.target is not None
+    return (
+        candidate.configuration_layer,
+        candidate.target.object_type.casefold(),
+        candidate.target.name.casefold(),
     )
 
 
 def _is_ambiguous(
     item: CandidateAccumulator,
-    exact_names: dict[str, set[tuple[str, str]]],
-    term_targets: dict[str, set[tuple[str, str]]],
+    exact_names: dict[str, set[RootIdentity]],
+    term_targets: dict[str, set[RootIdentity]],
 ) -> bool:
     if item.target is None:
         return False

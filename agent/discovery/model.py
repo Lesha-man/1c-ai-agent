@@ -3,9 +3,18 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from enum import Enum
 
-from tools.onec import ConfigurationTarget, SourcePath
+from tools.onec import (
+    CapabilityName,
+    ConfigurationTarget,
+    FailureKind,
+    OperationStatus,
+    Retryability,
+    SourcePath,
+)
 
 DISCOVERY_SCHEMA_VERSION = 1
+_MAX_FAILURE_SUBJECT_CHARS = 512
+_MAX_FAILURE_MESSAGE_CHARS = 2048
 
 
 class DiscoverySourceKind(str, Enum):
@@ -26,6 +35,7 @@ class DiscoveryBudget:
     max_context_tokens: int = 16 * 1024
     max_dependency_depth: int = 2
     max_dependency_queries: int = 12
+    max_failures: int = 32
     context_lines: int = 4
 
     def __post_init__(self) -> None:
@@ -37,6 +47,7 @@ class DiscoveryBudget:
             self.max_snippet_bytes,
             self.max_context_bytes,
             self.max_context_tokens,
+            self.max_failures,
             self.context_lines,
         )
         if any(value <= 0 for value in positive):
@@ -145,6 +156,53 @@ class DiscoverySnippet:
 
 
 @dataclass(frozen=True, slots=True)
+class DiscoveryFailure:
+    operation: CapabilityName
+    subject: str
+    status: OperationStatus
+    kind: FailureKind
+    retryability: Retryability
+    message: str
+    truncated: bool = False
+
+    def __post_init__(self) -> None:
+        if self.status is OperationStatus.SUCCEEDED:
+            raise ValueError("discovery failure cannot have succeeded status")
+        if not self.subject.strip() or not self.message.strip():
+            raise ValueError("discovery failure requires subject and message")
+        if len(self.subject) > _MAX_FAILURE_SUBJECT_CHARS:
+            raise ValueError("discovery failure subject exceeds the contract bound")
+        if len(self.message) > _MAX_FAILURE_MESSAGE_CHARS:
+            raise ValueError("discovery failure message exceeds the contract bound")
+
+    @classmethod
+    def bounded(
+        cls,
+        operation: CapabilityName,
+        subject: str,
+        status: OperationStatus,
+        kind: FailureKind,
+        retryability: Retryability,
+        message: str,
+    ) -> DiscoveryFailure:
+        normalized_subject = subject.strip() or operation.value
+        normalized_message = message.strip() or kind.value
+        bounded_subject = normalized_subject[:_MAX_FAILURE_SUBJECT_CHARS]
+        bounded_message = normalized_message[:_MAX_FAILURE_MESSAGE_CHARS]
+        return cls(
+            operation=operation,
+            subject=bounded_subject,
+            status=status,
+            kind=kind,
+            retryability=retryability,
+            message=bounded_message,
+            truncated=(
+                bounded_subject != normalized_subject or bounded_message != normalized_message
+            ),
+        )
+
+
+@dataclass(frozen=True, slots=True)
 class DiscoveryBundle:
     schema_version: int
     task_goal: str
@@ -152,6 +210,7 @@ class DiscoveryBundle:
     candidates: tuple[DiscoveryCandidate, ...]
     snippets: tuple[DiscoverySnippet, ...]
     selected_skill_ids: tuple[str, ...]
+    failures: tuple[DiscoveryFailure, ...]
     unresolved_questions: tuple[str, ...]
     context_bytes: int
     estimated_context_tokens: int

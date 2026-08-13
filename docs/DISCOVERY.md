@@ -1,31 +1,30 @@
 # Targeted 1C discovery
 
-Issue #23 adds the product-owned read-only discovery layer used before planning. The
-core lives under `agent/discovery/` and depends only on the stable `OneCTools`
-contract.
+Issue #23 adds the product-owned discovery layer before planning. The core under
+`agent/discovery/` depends only on the stable `OneCTools` contract and calls only
+`search_code` and `read_text`; targeted materialization remains an explicit
+composition step outside discovery.
 
-Discovery calls only `search_code` and `read_text`. It never invokes workspace or
-infobase mutation. Because `dump_objects` is workspace-mutating in the current
-contract, any targeted materialization is an explicit composition step before the
-`DiscoveryEngine` receives its source-backed tools instance.
+The versioned bundle preserves ranked candidates, exact source/help provenance,
+unresolved ambiguity and bounded structured read/search failures. Failure evidence
+keeps semantic operation, status, failure kind, retryability and bounded message.
+Cancellation stops later discovery tool calls.
 
-The versioned request/result records task goal, deduplicated search terms, ranked
-candidates, explicit selection reasons, selected skill IDs, unresolved questions,
-source/help snippets and deterministic count/byte/token budgets. Source snippets
-carry origin, revision, path, SHA-256 and line range. External skill/help context
-requires pinned SHA-256 provenance and exact duplicates are removed.
+Resource resolution follows the repository-owned adapter grammar. Root module files
+remain specific in `SourcePath`, while semantic targets stay at the parent metadata
+object. Forms, commands and templates use `Form.<name>`, `Command.<name>` and
+`Template.<name>`. Child files of the same metadata root are not competing objects;
+the same root in main and extension layers remains ambiguous.
 
-Paths are normalized into semantic 1C resources across main and extension layers.
-Direct common-module expansion is bounded and carries a
-`direct-reference:<source-path>` reason. Same-name resources across layers and
-similarly named candidates remain explicit instead of being guessed as certain.
+Direct common-module references are verified by bounded search before a layer is
+selected, even when one same-named candidate was already seen. Results are cached
+per identifier. BSL comments and strings are ignored during dependency extraction.
 
-Source evidence is assembled before optional help so help cannot consume the
-budget needed for authoritative source context. Task goal and search terms remain
-intact when snippet budgets truncate context.
+Source evidence is assembled before optional help. Stale search lines are clamped
+to the current snapshot, and truncated external snippets receive a matching shorter
+provenance line range. External skill/help context requires pinned SHA-256
+provenance.
 
-The opt-in `integration and onec` test materializes the exact pinned `1C_mcp`
-runtime and uses the package-exported hardened `OneCMcpTools.search_code/read_text`
-mapping against the repository-controlled #1 fixture. It asserts that the relevant
-module is selected while the unrelated fixture module is excluded. Mutation
-capabilities remain unavailable in that discovery-only composition.
+The opt-in `integration and onec` test uses the hardened mapped
+`OneCMcpTools.search_code/read_text` path against the repository-controlled #1
+fixture with mutation capabilities unavailable.
