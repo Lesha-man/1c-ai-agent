@@ -164,6 +164,50 @@ async def test_native_failure_preserves_safety_signal_without_secret_text(tmp_pa
 
 
 @pytest.mark.asyncio
+async def test_success_evidence_drops_untrusted_native_text(tmp_path: Path) -> None:
+    settings = _settings(tmp_path, mutation=True)
+    source = settings.workspace_root / "Catalogs" / "Items.xml"
+    source.parent.mkdir(parents=True)
+    source.write_text("<xml />", encoding="utf-8")
+    target = ConfigurationTarget("Catalog", "Items")
+    scope = OperationScope.partial((ResourceRef.from_target(target),))
+    fake = _FakeTransport()
+    fake.reply = NativeReply(
+        {
+            "ok": True,
+            "step": "done",
+            "exitCode": 0,
+            "message": "password=super-secret; C:/customer/private/base",
+            "warning": "TOKEN=also-secret",
+            "error": "SECRET=provider-text",
+            "storageError": "C:/customer/storage/path",
+            "storageAccessError": "credential=native-secret",
+        },
+        0.02,
+        stderr_excerpt="PASSWORD=stderr-secret",
+    )
+    adapter = OneCMcpTools(settings, transport=fake)
+
+    result = await adapter.load_changes((SourcePath("Catalogs/Items.xml"),), scope)
+
+    assert result.status is OperationStatus.SUCCEEDED
+    assert result.evidence
+    payload = Path(result.evidence[0].location).read_text(encoding="utf-8")
+    assert '"step":"done"' in payload
+    assert '"exitCode":0' in payload
+    for secret in (
+        "super-secret",
+        "customer/private",
+        "also-secret",
+        "provider-text",
+        "customer/storage",
+        "native-secret",
+        "stderr-secret",
+    ):
+        assert secret not in payload
+
+
+@pytest.mark.asyncio
 async def test_transport_error_raw_stderr_is_never_exposed(tmp_path: Path) -> None:
     fake = _FakeTransport()
     fake.error = McpTransportError(

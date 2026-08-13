@@ -37,6 +37,13 @@ from .transport import (
 )
 
 _DIAGNOSTIC_FIELDS = ("step", "objectsToGet", "objectsToCapture", "missingForms", "missingExt")
+_UNTRUSTED_TEXT_FIELDS = (
+    "message",
+    "warning",
+    "error",
+    "storageError",
+    "storageAccessError",
+)
 _FILE_ATTRIBUTE_REPARSE_POINT = 0x400
 T = TypeVar("T")
 
@@ -84,6 +91,9 @@ class _SanitizingTransport:
             payload.pop("error", None)
             payload.pop("warning", None)
             payload["message"] = summary
+        else:
+            for key in _UNTRUSTED_TEXT_FIELDS:
+                payload.pop(key, None)
         return NativeReply(
             payload=payload,
             duration_seconds=reply.duration_seconds,
