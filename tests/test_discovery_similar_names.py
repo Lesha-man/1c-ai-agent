@@ -67,9 +67,7 @@ async def test_similarly_named_objects_remain_explicit_candidates() -> None:
         source_origin="fixture",
     )
 
-    bundle = await engine.discover(
-        DiscoveryRequest("Find order validation", ("Order",))
-    )
+    bundle = await engine.discover(DiscoveryRequest("Find order validation", ("Order",)))
 
     assert {item.target.name for item in bundle.candidates if item.target is not None} == {
         "Order",

@@ -76,7 +76,7 @@ async def test_direct_source_and_term_dedupe() -> None:
     module = SourcePath("CommonModules/М/Ext/Module.bsl")
     fake = FakeDiscoveryTools(
         {"М": (SearchMatch(module, "Функция ЗначениеФикстуры()", 1),)},
-        {module.value: "Функция ЗначениеФикстуры() Экспорт\nВозврат \"baseline\";\n"},
+        {module.value: 'Функция ЗначениеФикстуры() Экспорт\nВозврат "baseline";\n'},
     )
 
     bundle = await _engine(fake).discover(

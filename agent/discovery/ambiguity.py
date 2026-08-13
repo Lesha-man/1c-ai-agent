@@ -46,8 +46,7 @@ def ambiguity_questions(
                 f"{candidate.configuration_layer}:{candidate.target.reference}"
             )
     return tuple(
-        f"search term {term!r} matches multiple plausible resources: "
-        f"{', '.join(sorted(resources))}"
+        f"search term {term!r} matches multiple plausible resources: {', '.join(sorted(resources))}"
         for term, resources in sorted(grouped.items())
         if len(resources) > 1
     )

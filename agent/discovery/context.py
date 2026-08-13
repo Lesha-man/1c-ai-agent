@@ -58,7 +58,6 @@ def assemble_context(
     state = ContextBudgetState(budget)
     snippets: list[DiscoverySnippet] = []
 
-    # Authoritative source evidence is primary; optional help cannot starve it.
     for candidate in ranked:
         content = snapshots.get(candidate.source_path.value)
         if content is None:
@@ -156,7 +155,7 @@ def snippet_id(provenance: DiscoveryProvenance, text: str) -> str:
 
 
 def primary_reason(candidate: CandidateAccumulator) -> str:
-    return sorted(candidate.reasons)[0] if candidate.reasons else "candidate-source"
+    return min(candidate.reasons) if candidate.reasons else "candidate-source"
 
 
 def external_sort_key(item: DiscoveryExternalContext) -> tuple[str, str, str]:

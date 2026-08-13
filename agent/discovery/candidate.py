@@ -108,9 +108,7 @@ async def read_and_expand(
 
         content = read.value.content
         snapshots[key] = content
-        digests[key] = read.value.sha256 or hashlib.sha256(
-            content.encode("utf-8")
-        ).hexdigest()
+        digests[key] = read.value.sha256 or hashlib.sha256(content.encode("utf-8")).hexdigest()
 
         if (
             candidate.dependency_depth >= budget.max_dependency_depth
