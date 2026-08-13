@@ -193,6 +193,40 @@ def _validate_success_payload(tool: NativeTool, payload: Mapping[str, object]) -
                     "files_search returned an unsafe source path",
                     request_started=True,
                 ) from exc
+    if tool is NativeTool.LOAD_OBJECTS:
+        _validate_load_success(payload)
+
+
+def _validate_load_success(payload: Mapping[str, object]) -> None:
+    exit_code = payload.get("exitCode")
+    if isinstance(exit_code, bool) or not isinstance(exit_code, int):
+        raise McpTransportError(
+            TransportFailureKind.PROTOCOL,
+            "load_objects success must contain an integer exitCode",
+            request_started=True,
+        )
+    if exit_code != 0:
+        raise McpTransportError(
+            TransportFailureKind.PROTOCOL,
+            "load_objects reported success with a nonzero 1C exit code",
+            request_started=True,
+        )
+    for key in ("storageOffline", "storageError", "storageAccessError"):
+        if key not in payload:
+            continue
+        value = payload.get(key)
+        if not isinstance(value, bool):
+            raise McpTransportError(
+                TransportFailureKind.PROTOCOL,
+                f"load_objects {key} success flag must be boolean",
+                request_started=True,
+            )
+        if value:
+            raise McpTransportError(
+                TransportFailureKind.PROTOCOL,
+                f"load_objects reported success while {key} is set",
+                request_started=True,
+            )
 
 
 def _safe_success_summary(payload: Mapping[str, object]) -> str:

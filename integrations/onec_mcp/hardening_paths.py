@@ -11,6 +11,44 @@ from .adapter import OneCMcpSettings
 from .bootstrap import OneCMcpBootstrapError, _validate_materialization
 
 _FILE_ATTRIBUTE_REPARSE_POINT = 0x400
+_PINNED_TYPE_TO_FOLDER = {
+    "Document": "Documents",
+    "Catalog": "Catalogs",
+    "CommonModule": "CommonModules",
+    "InformationRegister": "InformationRegisters",
+    "AccumulationRegister": "AccumulationRegisters",
+    "DataProcessor": "DataProcessors",
+    "Report": "Reports",
+    "Enum": "Enums",
+    "ChartOfCharacteristicTypes": "ChartsOfCharacteristicTypes",
+    "BusinessProcess": "BusinessProcesses",
+    "Task": "Tasks",
+    "Constant": "Constants",
+    "Role": "Roles",
+    "Subsystem": "Subsystems",
+    "AccountingRegister": "AccountingRegisters",
+    "CalculationRegister": "CalculationRegisters",
+    "ChartOfAccounts": "ChartsOfAccounts",
+    "ExchangePlan": "ExchangePlans",
+    "ChartOfCalculationTypes": "ChartsOfCalculationTypes",
+    "CommonForm": "CommonForms",
+    "CommonCommand": "CommonCommands",
+    "CommonTemplate": "CommonTemplates",
+    "CommonPicture": "CommonPictures",
+    "DefinedType": "DefinedTypes",
+    "FunctionalOption": "FunctionalOptions",
+    "SessionParameter": "SessionParameters",
+    "FilterCriterion": "FilterCriteria",
+    "HTTPService": "HTTPServices",
+    "WebService": "WebServices",
+    "WSReference": "WSReferences",
+    "XDTOPackage": "XDTOPackages",
+}
+_PINNED_CHILD_KIND_FOLDER = {
+    "Form": "Forms",
+    "Command": "Commands",
+    "Template": "Templates",
+}
 
 
 def dotenv_ancestor_reason(upstream_root: Path) -> str | None:
@@ -103,6 +141,14 @@ def load_paths_reason(
     return None
 
 
+def dump_paths_reason(workspace: Path, paths: Sequence[SourcePath]) -> str | None:
+    if not paths:
+        return "successful dump must return at least one source file"
+    if any(not _is_real_workspace_file(workspace, source_path) for source_path in paths):
+        return "every dumped source path must be an existing real workspace file"
+    return None
+
+
 def _path_has_link_or_reparse_component(path: Path) -> bool:
     absolute = Path(os.path.abspath(path))
     current = Path(absolute.anchor)
@@ -173,22 +219,28 @@ def _path_matches_object(source_path: SourcePath, reference: str) -> bool:
     object_type, name = segments[:2]
     parts = PurePosixPath(source_path.value).parts
     if object_type.casefold() == "configuration":
-        return source_path.value.casefold() == "configuration.xml" or (
-            bool(parts) and parts[0].casefold() == "ext"
+        return len(segments) == 2 and (
+            source_path.value.casefold() == "configuration.xml"
+            or (bool(parts) and parts[0].casefold() == "ext")
         )
-    if len(parts) < 2 or not parts[0].casefold().startswith(object_type.casefold()):
+
+    folder = _PINNED_TYPE_TO_FOLDER.get(object_type)
+    if folder is None or len(parts) < 2 or parts[0].casefold() != folder.casefold():
         return False
-    if parts[1].casefold() not in {name.casefold(), f"{name}.xml".casefold()}:
+    object_name = name.casefold()
+    second = parts[1].casefold()
+    if second == f"{object_name}.xml":
+        return len(segments) == 2
+    if second != object_name:
         return False
-    cursor = 2
-    for child_segment in segments[2:]:
-        needle = child_segment.casefold()
-        while cursor < len(parts):
-            candidate = parts[cursor].casefold()
-            stem = PurePosixPath(parts[cursor]).stem.casefold()
-            cursor += 1
-            if candidate.startswith(needle) or stem == needle:
-                break
-        else:
-            return False
-    return True
+    if len(segments) == 2:
+        return True
+    if len(segments) < 4:
+        return False
+
+    child_folder = _PINNED_CHILD_KIND_FOLDER.get(segments[2])
+    if child_folder is None or len(parts) < 4 or parts[2].casefold() != child_folder.casefold():
+        return False
+    child_name = ".".join(segments[3:]).casefold()
+    child_component = parts[3].casefold()
+    return child_component in {child_name, f"{child_name}.xml"}

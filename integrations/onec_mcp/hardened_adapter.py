@@ -2,11 +2,14 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import replace
+from datetime import UTC, datetime, timedelta
+from typing import TypeVar
 
 from tools.onec import (
     DEFAULT_CONTROLS,
     CapabilityManifest,
     CapabilityName,
+    ConfigurationTarget,
     Diagnostic,
     FailureKind,
     MutationState,
@@ -16,13 +19,17 @@ from tools.onec import (
     OperationScope,
     OperationStatus,
     Retryability,
+    SearchMatch,
     SourcePath,
+    TextSnapshot,
 )
 
+from . import adapter as adapter_module
 from .adapter import OneCMcpSettings
 from .hardened_transport import DevNullStdioTransport, HardeningTransport
 from .hardening_paths import (
     dotenv_ancestor_reason,
+    dump_paths_reason,
     load_paths_reason,
     mutation_path_reason,
     runtime_materialization_reason,
@@ -33,17 +40,12 @@ from .transport import (
     McpTransport,
     McpTransportError,
     NativeServer,
-    NativeTool,
     TransportFailureKind,
 )
 
-_NATIVE_CAPABILITY = {
-    CapabilityName.SEARCH_CODE: (NativeServer.FILES, NativeTool.FILES_SEARCH),
-    CapabilityName.READ_TEXT: (NativeServer.FILES, NativeTool.FILES_READ),
-    CapabilityName.DUMP_OBJECTS: (NativeServer.DUMP, NativeTool.DUMP_OBJECTS),
-    CapabilityName.LOAD_CHANGES: (NativeServer.LOAD, NativeTool.LOAD_OBJECTS),
-}
 _MUTATING_CAPABILITIES = frozenset({CapabilityName.DUMP_OBJECTS, CapabilityName.LOAD_CHANGES})
+_MUTATING_SERVERS = frozenset({NativeServer.DUMP, NativeServer.LOAD})
+T = TypeVar("T")
 
 
 class OneCMcpTools(_SafeOneCMcpTools):
@@ -57,6 +59,7 @@ class OneCMcpTools(_SafeOneCMcpTools):
         environ: Mapping[str, str] | None = None,
     ) -> None:
         owns_transport = transport is None
+        self._require_database_for_mutation = owns_transport
         hardening_transport = HardeningTransport(transport or DevNullStdioTransport())
         self._hardening_transport = hardening_transport
         super().__init__(settings, transport=hardening_transport, environ=environ)
@@ -66,14 +69,13 @@ class OneCMcpTools(_SafeOneCMcpTools):
             reason = runtime_materialization_reason(settings.upstream_root)
         if reason is not None:
             self._materialization_reason = reason
-        self._mutation_safety_reason = mutation_path_reason(
-            settings,
-            require_database=owns_transport,
-        )
 
     def capabilities(self) -> CapabilityManifest:
         manifest = super().capabilities()
-        reason = self._mutation_safety_reason
+        reason = mutation_path_reason(
+            self._settings,
+            require_database=self._require_database_for_mutation,
+        )
         if reason is None:
             return manifest
         return CapabilityManifest(
@@ -90,13 +92,14 @@ class OneCMcpTools(_SafeOneCMcpTools):
         controls: OperationControls = DEFAULT_CONTROLS,
     ) -> CapabilityManifest:
         manifest = self.capabilities()
+        shared_controls = _shared_probe_controls(controls)
         for server in (NativeServer.FILES, NativeServer.DUMP, NativeServer.LOAD):
-            if server in {NativeServer.DUMP, NativeServer.LOAD}:
+            if server in _MUTATING_SERVERS:
                 mutation_items = tuple(manifest.get(name) for name in _MUTATING_CAPABILITIES)
                 if not all(item is not None and item.available for item in mutation_items):
                     continue
             try:
-                tools = await self._transport.list_tools(self._server_spec(server), controls)
+                tools = await self._transport.list_tools(self._server_spec(server), shared_controls)
             except McpTransportError:
                 continue
             self._probed[server] = tools
@@ -104,7 +107,7 @@ class OneCMcpTools(_SafeOneCMcpTools):
         manifest = self.capabilities()
         items = []
         for item in manifest.capabilities:
-            native = _NATIVE_CAPABILITY.get(item.name)
+            native = adapter_module._native_for_capability(item.name)
             if native is None or not item.available:
                 items.append(item)
                 continue
@@ -121,6 +124,56 @@ class OneCMcpTools(_SafeOneCMcpTools):
             else:
                 items.append(item)
         return CapabilityManifest(tuple(items))
+
+    async def search_code(
+        self,
+        query: str,
+        controls: OperationControls = DEFAULT_CONTROLS,
+    ) -> OperationResult[tuple[SearchMatch, ...]]:
+        result = await super().search_code(query, controls)
+        return _with_nonretryable_protocol_failure(result)
+
+    async def read_text(
+        self,
+        path: SourcePath,
+        controls: OperationControls = DEFAULT_CONTROLS,
+    ) -> OperationResult[TextSnapshot]:
+        result = await super().read_text(path, controls)
+        return _with_nonretryable_protocol_failure(result)
+
+    async def dump_objects(
+        self,
+        targets: Sequence[ConfigurationTarget],
+        scope: OperationScope,
+        controls: OperationControls = DEFAULT_CONTROLS,
+    ) -> OperationResult[tuple[SourcePath, ...]]:
+        result = await super().dump_objects(targets, scope, controls)
+        result = _with_nonretryable_protocol_failure(result)
+        if result.status is not OperationStatus.SUCCEEDED or result.value is None:
+            return result
+        reason = dump_paths_reason(self._settings.workspace_root, result.value)
+        if reason is None:
+            return result
+        return OperationResult(
+            CapabilityName.DUMP_OBJECTS,
+            OperationStatus.UNKNOWN,
+            result.duration_seconds,
+            scope,
+            affected_resources=scope.resources,
+            diagnostics=(
+                *result.diagnostics,
+                Diagnostic.bounded(
+                    "onec_mcp.dump_output_invalid",
+                    "native dump reported success but workspace output is not a stable real file",
+                ),
+            ),
+            failure=OperationFailure(
+                FailureKind.UNKNOWN_STATE,
+                "native dump output is incomplete or unsafe; reconcile the workspace before retry",
+                Retryability.AFTER_RECONCILIATION,
+                MutationState.UNKNOWN,
+            ),
+        )
 
     async def load_changes(
         self,
@@ -146,7 +199,7 @@ class OneCMcpTools(_SafeOneCMcpTools):
                 ),
             )
         try:
-            return await super().load_changes(paths, scope, controls)
+            result = await super().load_changes(paths, scope, controls)
         except OSError:
             outcome = self._hardening_transport.outcome_signal()
             if outcome is None:
@@ -172,8 +225,16 @@ class OneCMcpTools(_SafeOneCMcpTools):
                     MutationState.UNKNOWN,
                 ),
             )
+        return _with_nonretryable_protocol_failure(result)
 
     def _server_spec(self, server: NativeServer) -> McpServerSpec:
+        if server in _MUTATING_SERVERS:
+            mutation_reason = mutation_path_reason(
+                self._settings,
+                require_database=self._require_database_for_mutation,
+            )
+            if mutation_reason is not None:
+                raise McpTransportError(TransportFailureKind.STARTUP, mutation_reason)
         reason = dotenv_ancestor_reason(self._settings.upstream_root)
         if reason is not None:
             raise McpTransportError(TransportFailureKind.STARTUP, reason)
@@ -181,3 +242,29 @@ class OneCMcpTools(_SafeOneCMcpTools):
         environment = dict(base.environment)
         environment["PYTHON_DOTENV_DISABLED"] = "1"
         return replace(base, environment=tuple(sorted(environment.items())))
+
+
+def _shared_probe_controls(controls: OperationControls) -> OperationControls:
+    deadlines = []
+    if controls.timeout_seconds is not None:
+        deadlines.append(datetime.now(UTC) + timedelta(seconds=controls.timeout_seconds))
+    if controls.deadline is not None:
+        deadlines.append(controls.deadline.astimezone(UTC))
+    return OperationControls(
+        timeout_seconds=None,
+        deadline=min(deadlines),
+        cancellation=controls.cancellation,
+    )
+
+
+def _with_nonretryable_protocol_failure(result: OperationResult[T]) -> OperationResult[T]:
+    failure = result.failure
+    if (
+        result.status is OperationStatus.FAILED
+        and failure is not None
+        and failure.kind is FailureKind.INTERNAL
+        and failure.retryability is Retryability.SAFE
+        and any(item.code == "mcp.protocol" for item in result.diagnostics)
+    ):
+        return replace(result, failure=replace(failure, retryability=Retryability.NEVER))
+    return result
