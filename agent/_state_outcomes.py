@@ -93,7 +93,10 @@ class ToolOutcome:
             raise TaskStateError(
                 "truncated tool diagnostic requires referenced full diagnostic evidence"
             )
-        if self.capability in _READ_ONLY_CAPABILITIES and self.mutation_state not in _NON_MUTATION_STATES:
+        if (
+            self.capability in _READ_ONLY_CAPABILITIES
+            and self.mutation_state not in _NON_MUTATION_STATES
+        ):
             raise TaskStateError(
                 f"{self.capability.value} is read-only and cannot report a mutation outcome"
             )
@@ -106,7 +109,9 @@ class ToolOutcome:
                 )
         else:
             if self.failure_kind is None or self.retryability is None:
-                raise TaskStateError("non-success tool outcome requires failure kind and retryability")
+                raise TaskStateError(
+                    "non-success tool outcome requires failure kind and retryability"
+                )
             if self.diagnostic is None and not self.evidence_ids:
                 raise TaskStateError("non-success tool outcome requires diagnostic evidence")
             expected_kind = _SPECIAL_STATUS_FAILURE_KIND.get(self.status)
@@ -114,7 +119,10 @@ class ToolOutcome:
                 raise TaskStateError(
                     f"{self.status.value} tool outcome requires {expected_kind.value} failure kind"
                 )
-            if self.status is ToolOutcomeStatus.FAILED and self.failure_kind in _SPECIAL_FAILURE_KINDS:
+            if (
+                self.status is ToolOutcomeStatus.FAILED
+                and self.failure_kind in _SPECIAL_FAILURE_KINDS
+            ):
                 raise TaskStateError(
                     f"{self.failure_kind.value} failure kind requires its dedicated tool outcome status"
                 )

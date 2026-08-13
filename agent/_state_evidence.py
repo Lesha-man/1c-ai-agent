@@ -56,9 +56,7 @@ class EvidenceRef:
             if self.criterion_revision < 1:
                 raise TaskStateError("acceptance evidence criterion_revision must be positive")
             if self.attempt_id is not None or self.operation_id is not None:
-                raise TaskStateError(
-                    "acceptance evidence cannot claim tool-operation provenance"
-                )
+                raise TaskStateError("acceptance evidence cannot claim tool-operation provenance")
         else:
             if (
                 self.criterion_id is not None

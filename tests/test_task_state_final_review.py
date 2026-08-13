@@ -203,7 +203,9 @@ def test_non_mutating_failure_classes_cannot_claim_mutation(
 
 
 def test_success_status_cannot_hide_unknown_mutation_state() -> None:
-    with pytest.raises(TaskStateError, match="unknown mutation state requires unknown tool outcome"):
+    with pytest.raises(
+        TaskStateError, match="unknown mutation state requires unknown tool outcome"
+    ):
         ToolOutcome(
             operation_id="ambiguous-success",
             capability=CapabilityName.WRITE_TEXT,

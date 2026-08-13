@@ -102,7 +102,9 @@ def _evidence_to_dict(item: EvidenceRef) -> dict[str, object]:
         "artifact_ref": item.artifact_ref,
         "criterion_id": item.criterion_id,
         "criterion_revision": item.criterion_revision,
-        "verification_kind": None if item.verification_kind is None else item.verification_kind.value,
+        "verification_kind": None
+        if item.verification_kind is None
+        else item.verification_kind.value,
         "attempt_id": item.attempt_id,
         "operation_id": item.operation_id,
         "authoritative": item.authoritative,
