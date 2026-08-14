@@ -40,9 +40,7 @@ def enter_planning(state: TaskState, *, now: str) -> TaskState:
 
 def apply_plan(state: TaskState, plan: Plan, *, now: str) -> TaskState:
     if state.status is not TaskStatus.PLANNING:
-        raise PlannerValidationError(
-            "plan can enter TaskState only from planning status"
-        )
+        raise PlannerValidationError("plan can enter TaskState only from planning status")
     updated = state
     if not updated.acceptance_criteria:
         updated = replace(
@@ -51,9 +49,7 @@ def apply_plan(state: TaskState, plan: Plan, *, now: str) -> TaskState:
             updated_at=now,
         )
     else:
-        current_ids = {
-            item.criterion_id for item in updated.acceptance_criteria
-        }
+        current_ids = {item.criterion_id for item in updated.acceptance_criteria}
         plan_ids = {item.criterion_id for item in plan.acceptance_criteria}
         if current_ids != plan_ids:
             raise PlannerValidationError("plan criteria do not match durable TaskState criteria")
@@ -62,9 +58,7 @@ def apply_plan(state: TaskState, plan: Plan, *, now: str) -> TaskState:
 
     durable_evidence_ids = {item.evidence_id for item in updated.evidence}
     revision_evidence_ids = tuple(
-        item
-        for item in plan.provenance_ids
-        if item in durable_evidence_ids
+        item for item in plan.provenance_ids if item in durable_evidence_ids
     )
     updated = updated.add_plan_revision(
         PlanRevision(

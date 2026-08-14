@@ -50,14 +50,10 @@ def parse_planning_output(
 
     if decision is not PlanningDecision.PLAN:
         if raw_plan is not None:
-            raise PlannerValidationError(
-                "non-plan decision cannot include a plan"
-            )
+            raise PlannerValidationError("non-plan decision cannot include a plan")
         return decision, reason, None
     if raw_plan is None:
-        raise PlannerValidationError(
-            "plan decision requires plan payload"
-        )
+        raise PlannerValidationError("plan decision requires plan payload")
 
     ambiguous = _has_unresolved_ambiguity(discovery)
     if ambiguous and not follow_up_evidence:
@@ -84,8 +80,7 @@ def parse_planning_output(
         }
         if not used.intersection(follow_up_evidence):
             raise PlannerAmbiguityError(
-                "plan does not cite follow-up evidence that resolves "
-                "the ambiguous target"
+                "plan does not cite follow-up evidence that resolves the ambiguous target"
             )
     return decision, reason, plan
 

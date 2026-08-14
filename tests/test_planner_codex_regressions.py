@@ -55,8 +55,8 @@ from tools.onec import (
     OperationResult,
     OperationScope,
     OperationStatus,
-    Retryability,
     ResourceRef,
+    Retryability,
     SearchMatch,
     SourcePath,
     TextSnapshot,
@@ -391,11 +391,7 @@ async def test_blank_decision_reason_fails_closed() -> None:
     state = _state()
     result = await Planner(
         ScriptedModel(
-            (
-                ScriptedStep(
-                    response=_response({"decision": "needs-human", "reason": ""})
-                ),
-            )
+            (ScriptedStep(response=_response({"decision": "needs-human", "reason": ""})),)
         ),
         _tools(),
     ).plan(state, _discovery(state), now=T1)
@@ -484,7 +480,7 @@ async def test_platform_verification_binds_to_matching_criterion_kind() -> None:
     ).plan(state, _discovery(state), now=T1)
 
     assert result.state.status is TaskStatus.BLOCKED
-    assert "verification kind" in result.reason
+    assert "verification step" in result.reason
 
 
 @pytest.mark.asyncio

@@ -17,8 +17,8 @@ from ._planner_decode_items import (
 )
 from ._planner_identity import expected_plan_id
 from ._planner_types import (
-    ExpectedMutationClass,
     PLAN_SCHEMA_VERSION,
+    ExpectedMutationClass,
     Plan,
     PlanChangeClass,
     PlannedResource,
@@ -44,33 +44,20 @@ def decode_plan(
     if value["schema_version"] != PLAN_SCHEMA_VERSION:
         raise PlannerValidationError("unsupported model plan schema version")
     if value["plan_id"] != expected_plan_id(state.task_id, revision):
-        raise PlannerValidationError(
-            "model plan_id does not match the expected revision ID"
-        )
+        raise PlannerValidationError("model plan_id does not match the expected revision ID")
     if value["revision"] != revision:
-        raise PlannerValidationError(
-            "model plan revision does not match the next state revision"
-        )
+        raise PlannerValidationError("model plan revision does not match the next state revision")
     if value["task_id"] != state.task_id or value["task_goal"] != state.goal:
-        raise PlannerValidationError(
-            "model plan task identity does not match TaskState"
-        )
+        raise PlannerValidationError("model plan task identity does not match TaskState")
 
     resources = decode_resources(value["resources"])
     _validate_resource_references(resources)
 
-    required = tuple(
-        CapabilityName(item) for item in value["required_capabilities"]
-    )
-    unavailable = sorted(
-        item.value
-        for item in required
-        if item not in available_capabilities
-    )
+    required = tuple(CapabilityName(item) for item in value["required_capabilities"])
+    unavailable = sorted(item.value for item in required if item not in available_capabilities)
     if unavailable:
         raise PlannerUnsupportedError(
-            "plan requires unavailable semantic capabilities: "
-            f"{unavailable}"
+            f"plan requires unavailable semantic capabilities: {unavailable}"
         )
 
     evidence_refs = _discovery_evidence_refs(discovery)
@@ -90,28 +77,20 @@ def decode_plan(
         task_goal=value["task_goal"],
         rationale=value["rationale"],
         change_class=PlanChangeClass(value["change_class"]),
-        expected_mutation=ExpectedMutationClass(
-            value["expected_mutation"]
-        ),
+        expected_mutation=ExpectedMutationClass(value["expected_mutation"]),
         resources=resources,
-        implementation_steps=decode_steps(
-            value["implementation_steps"]
-        ),
+        implementation_steps=decode_steps(value["implementation_steps"]),
         required_capabilities=required,
         preconditions=tuple(value["preconditions"]),
         risks=tuple(value["risks"]),
         unknowns=tuple(value["unknowns"]),
-        verification_steps=decode_verifications(
-            value["verification_steps"]
-        ),
+        verification_steps=decode_verifications(value["verification_steps"]),
         acceptance_criteria=decode_criteria(
             value["acceptance_criteria"],
             state,
         ),
         provenance_ids=provenance_ids,
-        broad_change_justification=value.get(
-            "broad_change_justification"
-        ),
+        broad_change_justification=value.get("broad_change_justification"),
     )
 
 
@@ -139,24 +118,18 @@ def _validate_resource_references(
         if resource.kind is PlannedResourceKind.SOURCE_PATH:
             canonical = SourcePath(resource.reference).value
             if canonical != resource.reference:
-                raise PlannerValidationError(
-                    "planned source path must use canonical portable form"
-                )
+                raise PlannerValidationError("planned source path must use canonical portable form")
             continue
         segments = resource.reference.split(".")
         if len(segments) < 2:
-            raise PlannerValidationError(
-                "configuration target requires object type and name"
-            )
+            raise PlannerValidationError("configuration target requires object type and name")
         target = ConfigurationTarget(
             segments[0],
             segments[1],
             tuple(segments[2:]),
         )
         if target.reference != resource.reference:
-            raise PlannerValidationError(
-                "configuration target reference is not canonical"
-            )
+            raise PlannerValidationError("configuration target reference is not canonical")
 
 
 def _validate_provenance(
@@ -167,22 +140,17 @@ def _validate_provenance(
     known_ids = set(evidence_refs)
     unknown_plan = sorted(set(plan_ids) - known_ids)
     if unknown_plan:
-        raise PlannerValidationError(
-            f"plan references unknown evidence: {unknown_plan}"
-        )
+        raise PlannerValidationError(f"plan references unknown evidence: {unknown_plan}")
     for resource in resources:
         unknown = sorted(set(resource.evidence_ids) - known_ids)
         if unknown:
             raise PlannerValidationError(
-                f"resource {resource.resource_id!r} references "
-                f"unknown evidence: {unknown}"
+                f"resource {resource.resource_id!r} references unknown evidence: {unknown}"
             )
         if not resource.mutating or not resource.evidence_ids:
             continue
         linked_refs = {
-            ref
-            for evidence_id in resource.evidence_ids
-            for ref in evidence_refs[evidence_id]
+            ref for evidence_id in resource.evidence_ids for ref in evidence_refs[evidence_id]
         }
         if resource.reference not in linked_refs:
             raise PlannerValidationError(

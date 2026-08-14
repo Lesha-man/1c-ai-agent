@@ -31,10 +31,10 @@ from ._planner_types import (
     PlannerBudget,
     PlannerUnsupportedError,
     PlannerValidationError,
-    PlanStep,
-    PlanStepKind,
     PlanningDecision,
     PlanningResult,
+    PlanStep,
+    PlanStepKind,
     VerificationStep,
 )
 from .discovery import DISCOVERY_SCHEMA_VERSION, DiscoveryBundle
@@ -87,13 +87,10 @@ class Planner:
         seen_call_ids: set[str] = set()
         manifest = self._tools.capabilities()
         available = frozenset(
-            capability.name
-            for capability in manifest.capabilities
-            if capability.available
+            capability.name for capability in manifest.capabilities if capability.available
         )
         capability_effects = {
-            capability.name: capability.mutation_effect
-            for capability in manifest.capabilities
+            capability.name: capability.mutation_effect for capability in manifest.capabilities
         }
 
         for turn in range(1, self._budget.max_model_turns + 1):
@@ -142,10 +139,7 @@ class Planner:
                         model_turns=turn,
                         follow_up_calls=follow_up_calls,
                     )
-                if (
-                    follow_up_calls + len(result.tool_calls)
-                    > self._budget.max_follow_up_calls
-                ):
+                if follow_up_calls + len(result.tool_calls) > self._budget.max_follow_up_calls:
                     return self._blocked_result(
                         planning_state,
                         "planner follow-up call budget exhausted",
@@ -165,10 +159,7 @@ class Planner:
                         )
                     seen_calls.add(signature)
                     seen_call_ids.add(call.call_id)
-                    remaining = (
-                        self._budget.max_follow_up_evidence_chars
-                        - follow_up_chars
-                    )
+                    remaining = self._budget.max_follow_up_evidence_chars - follow_up_chars
                     if remaining <= 0:
                         return self._blocked_result(
                             planning_state,
@@ -217,8 +208,7 @@ class Planner:
                 )
 
             follow_up_evidence: EvidenceRefs = {
-                item.segment_id: frozenset(item.resource_refs)
-                for item in follow_up
+                item.segment_id: frozenset(item.resource_refs) for item in follow_up
             }
             try:
                 decision, reason, plan = parse_planning_output(
@@ -369,10 +359,7 @@ def _validate_discovery_binding(
     discovery: DiscoveryBundle,
 ) -> str | None:
     if discovery.schema_version != DISCOVERY_SCHEMA_VERSION:
-        return (
-            "planner received unsupported discovery schema version "
-            f"{discovery.schema_version}"
-        )
+        return f"planner received unsupported discovery schema version {discovery.schema_version}"
     if discovery.task_goal.strip() != state.goal.strip():
         return "planner discovery bundle belongs to a different task goal"
     return None
@@ -383,6 +370,8 @@ __all__ = [
     "ExpectedMutationClass",
     "Plan",
     "PlanChangeClass",
+    "PlanStep",
+    "PlanStepKind",
     "PlannedResource",
     "PlannedResourceKind",
     "Planner",
@@ -390,8 +379,6 @@ __all__ = [
     "PlannerBudget",
     "PlannerUnsupportedError",
     "PlannerValidationError",
-    "PlanStep",
-    "PlanStepKind",
     "PlanningDecision",
     "PlanningResult",
     "VerificationStep",
