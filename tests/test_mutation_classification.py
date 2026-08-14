@@ -371,3 +371,34 @@ async def test_unknown_update_state_requires_reconciliation() -> None:
     attempt = result.state.current_attempt
     assert attempt is not None
     assert attempt.tool_outcomes[-1].mutation_state.value == "unknown"
+
+
+@pytest.mark.asyncio
+async def test_malformed_unknown_update_preserves_reconciliation_decision() -> None:
+    unknown: OperationResult[None] = OperationResult(
+        CapabilityName.UPDATE_DATABASE,
+        OperationStatus.UNKNOWN,
+        0.1,
+        OperationScope.partial((CONFIGURATION,)),
+        affected_resources=(CONFIGURATION,),
+        failure=OperationFailure(
+            FailureKind.UNKNOWN_STATE,
+            "UpdateDBCfg timed out after process start",
+            Retryability.AFTER_RECONCILIATION,
+            ToolMutationState.UNKNOWN,
+        ),
+    )
+    tools = FakeUpdateTools(unknown)
+    result = await enforce_database_update_policy(
+        cast(OneCTools, tools),
+        _state(),
+        _diff("InformationRegisters/Prices.xml"),
+        attempt_id="attempt-26",
+        operation_id="attempt-26:update-database",
+        now=NOW,
+    )
+    assert result.decision is MutationUpdateDecision.UNKNOWN
+    assert result.update_called
+    assert tools.update_calls == 1
+    assert "requires reconciliation" in result.reason
+    assert "full configuration scope" in result.reason

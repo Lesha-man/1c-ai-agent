@@ -297,6 +297,20 @@ async def enforce_database_update_policy(
         now=now,
     )
     safety = _database_update_result_safety(result)
+    unknown_mutation = result.status is OperationStatus.UNKNOWN or (
+        result.failure is not None and result.failure.mutation_state is ToolMutationState.UNKNOWN
+    )
+    if unknown_mutation:
+        reason = "UpdateDBCfg mutation state is unknown and requires reconciliation"
+        if safety is not None:
+            reason += f"; result safety violation: {safety}"
+        return MutationUpdateResult(
+            MutationUpdateDecision.UNKNOWN,
+            classification,
+            working,
+            reason,
+            True,
+        )
     if safety is not None:
         return MutationUpdateResult(
             MutationUpdateDecision.BLOCKED,
@@ -311,16 +325,6 @@ async def enforce_database_update_policy(
             classification,
             working,
             "required UpdateDBCfg completed with authoritative evidence",
-            True,
-        )
-    if result.status is OperationStatus.UNKNOWN or (
-        result.failure is not None and result.failure.mutation_state is ToolMutationState.UNKNOWN
-    ):
-        return MutationUpdateResult(
-            MutationUpdateDecision.UNKNOWN,
-            classification,
-            working,
-            "UpdateDBCfg mutation state is unknown and requires reconciliation",
             True,
         )
     if result.status is OperationStatus.UNAVAILABLE:
