@@ -6,10 +6,12 @@ from typing import Any, TypeVar
 from tools.onec import (
     CapabilityName,
     FailureKind,
-    MutationState as ToolMutationState,
     OperationResult,
     OperationStatus,
     SourcePath,
+)
+from tools.onec import (
+    MutationState as ToolMutationState,
 )
 from tools.workspace import Workspace, WorkspaceDiff, WorkspaceError, WorkspaceSnapshot
 
@@ -180,10 +182,13 @@ def record_diff_evidence(
     now: str,
 ) -> TaskState:
     patch_digest = hashlib.sha256(diff.patch.encode("utf-8")).hexdigest()
-    stat_text = ", ".join(
-        f"{item.path.value}:{item.kind.value}:+{item.added_lines}/-{item.removed_lines}"
-        for item in diff.stats
-    ) or "no changes"
+    stat_text = (
+        ", ".join(
+            f"{item.path.value}:{item.kind.value}:+{item.added_lines}/-{item.removed_lines}"
+            for item in diff.stats
+        )
+        or "no changes"
+    )
     excerpt = diff.patch[:_MAX_EVIDENCE_PATCH_EXCERPT]
     summary = (
         f"base_snapshot={diff.base_snapshot.value}; patch_sha256={patch_digest}; "
@@ -345,10 +350,7 @@ def load_failure_can_restore_source(result: OperationResult[Any]) -> bool:
 
 
 def result_has_unknown_mutation(result: OperationResult[Any]) -> bool:
-    return (
-        result.failure is not None
-        and result.failure.mutation_state is ToolMutationState.UNKNOWN
-    )
+    return result.failure is not None and result.failure.mutation_state is ToolMutationState.UNKNOWN
 
 
 def _operation_diagnostic(result: OperationResult[Any]) -> str | None:

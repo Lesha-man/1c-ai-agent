@@ -23,7 +23,7 @@ from ._executor_validate import (
     unexpected_diff_paths,
     validate_preflight,
 )
-from ._planner_types import Plan, PlanStepKind, PlannerValidationError
+from ._planner_types import Plan, PlannerValidationError, PlanStepKind
 from .state import (
     AttemptStatus,
     Blocker,
@@ -132,7 +132,7 @@ class CodeExecutor:
                         operation_id = (
                             f"{attempt_id}:{operation_index}:{capability.value}:{path.value}"
                         )
-                        result = await execute_write(
+                        write_result = await execute_write(
                             self._tools,
                             self._workspace,
                             working,
@@ -147,14 +147,14 @@ class CodeExecutor:
                             attempt_snapshot=attempt_snapshot,
                             previous_mutations=tuple(mutations),
                         )
-                        if isinstance(result, ExecutionResult):
-                            return result
-                        assert isinstance(result, WriteSuccess)
-                        working = result.state
-                        mutations.append(result.mutation)
+                        if isinstance(write_result, ExecutionResult):
+                            return write_result
+                        assert isinstance(write_result, WriteSuccess)
+                        working = write_result.state
+                        mutations.append(write_result.mutation)
                 elif capability is CapabilityName.LOAD_CHANGES:
                     operation_id = f"{attempt_id}:{operation_index}:{capability.value}"
-                    result = await execute_load(
+                    load_result = await execute_load(
                         self._tools,
                         self._workspace,
                         working,
@@ -168,9 +168,9 @@ class CodeExecutor:
                         attempt_snapshot=attempt_snapshot,
                         mutations=tuple(mutations),
                     )
-                    if isinstance(result, ExecutionResult):
-                        return result
-                    working = result
+                    if isinstance(load_result, ExecutionResult):
+                        return load_result
+                    working = load_result
                     loaded = True
                 else:
                     return finish_failure(

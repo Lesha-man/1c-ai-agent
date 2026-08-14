@@ -17,8 +17,8 @@ from ._planner_types import (
     ExpectedMutationClass,
     Plan,
     PlanChangeClass,
-    PlanStepKind,
     PlannedResourceKind,
+    PlanStepKind,
 )
 from ._planner_validate import validate_plan_semantics
 from .discovery import resolve_source_resource

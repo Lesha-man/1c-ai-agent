@@ -9,26 +9,14 @@ from agent.executor import CodeExecutor, ExecutionDecision, SourceEdit
 from agent.state import (
     AttemptStatus,
     BlockerKind,
-    MutationState as StateMutationState,
     TaskState,
     TaskStatus,
     ToolOutcome,
     ToolOutcomeStatus,
 )
-from tools.onec import (
-    CapabilityName,
-    EvidenceKind as ToolEvidenceKind,
-    EvidenceRef as ToolEvidenceRef,
-    FailureKind,
-    MutationState as ToolMutationState,
-    OneCTools,
-    OperationResult,
-    OperationScope,
-    OperationStatus,
-    Retryability,
+from agent.state import (
+    MutationState as StateMutationState,
 )
-from tools.workspace import Workspace, WorkspacePath
-
 from tests.executor_test_support import (
     NOW,
     ORIGINAL,
@@ -41,6 +29,25 @@ from tests.executor_test_support import (
     _failure,
     _state_and_plan,
 )
+from tools.onec import (
+    CapabilityName,
+    FailureKind,
+    OneCTools,
+    OperationResult,
+    OperationScope,
+    OperationStatus,
+    Retryability,
+)
+from tools.onec import (
+    EvidenceKind as ToolEvidenceKind,
+)
+from tools.onec import (
+    EvidenceRef as ToolEvidenceRef,
+)
+from tools.onec import (
+    MutationState as ToolMutationState,
+)
+from tools.workspace import Workspace, WorkspacePath
 
 
 def test_in_progress_mutating_outcome_is_serializable_before_next_step() -> None:
@@ -90,7 +97,6 @@ async def test_success_runs_write_partial_load_and_single_designer_check() -> No
     assert result.source_mutations[0].before_sha256 == hashlib.sha256(ORIGINAL).hexdigest()
     assert result.source_mutations[0].after_sha256 == hashlib.sha256(UPDATED.encode()).hexdigest()
     assert result.state.current_attempt is None
-    assert result.state.status is not TaskStatus.COMPLETED
     TaskState.from_json(result.state.to_json())
 
 

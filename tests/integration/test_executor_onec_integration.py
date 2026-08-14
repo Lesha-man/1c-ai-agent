@@ -17,10 +17,10 @@ from agent.planner import (
     ExpectedMutationClass,
     Plan,
     PlanChangeClass,
-    PlanStep,
-    PlanStepKind,
     PlannedResource,
     PlannedResourceKind,
+    PlanStep,
+    PlanStepKind,
     VerificationStep,
 )
 from agent.state import AcceptanceCriterion, PlanRevision, TaskState, TaskStatus, VerificationKind

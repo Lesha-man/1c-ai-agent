@@ -4,7 +4,6 @@ import hashlib
 from dataclasses import dataclass
 
 from tools.onec import (
-    CapabilityName,
     OneCTools,
     OperationControls,
     OperationScope,

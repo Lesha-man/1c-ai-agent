@@ -9,10 +9,10 @@ from agent.planner import (
     ExpectedMutationClass,
     Plan,
     PlanChangeClass,
-    PlanStep,
-    PlanStepKind,
     PlannedResource,
     PlannedResourceKind,
+    PlanStep,
+    PlanStepKind,
     VerificationStep,
 )
 from agent.state import (
@@ -28,11 +28,8 @@ from tools.onec import (
     CapabilityName,
     ConfigurationTarget,
     Diagnostic,
-    EvidenceKind as ToolEvidenceKind,
-    EvidenceRef as ToolEvidenceRef,
     FailureKind,
     MutationEffect,
-    MutationState as ToolMutationState,
     OneCTools,
     OperationControls,
     OperationFailure,
@@ -42,6 +39,15 @@ from tools.onec import (
     ResourceRef,
     Retryability,
     SourcePath,
+)
+from tools.onec import (
+    EvidenceKind as ToolEvidenceKind,
+)
+from tools.onec import (
+    EvidenceRef as ToolEvidenceRef,
+)
+from tools.onec import (
+    MutationState as ToolMutationState,
 )
 from tools.workspace import (
     ChangeKind,
@@ -205,9 +211,7 @@ class FakeTools:
         result = self.write_result or _success_write(path)
         if result.succeeded:
             published = (
-                content.encode("utf-8")
-                if self.written_override is None
-                else self.written_override
+                content.encode("utf-8") if self.written_override is None else self.written_override
             )
             self.workspace.write_bytes(WorkspacePath(path.value), published)
             if self.unauthorized_write:
