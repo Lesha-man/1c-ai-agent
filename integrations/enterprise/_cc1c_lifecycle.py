@@ -183,7 +183,8 @@ async def publish(
         )
     powershell = Path(shutil.which("powershell.exe") or "powershell.exe")
     web_publish = settings.runtime_root / "web-publish" / "web-publish.ps1"
-    phase_log = settings.evidence_root.parent / "enterprise-phases.log"
+    diagnostic_root = settings.evidence_root.parent
+    phase_log = diagnostic_root / "enterprise-phases.log"
     append_enterprise_phase(phase_log, "python:publish-process:start")
     outcome = await runner.run(
         powershell,
@@ -208,6 +209,22 @@ async def publish(
         cwd=settings.run_root,
         env=environment,
     )
+    try:
+        diagnostic_root.mkdir(parents=True, exist_ok=True)
+        (diagnostic_root / "21-enterprise-publication.txt").write_text(
+            (
+                f"started={outcome.started}\n"
+                f"exit_code={outcome.exit_code}\n"
+                f"timed_out={outcome.timed_out}\n"
+                f"cancelled={outcome.cancelled}\n"
+                f"termination_confirmed={outcome.termination_confirmed}\n"
+                f"stdout:\n{outcome.stdout}\n"
+                f"stderr:\n{outcome.stderr}\n"
+            ),
+            encoding="utf-8",
+        )
+    except OSError:
+        pass
     append_enterprise_phase(
         phase_log,
         f"python:publish-process:return:exit={outcome.exit_code}:timeout={outcome.timed_out}",
