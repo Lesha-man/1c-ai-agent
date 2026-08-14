@@ -29,7 +29,11 @@ from ._executor_validate import (
 from ._executor_workspace import (
     create_attempt_snapshot,
     create_task_baseline,
+)
+from ._executor_workspace import (
     diff as workspace_diff,
+)
+from ._executor_workspace import (
     read_bytes as workspace_read_bytes,
 )
 from ._planner_types import Plan, PlannerValidationError, PlanStepKind
