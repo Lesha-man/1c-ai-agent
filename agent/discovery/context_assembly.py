@@ -102,6 +102,7 @@ def assemble_context(
         if bounded is None:
             truncation.add("context-budget")
             break
+        effective_truncation = external.truncated or was_truncated
         provenance = _bounded_external_provenance(external.provenance, bounded, was_truncated)
         snippets.append(
             DiscoverySnippet(
@@ -110,9 +111,11 @@ def assemble_context(
                 bounded,
                 provenance,
                 external.reason,
-                truncated=was_truncated,
+                truncated=effective_truncation,
             )
         )
+        if external.truncated:
+            truncation.add("external-source-truncated")
         if was_truncated:
             truncation.add("snippet-byte-or-token-budget")
     return tuple(snippets), state.used_bytes, state.used_tokens
