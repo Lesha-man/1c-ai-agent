@@ -101,12 +101,12 @@ class RepairOrchestrator(_RepairStopMixin):
                 "one final-state proof without snapshot isolation; bind the required criteria to "
                 "one shared scenario or isolate them on fresh disposable fixtures"
             )
-            blocked = working.transition(
+            blocked_state = working.transition(
                 TaskStatus.BLOCKED,
                 updated_at=initial_now,
                 blocker=Blocker(BlockerKind.SAFETY_BOUNDARY, reason[:2048]),
             )
-            return OrchestrationResult(OrchestrationDecision.BLOCKED, blocked, reason)
+            return OrchestrationResult(OrchestrationDecision.BLOCKED, blocked_state, reason)
 
         next_edits = edits
         last_report: VerificationReport | None = None
@@ -194,9 +194,9 @@ class RepairOrchestrator(_RepairStopMixin):
                             report=last_report,
                         )
                     if has_unresolved_unknown_mutation(reconciled):
-                        blocked = reconciled
+                        blocked_state = reconciled
                         if reconciled.status is not TaskStatus.BLOCKED:
-                            blocked = reconciled.transition(
+                            blocked_state = reconciled.transition(
                                 TaskStatus.BLOCKED,
                                 updated_at=now(),
                                 blocker=Blocker(
@@ -206,7 +206,7 @@ class RepairOrchestrator(_RepairStopMixin):
                             )
                         return OrchestrationResult(
                             OrchestrationDecision.BLOCKED,
-                            blocked,
+                            blocked_state,
                             "disposable TEST reconciliation did not resolve unknown mutation",
                             last_report,
                         )
@@ -327,7 +327,7 @@ class RepairOrchestrator(_RepairStopMixin):
                     if action.decision is CorrectiveDecision.RECONCILE_REQUIRED:
                         reconciler = self._disposable_fixture_reconciler
                         if reconciler is None:
-                            blocked = CorrectiveAction(
+                            blocked_action = CorrectiveAction(
                                 CorrectiveDecision.BLOCKED,
                                 action.diagnosis,
                                 (
@@ -339,7 +339,7 @@ class RepairOrchestrator(_RepairStopMixin):
                             )
                             return await self._stop_from_action(
                                 working,
-                                blocked,
+                                blocked_action,
                                 now=now(),
                                 report=last_report,
                             )
@@ -351,7 +351,7 @@ class RepairOrchestrator(_RepairStopMixin):
                                 now=now(),
                             )
                         except (TaskStateError, ValueError, RuntimeError) as exc:
-                            blocked = CorrectiveAction(
+                            blocked_action = CorrectiveAction(
                                 CorrectiveDecision.BLOCKED,
                                 "disposable TEST reconciliation failed",
                                 f"disposable TEST reconciliation failed: {exc}",
@@ -359,7 +359,7 @@ class RepairOrchestrator(_RepairStopMixin):
                             )
                             return await self._stop_from_action(
                                 working,
-                                blocked,
+                                blocked_action,
                                 now=now(),
                                 report=last_report,
                             )
@@ -372,7 +372,7 @@ class RepairOrchestrator(_RepairStopMixin):
                                 report=last_report,
                             )
                         if reconciled.status is not TaskStatus.VERIFYING:
-                            blocked = CorrectiveAction(
+                            blocked_action = CorrectiveAction(
                                 CorrectiveDecision.BLOCKED,
                                 "disposable TEST reconciliation changed lifecycle state",
                                 (
@@ -383,12 +383,12 @@ class RepairOrchestrator(_RepairStopMixin):
                             )
                             return await self._stop_from_action(
                                 working,
-                                blocked,
+                                blocked_action,
                                 now=now(),
                                 report=last_report,
                             )
                         if has_unresolved_unknown_mutation(reconciled):
-                            blocked = CorrectiveAction(
+                            blocked_action = CorrectiveAction(
                                 CorrectiveDecision.BLOCKED,
                                 "disposable TEST reconciliation was not authoritative",
                                 (
@@ -399,7 +399,7 @@ class RepairOrchestrator(_RepairStopMixin):
                             )
                             return await self._stop_from_action(
                                 reconciled,
-                                blocked,
+                                blocked_action,
                                 now=now(),
                                 report=last_report,
                             )

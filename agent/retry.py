@@ -123,7 +123,11 @@ class RetryController:
             )
         non_correctable = _non_correctable_verification_failure(state)
         if non_correctable is not None:
-            kind = "unknown" if non_correctable.failure_kind is None else non_correctable.failure_kind.value
+            kind = (
+                "unknown"
+                if non_correctable.failure_kind is None
+                else non_correctable.failure_kind.value
+            )
             retryability = (
                 "unknown"
                 if non_correctable.retryability is None

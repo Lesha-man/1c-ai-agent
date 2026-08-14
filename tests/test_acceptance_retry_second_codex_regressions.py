@@ -153,9 +153,7 @@ async def test_model_may_cite_diff_evidence_exposed_in_corrective_context() -> N
     execution = await CodeExecutor(cast(OneCTools, tools), cast(Workspace, workspace)).execute(
         state, plan, (_edit(),), attempt_id="attempt-context", now=NOW
     )
-    report = await AcceptanceVerifier(cast(OneCTools, tools)).verify(
-        execution.state, plan, now=NOW
-    )
+    report = await AcceptanceVerifier(cast(OneCTools, tools)).verify(execution.state, plan, now=NOW)
     diff_id = report.state.attempts[-1].diff_evidence_ids[0]
     model = ScriptedRepairModel([_stop_failed([diff_id])])
 
@@ -299,9 +297,7 @@ async def test_retry_stage_planning_state_is_accepted_by_public_planner_seam() -
     execution = await CodeExecutor(cast(OneCTools, tools), cast(Workspace, workspace)).execute(
         state, plan, (_edit(),), attempt_id="attempt-replan", now=NOW
     )
-    report = await AcceptanceVerifier(cast(OneCTools, tools)).verify(
-        execution.state, plan, now=NOW
-    )
+    report = await AcceptanceVerifier(cast(OneCTools, tools)).verify(execution.state, plan, now=NOW)
     replanning = report.state.transition(TaskStatus.RETRYING, updated_at=NOW).transition(
         TaskStatus.PLANNING, updated_at=NOW
     )
