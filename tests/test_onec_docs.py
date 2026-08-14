@@ -270,10 +270,7 @@ async def test_search_does_not_reuse_query_specific_excerpt_cache() -> None:
     )
     page_body = (
         "<title>1С:Предприятие 8.3.27. Документация</title>"
-        "<h1>Configuration details</h1>"
-        + "alpha "
-        + ("padding " * 250)
-        + "beta"
+        "<h1>Configuration details</h1>" + "alpha " + ("padding " * 250) + "beta"
     )
     transport = FakeTransport(
         {
@@ -295,12 +292,8 @@ async def test_search_does_not_reuse_query_specific_excerpt_cache() -> None:
     policy = DocumentationSourcePolicy((DocumentationSource.ITS,))
     budget = DocumentationBudget(result_limit=1, max_context_bytes=512)
 
-    first = await provider.search(
-        DocumentationSearchRequest("alpha", "8.3.27", policy, budget)
-    )
-    second = await provider.search(
-        DocumentationSearchRequest("beta", "8.3.27", policy, budget)
-    )
+    first = await provider.search(DocumentationSearchRequest("alpha", "8.3.27", policy, budget))
+    second = await provider.search(DocumentationSearchRequest("beta", "8.3.27", policy, budget))
 
     assert first.status is DocumentationStatus.SUCCEEDED
     assert second.status is DocumentationStatus.SUCCEEDED

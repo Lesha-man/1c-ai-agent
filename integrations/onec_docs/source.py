@@ -87,9 +87,7 @@ def authentication_required_locator(locator: str) -> bool:
         "auth.1c-dn.com",
     }:
         return True
-    official_account_host = (
-        host.endswith(".1c.ru") or host == "1c-dn.com" or host.endswith(".1c-dn.com")
-    )
+    official_account_host = host == "1c-dn.com" or host.endswith((".1c.ru", ".1c-dn.com"))
     return official_account_host and any(
         marker in path for marker in ("/login", "/auth", "/personal")
     )

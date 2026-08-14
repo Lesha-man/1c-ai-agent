@@ -101,13 +101,18 @@ def match_score(label: str, terms: tuple[str, ...]) -> int:
 def relevant_excerpt(text: str, query: str | None, max_bytes: int) -> str:
     start = 0
     if query:
-        folded = text.casefold()
-        positions = [folded.find(term) for term in query_terms(query)]
-        found = [position for position in positions if position >= 0]
-        if found:
-            start = max(0, min(found) - 800)
-    chars = min(max(0, len(text) - start), max_bytes // 2 + 2000)
-    return text[start : start + chars].strip()
+        matches = [
+            match
+            for term in query_terms(query)
+            if (match := re.search(re.escape(term), text, re.IGNORECASE)) is not None
+        ]
+        if matches:
+            anchor = min(match.start() for match in matches)
+            prefix = text[:anchor].encode("utf-8")
+            nearby_prefix = prefix[-(max_bytes // 3) :].decode("utf-8", errors="ignore")
+            start = anchor - len(nearby_prefix)
+    bounded, _ = bound_utf8(text[start:], max_bytes)
+    return bounded.strip()
 
 
 def bound_utf8(text: str, max_bytes: int) -> tuple[str, bool]:
