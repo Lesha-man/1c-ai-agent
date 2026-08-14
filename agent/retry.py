@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 from dataclasses import dataclass
@@ -58,6 +59,7 @@ class CorrectiveContext:
     failure_signature: str
     content: str
     evidence_ids: tuple[str, ...]
+    source_hashes: tuple[tuple[str, str], ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -69,6 +71,7 @@ class CorrectiveAction:
     edits: tuple[SourceEdit, ...] = ()
     verification_only: bool = False
     failure_signature: str = ""
+    model_turn_consumed: bool = False
 
 
 class RetryController:
@@ -129,7 +132,7 @@ class RetryController:
             )
 
         try:
-            source_context = _read_source_context(plan, workspace)
+            source_context = await _read_source_context(plan, workspace)
             context = build_corrective_context(
                 state,
                 plan,
@@ -182,7 +185,12 @@ class RetryController:
             detail = "model repair decision failed"
             if result.failure is not None:
                 detail += f": {result.failure.kind.value}: {result.failure.message}"
-            return _stop(CorrectiveDecision.BLOCKED, detail, signature)
+            return _stop(
+                CorrectiveDecision.BLOCKED,
+                detail,
+                signature,
+                model_turn_consumed=True,
+            )
         try:
             payload = json.loads(result.structured_output_json)
             action = _parse_action(payload, signature)
@@ -192,8 +200,18 @@ class RetryController:
                 CorrectiveDecision.BLOCKED,
                 f"invalid corrective model decision: {exc}",
                 signature,
+                model_turn_consumed=True,
             )
-        return action
+        return CorrectiveAction(
+            action.decision,
+            action.diagnosis,
+            action.justification,
+            action.evidence_ids,
+            action.edits,
+            action.verification_only,
+            action.failure_signature,
+            True,
+        )
 
 
 def build_corrective_context(
@@ -241,7 +259,7 @@ def build_corrective_context(
         {
             "path": item.path.value,
             "sha256": item.sha256,
-            "content": item.content[:_MAX_SOURCE_CONTEXT],
+            "content": item.content,
         }
         for item in source_context
     ]
@@ -308,26 +326,27 @@ def build_corrective_context(
     content = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
     if len(content) > _MAX_CONTEXT:
         payload["attempts"] = attempts[-2:]
-        for item in payload["source_context"]:
-            item["content"] = item["content"][:2000]
-        content = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
-    if len(content) > _MAX_CONTEXT:
-        payload["source_context"] = [
-            {"path": item["path"], "sha256": item["sha256"], "content": ""}
-            for item in payload["source_context"]
-        ]
-        payload["attempts"] = attempts[-1:]
         payload["selected_skill_provenance"] = skills[-2:]
+        payload["mutation_classification"] = mutation_classification[-2:]
         content = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
     if len(content) > _MAX_CONTEXT:
-        raise ValueError("bounded corrective context exceeds hard repair context budget")
+        payload["attempts"] = attempts[-1:]
+        payload["current_diff_evidence"] = diff_evidence[-1:]
+        payload["selected_skill_provenance"] = []
+        payload["mutation_classification"] = []
+        content = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    if len(content) > _MAX_CONTEXT:
+        raise ValueError(
+            "corrective context cannot include complete authorized source within hard budget"
+        )
     evidence_ids = tuple(
         dict.fromkeys(evidence_id for item in report.results for evidence_id in item.evidence_ids)
     )
-    return CorrectiveContext(report.failure_signature, content, evidence_ids)
+    source_hashes = tuple((item.path.value, item.sha256) for item in source_context)
+    return CorrectiveContext(report.failure_signature, content, evidence_ids, source_hashes)
 
 
-def _read_source_context(
+async def _read_source_context(
     plan: Plan,
     workspace: Workspace | None,
 ) -> tuple[SourceContext, ...]:
@@ -338,12 +357,20 @@ def _read_source_context(
         if not resource.mutating or not resource.reference.casefold().endswith(".bsl"):
             continue
         path = SourcePath(resource.reference)
-        content = workspace.read_bytes(WorkspacePath(path.value))
+        content = await asyncio.to_thread(
+            workspace.read_bytes,
+            WorkspacePath(path.value),
+        )
+        decoded = content.decode("utf-8")
+        if len(decoded) > _MAX_SOURCE_CONTEXT:
+            raise ValueError(
+                f"authorized source {path.value} exceeds whole-file corrective context limit"
+            )
         result.append(
             SourceContext(
                 path,
                 hashlib.sha256(content).hexdigest(),
-                content.decode("utf-8", errors="replace"),
+                decoded,
             )
         )
     return tuple(result)
@@ -398,6 +425,13 @@ def _validate_action(
         raise ValueError("corrective edit is outside plan-authorized source paths")
     if len({edit.path for edit in action.edits}) != len(action.edits):
         raise ValueError("corrective action contains duplicate source edits")
+    current_hashes = dict(context.source_hashes)
+    for edit in action.edits:
+        current_sha = current_hashes.get(edit.path.value)
+        if current_sha is None:
+            raise ValueError("corrective edit lacks a current source snapshot")
+        if edit.expected_sha256 != current_sha:
+            raise ValueError("corrective edit expected_sha256 does not match current source")
     if action.decision is CorrectiveDecision.RETRY:
         if not action.edits and not action.verification_only:
             raise ValueError("retry requires material edits or justified verification-only rerun")
@@ -509,8 +543,20 @@ def _attempt_state_fingerprint(
     return tuple(sorted(items))
 
 
-def _stop(decision: CorrectiveDecision, reason: str, signature: str) -> CorrectiveAction:
-    return CorrectiveAction(decision, reason, reason, failure_signature=signature)
+def _stop(
+    decision: CorrectiveDecision,
+    reason: str,
+    signature: str,
+    *,
+    model_turn_consumed: bool = False,
+) -> CorrectiveAction:
+    return CorrectiveAction(
+        decision,
+        reason,
+        reason,
+        failure_signature=signature,
+        model_turn_consumed=model_turn_consumed,
+    )
 
 
 __all__ = [

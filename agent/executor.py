@@ -26,16 +26,9 @@ from ._executor_validate import (
     validate_plan_identity,
     validate_preflight,
 )
-from ._executor_workspace import (
-    create_attempt_snapshot,
-    create_task_baseline,
-)
-from ._executor_workspace import (
-    diff as workspace_diff,
-)
-from ._executor_workspace import (
-    read_bytes as workspace_read_bytes,
-)
+from ._executor_workspace import create_attempt_snapshot, create_task_baseline
+from ._executor_workspace import diff as workspace_diff
+from ._executor_workspace import read_bytes as workspace_read_bytes
 from ._planner_types import Plan, PlannerValidationError, PlanStepKind
 from .state import (
     AttemptStatus,
@@ -78,7 +71,7 @@ class CodeExecutor:
         manifest = self._tools.capabilities()
         missing = missing_capabilities(plan, manifest)
         if missing:
-            reason = "required semantic capabilities are unavailable: " + "; ".join(missing)
+            reason = "required semantic capabilities are unavailable: " + "; ".join(-issing)
             try:
                 blocked = state.transition(
                     TaskStatus.BLOCKED,
@@ -126,6 +119,7 @@ class CodeExecutor:
             now=now,
         )
         edits_by_path = {item.path: item for item in edits}
+        authorized_paths = set(source_paths)
         mutations: list[SourceMutation] = []
         loaded = False
         operation_index = 0
@@ -143,11 +137,17 @@ class CodeExecutor:
                     mutations=tuple(mutations),
                     rollback=not loaded,
                 )
-            step_paths = tuple(
+            planned_step_paths = tuple(
                 SourcePath(resource_reference(plan, resource_id))
                 for resource_id in step.resource_ids
             )
+            step_paths = tuple(path for path in planned_step_paths if path in authorized_paths)
             for capability in step.capabilities:
+                if (
+                    capability in {CapabilityName.WRITE_TEXT, CapabilityName.LOAD_CHANGES}
+                    and not step_paths
+                ):
+                    continue
                 operation_index += 1
                 if capability is CapabilityName.WRITE_TEXT:
                     for path in step_paths:

@@ -1,19 +1,29 @@
 from __future__ import annotations
 
-import asyncio
-import json
+import math
 import time
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
-from datetime import datetime
-from enum import StrEnum
-from typing import Protocol
 
-from tools.onec import DEFAULT_CONTROLS, OneCTools, OperationControls, Retryability
-from tools.workspace import Workspace, WorkspaceError
+from tools.onec import DEFAULT_CONTROLS, OneCTools, OperationControls
+from tools.workspace import Workspace
 
 from ._executor_types import ExecutionDecision, SourceEdit
 from ._planner_types import Plan
+from ._orchestrator_budget import (
+    RepairBudget,
+    _elapsed_seconds,
+    _ensure_repair_budget,
+    _record_repair_turn,
+    _record_verification_rerun,
+    _repair_turns_used,
+    _verification_reruns_used,
+)
+from ._orchestrator_stop import _RepairStopMixin
+from ._orchestrator_types import (
+    DisposableFixtureReconciler,
+    OrchestrationDecision,
+    OrchestrationResult,
+)
 from .executor import CodeExecutor
 from .retry import (
     CorrectiveAction,
@@ -21,65 +31,20 @@ from .retry import (
     RetryController,
     has_unresolved_unknown_mutation,
 )
-from .state import (
-    Blocker,
-    BlockerKind,
-    EvidenceKind,
-    EvidenceRef,
-    TaskFailure,
-    TaskFailureKind,
-    TaskState,
-    TaskStateError,
-    TaskStatus,
+from .state import TaskState, TaskStateError, TaskStatus
+from .verifier import (
+    AcceptanceVerifier,
+    VerificationAssertion,
+    VerificationReport,
+    execution_failure_report,
 )
-from .verifier import AcceptanceVerifier, VerificationAssertion, VerificationReport
 
 _MAX_REPAIR_MODEL_TURNS = 3
 _MAX_VERIFICATION_ONLY_RERUNS = 1
 _MAX_LOOP_SECONDS = 600.0
-_BUDGET_SOURCE = "agent.orchestrator.repair-budget"
-_MODEL_TURN_SOURCE = "agent.orchestrator.repair-model-turn"
-_VERIFICATION_RERUN_SOURCE = "agent.orchestrator.verification-rerun"
 
 
-@dataclass(frozen=True, slots=True)
-class RepairBudget:
-    started_at: str
-    max_model_turns: int
-    max_loop_seconds: float
-
-
-class DisposableFixtureReconciler(Protocol):
-    """Explicit TEST-only policy for authoritative unknown-mutation reconciliation."""
-
-    async def reconcile(
-        self,
-        state: TaskState,
-        plan: Plan,
-        *,
-        now: str,
-    ) -> TaskState: ...
-
-
-class OrchestrationDecision(StrEnum):
-    COMPLETED = "completed"
-    FAILED = "failed"
-    BLOCKED = "blocked"
-    CANCELLED = "cancelled"
-    NEEDS_HUMAN = "needs_human"
-    UNSUPPORTED = "unsupported"
-    REPLAN_REQUIRED = "replan_required"
-
-
-@dataclass(frozen=True, slots=True)
-class OrchestrationResult:
-    decision: OrchestrationDecision
-    state: TaskState
-    reason: str
-    last_verification: VerificationReport | None = None
-
-
-class RepairOrchestrator:
+class RepairOrchestrator(_RepairStopMixin):
     """Bounded execute → verify → diagnose → corrective-edit → retest loop."""
 
     def __init__(
@@ -94,8 +59,8 @@ class RepairOrchestrator:
     ) -> None:
         if max_repair_model_turns < 1:
             raise ValueError("max_repair_model_turns must be positive")
-        if max_loop_seconds <= 0:
-            raise ValueError("max_loop_seconds must be positive")
+        if not math.isfinite(max_loop_seconds) or max_loop_seconds <= 0:
+            raise ValueError("max_loop_seconds must be finite and positive")
         self._workspace = workspace
         self._executor = CodeExecutor(tools, workspace)
         self._verifier = AcceptanceVerifier(tools)
@@ -131,6 +96,8 @@ class RepairOrchestrator:
             current_now = now()
             if (
                 time.monotonic() - started > budget.max_loop_seconds
+                or max(0.0, time.time() - budget.started_epoch_seconds)
+                > budget.max_loop_seconds
                 or _elapsed_seconds(budget.started_at, current_now) > budget.max_loop_seconds
             ):
                 return await self._fail(
@@ -151,6 +118,16 @@ class RepairOrchestrator:
             )
             working = execution.state
             if execution.decision is ExecutionDecision.CANCELLED:
+                rollback = await self._rollback_failure_result(
+                    working,
+                    execution.reason,
+                    now=now(),
+                    report=last_report,
+                )
+                if rollback is not None:
+                    return rollback
+                if working.status is not TaskStatus.CANCELLED:
+                    working = working.transition(TaskStatus.CANCELLED, updated_at=now())
                 return OrchestrationResult(
                     OrchestrationDecision.CANCELLED,
                     working,
@@ -158,7 +135,14 @@ class RepairOrchestrator:
                     last_report,
                 )
             if execution.decision in {ExecutionDecision.BLOCKED, ExecutionDecision.UNKNOWN}:
-                await self._rollback_source_baseline()
+                rollback = await self._rollback_failure_result(
+                    working,
+                    execution.reason,
+                    now=now(),
+                    report=last_report,
+                )
+                if rollback is not None:
+                    return rollback
                 return OrchestrationResult(
                     OrchestrationDecision.BLOCKED,
                     working,
@@ -173,13 +157,21 @@ class RepairOrchestrator:
                     report=last_report,
                 )
 
-            last_report = await self._verifier.verify(
-                working,
-                plan,
-                now=now(),
-                assertions=assertions,
-                controls=controls,
-            )
+            if execution.decision is ExecutionDecision.FAILED:
+                last_report = execution_failure_report(
+                    working,
+                    plan,
+                    reason=execution.reason,
+                    now=now(),
+                )
+            else:
+                last_report = await self._verifier.verify(
+                    working,
+                    plan,
+                    now=now(),
+                    assertions=assertions,
+                    controls=controls,
+                )
             working = last_report.state
             if last_report.completed:
                 return OrchestrationResult(
@@ -203,6 +195,8 @@ class RepairOrchestrator:
                     last_report,
                     workspace=self._workspace,
                 )
+                if action.model_turn_consumed:
+                    working = _record_repair_turn(working, action, now=now())
                 if action.decision is CorrectiveDecision.RECONCILE_REQUIRED:
                     reconciler = self._disposable_fixture_reconciler
                     if reconciler is None:
@@ -278,7 +272,6 @@ class RepairOrchestrator:
 
                 if action.decision is CorrectiveDecision.RETRY:
                     action_now = now()
-                    working = _record_repair_turn(working, action, now=action_now)
                     if action.verification_only:
                         if _verification_reruns_used(working) >= _MAX_VERIFICATION_ONLY_RERUNS:
                             return await self._fail(
@@ -322,233 +315,6 @@ class RepairOrchestrator:
                     now=now(),
                     report=last_report,
                 )
-
-    async def _stop_from_action(
-        self,
-        state: TaskState,
-        action: CorrectiveAction,
-        *,
-        now: str,
-        report: VerificationReport,
-    ) -> OrchestrationResult:
-        if action.decision is CorrectiveDecision.REPLAN:
-            state = state.transition(TaskStatus.RETRYING, updated_at=now)
-            state = state.transition(TaskStatus.PLANNING, updated_at=now)
-            return OrchestrationResult(
-                OrchestrationDecision.REPLAN_REQUIRED,
-                state,
-                action.justification,
-                report,
-            )
-        if action.decision is CorrectiveDecision.CANCELLED:
-            state = state.transition(TaskStatus.CANCELLED, updated_at=now)
-            return OrchestrationResult(
-                OrchestrationDecision.CANCELLED,
-                state,
-                action.justification,
-                report,
-            )
-        if action.decision in {
-            CorrectiveDecision.BLOCKED,
-            CorrectiveDecision.NEEDS_HUMAN,
-            CorrectiveDecision.UNSUPPORTED,
-        }:
-            target = {
-                CorrectiveDecision.BLOCKED: TaskStatus.BLOCKED,
-                CorrectiveDecision.NEEDS_HUMAN: TaskStatus.NEEDS_HUMAN,
-                CorrectiveDecision.UNSUPPORTED: TaskStatus.UNSUPPORTED,
-            }[action.decision]
-            kind = (
-                BlockerKind.UNSUPPORTED_CAPABILITY
-                if action.decision is CorrectiveDecision.UNSUPPORTED
-                else BlockerKind.SAFETY_BOUNDARY
-            )
-            state = state.transition(
-                target,
-                updated_at=now,
-                blocker=Blocker(kind, action.justification[:2048], action.evidence_ids),
-            )
-            await self._rollback_source_baseline()
-            return OrchestrationResult(
-                {
-                    CorrectiveDecision.BLOCKED: OrchestrationDecision.BLOCKED,
-                    CorrectiveDecision.NEEDS_HUMAN: OrchestrationDecision.NEEDS_HUMAN,
-                    CorrectiveDecision.UNSUPPORTED: OrchestrationDecision.UNSUPPORTED,
-                }[action.decision],
-                state,
-                action.justification,
-                report,
-            )
-        return await self._fail(
-            state,
-            action.justification,
-            now=now,
-            report=report,
-            evidence_ids=action.evidence_ids,
-        )
-
-    async def _fail(
-        self,
-        state: TaskState,
-        reason: str,
-        *,
-        now: str,
-        report: VerificationReport | None,
-        evidence_ids: tuple[str, ...] = (),
-    ) -> OrchestrationResult:
-        if state.status is TaskStatus.RETRYING or state.status is TaskStatus.VERIFYING:
-            targetable = state
-        else:
-            if state.is_terminal or state.status is TaskStatus.BLOCKED:
-                await self._rollback_source_baseline()
-                return OrchestrationResult(
-                    OrchestrationDecision.BLOCKED,
-                    state,
-                    reason,
-                    report,
-                )
-            targetable = state
-        failed = targetable.transition(
-            TaskStatus.FAILED,
-            updated_at=now,
-            failure=TaskFailure(
-                TaskFailureKind.VERIFICATION,
-                reason[:2048],
-                Retryability.NEVER,
-                evidence_ids,
-            ),
-        )
-        await self._rollback_source_baseline()
-        return OrchestrationResult(
-            OrchestrationDecision.FAILED,
-            failed,
-            reason,
-            report,
-        )
-
-    async def _rollback_source_baseline(self) -> None:
-        try:
-            await asyncio.to_thread(self._workspace.rollback_task)
-        except (WorkspaceError, AssertionError):
-            return
-
-
-def _ensure_repair_budget(
-    state: TaskState,
-    *,
-    max_model_turns: int,
-    max_loop_seconds: float,
-    now: str,
-) -> tuple[TaskState, RepairBudget]:
-    existing = tuple(item for item in state.evidence if item.source == _BUDGET_SOURCE)
-    if len(existing) > 1:
-        raise TaskStateError("task contains multiple durable repair budgets")
-    if existing:
-        item = existing[0]
-        try:
-            payload = json.loads(item.summary)
-            if not isinstance(payload, dict):
-                raise TypeError("budget payload must be an object")
-            persisted_attempts = int(payload["max_attempts"])
-            persisted_turns = int(payload["max_model_turns"])
-            persisted_seconds = float(payload["max_loop_seconds"])
-        except (KeyError, TypeError, ValueError, json.JSONDecodeError) as exc:
-            raise TaskStateError("durable repair budget evidence is malformed") from exc
-        if persisted_attempts != state.max_attempts:
-            raise TaskStateError("durable repair budget disagrees with TaskState max_attempts")
-        if persisted_turns < 1 or persisted_seconds <= 0:
-            raise TaskStateError("durable repair budget contains non-positive limits")
-        return state, RepairBudget(item.recorded_at, persisted_turns, persisted_seconds)
-
-    payload = json.dumps(
-        {
-            "max_attempts": state.max_attempts,
-            "max_loop_seconds": max_loop_seconds,
-            "max_model_turns": max_model_turns,
-        },
-        sort_keys=True,
-        separators=(",", ":"),
-    )
-    evidence_id = "repair-budget:" + _stable_id(state.task_id)
-    evidence = EvidenceRef(
-        evidence_id=evidence_id,
-        kind=EvidenceKind.IMPLEMENTATION,
-        source=_BUDGET_SOURCE,
-        recorded_at=now,
-        summary=payload,
-        artifact_ref="task-state:repair-budget",
-    )
-    return (
-        state.add_evidence(evidence, updated_at=now),
-        RepairBudget(now, max_model_turns, max_loop_seconds),
-    )
-
-
-def _record_repair_turn(
-    state: TaskState,
-    action: CorrectiveAction,
-    *,
-    now: str,
-) -> TaskState:
-    index = _repair_turns_used(state) + 1
-    evidence = EvidenceRef(
-        evidence_id=f"repair-model-turn:{_stable_id(state.task_id)}:{index}",
-        kind=EvidenceKind.IMPLEMENTATION,
-        source=_MODEL_TURN_SOURCE,
-        recorded_at=now,
-        summary=json.dumps(
-            {
-                "decision": action.decision.value,
-                "failure_signature": action.failure_signature,
-                "verification_only": action.verification_only,
-            },
-            sort_keys=True,
-            separators=(",", ":"),
-        ),
-        artifact_ref=f"task-state:repair-model-turn:{index}",
-    )
-    return state.add_evidence(evidence, updated_at=now)
-
-
-def _record_verification_rerun(
-    state: TaskState,
-    action: CorrectiveAction,
-    *,
-    now: str,
-) -> TaskState:
-    index = _verification_reruns_used(state) + 1
-    evidence = EvidenceRef(
-        evidence_id=f"verification-rerun:{_stable_id(state.task_id)}:{index}",
-        kind=EvidenceKind.IMPLEMENTATION,
-        source=_VERIFICATION_RERUN_SOURCE,
-        recorded_at=now,
-        summary=(
-            f"failure_signature={action.failure_signature}; "
-            "explicit model-justified verification-only rerun"
-        ),
-        artifact_ref=f"task-state:verification-rerun:{index}",
-    )
-    return state.add_evidence(evidence, updated_at=now)
-
-
-def _repair_turns_used(state: TaskState) -> int:
-    return sum(item.source == _MODEL_TURN_SOURCE for item in state.evidence)
-
-
-def _verification_reruns_used(state: TaskState) -> int:
-    return sum(item.source == _VERIFICATION_RERUN_SOURCE for item in state.evidence)
-
-
-def _elapsed_seconds(started_at: str, now: str) -> float:
-    started = datetime.fromisoformat(started_at)
-    current = datetime.fromisoformat(now)
-    return max(0.0, (current - started).total_seconds())
-
-
-def _stable_id(value: str) -> str:
-    import hashlib
-
-    return hashlib.sha256(value.encode("utf-8")).hexdigest()[:16]
 
 
 __all__ = [

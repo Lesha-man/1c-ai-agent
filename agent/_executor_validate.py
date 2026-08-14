@@ -175,15 +175,25 @@ def validate_preflight(
             "partial load step must exactly cover the planned source resources"
         )
     edit_paths = tuple(item.path for item in edits)
+    if not edit_paths:
+        raise ExecutorValidationError("code-only attempt requires at least one source edit")
     if len(edit_paths) != len(set(edit_paths)):
         raise ExecutorValidationError("source edits contain duplicate paths")
-    if set(edit_paths) != set(source_paths):
+    planned_paths = set(source_paths)
+    edited_paths = set(edit_paths)
+    if not state.attempts:
+        if edited_paths != planned_paths:
+            raise ExecutorValidationError(
+                "first-attempt source edits must exactly match plan-authorized mutating paths"
+            )
+    elif not edited_paths.issubset(planned_paths):
         raise ExecutorValidationError(
-            "source edits must exactly match plan-authorized mutating paths"
+            "retry source edits must stay within plan-authorized mutating paths"
         )
+    runtime_paths = tuple(path for path in source_paths if path in edited_paths)
 
     targets = []
-    for path in source_paths:
+    for path in runtime_paths:
         layer, target = resolve_source_resource(path)
         if layer != "main":
             raise ExecutorValidationError(
@@ -192,12 +202,8 @@ def validate_preflight(
         if target is None:
             raise ExecutorValidationError(f"cannot derive metadata load scope for {path.value}")
         targets.append(target)
-    target_refs = {target.reference for target in targets}
-    if len(target_refs) != 1:
-        raise ExecutorValidationError(
-            "code-only executor supports one metadata-object load scope per attempt"
-        )
-    return source_paths, OperationScope.partial((ResourceRef.from_target(targets[0]),))
+    load_resources = tuple(dict.fromkeys(ResourceRef.from_target(target) for target in targets))
+    return runtime_paths, OperationScope.partial(load_resources)
 
 
 def missing_capabilities(plan: Plan, manifest: CapabilityManifest) -> tuple[str, ...]:

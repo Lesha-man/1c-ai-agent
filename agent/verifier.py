@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from enum import StrEnum
@@ -13,7 +14,11 @@ from tools.onec import (
     OneCTools,
     OperationControls,
     OperationResult,
+    OperationScope,
     OperationStatus,
+    ResourceKind,
+    ResourceRef,
+    TestObservation,
     TestScenarioId,
 )
 from tools.onec import MutationState as ToolMutationState
@@ -21,6 +26,8 @@ from tools.onec import MutationState as ToolMutationState
 from ._executor_validate import validate_plan_identity
 from ._planner_types import Plan, VerificationStep
 from .state import (
+    MAX_EVIDENCE_SUMMARY_CHARS,
+    MAX_TOOL_DIAGNOSTIC_CHARS,
     AttemptStatus,
     CriterionResult,
     CriterionVerification,
@@ -58,14 +65,17 @@ class VerificationOutcome(StrEnum):
 
 @dataclass(frozen=True, slots=True)
 class VerificationAssertion:
-    """Application-owned deterministic assertion for source/static verification."""
+    """Application-owned deterministic assertion bound to one execution attempt."""
 
+    attempt_id: str
     passed: bool
     summary: str
     evidence_ref: str
     authoritative: bool = True
 
     def __post_init__(self) -> None:
+        if not self.attempt_id.strip():
+            raise ValueError("verification assertion attempt_id must not be empty")
         if not self.summary.strip():
             raise ValueError("verification assertion summary must not be empty")
         if not self.evidence_ref.strip():
@@ -126,6 +136,7 @@ class AcceptanceVerifier:
 
         working = state
         results: list[CriterionVerificationResult] = []
+        step_cache: dict[str, CriterionVerificationResult] = {}
         for criterion in tuple(working.acceptance_criteria):
             if not criterion.required:
                 continue
@@ -147,15 +158,47 @@ class AcceptanceVerifier:
             else:
                 step_results: list[CriterionVerificationResult] = []
                 for step in steps:
-                    step_result, working = await self._verify_step(
-                        working,
-                        step,
-                        criterion_id=criterion.criterion_id,
-                        criterion_revision=criterion.revision,
-                        now=now,
-                        assertion=assertions.get(step.verification_id),
-                        controls=controls,
-                    )
+                    cached = step_cache.get(step.verification_id)
+                    if cached is None:
+                        step_result, working = await self._verify_step(
+                            working,
+                            step,
+                            criterion_id=criterion.criterion_id,
+                            criterion_revision=criterion.revision,
+                            now=now,
+                            assertion=assertions.get(step.verification_id),
+                            controls=controls,
+                        )
+                        step_cache[step.verification_id] = step_result
+                    else:
+                        cached_evidence = next(
+                            (
+                                item
+                                for item in working.evidence
+                                if item.evidence_id in cached.evidence_ids
+                            ),
+                            None,
+                        )
+                        step_result, working = self._record_acceptance(
+                            working,
+                            verification_id=step.verification_id,
+                            verification_kind=step.kind,
+                            criterion_id=criterion.criterion_id,
+                            criterion_revision=criterion.revision,
+                            now=now,
+                            outcome=cached.outcome,
+                            diagnostic=cached.diagnostic,
+                            authoritative=(
+                                cached_evidence.authoritative
+                                if cached_evidence is not None
+                                else False
+                            ),
+                            artifact_ref=(
+                                cached_evidence.artifact_ref
+                                if cached_evidence is not None
+                                else None
+                            ),
+                        )
                     step_results.append(step_result)
                 combined = _combine(
                     criterion.criterion_id,
@@ -193,7 +236,19 @@ class AcceptanceVerifier:
         controls: OperationControls,
     ) -> tuple[CriterionVerificationResult, TaskState]:
         if step.kind in {VerificationKind.SOURCE, VerificationKind.STATIC}:
+            current_attempt = state.attempts[-1].attempt_id
             if assertion is None:
+                diagnostic = (
+                    "source/static criterion has no deterministic application-owned assertion"
+                )
+            elif assertion.attempt_id != current_attempt:
+                diagnostic = "source/static assertion belongs to a different attempt"
+            else:
+                outcome = (
+                    VerificationOutcome.PASSED
+                    if assertion.passed
+                    else VerificationOutcome.FAILED
+                )
                 return self._record_acceptance(
                     state,
                     verification_id=step.verification_id,
@@ -201,14 +256,11 @@ class AcceptanceVerifier:
                     criterion_id=criterion_id,
                     criterion_revision=criterion_revision,
                     now=now,
-                    outcome=VerificationOutcome.UNKNOWN,
-                    diagnostic=(
-                        "source/static criterion has no deterministic application-owned assertion"
-                    ),
-                    authoritative=False,
-                    artifact_ref=None,
+                    outcome=outcome,
+                    diagnostic=assertion.summary,
+                    authoritative=assertion.authoritative and assertion.passed,
+                    artifact_ref=assertion.evidence_ref,
                 )
-            outcome = VerificationOutcome.PASSED if assertion.passed else VerificationOutcome.FAILED
             return self._record_acceptance(
                 state,
                 verification_id=step.verification_id,
@@ -216,10 +268,10 @@ class AcceptanceVerifier:
                 criterion_id=criterion_id,
                 criterion_revision=criterion_revision,
                 now=now,
-                outcome=outcome,
-                diagnostic=assertion.summary,
-                authoritative=assertion.authoritative and assertion.passed,
-                artifact_ref=assertion.evidence_ref,
+                outcome=VerificationOutcome.UNKNOWN,
+                diagnostic=diagnostic,
+                authoritative=False,
+                artifact_ref=None,
             )
 
         if step.kind is VerificationKind.DATABASE:
@@ -236,15 +288,16 @@ class AcceptanceVerifier:
                 return self._unsupported(state, step, criterion_id, criterion_revision, now)
             if not _capability_available(self._tools, CapabilityName.CHECK_CONFIGURATION):
                 return self._unsupported(state, step, criterion_id, criterion_revision, now)
-            check_result = await self._tools.check_configuration(controls)
+            result = await self._tools.check_configuration(controls)
             return self._from_operation(
                 state,
                 step,
                 criterion_id,
                 criterion_revision,
                 now,
-                check_result,
+                result,
                 expected=CapabilityName.CHECK_CONFIGURATION,
+                expected_scope=OperationScope.full(),
             )
 
         if step.kind is VerificationKind.ENTERPRISE:
@@ -252,15 +305,21 @@ class AcceptanceVerifier:
                 return self._unsupported(state, step, criterion_id, criterion_revision, now)
             if not _capability_available(self._tools, CapabilityName.RUN_TEST):
                 return self._unsupported(state, step, criterion_id, criterion_revision, now)
-            test_result = await self._tools.run_test(TestScenarioId(step.verification_id), controls)
+            scenario = TestScenarioId(step.verification_id)
+            expected_scope = OperationScope.partial(
+                (ResourceRef(ResourceKind.TEST_SCENARIO, scenario.value),)
+            )
+            result = await self._tools.run_test(scenario, controls)
             return self._from_operation(
                 state,
                 step,
                 criterion_id,
                 criterion_revision,
                 now,
-                test_result,
+                result,
                 expected=CapabilityName.RUN_TEST,
+                expected_scope=expected_scope,
+                expected_scenario=scenario,
             )
 
         return self._unsupported(state, step, criterion_id, criterion_revision, now)
@@ -328,6 +387,8 @@ class AcceptanceVerifier:
         result: OperationResult[Any],
         *,
         expected: CapabilityName,
+        expected_scope: OperationScope | None = None,
+        expected_scenario: TestScenarioId | None = None,
     ) -> tuple[CriterionVerificationResult, TaskState]:
         state = _record_verification_operation(
             state,
@@ -350,6 +411,41 @@ class AcceptanceVerifier:
                 authoritative=False,
                 artifact_ref=None,
             )
+        if expected_scope is not None and result.scope != expected_scope:
+            return self._record_acceptance(
+                state,
+                verification_id=step.verification_id,
+                verification_kind=step.kind,
+                criterion_id=criterion_id,
+                criterion_revision=criterion_revision,
+                now=now,
+                outcome=VerificationOutcome.BLOCKED,
+                diagnostic="semantic tool returned a scope different from the requested scope",
+                authoritative=False,
+                artifact_ref=None,
+            )
+        if expected_scenario is not None and result.status is OperationStatus.SUCCEEDED:
+            observation = result.value
+            if (
+                not isinstance(observation, TestObservation)
+                or observation.scenario != expected_scenario
+                or not observation.passed
+            ):
+                return self._record_acceptance(
+                    state,
+                    verification_id=step.verification_id,
+                    verification_kind=step.kind,
+                    criterion_id=criterion_id,
+                    criterion_revision=criterion_revision,
+                    now=now,
+                    outcome=VerificationOutcome.BLOCKED,
+                    diagnostic=(
+                        "Enterprise verification returned a successful observation for "
+                        "a different scenario or without a passing result"
+                    ),
+                    authoritative=False,
+                    artifact_ref=None,
+                )
         mapped = {
             OperationStatus.SUCCEEDED: VerificationOutcome.PASSED,
             OperationStatus.FAILED: VerificationOutcome.FAILED,
@@ -360,6 +456,8 @@ class AcceptanceVerifier:
         diagnostics = [item.message for item in result.diagnostics]
         if result.failure is not None:
             diagnostics.insert(0, result.failure.message)
+        if not diagnostics and isinstance(result.value, TestObservation) and result.value.summary:
+            diagnostics.append(result.value.summary)
         if not diagnostics:
             diagnostics.append(f"{result.operation.value} {result.status.value}")
         artifact_ref = result.evidence[-1].location if result.evidence else None
@@ -481,6 +579,30 @@ def _record_verification_operation(
         evidence_ids.append(evidence_id)
 
     diagnostic = _operation_diagnostic(result)
+    if diagnostic is not None and len(diagnostic) > MAX_TOOL_DIAGNOSTIC_CHARS:
+        digest = hashlib.sha256(diagnostic.encode("utf-8")).hexdigest()
+        chunk_size = max(256, MAX_EVIDENCE_SUMMARY_CHARS - 160)
+        chunks = tuple(
+            diagnostic[index : index + chunk_size]
+            for index in range(0, len(diagnostic), chunk_size)
+        )
+        for index, chunk in enumerate(chunks, start=1):
+            evidence_id = f"{operation_id}:diagnostic:{index}:{digest[:12]}"
+            state = state.add_evidence(
+                EvidenceRef(
+                    evidence_id=evidence_id,
+                    kind=EvidenceKind.IMPLEMENTATION,
+                    source=f"OneCTools.{result.operation.value}.diagnostic-chunk",
+                    recorded_at=now,
+                    summary=(
+                        f"diagnostic chunk {index}/{len(chunks)} sha256={digest}: {chunk}"
+                    )[:MAX_EVIDENCE_SUMMARY_CHARS],
+                    attempt_id=attempt.attempt_id,
+                    operation_id=operation_id,
+                ),
+                updated_at=now,
+            )
+            evidence_ids.append(evidence_id)
     status = {
         OperationStatus.SUCCEEDED: ToolOutcomeStatus.SUCCEEDED,
         OperationStatus.FAILED: ToolOutcomeStatus.FAILED,
@@ -559,6 +681,50 @@ def _finalize_attempt_verification(
         attempts=(*state.attempts[:-1], finalized),
         updated_at=now,
     )
+
+
+def execution_failure_report(
+    state: TaskState,
+    plan: Plan,
+    *,
+    reason: str,
+    now: str,
+) -> VerificationReport:
+    """Build retry diagnostics for a failed implementation without acceptance execution."""
+    if state.status is not TaskStatus.VERIFYING:
+        raise TaskStateError("execution failure report requires verifying TaskState")
+    validate_plan_identity(state, plan)
+    if not state.attempts:
+        raise TaskStateError("execution failure report requires an attempt")
+    diagnostic = f"implementation attempt failed before acceptance verification: {reason}"[
+        :_MAX_SUMMARY
+    ]
+    results = tuple(
+        CriterionVerificationResult(
+            criterion.criterion_id,
+            criterion.revision,
+            VerificationOutcome.FAILED,
+            (),
+            diagnostic,
+        )
+        for criterion in state.acceptance_criteria
+        if criterion.required
+    )
+    signature = failure_signature(results)
+    latest = state.attempts[-1]
+    marker = f"failure_signature={signature}"
+    diagnosis = latest.failure_diagnosis or diagnostic
+    if marker not in diagnosis:
+        diagnosis = f"{diagnosis} | {marker}"[:4096]
+    updated = replace(
+        state,
+        attempts=(
+            *state.attempts[:-1],
+            replace(latest, failure_diagnosis=diagnosis, finished_at=now),
+        ),
+        updated_at=now,
+    )
+    return VerificationReport(updated, results, False, signature)
 
 
 def _set_criterion(
@@ -647,11 +813,18 @@ def failure_signature(results: tuple[CriterionVerificationResult, ...]) -> str:
 
 
 def _normalize_diagnostic(value: str) -> str:
-    import re
-
-    normalized = value.casefold()
+    normalized = value.casefold().replace("\\", "/")
+    normalized = re.sub(
+        r"(?:\b[a-z]:)?/(?:[^\s:()\[\]]+/)*[^\s:()\[\]]+",
+        "<path>",
+        normalized,
+    )
     normalized = re.sub(r"\b[0-9a-f]{12,}\b", "<hex>", normalized)
-    normalized = re.sub(r"\b\d+\b", "<n>", normalized)
+    normalized = re.sub(
+        r"\b\d{4}-\d{2}-\d{2}[t ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:z|[+-]\d{2}:?\d{2})?\b",
+        "<timestamp>",
+        normalized,
+    )
     return " ".join(normalized.split())[:1200]
 
 
@@ -663,7 +836,9 @@ def _operation_diagnostic(result: OperationResult[Any]) -> str | None:
         f"{item.code}: {item.message}" + (f" | raw: {item.raw_excerpt}" if item.raw_excerpt else "")
         for item in result.diagnostics
     )
-    return None if not parts else " | ".join(parts)
+    if not parts:
+        return None
+    return " | ".join(parts)
 
 
 def _mutation_state(result: OperationResult[Any]) -> MutationState:
@@ -692,5 +867,6 @@ __all__ = [
     "VerificationAssertion",
     "VerificationOutcome",
     "VerificationReport",
+    "execution_failure_report",
     "failure_signature",
 ]
