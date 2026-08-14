@@ -83,11 +83,12 @@ def harden_run_owned_web_runtime(runtime_root: Path) -> bool:
     )
     if not ok:
         return False
+    expected_headless = 4 if "const launchArgs = ['--start-maximized'];" in session_text else 2
     session_text, ok = _replace_count_or_accept(
         session_text,
         "headless: false",
         "headless: process.env.WEB_TEST_HEADLESS === '1'",
-        expected=2,
+        expected=expected_headless,
     )
     if not ok:
         return False
