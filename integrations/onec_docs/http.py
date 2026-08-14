@@ -7,7 +7,8 @@ import ssl
 import sys
 from collections.abc import Mapping
 from dataclasses import dataclass
-from http.client import HTTPConnection, HTTPException, HTTPResponse as StdlibHttpResponse
+from http.client import HTTPConnection, HTTPException
+from http.client import HTTPResponse as StdlibHttpResponse
 from time import monotonic
 from typing import Protocol, TypeAlias, cast
 from urllib.parse import SplitResult, urlsplit
@@ -116,7 +117,7 @@ class UrllibDocumentationTransport:
                 ),
                 timeout=_remaining(deadline) + 0.1,
             )
-        except asyncio.TimeoutError as exc:
+        except TimeoutError as exc:
             raise TimeoutError("documentation total request deadline exceeded") from exc
 
 

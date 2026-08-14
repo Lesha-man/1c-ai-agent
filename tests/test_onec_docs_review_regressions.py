@@ -343,7 +343,9 @@ async def test_stdlib_transport_closes_connection_when_total_read_deadline_fires
     fake_socket = _FakeSocket()
     monkeypatch.setattr(http_module, "HTTPConnection", _TimeoutConnection)
     monkeypatch.setattr(http_module, "_open_tls_socket", lambda *args: fake_socket)
-    transport = UrllibDocumentationTransport(cast(http_module.DocumentationResolver, _StaticResolver()))
+    transport = UrllibDocumentationTransport(
+        cast(http_module.DocumentationResolver, _StaticResolver())
+    )
 
     with pytest.raises(TimeoutError):
         await transport.get(

@@ -476,7 +476,7 @@ def _is_html_response(response: HttpResponse) -> bool:
     if content_type:
         media_type = content_type.split(";", 1)[0].strip().casefold()
         return media_type in _HTML_MEDIA_TYPES
-    prefix = response.body.lstrip()[:1024].casefold()
+    prefix = response.body.lstrip()[:1024].lower()
     return any(marker in prefix for marker in _HTML_PREFIX_MARKERS)
 
 

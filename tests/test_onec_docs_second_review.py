@@ -8,7 +8,6 @@ from typing import cast
 
 import pytest
 
-import integrations.onec_docs.http as http_module
 from agent.discovery.context_assembly import assemble_context
 from agent.discovery.docs_context import documentation_external_context
 from agent.discovery.model import DiscoveryBudget
@@ -182,9 +181,7 @@ async def test_query_excerpt_prefers_body_match_over_title_match() -> None:
     hit = _its_url("bookmark/dev/TI000001901")
     body = (
         "<title>needle :: 1С:Предприятие 8.3.27. Документация</title>"
-        "<h1>Other topic</h1><p>"
-        + ("padding " * 250)
-        + "substantive body needle evidence</p>"
+        "<h1>Other topic</h1><p>" + ("padding " * 250) + "substantive body needle evidence</p>"
     )
     transport = FakeTransport(
         {
@@ -245,7 +242,7 @@ async def test_dns_deadline_kills_owned_resolver_subprocess(
         del args, kwargs
         return process
 
-    monkeypatch.setattr(http_module.asyncio, "create_subprocess_exec", fake_create_subprocess_exec)
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_create_subprocess_exec)
 
     with pytest.raises(TimeoutError, match="DNS resolution timed out"):
         await SubprocessDocumentationResolver().resolve(
