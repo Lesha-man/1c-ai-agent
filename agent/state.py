@@ -202,6 +202,37 @@ class TaskState:
         )
         return replace(self, attempts=(*self.attempts, attempt), updated_at=started_at)
 
+    def record_attempt_progress(
+        self,
+        *,
+        attempt_id: str,
+        updated_at: str,
+        tool_outcome: ToolOutcome | None = None,
+        changed_resources: tuple[str, ...] = (),
+        diff_evidence_ids: tuple[str, ...] = (),
+    ) -> TaskState:
+        """Append durable progress to the current attempt without finishing it."""
+        self._require_non_terminal()
+        current = self.current_attempt
+        if current is None or current.attempt_id != attempt_id:
+            raise TaskStateError("only the current in-progress attempt can record progress")
+        outcomes = current.tool_outcomes
+        if tool_outcome is not None:
+            outcomes = (*outcomes, tool_outcome)
+        changed = tuple(dict.fromkeys((*current.changed_resources, *changed_resources)))
+        diff_ids = tuple(dict.fromkeys((*current.diff_evidence_ids, *diff_evidence_ids)))
+        progressed = replace(
+            current,
+            changed_resources=changed,
+            tool_outcomes=outcomes,
+            diff_evidence_ids=diff_ids,
+        )
+        return replace(
+            self,
+            attempts=(*self.attempts[:-1], progressed),
+            updated_at=updated_at,
+        )
+
     def finish_attempt(
         self,
         *,

@@ -1,0 +1,304 @@
+from __future__ import annotations
+
+from tools.onec import DEFAULT_CONTROLS, CapabilityName, OneCTools, OperationControls, SourcePath
+from tools.workspace import Workspace, WorkspaceError
+
+from ._executor_ops import WriteSuccess, execute_check, execute_load, execute_write
+from ._executor_record import (
+    MAX_DIFF_PATCH_CHARS,
+    add_snapshot_evidence,
+    finish_failure,
+    record_diff_evidence,
+)
+from ._executor_types import (
+    ExecutionDecision,
+    ExecutionResult,
+    ExecutorValidationError,
+    SourceEdit,
+    SourceMutation,
+)
+from ._executor_validate import (
+    missing_capabilities,
+    resource_reference,
+    unexpected_diff_paths,
+    validate_preflight,
+)
+from ._planner_types import Plan, PlanStepKind, PlannerValidationError
+from .state import (
+    AttemptStatus,
+    Blocker,
+    BlockerKind,
+    TaskState,
+    TaskStateError,
+    TaskStatus,
+)
+
+
+class CodeExecutor:
+    """Mechanical first-attempt executor for a validated code-only BSL plan."""
+
+    def __init__(self, tools: OneCTools, workspace: Workspace) -> None:
+        self._tools = tools
+        self._workspace = workspace
+
+    async def execute(
+        self,
+        state: TaskState,
+        plan: Plan,
+        edits: tuple[SourceEdit, ...],
+        *,
+        attempt_id: str,
+        now: str,
+        controls: OperationControls = DEFAULT_CONTROLS,
+    ) -> ExecutionResult:
+        if state.status is not TaskStatus.EXECUTING:
+            return _blocked_before_attempt(
+                state,
+                "first code-only attempt requires executing TaskState",
+                now=now,
+            )
+        if state.attempts:
+            return _blocked_before_attempt(
+                state,
+                "first code-only executor does not own retry attempts",
+                now=now,
+            )
+
+        manifest = self._tools.capabilities()
+        missing = missing_capabilities(plan, manifest)
+        if missing:
+            reason = "required semantic capabilities are unavailable: " + ", ".join(missing)
+            blocked = state.transition(
+                TaskStatus.BLOCKED,
+                updated_at=now,
+                blocker=Blocker(BlockerKind.UNSUPPORTED_CAPABILITY, reason),
+            )
+            return ExecutionResult(ExecutionDecision.BLOCKED, blocked, None, reason)
+
+        try:
+            source_paths, load_scope = validate_preflight(state, plan, edits, manifest)
+        except (ExecutorValidationError, PlannerValidationError, TaskStateError, ValueError) as exc:
+            return _blocked_before_attempt(state, str(exc), now=now)
+
+        try:
+            task_baseline = self._workspace.create_task_baseline()
+            attempt_snapshot = self._workspace.create_attempt_snapshot()
+        except WorkspaceError as exc:
+            return _blocked_before_attempt(
+                state,
+                f"workspace baseline failed: {exc}",
+                now=now,
+            )
+
+        working = state.start_attempt(
+            attempt_id=attempt_id,
+            plan_revision=plan.revision,
+            started_at=now,
+            intended_scope=tuple(path.value for path in source_paths),
+        )
+        working = add_snapshot_evidence(
+            working,
+            attempt_id=attempt_id,
+            task_baseline=task_baseline,
+            attempt_snapshot=attempt_snapshot,
+            now=now,
+        )
+        edits_by_path = {item.path: item for item in edits}
+        mutations: list[SourceMutation] = []
+        loaded = False
+        operation_index = 0
+
+        for step in plan.implementation_steps:
+            if step.kind is PlanStepKind.DISCOVERY:
+                return finish_failure(
+                    self._workspace,
+                    working,
+                    attempt_id=attempt_id,
+                    now=now,
+                    reason="execution received a plan with unresolved discovery steps",
+                    task_baseline=task_baseline,
+                    attempt_snapshot=attempt_snapshot,
+                    mutations=tuple(mutations),
+                    rollback=not loaded,
+                )
+            step_paths = tuple(
+                SourcePath(resource_reference(plan, resource_id))
+                for resource_id in step.resource_ids
+            )
+            for capability in step.capabilities:
+                operation_index += 1
+                if capability is CapabilityName.WRITE_TEXT:
+                    for path in step_paths:
+                        operation_id = (
+                            f"{attempt_id}:{operation_index}:{capability.value}:{path.value}"
+                        )
+                        result = await execute_write(
+                            self._tools,
+                            self._workspace,
+                            working,
+                            path=path,
+                            edit=edits_by_path[path],
+                            authorized_paths=source_paths,
+                            attempt_id=attempt_id,
+                            operation_id=operation_id,
+                            now=now,
+                            controls=controls,
+                            task_baseline=task_baseline,
+                            attempt_snapshot=attempt_snapshot,
+                            previous_mutations=tuple(mutations),
+                        )
+                        if isinstance(result, ExecutionResult):
+                            return result
+                        assert isinstance(result, WriteSuccess)
+                        working = result.state
+                        mutations.append(result.mutation)
+                elif capability is CapabilityName.LOAD_CHANGES:
+                    operation_id = f"{attempt_id}:{operation_index}:{capability.value}"
+                    result = await execute_load(
+                        self._tools,
+                        self._workspace,
+                        working,
+                        paths=step_paths,
+                        scope=load_scope,
+                        attempt_id=attempt_id,
+                        operation_id=operation_id,
+                        now=now,
+                        controls=controls,
+                        task_baseline=task_baseline,
+                        attempt_snapshot=attempt_snapshot,
+                        mutations=tuple(mutations),
+                    )
+                    if isinstance(result, ExecutionResult):
+                        return result
+                    working = result
+                    loaded = True
+                else:
+                    return finish_failure(
+                        self._workspace,
+                        working,
+                        attempt_id=attempt_id,
+                        now=now,
+                        reason=(
+                            "unsupported first-attempt implementation capability: "
+                            f"{capability.value}"
+                        ),
+                        task_baseline=task_baseline,
+                        attempt_snapshot=attempt_snapshot,
+                        mutations=tuple(mutations),
+                        rollback=not loaded,
+                    )
+
+        if not loaded:
+            return finish_failure(
+                self._workspace,
+                working,
+                attempt_id=attempt_id,
+                now=now,
+                reason="code-only attempt reached verification without a successful partial load",
+                task_baseline=task_baseline,
+                attempt_snapshot=attempt_snapshot,
+                mutations=tuple(mutations),
+                rollback=True,
+            )
+
+        operation_index += 1
+        check = await execute_check(
+            self._tools,
+            self._workspace,
+            working,
+            attempt_id=attempt_id,
+            operation_id=f"{attempt_id}:{operation_index}:check_configuration",
+            now=now,
+            controls=controls,
+            task_baseline=task_baseline,
+            attempt_snapshot=attempt_snapshot,
+            mutations=tuple(mutations),
+        )
+        if isinstance(check, ExecutionResult):
+            return check
+        working = check
+
+        try:
+            final_diff = self._workspace.diff(
+                attempt_snapshot,
+                max_patch_chars=MAX_DIFF_PATCH_CHARS,
+            )
+        except WorkspaceError as exc:
+            return finish_failure(
+                self._workspace,
+                working,
+                attempt_id=attempt_id,
+                now=now,
+                reason=f"final workspace diff failed after load/check: {exc}",
+                task_baseline=task_baseline,
+                attempt_snapshot=attempt_snapshot,
+                mutations=tuple(mutations),
+                rollback=False,
+                blocked=True,
+            )
+        unexpected = unexpected_diff_paths(final_diff, source_paths)
+        if unexpected:
+            return finish_failure(
+                self._workspace,
+                working,
+                attempt_id=attempt_id,
+                now=now,
+                reason="post-check workspace contains unauthorized mutations: "
+                + ", ".join(unexpected),
+                task_baseline=task_baseline,
+                attempt_snapshot=attempt_snapshot,
+                mutations=tuple(mutations),
+                rollback=False,
+                blocked=True,
+            )
+        working = record_diff_evidence(
+            working,
+            attempt_id=attempt_id,
+            diff=final_diff,
+            now=now,
+        )
+        changed = tuple(item.path.value for item in final_diff.stats)
+        current = working.current_attempt
+        assert current is not None
+        working = working.finish_attempt(
+            attempt_id=attempt_id,
+            finished_at=now,
+            status=AttemptStatus.SUCCEEDED,
+            changed_resources=changed,
+            tool_outcomes=current.tool_outcomes,
+            diff_evidence_ids=current.diff_evidence_ids,
+        )
+        working = working.transition(TaskStatus.VERIFYING, updated_at=now)
+        return ExecutionResult(
+            ExecutionDecision.SUCCEEDED,
+            working,
+            attempt_id,
+            "bounded code-only attempt loaded and passed required Designer checks",
+            task_baseline,
+            attempt_snapshot,
+            final_diff,
+            tuple(mutations),
+            False,
+        )
+
+
+def _blocked_before_attempt(state: TaskState, reason: str, *, now: str) -> ExecutionResult:
+    if state.status is TaskStatus.EXECUTING:
+        blocked = state.transition(
+            TaskStatus.BLOCKED,
+            updated_at=now,
+            blocker=Blocker(BlockerKind.SAFETY_BOUNDARY, reason[:2048]),
+        )
+    else:
+        blocked = state
+    return ExecutionResult(ExecutionDecision.BLOCKED, blocked, None, reason)
+
+
+__all__ = [
+    "CodeExecutor",
+    "ExecutionDecision",
+    "ExecutionResult",
+    "ExecutorValidationError",
+    "SourceEdit",
+    "SourceMutation",
+]
