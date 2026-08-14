@@ -94,6 +94,7 @@ class DiscoveryExternalContext:
     text: str
     provenance: DiscoveryProvenance
     reason: str
+    truncated: bool = False
 
     def __post_init__(self) -> None:
         context_id = self.context_id.strip()
@@ -247,6 +248,7 @@ def _dedupe_external_context(
             item.provenance.line_end,
             item.text,
             item.reason,
+            item.truncated,
         )
         if key not in seen:
             seen.add(key)
