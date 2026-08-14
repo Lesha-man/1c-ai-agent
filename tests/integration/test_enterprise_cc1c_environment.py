@@ -56,6 +56,7 @@ def test_run_owned_web_runtime_is_hardened_for_ci(tmp_path: Path) -> None:
     session.parent.mkdir(parents=True)
     web_publish.write_text(
         '$globalBlock = @"\nListen $Port\n"@\n'
+        '$portCheck = Get-NetTCPConnection -LocalPort $Port -ErrorAction SilentlyContinue | Select-Object -First 1\n'
         'Write-Host "Запуск Apache..."\n'
         'Start-Process -FilePath $httpdExe -WorkingDirectory $ApachePath -WindowStyle Hidden\n',
         encoding="utf-8",
@@ -87,6 +88,11 @@ def test_run_owned_web_runtime_is_hardened_for_ci(tmp_path: Path) -> None:
     session_text = session.read_text(encoding="utf-8")
     assert "Listen 127.0.0.1:$Port" in publish_text
     assert "\nListen $Port\n" not in publish_text
+    assert "Where-Object { $_.State -eq 'Listen' }" in publish_text
+    assert (
+        "Get-NetTCPConnection -LocalPort $Port -ErrorAction SilentlyContinue | Select-Object -First 1"
+        not in publish_text
+    )
     assert 'Start-Process -FilePath $httpdExe -WorkingDirectory $ApachePath -WindowStyle Hidden' in publish_text
     assert "web-publish:httpd-config-test:start" not in publish_text
     assert session_text.count("headless: process.env.WEB_TEST_HEADLESS === '1'") == 2

@@ -83,6 +83,17 @@ def harden_run_owned_web_runtime(runtime_root: Path) -> bool:
     )
     if not ok:
         return False
+    publish_text, ok = _replace_count_or_accept(
+        publish_text,
+        "Get-NetTCPConnection -LocalPort $Port -ErrorAction SilentlyContinue | Select-Object -First 1",
+        (
+            "Get-NetTCPConnection -LocalPort $Port -ErrorAction SilentlyContinue | "
+            "Where-Object { $_.State -eq 'Listen' } | Select-Object -First 1"
+        ),
+        expected=1,
+    )
+    if not ok:
+        return False
     expected_headless = 4 if "const launchArgs = ['--start-maximized'];" in session_text else 2
     session_text, ok = _replace_count_or_accept(
         session_text,
