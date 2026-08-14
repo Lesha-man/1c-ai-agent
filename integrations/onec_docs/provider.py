@@ -277,7 +277,9 @@ class OneCOfficialDocsProvider:
 
     def _cached(self, locator: str, version: str) -> DocumentationSnippet | None:
         key = self._aliases.get((locator, version))
-        entry = self._cache.get(key) if key is not None else None
+        if key is None:
+            return None
+        entry = self._cache.get(key)
         if entry is None:
             return None
         cached_at, snippet = entry
@@ -320,11 +322,7 @@ def _with_text(
 
 def _header(response: HttpResponse, name: str) -> str | None:
     return next(
-        (
-            value
-            for key, value in response.headers.items()
-            if key.casefold() == name.casefold()
-        ),
+        (value for key, value in response.headers.items() if key.casefold() == name.casefold()),
         None,
     )
 

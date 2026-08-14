@@ -6,7 +6,11 @@ from typing import cast
 import pytest
 
 from agent.discovery.docs_context import documentation_external_context
-from integrations.onec_docs import DocumentationHttpTransport, HttpResponse, OneCOfficialDocsProvider
+from integrations.onec_docs import (
+    DocumentationHttpTransport,
+    HttpResponse,
+    OneCOfficialDocsProvider,
+)
 from tools.onec_docs import (
     DocumentationBudget,
     DocumentationReadRequest,
@@ -149,7 +153,7 @@ async def test_search_uses_only_approved_versioned_toc_and_bounds_results() -> N
     root = "https://its.1c.ru/db/v8327doc/browse/13/-1/1"
     hit = _its_url(suffix="bookmark/dev/TI000001619")
     body = (
-        '<title>1С:Предприятие 8.3.27. Документация</title>'
+        "<title>1С:Предприятие 8.3.27. Документация</title>"
         f'<a href="{hit}">Глава 2. Работа с конфигурацией</a>'
     )
     hit_body = (
@@ -223,9 +227,7 @@ async def test_search_preserves_access_required_when_all_official_roots_require_
 
 @pytest.mark.asyncio
 async def test_search_reports_version_unavailable_when_all_version_roots_are_missing() -> None:
-    roots = tuple(
-        f"https://its.1c.ru/db/v8328doc/browse/13/-1/{index}" for index in range(1, 5)
-    )
+    roots = tuple(f"https://its.1c.ru/db/v8328doc/browse/13/-1/{index}" for index in range(1, 5))
     transport = FakeTransport(
         {url: _response(url, "missing", status=404) for url in roots},
         [],

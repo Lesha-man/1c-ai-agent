@@ -57,7 +57,12 @@ def spec_for_locator(
 
 def locator_allowed(locator: str, spec: SourceSpec) -> bool:
     parsed = urlparse(locator)
-    if parsed.scheme != "https" or parsed.hostname != spec.host or parsed.username or parsed.password:
+    if (
+        parsed.scheme != "https"
+        or parsed.hostname != spec.host
+        or parsed.username
+        or parsed.password
+    ):
         return False
     if spec.source is DocumentationSource.ITS:
         family = "v" + "".join(spec.version.split(".")) + "doc"

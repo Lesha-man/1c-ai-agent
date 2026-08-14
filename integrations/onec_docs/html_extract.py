@@ -112,4 +112,11 @@ def clean_text(value: str) -> str:
     return _SPACE.sub(" ", html.unescape(value)).strip()
 
 
-__all__ = ["ParsedPage", "bound_utf8", "match_score", "parse_page", "query_terms", "relevant_excerpt"]
+__all__ = [
+    "ParsedPage",
+    "bound_utf8",
+    "match_score",
+    "parse_page",
+    "query_terms",
+    "relevant_excerpt",
+]

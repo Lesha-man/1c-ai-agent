@@ -1,8 +1,9 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Any, Mapping, Protocol
+from typing import Any, Protocol, cast
 from urllib.error import HTTPError, URLError
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
@@ -30,7 +31,6 @@ class _NoRedirect(HTTPRedirectHandler):
         newurl: str,
     ) -> None:
         del req, fp, code, msg, headers, newurl
-        return None
 
 
 class UrllibDocumentationTransport:
@@ -67,7 +67,7 @@ def _get_sync(url: str, timeout_seconds: float, max_bytes: int) -> HttpResponse:
 
 
 def _read_bounded(response: Any, max_bytes: int) -> bytes:
-    data = response.read(max_bytes + 1)
+    data = cast(bytes, response.read(max_bytes + 1))
     if len(data) > max_bytes:
         raise ValueError("documentation response exceeds byte budget")
     return data

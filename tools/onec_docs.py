@@ -132,7 +132,9 @@ class DocumentationSnippet:
         requested = normalize_platform_version(self.requested_version)
         resolved = normalize_platform_version(self.resolved_version)
         if requested != resolved:
-            raise ValueError("accepted documentation snippet must match the requested platform version")
+            raise ValueError(
+                "accepted documentation snippet must match the requested platform version"
+            )
         digest = self.content_sha256.lower()
         if len(digest) != 64 or any(char not in "0123456789abcdef" for char in digest):
             raise ValueError("documentation content_sha256 must be a SHA-256 digest")
