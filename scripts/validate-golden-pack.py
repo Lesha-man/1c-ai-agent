@@ -9,7 +9,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from tests.golden.pack import GoldenPackError, materialize_task, validate_pack  # noqa: E402
+from tests.golden.pack import GoldenPackError, materialize_task, validate_pack
 
 
 def main() -> int:

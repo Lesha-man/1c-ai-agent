@@ -258,9 +258,7 @@ def validate_pack() -> dict[str, Any]:
     if missing_families:
         raise GoldenPackError(f"coverage report misses families: {sorted(missing_families)}")
 
-    protected = _strings(
-        manifest.get("protected_repository_paths"), "protected_repository_paths"
-    )
+    protected = _strings(manifest.get("protected_repository_paths"), "protected_repository_paths")
     return {
         "pack_id": manifest.get("pack_id"),
         "pack_version": manifest.get("pack_version"),
@@ -279,9 +277,7 @@ def validate_pack() -> dict[str, Any]:
             for task_id, task in task_index.items()
             if task.get("eligibility") == "not-supported-yet"
         ),
-        "coverage": {
-            family: item.get("status") for family, item in sorted(coverage_index.items())
-        },
+        "coverage": {family: item.get("status") for family, item in sorted(coverage_index.items())},
         "protected_repository_paths": list(protected),
     }
 

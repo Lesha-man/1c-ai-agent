@@ -28,8 +28,10 @@ def _manifest_protected_paths() -> tuple[str, ...]:
     if not isinstance(manifest, dict):
         raise GoldenPackError("golden pack manifest must be an object")
     value = manifest.get("protected_repository_paths")
-    if not isinstance(value, list) or not value or any(
-        not isinstance(item, str) or not item.strip() for item in value
+    if (
+        not isinstance(value, list)
+        or not value
+        or any(not isinstance(item, str) or not item.strip() for item in value)
     ):
         raise GoldenPackError("protected_repository_paths must be a non-empty string array")
     return tuple(cast(str, item) for item in value)
