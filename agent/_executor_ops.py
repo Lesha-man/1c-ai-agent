@@ -25,6 +25,12 @@ from ._executor_types import ExecutionResult, SourceEdit, SourceMutation
 from ._executor_validate import result_scope_safety, unexpected_diff_paths
 from ._executor_workspace import diff as workspace_diff
 from ._executor_workspace import read_bytes as workspace_read_bytes
+from .mutation import (
+    DatabaseUpdateRequirement,
+    MutationClass,
+    classify_mutation,
+    record_mutation_classification,
+)
 from .state import BlockerKind, TaskState
 
 
@@ -271,6 +277,56 @@ async def execute_check(
     attempt_snapshot: WorkspaceSnapshot,
     mutations: tuple[SourceMutation, ...],
 ) -> TaskState | ExecutionResult:
+    try:
+        actual_diff = await workspace_diff(
+            workspace,
+            attempt_snapshot,
+            max_patch_chars=MAX_DIFF_PATCH_CHARS,
+        )
+    except WorkspaceError as exc:
+        return await finish_failure(
+            workspace,
+            state,
+            attempt_id=attempt_id,
+            now=now,
+            reason=f"mutation classification diff failed before Designer check: {exc}",
+            task_baseline=task_baseline,
+            attempt_snapshot=attempt_snapshot,
+            mutations=mutations,
+            rollback=False,
+            blocked=True,
+        )
+    classification = classify_mutation(actual_diff)
+    state, classification_evidence_ids = record_mutation_classification(
+        state,
+        classification,
+        attempt_id=attempt_id,
+        operation_id=f"{operation_id}:mutation-classification",
+        now=now,
+    )
+    if (
+        classification.mutation_class is not MutationClass.CODE_ONLY
+        or classification.database_update_required is not DatabaseUpdateRequirement.NO
+    ):
+        return await finish_failure(
+            workspace,
+            state,
+            attempt_id=attempt_id,
+            now=now,
+            reason=(
+                "first code-only executor actual diff no longer classifies as code-only/no-update: "
+                f"{classification.mutation_class.value}/"
+                f"{classification.database_update_required.value}"
+            ),
+            task_baseline=task_baseline,
+            attempt_snapshot=attempt_snapshot,
+            mutations=mutations,
+            rollback=False,
+            blocked=True,
+            blocker_evidence=classification_evidence_ids,
+            blocker_kind=BlockerKind.SAFETY_BOUNDARY,
+        )
+
     result = await tools.check_configuration(controls)
     state, evidence_ids = record_operation(
         state,
