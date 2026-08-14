@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import os
 import re
 import shutil
@@ -290,30 +291,37 @@ async def stop_apache(
         return False
     script = (
         "$target=[System.IO.Path]::GetFullPath($args[0]); "
-        "function Get-OwnedHttpd { @(Get-Process httpd -ErrorAction SilentlyContinue | "
-        "Where-Object { try { [System.IO.Path]::GetFullPath($_.Path) -ieq $target } "
-        "catch { $false } }) }; "
-        "$p=@(Get-OwnedHttpd); "
-        "$p | Stop-Process -Force -ErrorAction SilentlyContinue; "
-        "$processDeadline=(Get-Date).AddSeconds(5); "
-        "do { $left=@(Get-OwnedHttpd); if($left.Count -eq 0){break}; "
-        "Start-Sleep -Milliseconds 250 } while((Get-Date) -lt $processDeadline); "
-        "if($left.Count -gt 0){exit 2}; "
-        "$fileDeadline=(Get-Date).AddSeconds(10); "
-        "do { try { "
-        "$s=[System.IO.File]::Open($target,[System.IO.FileMode]::Open,"
-        "[System.IO.FileAccess]::Read,[System.IO.FileShare]::None); "
-        "$s.Dispose(); exit 0 } catch {} "
-        "Start-Sleep -Milliseconds 250 } while((Get-Date) -lt $fileDeadline); "
-        "exit 3"
+        "$p=@(Get-Process httpd -ErrorAction SilentlyContinue | Where-Object { "
+        "try { [System.IO.Path]::GetFullPath($_.Path) -ieq $target } catch { $false } "
+        "}); $p | Stop-Process -Force -ErrorAction SilentlyContinue; "
+        "Start-Sleep -Milliseconds 200; "
+        "$left=@(Get-Process httpd -ErrorAction SilentlyContinue | Where-Object { "
+        "try { [System.IO.Path]::GetFullPath($_.Path) -ieq $target } catch { $false } "
+        "}); if($left.Count -gt 0){exit 2}else{exit 0}"
     )
     outcome = await runner.run(
         Path(powershell),
         ("-NoProfile", "-Command", script, str(httpd)),
-        OperationControls(timeout_seconds=20.0),
+        OperationControls(timeout_seconds=15.0),
         env=environment,
     )
-    return _cleanup_succeeded(outcome)
+    if not _cleanup_succeeded(outcome):
+        return False
+
+    deadline = perf_counter() + 10.0
+    while True:
+        try:
+            httpd.unlink()
+        except FileNotFoundError:
+            return True
+        except PermissionError:
+            if perf_counter() >= deadline:
+                return False
+            await asyncio.sleep(0.25)
+        except OSError:
+            return False
+        else:
+            return True
 
 
 async def stop_browser_children(
@@ -324,38 +332,27 @@ async def stop_browser_children(
     powershell = shutil.which("powershell.exe")
     if powershell is None or not browser_root.exists():
         return powershell is not None or not browser_root.exists()
-    prefix = (
+    script = (
         "$root=[System.IO.Path]::GetFullPath($args[0]).TrimEnd('\\')+'\\'; "
-        "function Get-OwnedBrowser { @(Get-Process -ErrorAction SilentlyContinue | "
-        "Where-Object { try { $path=[System.IO.Path]::GetFullPath($_.Path); "
+        "$p=@(Get-Process -ErrorAction SilentlyContinue | Where-Object { "
+        "try { $path=[System.IO.Path]::GetFullPath($_.Path); "
         "$path.StartsWith($root,[System.StringComparison]::OrdinalIgnoreCase) } "
-        "catch { $false } }) }; "
+        "catch { $false } }); "
+        "if($p.Count -gt 0){exit 2}else{exit 0}"
     )
-    if environment.get("WEB_TEST_DIAGNOSTIC_NO_FORCE_CLEANUP") == "1":
-        script = (
-            prefix
-            + "$deadline=(Get-Date).AddSeconds(10); "
-            "do { $p=@(Get-OwnedBrowser); if($p.Count -eq 0){exit 0}; "
-            "Start-Sleep -Milliseconds 250 } while((Get-Date) -lt $deadline); "
-            "exit 2"
+    deadline = perf_counter() + 10.0
+    while True:
+        outcome = await runner.run(
+            Path(powershell),
+            ("-NoProfile", "-Command", script, str(browser_root)),
+            OperationControls(timeout_seconds=5.0),
+            env=environment,
         )
-    else:
-        script = (
-            prefix
-            + "$p=@(Get-OwnedBrowser); "
-            "$p | Stop-Process -Force -ErrorAction SilentlyContinue; "
-            "$deadline=(Get-Date).AddSeconds(5); "
-            "do { $left=@(Get-OwnedBrowser); if($left.Count -eq 0){exit 0}; "
-            "Start-Sleep -Milliseconds 250 } while((Get-Date) -lt $deadline); "
-            "exit 2"
-        )
-    outcome = await runner.run(
-        Path(powershell),
-        ("-NoProfile", "-Command", script, str(browser_root)),
-        OperationControls(timeout_seconds=15.0),
-        env=environment,
-    )
-    return _cleanup_succeeded(outcome)
+        if _cleanup_succeeded(outcome):
+            return True
+        if outcome.exit_code != 2 or perf_counter() >= deadline:
+            return False
+        await asyncio.sleep(0.25)
 
 
 def remove_generated_web_test_artifacts(web_test_dir: Path) -> bool:
