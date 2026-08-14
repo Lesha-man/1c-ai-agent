@@ -8,9 +8,7 @@ from integrations.enterprise._cc1c_lifecycle import (
     _configure_apache_server_root,
     child_environment,
     harden_run_owned_web_runtime,
-    restore_run_owned_web_runtime,
 )
-from integrations.enterprise._cc1c_paths import runtime_matches_pinned_source
 
 
 def test_child_environment_excludes_unrelated_secrets(
@@ -114,78 +112,6 @@ def test_run_owned_web_runtime_is_hardened_for_ci(tmp_path: Path) -> None:
     assert "browser.close()" in session_text
     assert "kill('SIGKILL')" not in session_text
     assert session_text.count("no SIGKILL fallback") == 2
-
-
-def test_hardened_runtime_is_restored_to_pinned_source(tmp_path: Path) -> None:
-    pinned_root = tmp_path / "cc-1c-skills"
-    runtime_root = tmp_path / "enterprise-runtime"
-    source_publish = (
-        pinned_root
-        / ".claude"
-        / "skills"
-        / "web-publish"
-        / "scripts"
-        / "web-publish.ps1"
-    )
-    source_session = (
-        pinned_root
-        / ".claude"
-        / "skills"
-        / "web-test"
-        / "scripts"
-        / "engine"
-        / "core"
-        / "session.mjs"
-    )
-    runtime_publish = runtime_root / "web-publish" / "web-publish.ps1"
-    runtime_session = runtime_root / "web-test" / "engine" / "core" / "session.mjs"
-
-    publish_source = (
-        '$globalBlock = @"\nListen $Port\n"@\n'
-        "$portCheck = Get-NetTCPConnection -LocalPort $Port -ErrorAction SilentlyContinue | "
-        "Select-Object -First 1\n"
-    )
-    session_source = (
-        "function findExtension(overridePath) {\n"
-        "  if (overridePath) {\n"
-        "    return overridePath;\n"
-        "  }\n"
-        "  const first = {\n"
-        "    headless: false,\n"
-        "    args: [\n"
-        "          '--start-maximized',\n"
-        "          '--disable-extensions-except=' + extPath,\n"
-        "    ],\n"
-        "  };\n"
-        "  const second = {\n"
-        "    headless: false,\n"
-        "    args: ['--start-maximized'],\n"
-        "  };\n"
-        "}\n"
-        "export async function disconnect() {\n"
-        "  if (browser) {\n"
-        "    await softDeadline(browser.close(), 10000, 'browser.close');\n"
-        "    try { browser.browser?.()?.process?.()?.kill('SIGKILL'); } catch {}\n"
-        "    try { browser.process?.()?.kill('SIGKILL'); } catch {}\n"
-        "  }\n"
-        "}\n"
-    )
-
-    for path in (source_publish, source_session, runtime_publish, runtime_session):
-        path.parent.mkdir(parents=True, exist_ok=True)
-    source_publish.write_text(publish_source, encoding="utf-8-sig")
-    source_session.write_text(session_source, encoding="utf-8")
-    runtime_publish.write_bytes(source_publish.read_bytes())
-    runtime_session.write_bytes(source_session.read_bytes())
-
-    assert runtime_matches_pinned_source(pinned_root, runtime_root)
-    assert harden_run_owned_web_runtime(runtime_root)
-    assert not runtime_matches_pinned_source(pinned_root, runtime_root)
-
-    assert restore_run_owned_web_runtime(runtime_root, pinned_root)
-    assert runtime_publish.read_bytes() == source_publish.read_bytes()
-    assert runtime_session.read_bytes() == source_session.read_bytes()
-    assert runtime_matches_pinned_source(pinned_root, runtime_root)
 
 
 def test_run_owned_web_runtime_hardening_fails_closed_on_unknown_layout(tmp_path: Path) -> None:

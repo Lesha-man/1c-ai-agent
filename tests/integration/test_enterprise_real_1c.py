@@ -26,8 +26,8 @@ from tools.onec import (
     OperationControls,
     OperationResult,
     OperationStatus,
-    TestObservation,
-    TestScenarioId,
+    TestObservation as OneCTestObservation,
+    TestScenarioId as OneCTestScenarioId,
 )
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -143,7 +143,7 @@ def _free_port() -> int:
 
 def _scenario(scenario_id: str, section: str) -> AcceptanceScenario:
     return AcceptanceScenario(
-        scenario_id=TestScenarioId(scenario_id),
+        scenario_id=OneCTestScenarioId(scenario_id),
         name="Disposable fixture command interface",
         preconditions=("fresh fixture loaded and database configuration updated",),
         steps=(
@@ -181,7 +181,7 @@ def _settings(
     )
 
 
-def _structured_payload(result: OperationResult[TestObservation]) -> dict[str, Any]:
+def _structured_payload(result: OperationResult[OneCTestObservation]) -> dict[str, Any]:
     refs = [item for item in result.evidence if item.kind is EvidenceKind.TEST_RESULT]
     assert len(refs) == 1
     return cast(
@@ -194,7 +194,7 @@ async def _run_scenario(
     scenario: AcceptanceScenario,
     settings: Cc1cWebTestSettings,
     evidence_root: Path,
-) -> OperationResult[TestObservation]:
+) -> OperationResult[OneCTestObservation]:
     adapter = EnterpriseAcceptanceAdapter(
         (scenario,),
         Cc1cWebTestBackend(settings),
