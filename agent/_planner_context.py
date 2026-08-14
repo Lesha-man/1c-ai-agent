@@ -24,6 +24,7 @@ Planning is strictly read-only. You may request only the declared semantic searc
 Never invent objects, paths, native provider/MCP names, or unsupported capabilities.
 Every mutating resource needs matching discovery provenance or an explicit read-only discovery step.
 Acceptance criteria must describe observable user/business outcomes and executable verification.
+Discovery context may be bounded or truncated; treat discovery-bounds as authoritative and never cite omitted evidence.
 Return exactly the requested structured output. If evidence is ambiguous or missing, use needs-human; if a required capability is unavailable, use unsupported.
 """
 
@@ -80,10 +81,9 @@ def build_planner_request(
                 "DiscoveryBundle.selected_skill_ids",
             )
         )
-    for index, snippet in enumerate(
-        discovery.snippets[: budget.max_initial_evidence_segments],
-        start=1,
-    ):
+
+    visible_snippets = discovery.snippets[: budget.max_initial_evidence_segments]
+    for index, snippet in enumerate(visible_snippets, start=1):
         kind = (
             ContextSegmentKind.SELECTED_SKILL
             if snippet.kind is DiscoverySourceKind.SKILL
@@ -107,6 +107,28 @@ def build_planner_request(
                     separators=(",", ":"),
                 ),
                 _provenance_text(snippet.provenance),
+            )
+        )
+
+    omitted = len(discovery.snippets) - len(visible_snippets)
+    if discovery.truncated or omitted:
+        segments.append(
+            ContextSegment(
+                "discovery-bounds",
+                ContextSegmentKind.TOOL_EVIDENCE,
+                json.dumps(
+                    {
+                        "bundle_truncated": discovery.truncated,
+                        "bundle_truncation_reasons": discovery.truncation_reasons,
+                        "bundle_snippets": len(discovery.snippets),
+                        "included_snippets": len(visible_snippets),
+                        "omitted_by_planner_budget": omitted,
+                    },
+                    ensure_ascii=False,
+                    sort_keys=True,
+                    separators=(",", ":"),
+                ),
+                "DiscoveryBundle bounds and planner context budget",
             )
         )
     if discovery.unresolved_questions:
@@ -144,6 +166,16 @@ def build_planner_request(
         segments=tuple(segments),
         tools=schemas,
         output_schema=planner_output_schema(),
+    )
+
+
+def visible_initial_evidence_ids(
+    discovery: DiscoveryBundle,
+    budget: PlannerBudget,
+) -> frozenset[str]:
+    return frozenset(
+        item.snippet_id
+        for item in discovery.snippets[: budget.max_initial_evidence_segments]
     )
 
 

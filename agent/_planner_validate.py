@@ -20,19 +20,30 @@ _BROAD_REFERENCES = frozenset(
         "*",
         "configuration",
         "configuration.xml",
+        "configuration.configuration",
         "full configuration",
         "вся конфигурация",
     }
 )
-_BEHAVIOR_MARKERS = (
-    "behavior",
-    "behaviour",
-    "user-visible",
-    "when ",
-    "повед",
-    "пользователь",
-    "форма",
-    "при ",
+_EXPLICIT_STATIC_TASK_MARKERS = (
+    "comment only",
+    "comments only",
+    "format only",
+    "formatting only",
+    "whitespace only",
+    "documentation only",
+    "docstring only",
+    "lint only",
+    "lint-only",
+    "static analysis only",
+    "source only",
+    "source-only",
+    "только комментар",
+    "только формат",
+    "только пробел",
+    "только документац",
+    "только статическ",
+    "только исходн",
 )
 _NATIVE_TOOL_MARKERS = (
     "call_tool",
@@ -40,6 +51,9 @@ _NATIVE_TOOL_MARKERS = (
     "mcp_",
     "1c_mcp",
     "provider sdk",
+    "files_search",
+    "files_read",
+    "load_objects",
 )
 _PLATFORM_VERIFICATION_KINDS = frozenset(
     {
@@ -48,6 +62,19 @@ _PLATFORM_VERIFICATION_KINDS = frozenset(
         VerificationKind.ENTERPRISE,
     }
 )
+_STATIC_VERIFICATION_CAPABILITIES = frozenset(
+    {
+        None,
+        CapabilityName.READ_TEXT,
+        CapabilityName.CHECK_CONFIGURATION,
+    }
+)
+_RESOURCE_CAPABILITY_KINDS: dict[CapabilityName, frozenset[PlannedResourceKind]] = {
+    CapabilityName.READ_TEXT: frozenset({PlannedResourceKind.SOURCE_PATH}),
+    CapabilityName.WRITE_TEXT: frozenset({PlannedResourceKind.SOURCE_PATH}),
+    CapabilityName.LOAD_CHANGES: frozenset({PlannedResourceKind.SOURCE_PATH}),
+    CapabilityName.DUMP_OBJECTS: frozenset({PlannedResourceKind.CONFIGURATION_TARGET}),
+}
 
 
 def validate_plan_semantics(
@@ -56,8 +83,9 @@ def validate_plan_semantics(
 ) -> None:
     _validate_scope(plan)
     _validate_step_effects(plan, capability_effects)
+    _validate_resource_capability_kinds(plan)
     _validate_verification(plan)
-    _validate_load_before_platform_verification(plan)
+    _validate_source_edit_sequence(plan)
     _validate_no_native_tool_names(plan)
 
 
@@ -129,6 +157,22 @@ def _validate_step_effects(
             )
 
 
+def _validate_resource_capability_kinds(plan: Plan) -> None:
+    resources = {item.resource_id: item for item in plan.resources}
+    for step in plan.implementation_steps:
+        for capability in step.capabilities:
+            accepted_kinds = _RESOURCE_CAPABILITY_KINDS.get(capability)
+            if accepted_kinds is None:
+                continue
+            for resource_id in step.resource_ids:
+                resource = resources[resource_id]
+                if resource.kind not in accepted_kinds:
+                    raise PlannerValidationError(
+                        f"step {step.step_id!r} capability {capability.value!r} "
+                        f"does not accept resource kind {resource.kind.value!r}"
+                    )
+
+
 def _validate_verification(plan: Plan) -> None:
     criteria = {item.criterion_id: item for item in plan.acceptance_criteria}
     by_criterion: dict[str, set[VerificationKind]] = {}
@@ -149,7 +193,9 @@ def _validate_verification(plan: Plan) -> None:
                 f"criterion {criterion.criterion_id!r} lacks matching verification"
             )
 
-    kinds = {item.kind for item in plan.verification_steps}
+    required_kinds = {
+        item.verification_kind for item in plan.acceptance_criteria if item.required
+    }
     if (
         plan.change_class
         in {
@@ -157,20 +203,27 @@ def _validate_verification(plan: Plan) -> None:
             PlanChangeClass.FORM,
             PlanChangeClass.MIXED,
         }
-        and VerificationKind.DESIGNER not in kinds
+        and VerificationKind.DESIGNER not in required_kinds
     ):
-        raise PlannerValidationError("metadata/form change requires Designer verification")
+        raise PlannerValidationError(
+            "metadata/form change requires a required Designer acceptance criterion"
+        )
     if (
         plan.change_class in {PlanChangeClass.FORM, PlanChangeClass.MIXED}
-        and VerificationKind.ENTERPRISE not in kinds
+        and VerificationKind.ENTERPRISE not in required_kinds
     ):
-        raise PlannerValidationError("form/mixed change requires Enterprise verification")
+        raise PlannerValidationError(
+            "form/mixed change requires a required Enterprise acceptance criterion"
+        )
     if (
         plan.change_class is PlanChangeClass.CODE_ONLY
-        and _goal_is_behavioral(plan.task_goal)
-        and VerificationKind.ENTERPRISE not in kinds
+        and not _task_is_explicitly_static(plan.task_goal)
+        and VerificationKind.ENTERPRISE not in required_kinds
     ):
-        raise PlannerValidationError("behavioral code change requires Enterprise verification")
+        raise PlannerValidationError(
+            "code change without explicit source-only intent requires "
+            "a required Enterprise acceptance criterion"
+        )
 
 
 def _validate_verification_capability(
@@ -186,9 +239,36 @@ def _validate_verification_capability(
         raise PlannerValidationError(
             f"{kind.value} verification requires semantic capability {required.value}"
         )
+    if (
+        kind in {VerificationKind.SOURCE, VerificationKind.STATIC}
+        and capability not in _STATIC_VERIFICATION_CAPABILITIES
+    ):
+        value = "none" if capability is None else capability.value
+        raise PlannerValidationError(
+            f"{kind.value} verification cannot use mutating or platform capability {value}"
+        )
 
 
-def _validate_load_before_platform_verification(plan: Plan) -> None:
+def _validate_source_edit_sequence(plan: Plan) -> None:
+    if plan.expected_mutation is ExpectedMutationClass.SOURCE_EDIT:
+        source_resources = {
+            item.resource_id
+            for item in plan.resources
+            if item.mutating and item.kind is PlannedResourceKind.SOURCE_PATH
+        }
+        written_resources = {
+            resource_id
+            for step in plan.implementation_steps
+            if CapabilityName.WRITE_TEXT in step.capabilities
+            for resource_id in step.resource_ids
+        }
+        missing_writes = sorted(source_resources - written_resources)
+        if missing_writes:
+            raise PlannerValidationError(
+                "source-edit plan requires write_text for every mutating source resource: "
+                f"{missing_writes}"
+            )
+
     if not any(item.kind in _PLATFORM_VERIFICATION_KINDS for item in plan.verification_steps):
         return
     steps = plan.implementation_steps
@@ -233,8 +313,18 @@ def _validate_no_native_tool_names(plan: Plan) -> None:
 
 
 def _resource_class(resource: PlannedResource) -> PlanChangeClass:
-    reference = resource.reference.casefold()
-    if "/forms/" in reference or ".form." in reference or ".commonform." in reference:
+    reference = resource.reference.casefold().replace("\\", "/")
+    if resource.kind is PlannedResourceKind.CONFIGURATION_TARGET:
+        object_type = reference.split(".", 1)[0]
+        if object_type in {"form", "forms", "commonform", "commonforms"}:
+            return PlanChangeClass.FORM
+    if (
+        "/forms/" in f"/{reference}/"
+        or "/commonforms/" in f"/{reference}/"
+        or reference.endswith("/form.xml")
+        or ".form." in reference
+        or ".commonform." in reference
+    ):
         return PlanChangeClass.FORM
     if reference.endswith(".bsl"):
         return PlanChangeClass.CODE_ONLY
@@ -244,14 +334,16 @@ def _resource_class(resource: PlannedResource) -> PlanChangeClass:
 
 
 def _is_broad(reference: str) -> bool:
-    lowered = reference.strip().casefold()
+    lowered = reference.strip().casefold().replace("\\", "/")
+    normalized = lowered.strip("/")
     return (
         lowered in _BROAD_REFERENCES
+        or normalized.endswith("/configuration.xml")
         or "full configuration" in lowered
         or "вся конфигурация" in lowered
     )
 
 
-def _goal_is_behavioral(goal: str) -> bool:
+def _task_is_explicitly_static(goal: str) -> bool:
     lowered = goal.casefold()
-    return any(marker in lowered for marker in _BEHAVIOR_MARKERS)
+    return any(marker in lowered for marker in _EXPLICIT_STATIC_TASK_MARKERS)

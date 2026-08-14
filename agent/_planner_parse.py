@@ -36,6 +36,7 @@ def parse_planning_output(
     available_capabilities: frozenset[CapabilityName],
     capability_effects: Mapping[CapabilityName, MutationEffect],
     follow_up_evidence: EvidenceRefs,
+    initial_evidence_ids: frozenset[str] | None = None,
 ) -> tuple[PlanningDecision, str, Plan | None]:
     canonical = planner_output_schema().validate_json(
         payload,
@@ -67,22 +68,48 @@ def parse_planning_output(
         state=state,
         discovery=discovery,
         available_capabilities=available_capabilities,
+        initial_evidence_ids=initial_evidence_ids,
         follow_up_evidence=follow_up_evidence,
     )
     validate_plan_semantics(plan, capability_effects)
 
     if ambiguous:
-        used = {
-            evidence_id
-            for resource in plan.resources
-            if resource.mutating
-            for evidence_id in resource.evidence_ids
-        }
-        if not used.intersection(follow_up_evidence):
-            raise PlannerAmbiguityError(
-                "plan does not cite follow-up evidence that resolves the ambiguous target"
-            )
+        _validate_ambiguity_resolution(plan, discovery, follow_up_evidence)
     return decision, reason, plan
+
+
+def _validate_ambiguity_resolution(
+    plan: Plan,
+    discovery: DiscoveryBundle,
+    follow_up_evidence: EvidenceRefs,
+) -> None:
+    used = {
+        evidence_id
+        for resource in plan.resources
+        if resource.mutating
+        for evidence_id in resource.evidence_ids
+    }
+    cited_follow_ups = used.intersection(follow_up_evidence)
+    if not cited_follow_ups:
+        raise PlannerAmbiguityError(
+            "plan does not cite follow-up evidence that resolves the ambiguous target"
+        )
+
+    ambiguous_candidates = tuple(item for item in discovery.candidates if item.ambiguous)
+    if len(ambiguous_candidates) < 2:
+        return
+    ambiguous_refs: set[str] = set()
+    for candidate in ambiguous_candidates:
+        ambiguous_refs.add(candidate.source_path.value)
+        if candidate.target is not None:
+            ambiguous_refs.add(candidate.target.reference)
+    if not any(
+        follow_up_evidence[evidence_id].intersection(ambiguous_refs)
+        for evidence_id in cited_follow_ups
+    ):
+        raise PlannerAmbiguityError(
+            "cited follow-up evidence is unrelated to the competing ambiguous candidates"
+        )
 
 
 def _has_unresolved_ambiguity(discovery: DiscoveryBundle) -> bool:

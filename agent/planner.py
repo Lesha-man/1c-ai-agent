@@ -10,7 +10,11 @@ from tools.model import (
 )
 from tools.onec import DEFAULT_CONTROLS, OneCTools, OperationControls
 
-from ._planner_context import FollowUpEvidence, build_planner_request
+from ._planner_context import (
+    FollowUpEvidence,
+    build_planner_request,
+    visible_initial_evidence_ids,
+)
 from ._planner_decode import EvidenceRefs
 from ._planner_parse import parse_planning_output
 from ._planner_state import (
@@ -80,6 +84,7 @@ class Planner:
                 follow_up_calls=0,
             )
 
+        initial_evidence_ids = visible_initial_evidence_ids(discovery, self._budget)
         follow_up: list[FollowUpEvidence] = []
         follow_up_chars = 0
         follow_up_calls = 0
@@ -217,6 +222,7 @@ class Planner:
                     discovery=discovery,
                     available_capabilities=available,
                     capability_effects=capability_effects,
+                    initial_evidence_ids=initial_evidence_ids,
                     follow_up_evidence=follow_up_evidence,
                 )
             except PlannerUnsupportedError as exc:

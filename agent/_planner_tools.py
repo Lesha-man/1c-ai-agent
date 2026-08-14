@@ -52,12 +52,12 @@ async def execute_follow_up(
         search_result = await tools.search_code(query, controls)
         payload = _search_payload(search_result)
         provenance = f"search_code:{query}"
-        if search_result.value is not None:
+        if search_result.succeeded and search_result.value is not None:
             for match in search_result.value[:_MAX_SEARCH_MATCHES]:
                 refs.update(_path_refs(match.path))
         cancelled = search_result.status is OperationStatus.CANCELLED
     else:
-        path = SourcePath(_string_argument(args, "path"))
+        path = _source_path_argument(args, "path")
         read_result = await tools.read_text(path, controls)
         payload = _read_payload(read_result, max_chars=max_chars)
         provenance = f"read_text:{path.value}"
@@ -142,3 +142,13 @@ def _string_argument(args: dict[str, object], name: str) -> str:
     if not isinstance(value, str):
         raise PlannerValidationError(f"planner tool argument {name!r} must be a string")
     return value
+
+
+def _source_path_argument(args: dict[str, object], name: str) -> SourcePath:
+    value = _string_argument(args, name)
+    try:
+        return SourcePath(value)
+    except ValueError as exc:
+        raise PlannerValidationError(
+            f"planner tool argument {name!r} must be a safe portable source path"
+        ) from exc

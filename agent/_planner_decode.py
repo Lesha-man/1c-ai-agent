@@ -39,6 +39,7 @@ def decode_plan(
     discovery: DiscoveryBundle,
     available_capabilities: frozenset[CapabilityName],
     follow_up_evidence: EvidenceRefs,
+    initial_evidence_ids: frozenset[str] | None = None,
 ) -> Plan:
     revision = len(state.plan_revisions) + 1
     if value["schema_version"] != PLAN_SCHEMA_VERSION:
@@ -60,7 +61,7 @@ def decode_plan(
             f"plan requires unavailable semantic capabilities: {unavailable}"
         )
 
-    evidence_refs = _discovery_evidence_refs(discovery)
+    evidence_refs = _discovery_evidence_refs(discovery, initial_evidence_ids)
     evidence_refs.update(follow_up_evidence)
     provenance_ids = tuple(value["provenance_ids"])
     _validate_provenance(
@@ -96,9 +97,17 @@ def decode_plan(
 
 def _discovery_evidence_refs(
     discovery: DiscoveryBundle,
+    initial_evidence_ids: frozenset[str] | None = None,
 ) -> dict[str, frozenset[str]]:
+    allowed_ids = (
+        frozenset(item.snippet_id for item in discovery.snippets)
+        if initial_evidence_ids is None
+        else initial_evidence_ids
+    )
     result: dict[str, frozenset[str]] = {}
     for snippet in discovery.snippets:
+        if snippet.snippet_id not in allowed_ids:
+            continue
         refs: set[str] = set()
         if snippet.source_path is not None:
             refs.add(snippet.source_path.value)
