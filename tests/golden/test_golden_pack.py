@@ -1,0 +1,78 @@
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+
+from tests.golden.pack import (
+    GoldenPackError,
+    load_tasks,
+    materialize_task,
+    validate_mutation_paths,
+    validate_pack,
+)
+
+
+def _task(task_id: str) -> dict[str, object]:
+    return next(task for task in load_tasks() if task["task_id"] == task_id)
+
+
+def test_pack_is_valid_and_exposes_current_coverage() -> None:
+    report = validate_pack()
+
+    assert report["schema_version"] == 1
+    assert report["task_count"] == 8
+    assert set(report["supported_task_ids"]) == {
+        "code-business-rule",
+        "code-derived-value",
+        "discovery-indirect-module",
+    }
+    assert "retry-designer-failure" in report["not_supported_task_ids"]
+    assert report["coverage"]["metadata"] == "not-supported-yet"
+
+
+def test_materialization_is_fresh_and_order_independent(tmp_path: Path) -> None:
+    first = tmp_path / "first"
+    second = tmp_path / "second"
+
+    first_result = materialize_task("code-business-rule", first)
+    second_result = materialize_task("code-derived-value", second)
+
+    assert first_result["baseline_sha256"] == second_result["baseline_sha256"]
+    assert (first / ".golden-run.json").is_file()
+    assert (second / ".golden-run.json").is_file()
+    assert json.loads((first / ".golden-run.json").read_text(encoding="utf-8"))["task_id"] == (
+        "code-business-rule"
+    )
+    assert json.loads((second / ".golden-run.json").read_text(encoding="utf-8"))["task_id"] == (
+        "code-derived-value"
+    )
+
+
+def test_materializer_rejects_not_yet_supported_task(tmp_path: Path) -> None:
+    with pytest.raises(GoldenPackError, match="not supported yet"):
+        materialize_task("metadata-simple-attribute", tmp_path / "metadata")
+
+
+def test_mutation_guard_rejects_oracle_and_unrelated_paths() -> None:
+    task = _task("code-business-rule")
+
+    validate_mutation_paths(task, ["CommonModules/М/Ext/Module.bsl"])
+    with pytest.raises(GoldenPackError, match="forbidden"):
+        validate_mutation_paths(task, ["CommonModules/Второй/Ext/Module.bsl"])
+    with pytest.raises(GoldenPackError, match="outside"):
+        validate_mutation_paths(task, ["Configuration.xml"])
+
+
+def test_every_supported_task_has_hidden_negative_control() -> None:
+    data_root = Path(__file__).parent / "data"
+    oracles = json.loads((data_root / "oracles.json").read_text(encoding="utf-8"))["oracles"]
+    by_task = {oracle["task_id"]: oracle for oracle in oracles}
+
+    for task in load_tasks():
+        if task["eligibility"] != "supported":
+            continue
+        assertions = by_task[task["task_id"]]["assertions"]
+        assert any(item["kind"] == "negative-control" for item in assertions)
+        assert all("content" not in item for item in assertions)
