@@ -1,12 +1,11 @@
 from __future__ import annotations
 
 import hashlib
-import json
 from dataclasses import dataclass
 from pathlib import Path
 from typing import cast
 
-from .pack import DATA_ROOT, ROOT, GoldenPackError
+from .pack import ROOT, GoldenPackError, _safe_relative_path, validate_pack
 
 _CACHE_PARTS = frozenset({"__pycache__", ".pytest_cache", ".ruff_cache", ".mypy_cache"})
 _CACHE_SUFFIXES = frozenset({".pyc", ".pyo"})
@@ -21,19 +20,10 @@ class ProtectedRepositorySnapshot:
 
 
 def _manifest_protected_paths() -> tuple[str, ...]:
-    try:
-        manifest = json.loads((DATA_ROOT / "manifest.json").read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
-        raise GoldenPackError(f"cannot read golden pack protection manifest: {exc}") from exc
-    if not isinstance(manifest, dict):
-        raise GoldenPackError("golden pack manifest must be an object")
-    value = manifest.get("protected_repository_paths")
-    if (
-        not isinstance(value, list)
-        or not value
-        or any(not isinstance(item, str) or not item.strip() for item in value)
-    ):
-        raise GoldenPackError("protected_repository_paths must be a non-empty string array")
+    report = validate_pack()
+    value = report.get("protected_repository_paths")
+    if not isinstance(value, list) or any(not isinstance(item, str) for item in value):
+        raise GoldenPackError("validated protection report is malformed")
     return tuple(cast(str, item) for item in value)
 
 
@@ -45,17 +35,21 @@ def _protected_files(root: Path, paths: tuple[str, ...]) -> tuple[Path, ...]:
     root = root.resolve()
     files: set[Path] = set()
     for raw in paths:
-        relative = Path(raw.rstrip("/"))
-        if relative.is_absolute() or ".." in relative.parts or not relative.parts:
+        core = raw[:-1] if raw.endswith("/") else raw
+        safe = _safe_relative_path(core, "protected repository path")
+        relative = Path(safe)
+        target = (root / relative).resolve()
+        if target != root and root not in target.parents:
             raise GoldenPackError(f"unsafe protected repository path: {raw!r}")
-        target = root / relative
         if not target.exists():
             raise GoldenPackError(f"protected repository path is missing: {raw}")
         candidates = (target,) if target.is_file() else tuple(target.rglob("*"))
         for candidate in candidates:
-            if candidate.is_symlink():
+            if candidate.is_symlink() or (
+                hasattr(candidate, "is_junction") and candidate.is_junction()
+            ):
                 raise GoldenPackError(
-                    f"protected repository path contains a symlink: {candidate.relative_to(root)}"
+                    f"protected repository path contains a link: {candidate.relative_to(root)}"
                 )
             if not candidate.is_file():
                 continue
