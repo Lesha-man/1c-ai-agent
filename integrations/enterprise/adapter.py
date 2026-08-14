@@ -173,11 +173,12 @@ class EnterpriseAcceptanceAdapter(EnterpriseSurface):
                     duration=result.duration_seconds,
                 ),
             )
+        retryability = Retryability.SAFE if result.cleanup_confirmed else Retryability.NEVER
         if result.outcome is EnterpriseOutcome.TIMEOUT:
             return failure(
                 scope,
                 FailureKind.TIMEOUT,
-                Retryability.SAFE,
+                retryability,
                 state,
                 result.summary,
                 duration=result.duration_seconds,
@@ -188,7 +189,7 @@ class EnterpriseAcceptanceAdapter(EnterpriseSurface):
             return failure(
                 scope,
                 FailureKind.TOOL_STARTUP,
-                Retryability.SAFE,
+                retryability,
                 state,
                 result.summary,
                 duration=result.duration_seconds,
@@ -215,8 +216,8 @@ class EnterpriseAcceptanceAdapter(EnterpriseSurface):
     async def close(self) -> None:
         if self._closed:
             return
-        self._closed = True
         await self._backend.close()
+        self._closed = True
 
     def _invalid_backend_result(
         self,

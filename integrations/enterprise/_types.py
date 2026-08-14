@@ -32,6 +32,10 @@ class EnterpriseStepResult:
     summary: str
 
     def __post_init__(self) -> None:
+        if not isinstance(self.step_id, str):
+            raise TypeError("enterprise step ID must be a string")
+        if not isinstance(self.summary, str):
+            raise TypeError("enterprise step summary must be a string")
         step_id = self.step_id.strip()
         summary = self.summary.strip()
         if not step_id or any(char.isspace() for char in step_id) or "\x00" in step_id:

@@ -66,6 +66,30 @@ async def test_reordered_step_evidence_is_rejected(tmp_path: Path) -> None:
 
 
 @pytest.mark.asyncio
+async def test_executed_failure_requires_structured_result_evidence(tmp_path: Path) -> None:
+    scenario = AcceptanceScenario(
+        scenario_id=ScenarioId("fixture.failure-evidence"),
+        name="Failed execution evidence",
+        steps=(AcceptanceStep("ready", AcceptanceStepKind.WEB_CLIENT_READY),),
+    )
+    backend = Backend(
+        EnterpriseBackendResult(
+            EnterpriseOutcome.ASSERTION_FAILED,
+            0.1,
+            "assertion failed",
+            steps=(EnterpriseStepResult("ready", False, "failed"),),
+            execution_started=True,
+        )
+    )
+
+    result = await EnterpriseAcceptanceAdapter(
+        (scenario,), backend, evidence_root=tmp_path
+    ).run_test(scenario.scenario_id)
+
+    assert result.failure is not None and result.failure.kind is FailureKind.INTERNAL
+
+
+@pytest.mark.asyncio
 async def test_evidence_outside_configured_root_is_rejected(tmp_path: Path) -> None:
     scenario = AcceptanceScenario(
         scenario_id=ScenarioId("fixture.evidence"),

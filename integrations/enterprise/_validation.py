@@ -13,6 +13,13 @@ from .scenario import AcceptanceEvidence, AcceptanceMutationMode, AcceptanceScen
 _MAX_TEST_RESULT_BYTES = 1024 * 1024
 _MAX_SCREENSHOT_BYTES = 8 * 1024 * 1024
 _FILE_ATTRIBUTE_REPARSE_POINT = 0x400
+_STRUCTURED_RESULT_OUTCOMES = frozenset(
+    {
+        EnterpriseOutcome.PASSED,
+        EnterpriseOutcome.ASSERTION_FAILED,
+        EnterpriseOutcome.APPLICATION_ERROR,
+    }
+)
 _SCREENSHOT_FAILURE_OUTCOMES = frozenset(
     {EnterpriseOutcome.ASSERTION_FAILED, EnterpriseOutcome.APPLICATION_ERROR}
 )
@@ -28,13 +35,16 @@ def validate_backend_result(
     if result.outcome is EnterpriseOutcome.PASSED:
         if actual != expected or not all(step.passed for step in result.steps):
             return "passed backend result does not contain all passing steps"
-        if not any(item.kind is EvidenceKind.TEST_RESULT for item in result.evidence):
-            return "passed backend result requires TEST_RESULT evidence"
     if result.outcome is EnterpriseOutcome.ASSERTION_FAILED:
         if not result.steps or result.steps[-1].passed:
             return "assertion failure requires a terminal failed step"
         if any(not step.passed for step in result.steps[:-1]):
             return "assertion failure may contain only one terminal failed step"
+    if (
+        result.outcome in _STRUCTURED_RESULT_OUTCOMES
+        and not any(item.kind is EvidenceKind.TEST_RESULT for item in result.evidence)
+    ):
+        return "executed backend result requires TEST_RESULT evidence"
     if (
         AcceptanceEvidence.SCREENSHOT_ON_FAILURE in scenario.expected_evidence
         and result.outcome in _SCREENSHOT_FAILURE_OUTCOMES

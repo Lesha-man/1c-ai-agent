@@ -18,7 +18,8 @@ def normalize_web_execution(
     terminal = _process_failure(started, execution)
     if terminal is not None:
         return terminal
-    parsed = _parse_web_test_output(execution.stdout)
+    protocol_stdout = _complete_protocol_stdout(execution)
+    parsed = None if protocol_stdout is None else _parse_web_test_output(protocol_stdout)
     if parsed is None:
         return _protocol_or_browser_failure(settings, scenario, started, execution)
     steps, outer_ok, outer_error = parsed
@@ -60,6 +61,14 @@ def normalize_web_execution(
         steps,
         execution_started=True,
     )
+
+
+def _complete_protocol_stdout(execution: TreeProcessOutcome) -> str | None:
+    if execution.stdout_complete_truncated:
+        return None
+    if execution.stdout_complete is not None:
+        return execution.stdout_complete
+    return execution.stdout
 
 
 def _process_failure(

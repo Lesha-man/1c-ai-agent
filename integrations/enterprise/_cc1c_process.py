@@ -13,6 +13,7 @@ from uuid import uuid4
 from tools.onec import OperationControls
 
 _MAX_CAPTURE_CHARS = 8192
+_MAX_PROTOCOL_CAPTURE_CHARS = 1024 * 1024
 
 
 @dataclass(frozen=True, slots=True)
@@ -24,6 +25,8 @@ class TreeProcessOutcome:
     timed_out: bool = False
     cancelled: bool = False
     termination_confirmed: bool = True
+    stdout_complete: str | None = None
+    stdout_complete_truncated: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -256,14 +259,20 @@ class WindowsOwnedTreeRunner:
         cancelled: bool = False,
         termination_confirmed: bool = True,
     ) -> TreeProcessOutcome:
+        stdout_text = stdout.decode("utf-8", errors="replace")
+        stderr_text = stderr.decode("utf-8", errors="replace")
+        stdout_complete_truncated = len(stdout_text) > _MAX_PROTOCOL_CAPTURE_CHARS
+        stdout_complete = stdout_text[:_MAX_PROTOCOL_CAPTURE_CHARS]
         return TreeProcessOutcome(
             started=True,
             exit_code=exit_code,
-            stdout=_tail(stdout, self._capture_chars),
-            stderr=_tail(stderr, self._capture_chars),
+            stdout=_tail_text(stdout_text, self._capture_chars),
+            stderr=_tail_text(stderr_text, self._capture_chars),
             timed_out=timed_out,
             cancelled=cancelled,
             termination_confirmed=termination_confirmed,
+            stdout_complete=stdout_complete,
+            stdout_complete_truncated=stdout_complete_truncated,
         )
 
 
@@ -305,6 +314,5 @@ def _timeout_seconds(controls: OperationControls) -> float:
     return max(0.0, min(limits))
 
 
-def _tail(data: bytes, max_chars: int) -> str:
-    text = data.decode("utf-8", errors="replace")
+def _tail_text(text: str, max_chars: int) -> str:
     return text if len(text) <= max_chars else text[-max_chars:]
