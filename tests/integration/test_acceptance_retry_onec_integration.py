@@ -27,6 +27,7 @@ from tests.integration.test_executor_onec_integration import (
     _state_and_plan,
 )
 from tools.model import (
+    DEFAULT_MODEL_CONTROLS,
     ModelControls,
     ModelFinishReason,
     ModelRequest,
@@ -50,7 +51,7 @@ class _SingleRepairModel:
     async def invoke(
         self,
         request: ModelRequest,
-        controls: ModelControls = ModelControls(),
+        controls: ModelControls = DEFAULT_MODEL_CONTROLS,
     ) -> ModelTurnResult:
         del controls
         self.calls += 1

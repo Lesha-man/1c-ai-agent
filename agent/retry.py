@@ -7,6 +7,7 @@ from enum import StrEnum
 from typing import Any
 
 from tools.model import (
+    DEFAULT_MODEL_CONTROLS,
     ContextBudget,
     ContextSegment,
     ContextSegmentKind,
@@ -83,7 +84,7 @@ class RetryController:
         report: VerificationReport,
         *,
         workspace: Workspace | None = None,
-        controls: ModelControls = ModelControls(),
+        controls: ModelControls = DEFAULT_MODEL_CONTROLS,
     ) -> CorrectiveAction:
         signature = report.failure_signature
         if report.completed:
@@ -123,7 +124,7 @@ class RetryController:
         if _has_cycle(state):
             return _stop(
                 CorrectiveDecision.CYCLE,
-                "attempt states entered an equivalent-state cycle",
+                "attempt diffs entered an equivalent-state cycle",
                 signature,
             )
 
@@ -321,11 +322,7 @@ def build_corrective_context(
     if len(content) > _MAX_CONTEXT:
         raise ValueError("bounded corrective context exceeds hard repair context budget")
     evidence_ids = tuple(
-        dict.fromkeys(
-            evidence_id
-            for item in report.results
-            for evidence_id in item.evidence_ids
-        )
+        dict.fromkeys(evidence_id for item in report.results for evidence_id in item.evidence_ids)
     )
     return CorrectiveContext(report.failure_signature, content, evidence_ids)
 
@@ -480,8 +477,7 @@ def _has_cycle(state: TaskState) -> bool:
     if len(state.attempts) < 4:
         return False
     fingerprints = [
-        _attempt_state_fingerprint(state, attempt.attempt_id)
-        for attempt in state.attempts[-4:]
+        _attempt_state_fingerprint(state, attempt.attempt_id) for attempt in state.attempts[-4:]
     ]
     return (
         all(fingerprints)

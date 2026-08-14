@@ -396,9 +396,7 @@ class RepairOrchestrator:
         report: VerificationReport | None,
         evidence_ids: tuple[str, ...] = (),
     ) -> OrchestrationResult:
-        if state.status is TaskStatus.RETRYING:
-            targetable = state
-        elif state.status is TaskStatus.VERIFYING:
+        if state.status is TaskStatus.RETRYING or state.status is TaskStatus.VERIFYING:
             targetable = state
         else:
             if state.is_terminal or state.status is TaskStatus.BLOCKED:
@@ -542,8 +540,8 @@ def _verification_reruns_used(state: TaskState) -> int:
 
 
 def _elapsed_seconds(started_at: str, now: str) -> float:
-    started = datetime.fromisoformat(started_at.replace("Z", "+00:00"))
-    current = datetime.fromisoformat(now.replace("Z", "+00:00"))
+    started = datetime.fromisoformat(started_at)
+    current = datetime.fromisoformat(now)
     return max(0.0, (current - started).total_seconds())
 
 

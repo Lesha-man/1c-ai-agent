@@ -2,8 +2,8 @@ from __future__ import annotations
 
 import hashlib
 import json
-from dataclasses import replace
 from collections import deque
+from dataclasses import replace
 from typing import cast
 
 import pytest
@@ -16,41 +16,14 @@ from agent.retry import CorrectiveDecision, RetryController
 from agent.state import (
     AcceptanceCriterion,
     AttemptStatus,
-    MutationState as StateMutationState,
     TaskState,
     TaskStatus,
     ToolOutcome,
     ToolOutcomeStatus,
     VerificationKind,
 )
+from agent.state import MutationState as StateMutationState
 from agent.verifier import AcceptanceVerifier, VerificationOutcome
-from tools.model import (
-    ModelControls,
-    ModelFinishReason,
-    ModelRequest,
-    ModelTurnResult,
-    RawModelResponse,
-    normalize_response,
-)
-from tools.onec import (
-    CapabilityName,
-    Diagnostic,
-    FailureKind,
-    OneCTools,
-    OperationControls,
-    OperationFailure,
-    OperationResult,
-    OperationScope,
-    OperationStatus,
-    ResourceKind,
-    ResourceRef,
-    Retryability,
-    TestObservation,
-    TestScenarioId,
-)
-from tools.onec import MutationEffect
-from tools.workspace import Workspace, WorkspacePath
-
 from tests.executor_test_support import (
     NOW,
     PATH,
@@ -62,6 +35,33 @@ from tests.executor_test_support import (
     _state_and_plan,
     _success_check,
 )
+from tools.model import (
+    DEFAULT_MODEL_CONTROLS,
+    ModelControls,
+    ModelFinishReason,
+    ModelRequest,
+    ModelTurnResult,
+    RawModelResponse,
+    normalize_response,
+)
+from tools.onec import (
+    CapabilityName,
+    Diagnostic,
+    FailureKind,
+    MutationEffect,
+    OneCTools,
+    OperationControls,
+    OperationFailure,
+    OperationResult,
+    OperationScope,
+    OperationStatus,
+    ResourceKind,
+    ResourceRef,
+    Retryability,
+    TestObservation as OneCTestObservation,
+    TestScenarioId as OneCTestScenarioId,
+)
+from tools.workspace import Workspace, WorkspacePath
 
 REPAIRED = "Procedure Calculation()\n    Result = 3;\nEndProcedure\n"
 
@@ -74,7 +74,7 @@ class ScriptedRepairModel:
     async def invoke(
         self,
         request: ModelRequest,
-        controls: ModelControls = ModelControls(),
+        controls: ModelControls = DEFAULT_MODEL_CONTROLS,
     ) -> ModelTurnResult:
         del controls
         self.calls += 1
@@ -123,7 +123,7 @@ class SequencedAcceptanceTools(SequencedCheckTools):
         self,
         workspace: FakeWorkspace,
         checks: list[OperationResult[None]],
-        tests: list[OperationResult[TestObservation]],
+        tests: list[OperationResult[OneCTestObservation]],
     ) -> None:
         super().__init__(workspace, checks)
         self._tests = deque(tests)
@@ -134,33 +134,29 @@ class SequencedAcceptanceTools(SequencedCheckTools):
 
     async def run_test(
         self,
-        scenario: TestScenarioId,
+        scenario: OneCTestScenarioId,
         controls: OperationControls,
-    ) -> OperationResult[TestObservation]:
+    ) -> OperationResult[OneCTestObservation]:
         del scenario, controls
         self.calls.append("run_test")
         return self._tests.popleft()
 
 
-def _success_test(scenario: str = "enterprise-check") -> OperationResult[TestObservation]:
-    scenario_id = TestScenarioId(scenario)
-    scope = OperationScope.partial(
-        (ResourceRef(ResourceKind.TEST_SCENARIO, scenario_id.value),)
-    )
+def _success_test(scenario: str = "enterprise-check") -> OperationResult[OneCTestObservation]:
+    scenario_id = OneCTestScenarioId(scenario)
+    scope = OperationScope.partial((ResourceRef(ResourceKind.TEST_SCENARIO, scenario_id.value),))
     return OperationResult(
         CapabilityName.RUN_TEST,
         OperationStatus.SUCCEEDED,
         0.01,
         scope,
-        value=TestObservation(scenario_id, True, "behavior passed"),
+        value=OneCTestObservation(scenario_id, True, "behavior passed"),
     )
 
 
-def _failed_test(scenario: str = "enterprise-check") -> OperationResult[TestObservation]:
-    scenario_id = TestScenarioId(scenario)
-    scope = OperationScope.partial(
-        (ResourceRef(ResourceKind.TEST_SCENARIO, scenario_id.value),)
-    )
+def _failed_test(scenario: str = "enterprise-check") -> OperationResult[OneCTestObservation]:
+    scenario_id = OneCTestScenarioId(scenario)
+    scope = OperationScope.partial((ResourceRef(ResourceKind.TEST_SCENARIO, scenario_id.value),))
     return OperationResult(
         CapabilityName.RUN_TEST,
         OperationStatus.FAILED,
@@ -235,10 +231,7 @@ async def test_verifier_completes_only_after_authoritative_pass() -> None:
     assert report.completed
     assert report.state.status.value == "completed"
     assert report.state.acceptance_criteria[0].result.value == "passed"
-    evidence = {
-        item.evidence_id: item
-        for item in report.state.evidence
-    }
+    evidence = {item.evidence_id: item for item in report.state.evidence}
     assert any(
         evidence[evidence_id].authoritative
         for evidence_id in report.state.acceptance_criteria[0].evidence_ids
@@ -367,9 +360,7 @@ async def test_repeated_failure_signature_stops_before_second_model_turn() -> No
         cast(OneCTools, tools),
         cast(Workspace, workspace),
     ).execute(state, plan, (_edit(),), attempt_id="attempt-1", now=NOW)
-    report1 = await AcceptanceVerifier(cast(OneCTools, tools)).verify(
-        first.state, plan, now=NOW
-    )
+    report1 = await AcceptanceVerifier(cast(OneCTools, tools)).verify(first.state, plan, now=NOW)
     retry_state = report1.state.transition(
         TaskStatus.RETRYING,
         updated_at=NOW,
@@ -456,13 +447,9 @@ async def test_orchestrator_corrects_enterprise_behavior_failure() -> None:
     assert len(result.state.attempts) == 2
     assert result.state.acceptance_criteria[1].result.value == "passed"
     assert tools.calls.count("run_test") == 2
+    assert any(item.source == "agent.orchestrator.repair-budget" for item in result.state.evidence)
     assert any(
-        item.source == "agent.orchestrator.repair-budget"
-        for item in result.state.evidence
-    )
-    assert any(
-        item.source == "agent.orchestrator.repair-model-turn"
-        for item in result.state.evidence
+        item.source == "agent.orchestrator.repair-model-turn" for item in result.state.evidence
     )
 
 
@@ -661,7 +648,4 @@ async def test_persisted_time_budget_stops_loop_with_explicit_failure() -> None:
     assert result.decision is OrchestrationDecision.FAILED
     assert result.state.status is TaskStatus.FAILED
     assert "time budget exhausted" in result.reason
-    assert any(
-        item.source == "agent.orchestrator.repair-budget"
-        for item in result.state.evidence
-    )
+    assert any(item.source == "agent.orchestrator.repair-budget" for item in result.state.evidence)

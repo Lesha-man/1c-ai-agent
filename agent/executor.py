@@ -201,8 +201,7 @@ class CodeExecutor:
                         attempt_id=attempt_id,
                         now=now,
                         reason=(
-                            "unsupported code-only implementation capability: "
-                            f"{capability.value}"
+                            f"unsupported code-only implementation capability: {capability.value}"
                         ),
                         task_baseline=task_baseline,
                         attempt_snapshot=attempt_snapshot,

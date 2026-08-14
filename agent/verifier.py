@@ -1,9 +1,10 @@
 from __future__ import annotations
 
 import hashlib
+from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from enum import StrEnum
-from typing import Any, Mapping
+from typing import Any
 
 from tools.onec import (
     DEFAULT_CONTROLS,
@@ -208,9 +209,7 @@ class AcceptanceVerifier:
                     authoritative=False,
                     artifact_ref=None,
                 )
-            outcome = (
-                VerificationOutcome.PASSED if assertion.passed else VerificationOutcome.FAILED
-            )
+            outcome = VerificationOutcome.PASSED if assertion.passed else VerificationOutcome.FAILED
             return self._record_acceptance(
                 state,
                 verification_id=step.verification_id,
@@ -235,41 +234,33 @@ class AcceptanceVerifier:
 
         if step.kind is VerificationKind.DESIGNER:
             if step.capability is not CapabilityName.CHECK_CONFIGURATION:
-                return self._unsupported(
-                    state, step, criterion_id, criterion_revision, now
-                )
+                return self._unsupported(state, step, criterion_id, criterion_revision, now)
             if not _capability_available(self._tools, CapabilityName.CHECK_CONFIGURATION):
-                return self._unsupported(
-                    state, step, criterion_id, criterion_revision, now
-                )
-            result = await self._tools.check_configuration(controls)
+                return self._unsupported(state, step, criterion_id, criterion_revision, now)
+            check_result = await self._tools.check_configuration(controls)
             return self._from_operation(
                 state,
                 step,
                 criterion_id,
                 criterion_revision,
                 now,
-                result,
+                check_result,
                 expected=CapabilityName.CHECK_CONFIGURATION,
             )
 
         if step.kind is VerificationKind.ENTERPRISE:
             if step.capability is not CapabilityName.RUN_TEST:
-                return self._unsupported(
-                    state, step, criterion_id, criterion_revision, now
-                )
+                return self._unsupported(state, step, criterion_id, criterion_revision, now)
             if not _capability_available(self._tools, CapabilityName.RUN_TEST):
-                return self._unsupported(
-                    state, step, criterion_id, criterion_revision, now
-                )
-            result = await self._tools.run_test(TestScenarioId(step.verification_id), controls)
+                return self._unsupported(state, step, criterion_id, criterion_revision, now)
+            test_result = await self._tools.run_test(TestScenarioId(step.verification_id), controls)
             return self._from_operation(
                 state,
                 step,
                 criterion_id,
                 criterion_revision,
                 now,
-                result,
+                test_result,
                 expected=CapabilityName.RUN_TEST,
             )
 
@@ -531,8 +522,7 @@ def _finalize_attempt_verification(
 ) -> TaskState:
     latest = state.attempts[-1]
     by_key = {
-        (item.criterion_id, item.criterion_revision): item
-        for item in latest.verification_results
+        (item.criterion_id, item.criterion_revision): item for item in latest.verification_results
     }
     for result in results:
         key = (result.criterion_id, result.criterion_revision)
@@ -611,10 +601,7 @@ def _attempt_status(results: tuple[CriterionVerificationResult, ...]) -> Attempt
         return AttemptStatus.UNKNOWN
     if VerificationOutcome.CANCELLED in outcomes:
         return AttemptStatus.CANCELLED
-    if (
-        VerificationOutcome.BLOCKED in outcomes
-        or VerificationOutcome.UNSUPPORTED in outcomes
-    ):
+    if VerificationOutcome.BLOCKED in outcomes or VerificationOutcome.UNSUPPORTED in outcomes:
         return AttemptStatus.BLOCKED
     if VerificationOutcome.FAILED in outcomes:
         return AttemptStatus.FAILED
@@ -623,10 +610,7 @@ def _attempt_status(results: tuple[CriterionVerificationResult, ...]) -> Attempt
 
 def _verification_round(state: TaskState, verification_id: str) -> int:
     marker = f":verify:{verification_id}:"
-    return 1 + sum(
-        marker in outcome.operation_id
-        for outcome in state.attempts[-1].tool_outcomes
-    )
+    return 1 + sum(marker in outcome.operation_id for outcome in state.attempts[-1].tool_outcomes)
 
 
 def _combine(

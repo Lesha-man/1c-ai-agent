@@ -156,9 +156,7 @@ def validate_preflight(
         if CapabilityName.LOAD_CHANGES in step.capabilities
     ]
     if len(load_steps) != 1:
-        raise ExecutorValidationError(
-            "code-only executor requires exactly one partial load step"
-        )
+        raise ExecutorValidationError("code-only executor requires exactly one partial load step")
     mutating = tuple(item for item in plan.resources if item.mutating)
     if not mutating or any(item.kind is not PlannedResourceKind.SOURCE_PATH for item in mutating):
         raise ExecutorValidationError("code-only executor requires mutating source-path resources")
