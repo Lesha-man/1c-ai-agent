@@ -55,9 +55,7 @@ class OneCOfficialDocsProvider:
         self._transport = transport or UrllibDocumentationTransport()
         self._cache_entries = cache_entries
         self._cache_ttl = cache_ttl_seconds
-        self._cache: dict[
-            tuple[str, str, str], tuple[float, int, DocumentationSnippet]
-        ] = {}
+        self._cache: dict[tuple[str, str, str], tuple[float, int, DocumentationSnippet]] = {}
         self._aliases: dict[tuple[str, str], tuple[str, str, str]] = {}
 
     async def search(self, request: DocumentationSearchRequest) -> DocumentationResult:
@@ -81,9 +79,7 @@ class OneCOfficialDocsProvider:
             *(get_root(spec, root) for spec in specs for root in spec.roots)
         )
         terms = query_terms(request.query)
-        source_rank = {
-            source: index for index, source in enumerate(request.source_policy.sources)
-        }
+        source_rank = {source: index for index, source in enumerate(request.source_policy.sources)}
         matches: list[tuple[int, int, SourceSpec, str]] = []
         failures: list[DocumentationResult] = []
         successful_roots = 0
@@ -225,9 +221,7 @@ class OneCOfficialDocsProvider:
                 version,
                 f"official page resolved to platform {resolved}, not requested {version}",
             )
-        excerpt, excerpt_truncated = relevant_excerpt(
-            page.text, query, budget.max_context_bytes
-        )
+        excerpt, excerpt_truncated = relevant_excerpt(page.text, query, budget.max_context_bytes)
         text, second_truncation = bound_utf8(excerpt, budget.max_context_bytes)
         if not text:
             return _failure(

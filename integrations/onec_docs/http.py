@@ -3,7 +3,8 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Mapping
 from dataclasses import dataclass
-from http.client import HTTPException, HTTPResponse as StdlibHttpResponse, HTTPSConnection
+from http.client import HTTPException, HTTPSConnection
+from http.client import HTTPResponse as StdlibHttpResponse
 from time import monotonic
 from typing import Protocol
 from urllib.parse import urlsplit

@@ -142,9 +142,7 @@ def _canonical_path(path: str) -> bool:
     segments = path.split("/")[1:]
     if any(segment in {".", ".."} for segment in segments):
         return False
-    if any(not segment for segment in segments[:-1]):
-        return False
-    return True
+    return not any(not segment for segment in segments[:-1])
 
 
 __all__ = [

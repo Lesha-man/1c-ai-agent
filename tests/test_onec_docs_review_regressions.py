@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from http.client import HTTPException
-from typing import cast
+from typing import ClassVar, cast
 
 import pytest
 
@@ -107,9 +107,7 @@ async def test_larger_read_refetches_truncated_cache_entry() -> None:
 
     assert small.status is DocumentationStatus.SUCCEEDED
     assert large.status is DocumentationStatus.SUCCEEDED
-    assert len(large.snippets[0].text.encode("utf-8")) > len(
-        small.snippets[0].text.encode("utf-8")
-    )
+    assert len(large.snippets[0].text.encode("utf-8")) > len(small.snippets[0].text.encode("utf-8"))
     assert transport.calls == [url, url]
 
 
@@ -167,9 +165,7 @@ async def test_malformed_locator_is_a_structured_source_failure() -> None:
 
 @pytest.mark.asyncio
 async def test_malformed_search_link_does_not_abort_search() -> None:
-    roots = tuple(
-        f"https://its.1c.ru/db/v8327doc/browse/13/-1/{index}" for index in range(1, 5)
-    )
+    roots = tuple(f"https://its.1c.ru/db/v8327doc/browse/13/-1/{index}" for index in range(1, 5))
     transport = FakeTransport(
         {
             roots[0]: _response(roots[0], '<a href="https://[">configuration</a>'),
@@ -258,9 +254,7 @@ async def test_search_ties_preserve_configured_source_preference(
     its_hit = _its_url("bookmark/dev/TI000001800")
     dn_hit = "https://1c-dn.com/library/8_3_27_configuration_test/"
     responses = {
-        its_roots[0]: _response(
-            its_roots[0], f'<a href="{its_hit}">configuration topic</a>'
-        ),
+        its_roots[0]: _response(its_roots[0], f'<a href="{its_hit}">configuration topic</a>'),
         its_roots[1]: _response(its_roots[1], "<p>other</p>"),
         its_roots[2]: _response(its_roots[2], "<p>other</p>"),
         its_roots[3]: _response(its_roots[3], "<p>other</p>"),
@@ -272,8 +266,7 @@ async def test_search_ties_preserve_configured_source_preference(
         ),
         dn_hit: _response(
             dn_hit,
-            "<title>1C:Enterprise 8.3.27</title>"
-            "<h1>Configuration</h1><p>1c-dn evidence.</p>",
+            "<title>1C:Enterprise 8.3.27</title><h1>Configuration</h1><p>1c-dn evidence.</p>",
         ),
     }
     transport = FakeTransport(responses, [])
@@ -312,7 +305,7 @@ class _TimeoutResponse:
 
 
 class _TimeoutConnection:
-    instances: list[_TimeoutConnection] = []
+    instances: ClassVar[list[_TimeoutConnection]] = []
 
     def __init__(self, host: str, port: int, timeout: float) -> None:
         del host, port, timeout
