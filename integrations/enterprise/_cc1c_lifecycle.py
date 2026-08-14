@@ -3,6 +3,7 @@ from __future__ import annotations
 import os
 import re
 import shutil
+from datetime import UTC, datetime
 from pathlib import Path
 from time import perf_counter
 
@@ -28,6 +29,7 @@ _CHILD_ENV_ALLOWLIST = frozenset(
         "WINDIR",
     }
 )
+_APACHE_THREAD_STACK_BLOCK = """\n\n# 1C file infobase: keep the Windows Apache worker stack explicit.\n<IfModule mpm_winnt_module>\n    ThreadStackSize 8388608\n</IfModule>\n"""
 
 
 def child_environment(browser_root: Path) -> dict[str, str]:
@@ -50,6 +52,20 @@ def remaining_controls(controls: OperationControls, deadline: float) -> Operatio
     )
 
 
+def append_enterprise_phase(path: Path, phase: str) -> None:
+    """Persist a tiny phase marker before risky child-process transitions."""
+    line = f"{datetime.now(UTC).isoformat()} {phase}\n"
+    print(f"[enterprise-phase] {phase}", flush=True)
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("a", encoding="utf-8") as stream:
+            stream.write(line)
+            stream.flush()
+    except OSError:
+        # Phase telemetry is diagnostic only and must not replace the authoritative result path.
+        return
+
+
 def harden_run_owned_web_runtime(runtime_root: Path) -> bool:
     """Constrain the pinned web runtime to loopback and non-interactive CI browser use."""
     web_publish = runtime_root / "web-publish" / "web-publish.ps1"
@@ -64,6 +80,33 @@ def harden_run_owned_web_runtime(runtime_root: Path) -> bool:
         publish_text,
         "Listen $Port",
         "Listen 127.0.0.1:$Port",
+        expected=1,
+    )
+    if not ok:
+        return False
+    publish_text, ok = _replace_count_or_accept(
+        publish_text,
+        'Write-Host "Запуск Apache..."\nStart-Process -FilePath $httpdExe -WorkingDirectory $ApachePath -WindowStyle Hidden',
+        (
+            '$phaseLog = $env:ONEC_ENTERPRISE_PHASE_LOG\n'
+            'function Write-OneCEnterprisePhase {\n'
+            '    param([string]$Phase)\n'
+            '    if ($phaseLog) {\n'
+            '        "$(Get-Date -Format o) $Phase" | Add-Content -LiteralPath $phaseLog -Encoding UTF8\n'
+            '    }\n'
+            '}\n\n'
+            'Write-OneCEnterprisePhase "web-publish:httpd-config-test:start"\n'
+            '& $httpdExe -t -f $confFile\n'
+            'if ($LASTEXITCODE -ne 0) {\n'
+            '    Write-OneCEnterprisePhase "web-publish:httpd-config-test:failed:$LASTEXITCODE"\n'
+            '    throw "Apache configuration test failed with exit code $LASTEXITCODE"\n'
+            '}\n'
+            'Write-OneCEnterprisePhase "web-publish:httpd-config-test:passed"\n'
+            'Write-OneCEnterprisePhase "web-publish:apache-start:start"\n'
+            'Write-Host "Запуск Apache..."\n'
+            'Start-Process -FilePath $httpdExe -WorkingDirectory $ApachePath -WindowStyle Hidden\n'
+            'Write-OneCEnterprisePhase "web-publish:apache-start:returned"'
+        ),
         expected=1,
     )
     if not ok:
@@ -156,7 +199,11 @@ async def publish(
         )
     powershell = Path(shutil.which("powershell.exe") or "powershell.exe")
     web_publish = settings.runtime_root / "web-publish" / "web-publish.ps1"
-    return await runner.run(
+    phase_log = settings.evidence_root.parent / "enterprise-phases.log"
+    append_enterprise_phase(phase_log, "python:publish-process:start")
+    publish_environment = dict(environment)
+    publish_environment["ONEC_ENTERPRISE_PHASE_LOG"] = str(phase_log)
+    outcome = await runner.run(
         powershell,
         (
             "-NoProfile",
@@ -177,8 +224,13 @@ async def publish(
         ),
         controls,
         cwd=settings.run_root,
-        env=environment,
+        env=publish_environment,
     )
+    append_enterprise_phase(
+        phase_log,
+        f"python:publish-process:return:exit={outcome.exit_code}:timeout={outcome.timed_out}",
+    )
+    return outcome
 
 
 def _configure_apache_server_root(apache_root: Path) -> bool:
@@ -194,6 +246,8 @@ def _configure_apache_server_root(apache_root: Path) -> bool:
         )
         if count != 1:
             return False
+        if "ThreadStackSize 8388608" not in updated:
+            updated = updated.rstrip() + _APACHE_THREAD_STACK_BLOCK
         config.write_text(updated, encoding="utf-8")
     except (OSError, UnicodeError):
         return False

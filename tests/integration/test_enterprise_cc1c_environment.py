@@ -39,10 +39,13 @@ def test_run_owned_apache_server_root_is_rewritten(tmp_path: Path) -> None:
     )
 
     assert _configure_apache_server_root(apache_root)
+    assert _configure_apache_server_root(apache_root)
     updated = config.read_text(encoding="utf-8")
 
     assert f'Define SRVROOT "{apache_root.as_posix()}"' in updated
     assert 'Define SRVROOT "c:/Apache24"' not in updated
+    assert updated.count("ThreadStackSize 8388608") == 1
+    assert "<IfModule mpm_winnt_module>" in updated
 
 
 def test_run_owned_web_runtime_is_hardened_for_ci(tmp_path: Path) -> None:
@@ -52,7 +55,9 @@ def test_run_owned_web_runtime_is_hardened_for_ci(tmp_path: Path) -> None:
     web_publish.parent.mkdir(parents=True)
     session.parent.mkdir(parents=True)
     web_publish.write_text(
-        '$globalBlock = @"\nListen $Port\n"@\n',
+        '$globalBlock = @"\nListen $Port\n"@\n'
+        'Write-Host "Запуск Apache..."\n'
+        'Start-Process -FilePath $httpdExe -WorkingDirectory $ApachePath -WindowStyle Hidden\n',
         encoding="utf-8",
     )
     session.write_text(
@@ -82,6 +87,11 @@ def test_run_owned_web_runtime_is_hardened_for_ci(tmp_path: Path) -> None:
     session_text = session.read_text(encoding="utf-8")
     assert "Listen 127.0.0.1:$Port" in publish_text
     assert "\nListen $Port\n" not in publish_text
+    assert publish_text.count('web-publish:httpd-config-test:start') == 1
+    assert publish_text.count('web-publish:httpd-config-test:passed') == 1
+    assert publish_text.count('web-publish:apache-start:start') == 1
+    assert publish_text.count('web-publish:apache-start:returned') == 1
+    assert "& $httpdExe -t -f $confFile" in publish_text
     assert session_text.count("headless: process.env.WEB_TEST_HEADLESS === '1'") == 2
     assert session_text.count("'--disable-gpu'") == 2
     assert "WEB_TEST_DISABLE_HOST_EXTENSIONS" in session_text
