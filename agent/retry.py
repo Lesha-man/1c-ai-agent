@@ -19,18 +19,21 @@ from tools.model import (
     ModelGateway,
     ModelRequest,
 )
-from tools.onec import SourcePath
+from tools.onec import FailureKind, SourcePath
 from tools.workspace import Workspace, WorkspaceError, WorkspacePath
 
 from ._executor_types import SourceEdit
 from ._planner_types import Plan
-from .state import MutationState, TaskState, ToolOutcomeStatus
+from .state import MutationState, TaskState, ToolOutcome, ToolOutcomeStatus
 from .verifier import VerificationOutcome, VerificationReport
 
 _MAX_CONTEXT = 24_000
 _MAX_SOURCE_CONTEXT = 8_000
 _MAX_DIAG = 1_200
 _MAX_ATTEMPTS_IN_CONTEXT = 6
+_SOURCE_CORRECTABLE_VERIFICATION_FAILURES = frozenset(
+    {FailureKind.CONFIGURATION_CHECK, FailureKind.ACCEPTANCE_TEST}
+)
 
 
 class CorrectiveDecision(StrEnum):
@@ -115,6 +118,22 @@ class RetryController:
                 (
                     "unresolved unknown mutation requires reconciliation or disposable "
                     "fixture recreation"
+                ),
+                signature,
+            )
+        non_correctable = _non_correctable_verification_failure(state)
+        if non_correctable is not None:
+            kind = "unknown" if non_correctable.failure_kind is None else non_correctable.failure_kind.value
+            retryability = (
+                "unknown"
+                if non_correctable.retryability is None
+                else non_correctable.retryability.value
+            )
+            return _stop(
+                CorrectiveDecision.BLOCKED,
+                (
+                    f"verification failure {kind} is not source-correctable; "
+                    f"retryability={retryability} requires external/runtime handling"
                 ),
                 signature,
             )
@@ -214,6 +233,20 @@ class RetryController:
         )
 
 
+def _non_correctable_verification_failure(state: TaskState) -> ToolOutcome | None:
+    if not state.attempts:
+        return None
+    for outcome in reversed(state.attempts[-1].tool_outcomes):
+        if ":verify:" not in outcome.operation_id:
+            continue
+        if outcome.status is not ToolOutcomeStatus.FAILED:
+            continue
+        if outcome.failure_kind in _SOURCE_CORRECTABLE_VERIFICATION_FAILURES:
+            continue
+        return outcome
+    return None
+
+
 def build_corrective_context(
     state: TaskState,
     plan: Plan,
@@ -256,11 +289,7 @@ def build_corrective_context(
             }
         )
     sources = [
-        {
-            "path": item.path.value,
-            "sha256": item.sha256,
-            "content": item.content,
-        }
+        {"path": item.path.value, "sha256": item.sha256, "content": item.content}
         for item in source_context
     ]
     skills = [
@@ -339,11 +368,28 @@ def build_corrective_context(
         raise ValueError(
             "corrective context cannot include complete authorized source within hard budget"
         )
-    evidence_ids = tuple(
-        dict.fromkeys(evidence_id for item in report.results for evidence_id in item.evidence_ids)
-    )
+    evidence_ids = _payload_evidence_ids(payload)
     source_hashes = tuple((item.path.value, item.sha256) for item in source_context)
     return CorrectiveContext(report.failure_signature, content, evidence_ids, source_hashes)
+
+
+def _payload_evidence_ids(value: object) -> tuple[str, ...]:
+    collected: list[str] = []
+
+    def visit(item: object, key: str | None = None) -> None:
+        if isinstance(item, dict):
+            for child_key, child in item.items():
+                if child_key == "evidence_id" and isinstance(child, str):
+                    collected.append(child)
+                elif child_key == "evidence_ids" and isinstance(child, list):
+                    collected.extend(value for value in child if isinstance(value, str))
+                visit(child, child_key)
+        elif isinstance(item, list):
+            for child in item:
+                visit(child, key)
+
+    visit(value)
+    return tuple(dict.fromkeys(collected))
 
 
 async def _read_source_context(
@@ -357,22 +403,13 @@ async def _read_source_context(
         if not resource.mutating or not resource.reference.casefold().endswith(".bsl"):
             continue
         path = SourcePath(resource.reference)
-        content = await asyncio.to_thread(
-            workspace.read_bytes,
-            WorkspacePath(path.value),
-        )
+        content = await asyncio.to_thread(workspace.read_bytes, WorkspacePath(path.value))
         decoded = content.decode("utf-8")
         if len(decoded) > _MAX_SOURCE_CONTEXT:
             raise ValueError(
                 f"authorized source {path.value} exceeds whole-file corrective context limit"
             )
-        result.append(
-            SourceContext(
-                path,
-                hashlib.sha256(content).hexdigest(),
-                decoded,
-            )
-        )
+        result.append(SourceContext(path, hashlib.sha256(content).hexdigest(), decoded))
     return tuple(result)
 
 
@@ -483,10 +520,7 @@ def _corrective_schema() -> JsonSchema:
                     max_items=32,
                 ),
             ),
-            JsonProperty(
-                "edits",
-                JsonSchema(JsonType.ARRAY, items=edit, max_items=32),
-            ),
+            JsonProperty("edits", JsonSchema(JsonType.ARRAY, items=edit, max_items=32)),
             JsonProperty("verification_only", JsonSchema(JsonType.BOOLEAN)),
         ),
     )

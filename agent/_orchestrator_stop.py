@@ -9,6 +9,7 @@ from ._orchestrator_budget import _stable_id
 from ._orchestrator_types import OrchestrationDecision, OrchestrationResult
 from .retry import CorrectiveAction, CorrectiveDecision
 from .state import (
+    AttemptStatus,
     Blocker,
     BlockerKind,
     EvidenceKind,
@@ -129,6 +130,61 @@ class _RepairStopMixin:
             ),
         )
         return OrchestrationResult(OrchestrationDecision.FAILED, failed, reason, report)
+
+    async def _cancel_interrupted(
+        self,
+        state: TaskState,
+        *,
+        phase: str,
+        now: str,
+        report: VerificationReport | None,
+    ) -> OrchestrationResult:
+        reason = (
+            f"orchestration coroutine cancelled during {phase}; "
+            "awaited operation state may be ambiguous and requires TEST reconciliation"
+        )
+        rollback_error = await self._rollback_source_baseline()
+        if rollback_error is not None:
+            reason = f"{reason}; {rollback_error}"
+
+        working = state
+        current = working.current_attempt
+        if current is not None:
+            working = working.finish_attempt(
+                attempt_id=current.attempt_id,
+                finished_at=now,
+                status=AttemptStatus.UNKNOWN,
+                changed_resources=current.changed_resources,
+                tool_outcomes=current.tool_outcomes,
+                diff_evidence_ids=current.diff_evidence_ids,
+                verification_results=current.verification_results,
+                failure_diagnosis=reason[:4096],
+            )
+        if working.status is TaskStatus.BLOCKED:
+            return OrchestrationResult(
+                OrchestrationDecision.BLOCKED,
+                working,
+                reason[:2048],
+                report,
+            )
+        if working.status in {TaskStatus.EXECUTING, TaskStatus.VERIFYING, TaskStatus.RETRYING}:
+            working = working.transition(
+                TaskStatus.BLOCKED,
+                updated_at=now,
+                blocker=Blocker(BlockerKind.SAFETY_BOUNDARY, reason[:2048]),
+            )
+            return OrchestrationResult(
+                OrchestrationDecision.BLOCKED,
+                working,
+                reason[:2048],
+                report,
+            )
+        return OrchestrationResult(
+            OrchestrationDecision.BLOCKED,
+            working,
+            reason[:2048],
+            report,
+        )
 
     async def _rollback_source_baseline(self) -> str | None:
         try:
