@@ -178,7 +178,6 @@ class AcceptanceVerifier:
                 working = working.transition(TaskStatus.COMPLETED, updated_at=now)
                 completed = True
             except TaskStateError:
-                # TaskState completion invariants remain authoritative, including unknown mutation.
                 completed = False
         return VerificationReport(working, tuple(results), completed, signature)
 
@@ -661,8 +660,7 @@ def _operation_diagnostic(result: OperationResult[Any]) -> str | None:
     if result.failure is not None:
         parts.append(result.failure.message)
     parts.extend(
-        f"{item.code}: {item.message}"
-        + (f" | raw: {item.raw_excerpt}" if item.raw_excerpt else "")
+        f"{item.code}: {item.message}" + (f" | raw: {item.raw_excerpt}" if item.raw_excerpt else "")
         for item in result.diagnostics
     )
     return None if not parts else " | ".join(parts)

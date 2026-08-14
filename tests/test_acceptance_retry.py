@@ -58,7 +58,11 @@ from tools.onec import (
     ResourceKind,
     ResourceRef,
     Retryability,
+)
+from tools.onec import (
     TestObservation as OneCTestObservation,
+)
+from tools.onec import (
     TestScenarioId as OneCTestScenarioId,
 )
 from tools.workspace import Workspace, WorkspacePath
