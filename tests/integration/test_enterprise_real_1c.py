@@ -26,7 +26,11 @@ from tools.onec import (
     OperationControls,
     OperationResult,
     OperationStatus,
+)
+from tools.onec import (
     TestObservation as OneCTestObservation,
+)
+from tools.onec import (
     TestScenarioId as OneCTestScenarioId,
 )
 
