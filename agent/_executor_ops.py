@@ -1,0 +1,316 @@
+from __future__ import annotations
+
+import hashlib
+from dataclasses import dataclass
+
+from tools.onec import (
+    CapabilityName,
+    OneCTools,
+    OperationControls,
+    OperationScope,
+    ResourceRef,
+    SourcePath,
+)
+from tools.workspace import Workspace, WorkspaceError, WorkspacePath, WorkspaceSnapshot
+
+from ._executor_record import (
+    MAX_DIFF_PATCH_CHARS,
+    finish_failure,
+    finish_tool_failure,
+    load_failure_can_restore_source,
+    record_operation,
+    record_source_mutation_evidence,
+)
+from ._executor_types import ExecutionResult, SourceEdit, SourceMutation
+from ._executor_validate import result_scope_safety, unexpected_diff_paths
+from ._executor_workspace import diff as workspace_diff
+from ._executor_workspace import read_bytes as workspace_read_bytes
+from .state import BlockerKind, TaskState
+
+
+@dataclass(frozen=True, slots=True)
+class WriteSuccess:
+    state: TaskState
+    mutation: SourceMutation
+
+
+async def execute_write(
+    tools: OneCTools,
+    workspace: Workspace,
+    state: TaskState,
+    *,
+    path: SourcePath,
+    edit: SourceEdit,
+    authorized_paths: tuple[SourcePath, ...],
+    attempt_id: str,
+    operation_id: str,
+    now: str,
+    controls: OperationControls,
+    task_baseline: WorkspaceSnapshot,
+    attempt_snapshot: WorkspaceSnapshot,
+    previous_mutations: tuple[SourceMutation, ...],
+) -> WriteSuccess | ExecutionResult:
+    try:
+        before = await workspace_read_bytes(workspace, WorkspacePath(path.value))
+    except WorkspaceError as exc:
+        return await finish_failure(
+            workspace,
+            state,
+            attempt_id=attempt_id,
+            now=now,
+            reason=f"source pre-read failed for {path.value}: {exc}",
+            task_baseline=task_baseline,
+            attempt_snapshot=attempt_snapshot,
+            mutations=previous_mutations,
+            rollback=True,
+        )
+    before_sha = hashlib.sha256(before).hexdigest()
+    if before_sha != edit.expected_sha256:
+        return await finish_failure(
+            workspace,
+            state,
+            attempt_id=attempt_id,
+            now=now,
+            reason=(
+                f"source {path.value} changed after planning: expected "
+                f"{edit.expected_sha256}, found {before_sha}"
+            ),
+            task_baseline=task_baseline,
+            attempt_snapshot=attempt_snapshot,
+            mutations=previous_mutations,
+            rollback=True,
+        )
+    requested = edit.content.encode("utf-8")
+    requested_sha = hashlib.sha256(requested).hexdigest()
+    if requested_sha == before_sha:
+        return await finish_failure(
+            workspace,
+            state,
+            attempt_id=attempt_id,
+            now=now,
+            reason=f"planned source edit for {path.value} is a byte no-op",
+            task_baseline=task_baseline,
+            attempt_snapshot=attempt_snapshot,
+            mutations=previous_mutations,
+            rollback=True,
+        )
+
+    result = await tools.write_text(path, edit.content, controls)
+    state, evidence_ids = record_operation(
+        state,
+        attempt_id=attempt_id,
+        operation_id=operation_id,
+        result=result,
+        now=now,
+    )
+    expected_scope = OperationScope.partial((ResourceRef.from_source_path(path),))
+    safety = result_scope_safety(
+        result,
+        expected_scope,
+        expected_operation=CapabilityName.WRITE_TEXT,
+    )
+    if safety is not None:
+        return await finish_failure(
+            workspace,
+            state,
+            attempt_id=attempt_id,
+            now=now,
+            reason=safety,
+            task_baseline=task_baseline,
+            attempt_snapshot=attempt_snapshot,
+            mutations=previous_mutations,
+            rollback=True,
+            blocked=True,
+            blocker_evidence=evidence_ids,
+        )
+    if not result.succeeded:
+        return await finish_tool_failure(
+            workspace,
+            state,
+            attempt_id=attempt_id,
+            now=now,
+            result=result,
+            task_baseline=task_baseline,
+            attempt_snapshot=attempt_snapshot,
+            mutations=previous_mutations,
+            rollback=True,
+            evidence_ids=evidence_ids,
+        )
+    try:
+        after = await workspace_read_bytes(workspace, WorkspacePath(path.value))
+        current_diff = await workspace_diff(
+            workspace,
+            attempt_snapshot,
+            max_patch_chars=MAX_DIFF_PATCH_CHARS,
+        )
+    except WorkspaceError as exc:
+        return await finish_failure(
+            workspace,
+            state,
+            attempt_id=attempt_id,
+            now=now,
+            reason=f"workspace post-write verification failed: {exc}",
+            task_baseline=task_baseline,
+            attempt_snapshot=attempt_snapshot,
+            mutations=previous_mutations,
+            rollback=True,
+        )
+    after_sha = hashlib.sha256(after).hexdigest()
+    if after != requested:
+        return await finish_failure(
+            workspace,
+            state,
+            attempt_id=attempt_id,
+            now=now,
+            reason=(
+                f"write_text did not publish the exact requested bytes for {path.value}: "
+                f"expected {requested_sha}, found {after_sha}"
+            ),
+            task_baseline=task_baseline,
+            attempt_snapshot=attempt_snapshot,
+            mutations=previous_mutations,
+            rollback=True,
+            blocked=True,
+        )
+    mutation = SourceMutation(path, before_sha, after_sha)
+    all_mutations = (*previous_mutations, mutation)
+    state = record_source_mutation_evidence(
+        state,
+        attempt_id=attempt_id,
+        operation_id=operation_id,
+        mutation=mutation,
+        diff=current_diff,
+        authorized_paths=authorized_paths,
+        now=now,
+    )
+    unexpected = unexpected_diff_paths(current_diff, authorized_paths)
+    if unexpected:
+        return await finish_failure(
+            workspace,
+            state,
+            attempt_id=attempt_id,
+            now=now,
+            reason="write changed unauthorized workspace paths: " + ", ".join(unexpected),
+            task_baseline=task_baseline,
+            attempt_snapshot=attempt_snapshot,
+            mutations=all_mutations,
+            rollback=True,
+            blocked=True,
+        )
+    return WriteSuccess(state, mutation)
+
+
+async def execute_load(
+    tools: OneCTools,
+    workspace: Workspace,
+    state: TaskState,
+    *,
+    paths: tuple[SourcePath, ...],
+    scope: OperationScope,
+    attempt_id: str,
+    operation_id: str,
+    now: str,
+    controls: OperationControls,
+    task_baseline: WorkspaceSnapshot,
+    attempt_snapshot: WorkspaceSnapshot,
+    mutations: tuple[SourceMutation, ...],
+) -> TaskState | ExecutionResult:
+    result = await tools.load_changes(paths, scope, controls)
+    state, evidence_ids = record_operation(
+        state,
+        attempt_id=attempt_id,
+        operation_id=operation_id,
+        result=result,
+        now=now,
+    )
+    safety = result_scope_safety(
+        result,
+        scope,
+        expected_operation=CapabilityName.LOAD_CHANGES,
+    )
+    if safety is not None:
+        return await finish_failure(
+            workspace,
+            state,
+            attempt_id=attempt_id,
+            now=now,
+            reason=safety,
+            task_baseline=task_baseline,
+            attempt_snapshot=attempt_snapshot,
+            mutations=mutations,
+            rollback=False,
+            blocked=True,
+            blocker_evidence=evidence_ids,
+        )
+    if not result.succeeded:
+        return await finish_tool_failure(
+            workspace,
+            state,
+            attempt_id=attempt_id,
+            now=now,
+            result=result,
+            task_baseline=task_baseline,
+            attempt_snapshot=attempt_snapshot,
+            mutations=mutations,
+            rollback=load_failure_can_restore_source(result),
+            evidence_ids=evidence_ids,
+        )
+    return state
+
+
+async def execute_check(
+    tools: OneCTools,
+    workspace: Workspace,
+    state: TaskState,
+    *,
+    attempt_id: str,
+    operation_id: str,
+    now: str,
+    controls: OperationControls,
+    task_baseline: WorkspaceSnapshot,
+    attempt_snapshot: WorkspaceSnapshot,
+    mutations: tuple[SourceMutation, ...],
+) -> TaskState | ExecutionResult:
+    result = await tools.check_configuration(controls)
+    state, evidence_ids = record_operation(
+        state,
+        attempt_id=attempt_id,
+        operation_id=operation_id,
+        result=result,
+        now=now,
+    )
+    safety = result_scope_safety(
+        result,
+        OperationScope.full(),
+        expected_operation=CapabilityName.CHECK_CONFIGURATION,
+        require_affected_on_mutation=False,
+    )
+    if safety is not None:
+        return await finish_failure(
+            workspace,
+            state,
+            attempt_id=attempt_id,
+            now=now,
+            reason=safety,
+            task_baseline=task_baseline,
+            attempt_snapshot=attempt_snapshot,
+            mutations=mutations,
+            rollback=False,
+            blocked=True,
+            blocker_evidence=evidence_ids,
+            blocker_kind=BlockerKind.SAFETY_BOUNDARY,
+        )
+    if not result.succeeded:
+        return await finish_tool_failure(
+            workspace,
+            state,
+            attempt_id=attempt_id,
+            now=now,
+            result=result,
+            task_baseline=task_baseline,
+            attempt_snapshot=attempt_snapshot,
+            mutations=mutations,
+            rollback=False,
+            evidence_ids=evidence_ids,
+        )
+    return state

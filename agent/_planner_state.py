@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 
+from ._planner_identity import canonical_plan_digest
 from ._planner_types import (
     MAX_PLAN_TEXT_CHARS,
     Plan,
@@ -11,6 +12,8 @@ from ._planner_types import (
 from .state import (
     Blocker,
     BlockerKind,
+    EvidenceKind,
+    EvidenceRef,
     PlanRevision,
     TaskState,
     TaskStatus,
@@ -24,6 +27,7 @@ _PLANNABLE_STATUSES = frozenset(
         TaskStatus.NEEDS_HUMAN,
     }
 )
+_PLAN_DIGEST_SOURCE = "planner.plan-digest"
 
 
 def enter_planning(state: TaskState, *, now: str) -> TaskState:
@@ -56,10 +60,22 @@ def apply_plan(state: TaskState, plan: Plan, *, now: str) -> TaskState:
         for criterion in plan.acceptance_criteria:
             updated = updated.revise_criterion(criterion, updated_at=now)
 
+    plan_digest = canonical_plan_digest(plan)
+    digest_evidence = EvidenceRef(
+        evidence_id=f"{plan.plan_id}:canonical-digest",
+        kind=EvidenceKind.IMPLEMENTATION,
+        source=_PLAN_DIGEST_SOURCE,
+        recorded_at=now,
+        summary=f"canonical executable plan sha256={plan_digest}",
+        artifact_ref=f"plan-digest:sha256:{plan_digest}",
+    )
+    updated = updated.add_evidence(digest_evidence, updated_at=now)
+
     durable_evidence_ids = {item.evidence_id for item in updated.evidence}
     revision_evidence_ids = tuple(
         item for item in plan.provenance_ids if item in durable_evidence_ids
     )
+    revision_evidence_ids = (*revision_evidence_ids, digest_evidence.evidence_id)
     updated = updated.add_plan_revision(
         PlanRevision(
             revision=plan.revision,
