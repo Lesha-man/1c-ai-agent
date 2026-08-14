@@ -26,16 +26,9 @@ from ._executor_validate import (
     validate_plan_identity,
     validate_preflight,
 )
-from ._executor_workspace import (
-    create_attempt_snapshot,
-    create_task_baseline,
-)
-from ._executor_workspace import (
-    diff as workspace_diff,
-)
-from ._executor_workspace import (
-    read_bytes as workspace_read_bytes,
-)
+from ._executor_workspace import create_attempt_snapshot, create_task_baseline
+from ._executor_workspace import diff as workspace_diff
+from ._executor_workspace import read_bytes as workspace_read_bytes
 from ._planner_types import Plan, PlannerValidationError, PlanStepKind
 from .state import (
     AttemptStatus,
@@ -48,7 +41,7 @@ from .state import (
 
 
 class CodeExecutor:
-    """Mechanical first-attempt executor for a validated code-only BSL plan."""
+    """Mechanical bounded executor for one code-only BSL attempt."""
 
     def __init__(self, tools: OneCTools, workspace: Workspace) -> None:
         self._tools = tools
@@ -67,13 +60,7 @@ class CodeExecutor:
         if state.status is not TaskStatus.EXECUTING:
             return _blocked_before_attempt(
                 state,
-                "first code-only attempt requires executing TaskState",
-                now=now,
-            )
-        if state.attempts:
-            return _blocked_before_attempt(
-                state,
-                "first code-only executor does not own retry attempts",
+                "code-only attempt requires executing TaskState",
                 now=now,
             )
         try:
@@ -132,6 +119,7 @@ class CodeExecutor:
             now=now,
         )
         edits_by_path = {item.path: item for item in edits}
+        authorized_paths = set(source_paths)
         mutations: list[SourceMutation] = []
         loaded = False
         operation_index = 0
@@ -149,11 +137,17 @@ class CodeExecutor:
                     mutations=tuple(mutations),
                     rollback=not loaded,
                 )
-            step_paths = tuple(
+            planned_step_paths = tuple(
                 SourcePath(resource_reference(plan, resource_id))
                 for resource_id in step.resource_ids
             )
+            step_paths = tuple(path for path in planned_step_paths if path in authorized_paths)
             for capability in step.capabilities:
+                if (
+                    capability in {CapabilityName.WRITE_TEXT, CapabilityName.LOAD_CHANGES}
+                    and not step_paths
+                ):
+                    continue
                 operation_index += 1
                 if capability is CapabilityName.WRITE_TEXT:
                     for path in step_paths:
@@ -207,8 +201,7 @@ class CodeExecutor:
                         attempt_id=attempt_id,
                         now=now,
                         reason=(
-                            "unsupported first-attempt implementation capability: "
-                            f"{capability.value}"
+                            f"unsupported code-only implementation capability: {capability.value}"
                         ),
                         task_baseline=task_baseline,
                         attempt_snapshot=attempt_snapshot,

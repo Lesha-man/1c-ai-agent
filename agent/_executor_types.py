@@ -34,9 +34,9 @@ class SourceEdit:
         if len(digest) != 64 or any(char not in "0123456789abcdef" for char in digest):
             raise ValueError("source edit expected_sha256 must be a SHA-256 hex digest")
         if not self.path.value.casefold().endswith(".bsl"):
-            raise ValueError("first code-only executor accepts only existing BSL source paths")
+            raise ValueError("code-only executor accepts only existing BSL source paths")
         if len(self.content) > _MAX_EDIT_CHARS:
-            raise ValueError("source edit content exceeds the first-attempt bound")
+            raise ValueError("source edit content exceeds the bounded edit limit")
         try:
             self.content.encode("utf-8")
         except UnicodeEncodeError as exc:
