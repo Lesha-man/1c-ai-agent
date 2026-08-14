@@ -9,9 +9,10 @@ from typing import cast
 import pytest
 
 from agent._executor_validate import validate_preflight
+from agent._orchestrator_budget import _ensure_repair_budget
 from agent._planner_state import apply_plan
 from agent.executor import CodeExecutor, SourceEdit
-from agent.orchestrator import RepairOrchestrator, _ensure_repair_budget
+from agent.orchestrator import RepairOrchestrator
 from agent.planner import Plan
 from agent.retry import CorrectiveDecision, RetryController
 from agent.state import (
@@ -98,7 +99,7 @@ def test_code_only_preflight_supports_targeted_retry_scope_across_metadata_objec
         primary,
         resource_id="source-secondary",
         reference=secondary_path.value,
-        purpose="second authorized source",
+        justification="second authorized source",
     )
     steps = tuple(
         replace(step, resource_ids=(*step.resource_ids, secondary.resource_id))
@@ -118,9 +119,7 @@ def test_code_only_preflight_supports_targeted_retry_scope_across_metadata_objec
         SourceEdit(secondary_path, "0" * 64, "Procedure Secondary()\nEndProcedure\n"),
     )
 
-    first_paths, first_scope = validate_preflight(
-        state, plan, all_edits, tools.capabilities()
-    )
+    first_paths, first_scope = validate_preflight(state, plan, all_edits, tools.capabilities())
     assert set(first_paths) == {PATH, secondary_path}
     assert len(first_scope.resources) == 2
 
@@ -187,12 +186,10 @@ async def test_retry_blocks_when_complete_source_cannot_fit_context() -> None:
     workspace = FakeWorkspace()
     tools = SequencedCheckTools(workspace, [_success_check(), _failed_check()])
     state, plan = _state_and_plan()
-    execution = await CodeExecutor(
-        cast(OneCTools, tools), cast(Workspace, workspace)
-    ).execute(state, plan, (_edit(),), attempt_id="attempt-large-source", now=NOW)
-    report = await AcceptanceVerifier(cast(OneCTools, tools)).verify(
-        execution.state, plan, now=NOW
+    execution = await CodeExecutor(cast(OneCTools, tools), cast(Workspace, workspace)).execute(
+        state, plan, (_edit(),), attempt_id="attempt-large-source", now=NOW
     )
+    report = await AcceptanceVerifier(cast(OneCTools, tools)).verify(execution.state, plan, now=NOW)
     workspace.write_bytes(WorkspacePath(PATH.value), ("x" * 8_001).encode("utf-8"))
     model = ScriptedRepairModel([])
 
@@ -234,7 +231,7 @@ async def test_executor_applies_only_targeted_paths_on_multi_file_retry() -> Non
         primary,
         resource_id="source-secondary-runtime",
         reference=secondary_path.value,
-        purpose="second authorized source",
+        justification="second authorized source",
     )
     steps = tuple(
         replace(step, resource_ids=(*step.resource_ids, secondary.resource_id))
@@ -252,9 +249,7 @@ async def test_executor_applies_only_targeted_paths_on_multi_file_retry() -> Non
     secondary_before = b"Procedure Secondary()\nEndProcedure\n"
     secondary_after = "Procedure Secondary()\n    Value = 1;\nEndProcedure\n"
     workspace.write_bytes(WorkspacePath(secondary_path.value), secondary_before)
-    first = await CodeExecutor(
-        cast(OneCTools, tools), cast(Workspace, workspace)
-    ).execute(
+    first = await CodeExecutor(cast(OneCTools, tools), cast(Workspace, workspace)).execute(
         state,
         plan,
         (
@@ -273,9 +268,7 @@ async def test_executor_applies_only_targeted_paths_on_multi_file_retry() -> Non
         TaskStatus.EXECUTING, updated_at=NOW
     )
 
-    second = await CodeExecutor(
-        cast(OneCTools, tools), cast(Workspace, workspace)
-    ).execute(
+    second = await CodeExecutor(cast(OneCTools, tools), cast(Workspace, workspace)).execute(
         retry_state,
         plan,
         (

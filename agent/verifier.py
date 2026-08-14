@@ -245,9 +245,7 @@ class AcceptanceVerifier:
                 diagnostic = "source/static assertion belongs to a different attempt"
             else:
                 outcome = (
-                    VerificationOutcome.PASSED
-                    if assertion.passed
-                    else VerificationOutcome.FAILED
+                    VerificationOutcome.PASSED if assertion.passed else VerificationOutcome.FAILED
                 )
                 return self._record_acceptance(
                     state,
@@ -288,14 +286,14 @@ class AcceptanceVerifier:
                 return self._unsupported(state, step, criterion_id, criterion_revision, now)
             if not _capability_available(self._tools, CapabilityName.CHECK_CONFIGURATION):
                 return self._unsupported(state, step, criterion_id, criterion_revision, now)
-            result = await self._tools.check_configuration(controls)
+            designer_result = await self._tools.check_configuration(controls)
             return self._from_operation(
                 state,
                 step,
                 criterion_id,
                 criterion_revision,
                 now,
-                result,
+                designer_result,
                 expected=CapabilityName.CHECK_CONFIGURATION,
                 expected_scope=OperationScope.full(),
             )
@@ -309,14 +307,14 @@ class AcceptanceVerifier:
             expected_scope = OperationScope.partial(
                 (ResourceRef(ResourceKind.TEST_SCENARIO, scenario.value),)
             )
-            result = await self._tools.run_test(scenario, controls)
+            test_result = await self._tools.run_test(scenario, controls)
             return self._from_operation(
                 state,
                 step,
                 criterion_id,
                 criterion_revision,
                 now,
-                result,
+                test_result,
                 expected=CapabilityName.RUN_TEST,
                 expected_scope=expected_scope,
                 expected_scenario=scenario,
@@ -594,9 +592,9 @@ def _record_verification_operation(
                     kind=EvidenceKind.IMPLEMENTATION,
                     source=f"OneCTools.{result.operation.value}.diagnostic-chunk",
                     recorded_at=now,
-                    summary=(
-                        f"diagnostic chunk {index}/{len(chunks)} sha256={digest}: {chunk}"
-                    )[:MAX_EVIDENCE_SUMMARY_CHARS],
+                    summary=(f"diagnostic chunk {index}/{len(chunks)} sha256={digest}: {chunk}")[
+                        :MAX_EVIDENCE_SUMMARY_CHARS
+                    ],
                     attempt_id=attempt.attempt_id,
                     operation_id=operation_id,
                 ),

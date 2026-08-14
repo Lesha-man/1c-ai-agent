@@ -71,7 +71,7 @@ class CodeExecutor:
         manifest = self._tools.capabilities()
         missing = missing_capabilities(plan, manifest)
         if missing:
-            reason = "required semantic capabilities are unavailable: " + "; ".join(-issing)
+            reason = "required semantic capabilities are unavailable: " + "; ".join(missing)
             try:
                 blocked = state.transition(
                     TaskStatus.BLOCKED,

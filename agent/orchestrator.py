@@ -8,7 +8,6 @@ from tools.onec import DEFAULT_CONTROLS, OneCTools, OperationControls
 from tools.workspace import Workspace
 
 from ._executor_types import ExecutionDecision, SourceEdit
-from ._planner_types import Plan
 from ._orchestrator_budget import (
     RepairBudget,
     _elapsed_seconds,
@@ -24,6 +23,7 @@ from ._orchestrator_types import (
     OrchestrationDecision,
     OrchestrationResult,
 )
+from ._planner_types import Plan
 from .executor import CodeExecutor
 from .retry import (
     CorrectiveAction,
@@ -96,8 +96,7 @@ class RepairOrchestrator(_RepairStopMixin):
             current_now = now()
             if (
                 time.monotonic() - started > budget.max_loop_seconds
-                or max(0.0, time.time() - budget.started_epoch_seconds)
-                > budget.max_loop_seconds
+                or max(0.0, time.time() - budget.started_epoch_seconds) > budget.max_loop_seconds
                 or _elapsed_seconds(budget.started_at, current_now) > budget.max_loop_seconds
             ):
                 return await self._fail(

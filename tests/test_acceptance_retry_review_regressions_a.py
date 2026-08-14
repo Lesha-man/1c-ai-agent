@@ -12,6 +12,7 @@ from agent.orchestrator import OrchestrationDecision, RepairOrchestrator
 from agent.planner import Plan, VerificationStep
 from agent.retry import CorrectiveDecision, RetryController
 from agent.state import (
+    MAX_TOOL_DIAGNOSTIC_CHARS,
     AcceptanceCriterion,
     TaskState,
     TaskStatus,
@@ -54,7 +55,7 @@ from tools.onec import (
     TestObservation,
     TestScenarioId,
 )
-from tools.workspace import Workspace, WorkspaceError, WorkspacePath
+from tools.workspace import Workspace, WorkspaceError, WorkspaceErrorKind, WorkspacePath
 
 
 def _stop_failed_payload() -> dict[str, object]:
@@ -90,9 +91,10 @@ async def test_failed_execution_is_not_reverified_against_rolled_back_source() -
     assert result.decision is OrchestrationDecision.FAILED
     assert tools.calls.count("check_configuration") == 1
     assert model.calls == 1
-    assert sum(
-        item.source == "agent.orchestrator.repair-model-turn" for item in result.state.evidence
-    ) == 1
+    assert (
+        sum(item.source == "agent.orchestrator.repair-model-turn" for item in result.state.evidence)
+        == 1
+    )
     assert result.last_verification is not None
     assert "implementation attempt failed" in result.last_verification.results[0].diagnostic
 
@@ -111,8 +113,8 @@ async def test_source_assertion_from_prior_attempt_is_not_authoritative() -> Non
     source_step = VerificationStep(
         verification_id="source-current-attempt",
         kind=VerificationKind.SOURCE,
-        description="Check current-attempt source evidence.",
-        depends_on=("source",),
+        summary="Check current-attempt source evidence.",
+        resource_ids=("source",),
         criterion_ids=("source-current-attempt",),
         capability=None,
     )
@@ -123,9 +125,9 @@ async def test_source_assertion_from_prior_attempt_is_not_authoritative() -> Non
         verification_steps=(*base.verification_steps, source_step),
     )
     state = _state_for_plan(plan)
-    execution = await CodeExecutor(
-        cast(OneCTools, tools), cast(Workspace, workspace)
-    ).execute(state, plan, (_edit(),), attempt_id="attempt-current", now=NOW)
+    execution = await CodeExecutor(cast(OneCTools, tools), cast(Workspace, workspace)).execute(
+        state, plan, (_edit(),), attempt_id="attempt-current", now=NOW
+    )
 
     report = await AcceptanceVerifier(cast(OneCTools, tools)).verify(
         execution.state,
@@ -170,13 +172,11 @@ async def test_shared_designer_step_executes_once_for_multiple_criteria() -> Non
         verification_steps=(shared, *base.verification_steps[1:]),
     )
     state = _state_for_plan(plan)
-    execution = await CodeExecutor(
-        cast(OneCTools, tools), cast(Workspace, workspace)
-    ).execute(state, plan, (_edit(),), attempt_id="attempt-shared", now=NOW)
-
-    report = await AcceptanceVerifier(cast(OneCTools, tools)).verify(
-        execution.state, plan, now=NOW
+    execution = await CodeExecutor(cast(OneCTools, tools), cast(Workspace, workspace)).execute(
+        state, plan, (_edit(),), attempt_id="attempt-shared", now=NOW
     )
+
+    report = await AcceptanceVerifier(cast(OneCTools, tools)).verify(execution.state, plan, now=NOW)
 
     assert report.completed
     assert tools.calls.count("check_configuration") == 2
@@ -201,13 +201,11 @@ async def test_enterprise_success_for_wrong_scenario_is_blocked() -> None:
         [wrong_result],
     )
     state, plan = _enterprise_state_and_plan()
-    execution = await CodeExecutor(
-        cast(OneCTools, tools), cast(Workspace, workspace)
-    ).execute(state, plan, (_edit(),), attempt_id="attempt-enterprise", now=NOW)
-
-    report = await AcceptanceVerifier(cast(OneCTools, tools)).verify(
-        execution.state, plan, now=NOW
+    execution = await CodeExecutor(cast(OneCTools, tools), cast(Workspace, workspace)).execute(
+        state, plan, (_edit(),), attempt_id="attempt-enterprise", now=NOW
     )
+
+    report = await AcceptanceVerifier(cast(OneCTools, tools)).verify(execution.state, plan, now=NOW)
 
     enterprise = next(
         item for item in report.results if item.criterion_id == "criterion-enterprise"
@@ -221,12 +219,10 @@ async def test_retry_rejects_model_hash_not_bound_to_current_source() -> None:
     workspace = FakeWorkspace()
     tools = SequencedCheckTools(workspace, [_success_check(), _failed_check()])
     state, plan = _state_and_plan()
-    execution = await CodeExecutor(
-        cast(OneCTools, tools), cast(Workspace, workspace)
-    ).execute(state, plan, (_edit(),), attempt_id="attempt-hash", now=NOW)
-    report = await AcceptanceVerifier(cast(OneCTools, tools)).verify(
-        execution.state, plan, now=NOW
+    execution = await CodeExecutor(cast(OneCTools, tools), cast(Workspace, workspace)).execute(
+        state, plan, (_edit(),), attempt_id="attempt-hash", now=NOW
     )
+    report = await AcceptanceVerifier(cast(OneCTools, tools)).verify(execution.state, plan, now=NOW)
     model = ScriptedRepairModel(
         [
             {
@@ -260,14 +256,12 @@ async def test_retry_rejects_model_hash_not_bound_to_current_source() -> None:
 @pytest.mark.asyncio
 async def test_large_provider_diagnostics_are_bounded_before_state_recording() -> None:
     workspace = FakeWorkspace()
-    oversized = OperationResult(
+    oversized: OperationResult[None] = OperationResult(
         CapabilityName.CHECK_CONFIGURATION,
         OperationStatus.FAILED,
         0.01,
         OperationScope.full(),
-        diagnostics=tuple(
-            Diagnostic.bounded(f"E{index}", "x" * 900) for index in range(8)
-        ),
+        diagnostics=tuple(Diagnostic.bounded(f"E{index}", "x" * 900) for index in range(8)),
         failure=OperationFailure(
             FailureKind.CONFIGURATION_CHECK,
             "configuration failed",
@@ -276,22 +270,20 @@ async def test_large_provider_diagnostics_are_bounded_before_state_recording() -
     )
     tools = SequencedCheckTools(workspace, [_success_check(), oversized])
     state, plan = _state_and_plan()
-    execution = await CodeExecutor(
-        cast(OneCTools, tools), cast(Workspace, workspace)
-    ).execute(state, plan, (_edit(),), attempt_id="attempt-diagnostic", now=NOW)
-
-    report = await AcceptanceVerifier(cast(OneCTools, tools)).verify(
-        execution.state, plan, now=NOW
+    execution = await CodeExecutor(cast(OneCTools, tools), cast(Workspace, workspace)).execute(
+        state, plan, (_edit(),), attempt_id="attempt-diagnostic", now=NOW
     )
+
+    report = await AcceptanceVerifier(cast(OneCTools, tools)).verify(execution.state, plan, now=NOW)
 
     diagnostic = report.state.attempts[-1].tool_outcomes[-1].diagnostic
     assert diagnostic is not None
-    assert len(diagnostic) <= 1800
+    assert len(diagnostic) <= MAX_TOOL_DIAGNOSTIC_CHARS
 
 
 class _RollbackFailWorkspace(FakeWorkspace):
     def rollback_task(self) -> None:
-        raise WorkspaceError("simulated rollback failure")
+        raise WorkspaceError(WorkspaceErrorKind.RESTORE_FAILED, "simulated rollback failure")
 
 
 @pytest.mark.asyncio
@@ -326,12 +318,10 @@ async def test_retry_source_reads_do_not_block_event_loop_thread() -> None:
     workspace = _ThreadTrackingWorkspace()
     tools = SequencedCheckTools(workspace, [_success_check(), _failed_check()])
     state, plan = _state_and_plan()
-    execution = await CodeExecutor(
-        cast(OneCTools, tools), cast(Workspace, workspace)
-    ).execute(state, plan, (_edit(),), attempt_id="attempt-thread", now=NOW)
-    report = await AcceptanceVerifier(cast(OneCTools, tools)).verify(
-        execution.state, plan, now=NOW
+    execution = await CodeExecutor(cast(OneCTools, tools), cast(Workspace, workspace)).execute(
+        state, plan, (_edit(),), attempt_id="attempt-thread", now=NOW
     )
+    report = await AcceptanceVerifier(cast(OneCTools, tools)).verify(execution.state, plan, now=NOW)
     workspace.read_threads.clear()
     caller_thread = threading.get_ident()
 

@@ -150,7 +150,7 @@ def _elapsed_seconds(started_at: str, now: str) -> float:
 
 
 def _timestamp_seconds(value: str) -> float:
-    return datetime.fromisoformat(value.replace("Z", "+00:00")).timestamp()
+    return datetime.fromisoformat(value).timestamp()
 
 
 def _stable_id(value: str) -> str:

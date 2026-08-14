@@ -117,9 +117,7 @@ class _RepairStopMixin:
         if rollback is not None:
             return rollback
         if state.is_terminal or state.status is TaskStatus.BLOCKED:
-            return OrchestrationResult(
-                OrchestrationDecision.BLOCKED, state, reason, report
-            )
+            return OrchestrationResult(OrchestrationDecision.BLOCKED, state, reason, report)
         failed = state.transition(
             TaskStatus.FAILED,
             updated_at=now,
@@ -130,9 +128,7 @@ class _RepairStopMixin:
                 evidence_ids,
             ),
         )
-        return OrchestrationResult(
-            OrchestrationDecision.FAILED, failed, reason, report
-        )
+        return OrchestrationResult(OrchestrationDecision.FAILED, failed, reason, report)
 
     async def _rollback_source_baseline(self) -> str | None:
         try:
@@ -150,6 +146,8 @@ class _RepairStopMixin:
         report: VerificationReport | None,
         evidence_ids: tuple[str, ...] = (),
     ) -> OrchestrationResult | None:
+        if not state.attempts:
+            return None
         rollback_error = await self._rollback_source_baseline()
         if rollback_error is None:
             return None
@@ -174,12 +172,8 @@ class _RepairStopMixin:
                 blocked = blocked.transition(
                     TaskStatus.BLOCKED,
                     updated_at=now,
-                    blocker=Blocker(
-                        BlockerKind.SAFETY_BOUNDARY, combined, blocker_evidence
-                    ),
+                    blocker=Blocker(BlockerKind.SAFETY_BOUNDARY, combined, blocker_evidence),
                 )
             except TaskStateError:
                 blocked = state
-        return OrchestrationResult(
-            OrchestrationDecision.BLOCKED, blocked, combined, report
-        )
+        return OrchestrationResult(OrchestrationDecision.BLOCKED, blocked, combined, report)
