@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 from datetime import UTC, datetime
+from http.client import HTTPException
 from time import monotonic
 from urllib.error import URLError
 from urllib.parse import urljoin
@@ -16,7 +17,14 @@ from tools.onec_docs import (
     DocumentationStatus,
 )
 
-from .html_extract import bound_utf8, match_score, parse_page, query_terms, relevant_excerpt
+from .html_extract import (
+    bound_utf8,
+    looks_like_authentication_page,
+    match_score,
+    parse_page,
+    query_terms,
+    relevant_excerpt,
+)
 from .http import DocumentationHttpTransport, HttpResponse, UrllibDocumentationTransport
 from .source import (
     SourceSpec,
@@ -28,7 +36,7 @@ from .source import (
 )
 
 _REDIRECTS = frozenset({301, 302, 303, 307, 308})
-_ACCESS = frozenset({401, 403})
+_ACCESS = frozenset({401, 403, 407})
 _MAX_LABEL_CHARS = 512
 
 
@@ -47,7 +55,9 @@ class OneCOfficialDocsProvider:
         self._transport = transport or UrllibDocumentationTransport()
         self._cache_entries = cache_entries
         self._cache_ttl = cache_ttl_seconds
-        self._cache: dict[tuple[str, str, str], tuple[float, DocumentationSnippet]] = {}
+        self._cache: dict[
+            tuple[str, str, str], tuple[float, int, DocumentationSnippet]
+        ] = {}
         self._aliases: dict[tuple[str, str], tuple[str, str, str]] = {}
 
     async def search(self, request: DocumentationSearchRequest) -> DocumentationResult:
@@ -71,24 +81,39 @@ class OneCOfficialDocsProvider:
             *(get_root(spec, root) for spec in specs for root in spec.roots)
         )
         terms = query_terms(request.query)
-        matches: list[tuple[int, SourceSpec, str]] = []
+        source_rank = {
+            source: index for index, source in enumerate(request.source_policy.sources)
+        }
+        matches: list[tuple[int, int, SourceSpec, str]] = []
         failures: list[DocumentationResult] = []
         successful_roots = 0
         for item in roots:
             if isinstance(item, DocumentationResult):
                 failures.append(item)
                 continue
-            successful_roots += 1
             spec, response = item
-            for href, label in parse_page(response.body).links:
-                locator = urljoin(response.url, href)
+            page = parse_page(response.body)
+            if looks_like_authentication_page(page):
+                failures.append(
+                    _failure(
+                        DocumentationStatus.ACCESS_REQUIRED,
+                        request.requested_version,
+                        "official documentation root returned an authentication page",
+                    )
+                )
+                continue
+            successful_roots += 1
+            for href, label in page.links:
+                locator = _safe_join(response.url, href)
+                if locator is None:
+                    continue
                 score = match_score(label, terms)
                 if score and locator_allowed(locator, spec):
-                    matches.append((score, spec, locator))
-        matches.sort(key=lambda item: (-item[0], item[1].source.value, item[2]))
+                    matches.append((score, source_rank[spec.source], spec, locator))
+        matches.sort(key=lambda item: (-item[0], item[1], item[3]))
         selected: list[tuple[SourceSpec, str]] = []
         seen: set[str] = set()
-        for _, spec, locator in matches:
+        for _, _, spec, locator in matches:
             if locator not in seen:
                 seen.add(locator)
                 selected.append((spec, locator))
@@ -168,7 +193,7 @@ class OneCOfficialDocsProvider:
         query: str | None,
     ) -> DocumentationResult:
         if query is None:
-            cached = self._cached(locator, version)
+            cached = self._cached(locator, version, budget.max_context_bytes)
             if cached is not None:
                 text, truncated = bound_utf8(cached.text, budget.max_context_bytes)
                 return DocumentationResult(
@@ -179,12 +204,20 @@ class OneCOfficialDocsProvider:
         fetched = await self._fetch(locator, spec, budget)
         if isinstance(fetched, DocumentationResult):
             return fetched
+
+        page = parse_page(fetched.body)
+        if looks_like_authentication_page(page):
+            return _failure(
+                DocumentationStatus.ACCESS_REQUIRED,
+                version,
+                "official documentation locator returned an authentication page",
+            )
         resolved = resolved_version(fetched.url, fetched.body)
         if resolved is None:
             return _failure(
                 DocumentationStatus.VERSION_AMBIGUOUS,
                 version,
-                "official page did not prove a platform version",
+                "official page did not uniquely prove a platform version",
             )
         if resolved != version:
             return _failure(
@@ -192,15 +225,17 @@ class OneCOfficialDocsProvider:
                 version,
                 f"official page resolved to platform {resolved}, not requested {version}",
             )
-        page = parse_page(fetched.body)
-        excerpt = relevant_excerpt(page.text, query, budget.max_context_bytes)
-        text, truncated = bound_utf8(excerpt, budget.max_context_bytes)
+        excerpt, excerpt_truncated = relevant_excerpt(
+            page.text, query, budget.max_context_bytes
+        )
+        text, second_truncation = bound_utf8(excerpt, budget.max_context_bytes)
         if not text:
             return _failure(
                 DocumentationStatus.MALFORMED,
                 version,
                 "page contained no readable text",
             )
+        truncated = excerpt_truncated or second_truncation
         digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
         title = _bounded_label(page.title, text[:160])
         section = _bounded_label(page.headings[0] if page.headings else page.title, title)
@@ -217,8 +252,8 @@ class OneCOfficialDocsProvider:
             truncated=truncated,
         )
         if query is None:
-            self._store(locator, snippet)
-            self._store(fetched.url, snippet)
+            self._store(locator, snippet, budget.max_context_bytes)
+            self._store(fetched.url, snippet, budget.max_context_bytes)
         return DocumentationResult(DocumentationStatus.SUCCEEDED, version, (snippet,))
 
     async def _fetch(
@@ -250,6 +285,12 @@ class OneCOfficialDocsProvider:
                     spec.version,
                     "request timed out",
                 )
+            except HTTPException as exc:
+                return _failure(
+                    DocumentationStatus.MALFORMED,
+                    spec.version,
+                    f"malformed HTTP response: {exc}",
+                )
             except (URLError, OSError) as exc:
                 return _failure(
                     DocumentationStatus.NETWORK_FAILURE,
@@ -264,6 +305,18 @@ class OneCOfficialDocsProvider:
                     spec.version,
                     "access required",
                 )
+            if response.status == 408:
+                return _failure(
+                    DocumentationStatus.TIMEOUT,
+                    spec.version,
+                    "official source returned HTTP 408 request timeout",
+                )
+            if response.status == 429:
+                return _failure(
+                    DocumentationStatus.SOURCE_UNAVAILABLE,
+                    spec.version,
+                    "official source throttled the request with HTTP 429",
+                )
             if response.status in _REDIRECTS:
                 location = _header(response, "location")
                 if not location or redirect_index >= budget.max_redirects:
@@ -272,7 +325,13 @@ class OneCOfficialDocsProvider:
                         spec.version,
                         "redirect chain is malformed or too long",
                     )
-                target = urljoin(current, location)
+                target = _safe_join(current, location)
+                if target is None:
+                    return _failure(
+                        DocumentationStatus.UNSUPPORTED_SOURCE,
+                        spec.version,
+                        "redirect target is malformed",
+                    )
                 if authentication_required_locator(target):
                     return _failure(
                         DocumentationStatus.ACCESS_REQUIRED,
@@ -309,23 +368,35 @@ class OneCOfficialDocsProvider:
             return HttpResponse(final_url, response.status, response.headers, response.body)
         raise AssertionError("unreachable redirect loop")
 
-    def _cached(self, locator: str, version: str) -> DocumentationSnippet | None:
+    def _cached(
+        self,
+        locator: str,
+        version: str,
+        requested_context_bytes: int,
+    ) -> DocumentationSnippet | None:
         key = self._aliases.get((locator, version))
         if key is None:
             return None
         entry = self._cache.get(key)
         if entry is None:
             return None
-        cached_at, snippet = entry
-        if monotonic() - cached_at <= self._cache_ttl:
-            return snippet
-        self._cache.pop(key, None)
-        self._aliases.pop((locator, version), None)
-        return None
+        cached_at, cached_budget, snippet = entry
+        if monotonic() - cached_at > self._cache_ttl:
+            self._cache.pop(key, None)
+            self._aliases.pop((locator, version), None)
+            return None
+        if snippet.truncated and requested_context_bytes > cached_budget:
+            return None
+        return snippet
 
-    def _store(self, locator: str, snippet: DocumentationSnippet) -> None:
+    def _store(
+        self,
+        locator: str,
+        snippet: DocumentationSnippet,
+        context_budget: int,
+    ) -> None:
         key = (locator, snippet.resolved_version, snippet.content_sha256)
-        self._cache[key] = (monotonic(), snippet)
+        self._cache[key] = (monotonic(), context_budget, snippet)
         self._aliases[(locator, snippet.resolved_version)] = key
         while len(self._cache) > self._cache_entries:
             oldest = next(iter(self._cache))
@@ -359,6 +430,13 @@ def _bounded_label(value: str, fallback: str) -> str:
     if bounded:
         return bounded
     return fallback.strip()[:_MAX_LABEL_CHARS].strip()
+
+
+def _safe_join(base: str, target: str) -> str | None:
+    try:
+        return urljoin(base, target)
+    except ValueError:
+        return None
 
 
 def _header(response: HttpResponse, name: str) -> str | None:

@@ -22,6 +22,7 @@ _IGNORED_TAGS = frozenset(
         "template",
     }
 )
+_AUTH_TEXT = ("login", "sign in", "log in", "авторизац", "вход в систему")
 
 
 @dataclass(frozen=True, slots=True)
@@ -30,6 +31,7 @@ class ParsedPage:
     text: str
     headings: tuple[str, ...]
     links: tuple[tuple[str, str], ...]
+    authentication_form: bool = False
 
 
 class _Parser(HTMLParser):
@@ -39,6 +41,7 @@ class _Parser(HTMLParser):
         self.text_parts: list[str] = []
         self.title_parts: list[str] = []
         self.headings: list[str] = []
+        self.authentication_form = False
         self._href: str | None = None
         self._anchor: list[str] = []
         self._title = False
@@ -47,6 +50,14 @@ class _Parser(HTMLParser):
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         tag = tag.lower()
+        attributes = {key.casefold(): (value or "") for key, value in attrs}
+        if tag == "form":
+            action = attributes.get("action", "").casefold()
+            if any(marker in action for marker in ("/login", "/auth", "signin", "logon")):
+                self.authentication_form = True
+        elif tag == "input" and attributes.get("type", "").casefold() == "password":
+            self.authentication_form = True
+
         if self._ignored:
             if tag in _IGNORED_TAGS:
                 self._ignored += 1
@@ -55,7 +66,7 @@ class _Parser(HTMLParser):
             self._ignored = 1
             return
         if tag == "a":
-            self._href = next((value for key, value in attrs if key == "href"), None)
+            self._href = attributes.get("href") or None
             self._anchor = []
         elif tag == "title":
             self._title = True
@@ -106,7 +117,15 @@ def parse_page(body: bytes) -> ParsedPage:
         clean_text(" ".join(parser.text_parts)),
         tuple(parser.headings),
         tuple(parser.links),
+        parser.authentication_form,
     )
+
+
+def looks_like_authentication_page(page: ParsedPage) -> bool:
+    if page.authentication_form:
+        return True
+    title = page.title.casefold()
+    return any(marker in title for marker in _AUTH_TEXT)
 
 
 def query_terms(query: str) -> tuple[str, ...]:
@@ -119,7 +138,7 @@ def match_score(label: str, terms: tuple[str, ...]) -> int:
     return hits * 100 - min(len(label), 99) if hits else 0
 
 
-def relevant_excerpt(text: str, query: str | None, max_bytes: int) -> str:
+def relevant_excerpt(text: str, query: str | None, max_bytes: int) -> tuple[str, bool]:
     start = 0
     if query:
         matches = [
@@ -132,8 +151,8 @@ def relevant_excerpt(text: str, query: str | None, max_bytes: int) -> str:
             prefix = text[:anchor].encode("utf-8")
             nearby_prefix = prefix[-(max_bytes // 3) :].decode("utf-8", errors="ignore")
             start = anchor - len(nearby_prefix)
-    bounded, _ = bound_utf8(text[start:], max_bytes)
-    return bounded.strip()
+    bounded, truncated = bound_utf8(text[start:], max_bytes)
+    return bounded.strip(), start > 0 or truncated
 
 
 def bound_utf8(text: str, max_bytes: int) -> tuple[str, bool]:
@@ -156,6 +175,7 @@ def clean_text(value: str) -> str:
 __all__ = [
     "ParsedPage",
     "bound_utf8",
+    "looks_like_authentication_page",
     "match_score",
     "parse_page",
     "query_terms",
