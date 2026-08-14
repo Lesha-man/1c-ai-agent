@@ -4,6 +4,7 @@ import asyncio
 import os
 import re
 import shutil
+import stat
 from datetime import UTC, datetime
 from pathlib import Path
 from time import perf_counter
@@ -297,7 +298,8 @@ async def stop_apache(
         "Start-Sleep -Milliseconds 200; "
         "$left=@(Get-Process httpd -ErrorAction SilentlyContinue | Where-Object { "
         "try { [System.IO.Path]::GetFullPath($_.Path) -ieq $target } catch { $false } "
-        "}); if($left.Count -gt 0){exit 2}else{exit 0}"
+        ' }); $left | ForEach-Object { Write-Output ("remaining_httpd pid={0} path={1}" -f $_.Id,$_.Path) }; '
+        "if($left.Count -gt 0){exit 2}else{exit 0}"
     )
     outcome = await runner.run(
         Path(powershell),
@@ -306,19 +308,34 @@ async def stop_apache(
         env=environment,
     )
     if not _cleanup_succeeded(outcome):
+        print(
+            f"[enterprise-cleanup] apache-stop-failed exit={outcome.exit_code} "
+            f"stdout={outcome.stdout!r} stderr={outcome.stderr!r}",
+            flush=True,
+        )
         return False
 
     deadline = perf_counter() + 10.0
     while True:
         try:
+            current_mode = httpd.stat().st_mode
+            httpd.chmod(current_mode | stat.S_IWRITE)
             httpd.unlink()
         except FileNotFoundError:
             return True
-        except PermissionError:
+        except PermissionError as exc:
             if perf_counter() >= deadline:
+                print(
+                    f"[enterprise-cleanup] apache-unlink-timeout path={httpd} error={exc}",
+                    flush=True,
+                )
                 return False
             await asyncio.sleep(0.25)
-        except OSError:
+        except OSError as exc:
+            print(
+                f"[enterprise-cleanup] apache-unlink-error path={httpd} error={exc}",
+                flush=True,
+            )
             return False
         else:
             return True
@@ -350,7 +367,35 @@ async def stop_browser_children(
         )
         if _cleanup_succeeded(outcome):
             return True
-        if outcome.exit_code != 2 or perf_counter() >= deadline:
+        if outcome.exit_code != 2:
+            print(
+                f"[enterprise-cleanup] browser-probe-failed exit={outcome.exit_code} "
+                f"stdout={outcome.stdout!r} stderr={outcome.stderr!r}",
+                flush=True,
+            )
+            return False
+        if perf_counter() >= deadline:
+            snapshot_script = (
+                "$root=[System.IO.Path]::GetFullPath($args[0]).TrimEnd('\\')+'\\'; "
+                "$p=@(Get-Process -ErrorAction SilentlyContinue | Where-Object { "
+                "try { $path=[System.IO.Path]::GetFullPath($_.Path); "
+                "$path.StartsWith($root,[System.StringComparison]::OrdinalIgnoreCase) } "
+                "catch { $false } }); "
+                "$p | ForEach-Object { Write-Output "
+                "(\"remaining_browser pid={0} name={1} path={2}\" -f "
+                "$_.Id,$_.ProcessName,$_.Path) }"
+            )
+            snapshot = await runner.run(
+                Path(powershell),
+                ("-NoProfile", "-Command", snapshot_script, str(browser_root)),
+                OperationControls(timeout_seconds=5.0),
+                env=environment,
+            )
+            print(
+                f"[enterprise-cleanup] browser-timeout stdout={snapshot.stdout!r} "
+                f"stderr={snapshot.stderr!r}",
+                flush=True,
+            )
             return False
         await asyncio.sleep(0.25)
 
