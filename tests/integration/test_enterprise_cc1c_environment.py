@@ -26,6 +26,8 @@ def test_child_environment_excludes_unrelated_secrets(
     assert environment["WEB_TEST_DISABLE_HOST_EXTENSIONS"] == "1"
     assert environment["WEB_TEST_HEADLESS"] == "1"
     assert environment["WEB_TEST_PRESERVE_CLIPBOARD"] == "0"
+    assert environment["WEB_TEST_DIAGNOSTIC_SKIP_DISCONNECT"] == "1"
+    assert environment["WEB_TEST_DIAGNOSTIC_NO_FORCE_CLEANUP"] == "1"
     assert environment["PATH"] == "C:\\Windows\\System32"
 
 
@@ -52,14 +54,17 @@ def test_run_owned_web_runtime_is_hardened_for_ci(tmp_path: Path) -> None:
     runtime_root = tmp_path / "enterprise-runtime"
     web_publish = runtime_root / "web-publish" / "web-publish.ps1"
     session = runtime_root / "web-test" / "engine" / "core" / "session.mjs"
+    command_run = runtime_root / "web-test" / "cli" / "commands" / "run.mjs"
     web_publish.parent.mkdir(parents=True)
     session.parent.mkdir(parents=True)
+    command_run.parent.mkdir(parents=True)
     web_publish.write_text(
         '$globalBlock = @"\nListen $Port\n"@\n'
-        '$portCheck = Get-NetTCPConnection -LocalPort $Port -ErrorAction SilentlyContinue | Select-Object -First 1\n'
+        "$portCheck = Get-NetTCPConnection -LocalPort $Port -ErrorAction SilentlyContinue | "
+        "Select-Object -First 1\n"
         'Write-Host "Запуск Apache..."\n'
-        'Start-Process -FilePath $httpdExe -WorkingDirectory $ApachePath -WindowStyle Hidden\n',
-        encoding="utf-8",
+        "Start-Process -FilePath $httpdExe -WorkingDirectory $ApachePath -WindowStyle Hidden\n",
+        encoding="utf-8-sig",
     )
     session.write_text(
         "function findExtension(overridePath) {\n"
@@ -77,6 +82,16 @@ def test_run_owned_web_runtime_is_hardened_for_ci(tmp_path: Path) -> None:
         "    headless: false,\n"
         "    args: ['--start-maximized'],\n"
         "  };\n"
+        "}\n"
+        "export async function disconnect() {\n"
+        "  await browser.close();\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    command_run.write_text(
+        "export async function cmdRun() {\n"
+        "  const result = { ok: true };\n"
+        "  if (!result.ok) process.exit(1);\n"
         "}\n",
         encoding="utf-8",
     )
@@ -84,33 +99,46 @@ def test_run_owned_web_runtime_is_hardened_for_ci(tmp_path: Path) -> None:
     assert harden_run_owned_web_runtime(runtime_root)
     assert harden_run_owned_web_runtime(runtime_root)
 
-    publish_text = web_publish.read_text(encoding="utf-8")
+    publish_text = web_publish.read_text(encoding="utf-8-sig")
     session_text = session.read_text(encoding="utf-8")
+    command_run_text = command_run.read_text(encoding="utf-8")
     assert "Listen 127.0.0.1:$Port" in publish_text
     assert "\nListen $Port\n" not in publish_text
     assert "Where-Object { $_.State -eq 'Listen' }" in publish_text
     assert (
-        "Get-NetTCPConnection -LocalPort $Port -ErrorAction SilentlyContinue | Select-Object -First 1"
+        "Get-NetTCPConnection -LocalPort $Port -ErrorAction SilentlyContinue | "
+        "Select-Object -First 1"
         not in publish_text
     )
-    assert 'Start-Process -FilePath $httpdExe -WorkingDirectory $ApachePath -WindowStyle Hidden' in publish_text
+    assert (
+        "Start-Process -FilePath $httpdExe -WorkingDirectory $ApachePath -WindowStyle Hidden"
+        in publish_text
+    )
     assert "web-publish:httpd-config-test:start" not in publish_text
     assert session_text.count("headless: process.env.WEB_TEST_HEADLESS === '1'") == 2
     assert session_text.count("'--disable-gpu'") == 2
     assert "WEB_TEST_DISABLE_HOST_EXTENSIONS" in session_text
+    assert session_text.count("WEB_TEST_DIAGNOSTIC_SKIP_DISCONNECT") == 1
+    assert command_run_text.count("WEB_TEST_DIAGNOSTIC_SKIP_DISCONNECT") == 1
+    assert "process.exit(result.ok ? 0 : 1)" in command_run_text
 
 
 def test_run_owned_web_runtime_hardening_fails_closed_on_unknown_layout(tmp_path: Path) -> None:
     runtime_root = tmp_path / "enterprise-runtime"
     web_publish = runtime_root / "web-publish" / "web-publish.ps1"
     session = runtime_root / "web-test" / "engine" / "core" / "session.mjs"
+    command_run = runtime_root / "web-test" / "cli" / "commands" / "run.mjs"
     web_publish.parent.mkdir(parents=True)
     session.parent.mkdir(parents=True)
+    command_run.parent.mkdir(parents=True)
     original_publish = "Listen $Port\n"
     original_session = "export const changedUpstreamShape = true;\n"
-    web_publish.write_text(original_publish, encoding="utf-8")
+    original_command_run = "export const changedCommandShape = true;\n"
+    web_publish.write_text(original_publish, encoding="utf-8-sig")
     session.write_text(original_session, encoding="utf-8")
+    command_run.write_text(original_command_run, encoding="utf-8")
 
     assert not harden_run_owned_web_runtime(runtime_root)
-    assert web_publish.read_text(encoding="utf-8") == original_publish
+    assert web_publish.read_text(encoding="utf-8-sig") == original_publish
     assert session.read_text(encoding="utf-8") == original_session
+    assert command_run.read_text(encoding="utf-8") == original_command_run

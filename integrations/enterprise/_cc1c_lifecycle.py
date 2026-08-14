@@ -40,6 +40,9 @@ def child_environment(browser_root: Path) -> dict[str, str]:
     environment["WEB_TEST_DISABLE_HOST_EXTENSIONS"] = "1"
     environment["WEB_TEST_HEADLESS"] = "1"
     environment["WEB_TEST_PRESERVE_CLIPBOARD"] = "0"
+    # Diagnostic isolation: prove whether the desktop reset occurs in browser shutdown/cleanup.
+    environment["WEB_TEST_DIAGNOSTIC_SKIP_DISCONNECT"] = "1"
+    environment["WEB_TEST_DIAGNOSTIC_NO_FORCE_CLEANUP"] = "1"
     return environment
 
 
@@ -69,9 +72,11 @@ def harden_run_owned_web_runtime(runtime_root: Path) -> bool:
     """Constrain the pinned web runtime to loopback and non-interactive CI browser use."""
     web_publish = runtime_root / "web-publish" / "web-publish.ps1"
     session = runtime_root / "web-test" / "engine" / "core" / "session.mjs"
+    command_run = runtime_root / "web-test" / "cli" / "commands" / "run.mjs"
     try:
         publish_text = web_publish.read_text(encoding="utf-8-sig")
         session_text = session.read_text(encoding="utf-8")
+        command_run_text = command_run.read_text(encoding="utf-8")
     except (OSError, UnicodeError):
         return False
 
@@ -135,10 +140,34 @@ def harden_run_owned_web_runtime(runtime_root: Path) -> bool:
     )
     if not ok:
         return False
+    session_text, ok = _replace_count_or_accept(
+        session_text,
+        "export async function disconnect() {\n",
+        (
+            "export async function disconnect() {\n"
+            "  if (process.env.WEB_TEST_DIAGNOSTIC_SKIP_DISCONNECT === '1') return;\n"
+        ),
+        expected=1,
+    )
+    if not ok:
+        return False
+    command_run_text, ok = _replace_count_or_accept(
+        command_run_text,
+        "  if (!result.ok) process.exit(1);",
+        (
+            "  if (process.env.WEB_TEST_DIAGNOSTIC_SKIP_DISCONNECT === '1') "
+            "process.exit(result.ok ? 0 : 1);\n"
+            "  if (!result.ok) process.exit(1);"
+        ),
+        expected=1,
+    )
+    if not ok:
+        return False
 
     try:
         web_publish.write_text(publish_text, encoding="utf-8-sig")
         session.write_text(session_text, encoding="utf-8")
+        command_run.write_text(command_run_text, encoding="utf-8")
     except (OSError, UnicodeError):
         return False
     return True
@@ -291,19 +320,25 @@ async def stop_browser_children(
     powershell = shutil.which("powershell.exe")
     if powershell is None or not browser_root.exists():
         return powershell is not None or not browser_root.exists()
-    script = (
+    prefix = (
         "$root=[System.IO.Path]::GetFullPath($args[0]).TrimEnd('\\')+'\\'; "
         "$p=@(Get-Process -ErrorAction SilentlyContinue | Where-Object { "
         "try { $path=[System.IO.Path]::GetFullPath($_.Path); "
         "$path.StartsWith($root,[System.StringComparison]::OrdinalIgnoreCase) } "
         "catch { $false } }); "
-        "$p | Stop-Process -Force -ErrorAction SilentlyContinue; "
-        "Start-Sleep -Milliseconds 200; "
-        "$left=@(Get-Process -ErrorAction SilentlyContinue | Where-Object { "
-        "try { $path=[System.IO.Path]::GetFullPath($_.Path); "
-        "$path.StartsWith($root,[System.StringComparison]::OrdinalIgnoreCase) } "
-        "catch { $false } }); if($left.Count -gt 0){exit 2}else{exit 0}"
     )
+    if environment.get("WEB_TEST_DIAGNOSTIC_NO_FORCE_CLEANUP") == "1":
+        script = prefix + "if($p.Count -gt 0){exit 2}else{exit 0}"
+    else:
+        script = (
+            prefix
+            + "$p | Stop-Process -Force -ErrorAction SilentlyContinue; "
+            "Start-Sleep -Milliseconds 200; "
+            "$left=@(Get-Process -ErrorAction SilentlyContinue | Where-Object { "
+            "try { $path=[System.IO.Path]::GetFullPath($_.Path); "
+            "$path.StartsWith($root,[System.StringComparison]::OrdinalIgnoreCase) } "
+            "catch { $false } }); if($left.Count -gt 0){exit 2}else{exit 0}"
+        )
     outcome = await runner.run(
         Path(powershell),
         ("-NoProfile", "-Command", script, str(browser_root)),
