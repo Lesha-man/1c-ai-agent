@@ -26,8 +26,7 @@ def test_child_environment_excludes_unrelated_secrets(
     assert environment["WEB_TEST_DISABLE_HOST_EXTENSIONS"] == "1"
     assert environment["WEB_TEST_HEADLESS"] == "1"
     assert environment["WEB_TEST_PRESERVE_CLIPBOARD"] == "0"
-    assert environment["WEB_TEST_DIAGNOSTIC_NO_FORCE_CLEANUP"] == "1"
-    assert "WEB_TEST_DIAGNOSTIC_SKIP_DISCONNECT" not in environment
+    assert not any(key.startswith("WEB_TEST_DIAGNOSTIC_") for key in environment)
     assert environment["PATH"] == "C:\\Windows\\System32"
 
 
@@ -107,14 +106,12 @@ def test_run_owned_web_runtime_is_hardened_for_ci(tmp_path: Path) -> None:
         "Start-Process -FilePath $httpdExe -WorkingDirectory $ApachePath -WindowStyle Hidden"
         in publish_text
     )
-    assert "web-publish:httpd-config-test:start" not in publish_text
     assert session_text.count("headless: process.env.WEB_TEST_HEADLESS === '1'") == 2
     assert session_text.count("'--disable-gpu'") == 2
     assert "WEB_TEST_DISABLE_HOST_EXTENSIONS" in session_text
     assert "browser.close()" in session_text
     assert "kill('SIGKILL')" not in session_text
     assert session_text.count("no SIGKILL fallback") == 2
-    assert "WEB_TEST_DIAGNOSTIC_SKIP_DISCONNECT" not in session_text
 
 
 def test_run_owned_web_runtime_hardening_fails_closed_on_unknown_layout(tmp_path: Path) -> None:

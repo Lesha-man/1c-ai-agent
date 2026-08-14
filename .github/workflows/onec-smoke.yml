@@ -156,11 +156,6 @@ jobs:
           runner=$env:RUNNER_NAME
           "@ | Set-Content -Path .\ci-results\summary.txt -Encoding UTF8
           Get-Content .\ci-results\summary.txt
-          Get-ChildItem .\ci-results\fixture -Filter enterprise-phases.log -Recurse -ErrorAction SilentlyContinue |
-              ForEach-Object {
-                  Write-Host "=== $($_.FullName) ==="
-                  Get-Content -LiteralPath $_.FullName
-              }
 
       - name: Upload 1C diagnostics
         if: always()

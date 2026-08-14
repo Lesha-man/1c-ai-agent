@@ -16,13 +16,21 @@ The real integration test performs this sequence on the Windows 1C runner:
 5. publish only that disposable infobase;
 6. execute a structured PASS scenario and a controlled failed assertion;
 7. verify structured JSON evidence;
-8. stop run-owned browser/Apache processes and remove the disposable run tree.
+8. close Chromium gracefully, stop only the exact run-owned Apache process, and
+   remove the disposable run tree.
 
 The backend is read-only for the MVP. It reports assertion failures separately from
 publication/browser/runtime/protocol failures. A successful assertion sequence is
 not considered successful when cleanup cannot be confirmed. If a scenario has
 already failed, an additional cleanup failure is retained as a bounded diagnostic
 without hiding the primary failure.
+
+The pinned browser runtime is hardened before execution: publication binds only to
+loopback, Chromium runs headless with GPU and host-profile extension loading
+disabled, and upstream Chromium `SIGKILL` fallbacks are removed. After
+`browser.close()` the backend only waits for run-owned Chromium processes to exit;
+it never force-kills browser processes. Apache cleanup remains scoped to the exact
+run-owned `httpd.exe` path.
 
 ## Reproducible runtime bootstrap
 

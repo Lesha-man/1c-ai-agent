@@ -5,7 +5,6 @@ import os
 import re
 import shutil
 import stat
-from datetime import UTC, datetime
 from pathlib import Path
 from time import perf_counter
 
@@ -48,8 +47,6 @@ def child_environment(browser_root: Path) -> dict[str, str]:
     environment["WEB_TEST_DISABLE_HOST_EXTENSIONS"] = "1"
     environment["WEB_TEST_HEADLESS"] = "1"
     environment["WEB_TEST_PRESERVE_CLIPBOARD"] = "0"
-    # Diagnostic isolation: never force-kill Chromium on the interactive runner.
-    environment["WEB_TEST_DIAGNOSTIC_NO_FORCE_CLEANUP"] = "1"
     return environment
 
 
@@ -60,19 +57,6 @@ def remaining_controls(controls: OperationControls, deadline: float) -> Operatio
         deadline=controls.deadline,
         cancellation=controls.cancellation,
     )
-
-
-def append_enterprise_phase(path: Path, phase: str) -> None:
-    """Persist a tiny phase marker before risky child-process transitions."""
-    line = f"{datetime.now(UTC).isoformat()} {phase}\n"
-    print(f"[enterprise-phase] {phase}", flush=True)
-    try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        with path.open("a", encoding="utf-8") as stream:
-            stream.write(line)
-            stream.flush()
-    except OSError:
-        return
 
 
 def harden_run_owned_web_runtime(runtime_root: Path) -> bool:
@@ -148,7 +132,7 @@ def harden_run_owned_web_runtime(runtime_root: Path) -> bool:
     session_text, ok = _replace_count_or_accept(
         session_text,
         "    try { browser.browser?.()?.process?.()?.kill('SIGKILL'); } catch {}",
-        "    // CI isolation: no SIGKILL fallback for persistent-context Chromium.",
+        "    // Runner isolation: no SIGKILL fallback for persistent-context Chromium.",
         expected=1,
     )
     if not ok:
@@ -156,7 +140,7 @@ def harden_run_owned_web_runtime(runtime_root: Path) -> bool:
     session_text, ok = _replace_count_or_accept(
         session_text,
         "    try { browser.process?.()?.kill('SIGKILL'); } catch {}",
-        "    // CI isolation: no SIGKILL fallback for Chromium.",
+        "    // Runner isolation: no SIGKILL fallback for Chromium.",
         expected=1,
     )
     if not ok:
@@ -210,8 +194,6 @@ async def publish(
     powershell = Path(shutil.which("powershell.exe") or "powershell.exe")
     web_publish = settings.runtime_root / "web-publish" / "web-publish.ps1"
     diagnostic_root = settings.evidence_root.parent
-    phase_log = diagnostic_root / "enterprise-phases.log"
-    append_enterprise_phase(phase_log, "python:publish-process:start")
     outcome = await runner.run(
         powershell,
         (
@@ -237,7 +219,7 @@ async def publish(
     )
     try:
         diagnostic_root.mkdir(parents=True, exist_ok=True)
-        (diagnostic_root / "21-enterprise-publication.txt").write_text(
+        (diagnostic_root / "enterprise-publication.txt").write_text(
             (
                 f"started={outcome.started}\n"
                 f"exit_code={outcome.exit_code}\n"
@@ -251,10 +233,6 @@ async def publish(
         )
     except OSError:
         pass
-    append_enterprise_phase(
-        phase_log,
-        f"python:publish-process:return:exit={outcome.exit_code}:timeout={outcome.timed_out}",
-    )
     return outcome
 
 
@@ -343,7 +321,7 @@ async def stop_apache(
             return True
 
 
-async def stop_browser_children(
+async def wait_for_browser_exit(
     browser_root: Path,
     runner: WindowsOwnedTreeRunner,
     environment: dict[str, str],

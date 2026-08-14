@@ -10,14 +10,13 @@ from tools.onec import MutationState, OperationControls
 
 from ._cc1c_execution import normalize_web_execution
 from ._cc1c_lifecycle import (
-    append_enterprise_phase,
     child_environment,
     harden_run_owned_web_runtime,
     publish,
     remaining_controls,
     remove_generated_web_test_artifacts,
     stop_apache,
-    stop_browser_children,
+    wait_for_browser_exit,
 )
 from ._cc1c_process import WindowsOwnedTreeRunner, _timeout_seconds
 from ._cc1c_protocol import _compile_scenario
@@ -46,7 +45,6 @@ class Cc1cWebTestBackend:
         self._web_publish = settings.runtime_root / "web-publish" / "web-publish.ps1"
         self._browser_root = settings.runtime_root / "playwright-browsers"
         self._child_env = child_environment(self._browser_root)
-        self._phase_log = settings.evidence_root.parent / "enterprise-phases.log"
 
     def availability_reason(self) -> str | None:
         if self._used:
@@ -79,15 +77,11 @@ class Cc1cWebTestBackend:
         controls: OperationControls,
     ) -> EnterpriseBackendResult:
         started = perf_counter()
-        append_enterprise_phase(self._phase_log, f"backend:start:{scenario.scenario_id}")
         unavailable = self.availability_reason()
         if unavailable is not None:
-            append_enterprise_phase(self._phase_log, "backend:unavailable")
             return EnterpriseBackendResult(EnterpriseOutcome.UNAVAILABLE, 0.0, unavailable)
         self._used = True
-        append_enterprise_phase(self._phase_log, "backend:runtime-harden:start")
         if not harden_run_owned_web_runtime(self._settings.runtime_root):
-            append_enterprise_phase(self._phase_log, "backend:runtime-harden:failed")
             return EnterpriseBackendResult(
                 outcome=EnterpriseOutcome.PROTOCOL_ERROR,
                 duration_seconds=max(0.0, perf_counter() - started),
@@ -95,7 +89,6 @@ class Cc1cWebTestBackend:
                 mutation_state=MutationState.NOT_MUTATED,
                 execution_started=False,
             )
-        append_enterprise_phase(self._phase_log, "backend:runtime-harden:passed")
         if scenario.mutation_mode is not AcceptanceMutationMode.READ_ONLY:
             return EnterpriseBackendResult(
                 EnterpriseOutcome.UNAVAILABLE,
@@ -117,16 +110,11 @@ class Cc1cWebTestBackend:
 
         deadline = perf_counter() + _timeout_seconds(controls)
         self._publication_attempted = True
-        append_enterprise_phase(self._phase_log, "backend:publication:start")
         publication = await publish(
             self._settings,
             self._runner,
             self._child_env,
             remaining_controls(controls, deadline),
-        )
-        append_enterprise_phase(
-            self._phase_log,
-            f"backend:publication:return:exit={publication.exit_code}:timeout={publication.timed_out}",
         )
         if publication.cancelled:
             return await self._finish(
@@ -160,7 +148,6 @@ class Cc1cWebTestBackend:
         web_url = f"http://127.0.0.1:{self._settings.port}/{self._settings.publication_name}"
         try:
             self._web_test_attempted = True
-            append_enterprise_phase(self._phase_log, "backend:web-test-process:start")
             execution = await self._runner.run(
                 node,
                 (
@@ -175,13 +162,8 @@ class Cc1cWebTestBackend:
                 stdin=_compile_scenario(scenario).encode("utf-8"),
                 env=self._child_env,
             )
-            append_enterprise_phase(
-                self._phase_log,
-                f"backend:web-test-process:return:exit={execution.exit_code}:timeout={execution.timed_out}",
-            )
             result = normalize_web_execution(self._settings, scenario, started, execution)
         except (OSError, ValueError):
-            append_enterprise_phase(self._phase_log, "backend:web-test-process:exception")
             result = EnterpriseBackendResult(
                 outcome=EnterpriseOutcome.PROTOCOL_ERROR,
                 duration_seconds=max(0.0, perf_counter() - started),
@@ -202,41 +184,19 @@ class Cc1cWebTestBackend:
         return replace(result, cleanup_confirmed=self._cleanup_confirmed)
 
     async def _cleanup(self) -> bool:
-        append_enterprise_phase(self._phase_log, "backend:cleanup:start")
-
         if self._web_test_attempted:
-            append_enterprise_phase(self._phase_log, "backend:cleanup:browser:start")
-            browser_clean = await stop_browser_children(
+            browser_clean = await wait_for_browser_exit(
                 self._browser_root,
                 self._runner,
                 self._child_env,
             )
-            append_enterprise_phase(
-                self._phase_log,
-                f"backend:cleanup:browser:return:clean={browser_clean}",
-            )
         else:
             browser_clean = True
-            append_enterprise_phase(self._phase_log, "backend:cleanup:browser:skipped:not-started")
 
         if self._publication_attempted:
-            append_enterprise_phase(self._phase_log, "backend:cleanup:apache:start")
             apache_clean = await stop_apache(self._settings, self._runner, self._child_env)
-            append_enterprise_phase(
-                self._phase_log,
-                f"backend:cleanup:apache:return:clean={apache_clean}",
-            )
         else:
             apache_clean = True
-            append_enterprise_phase(self._phase_log, "backend:cleanup:apache:skipped:not-started")
 
-        append_enterprise_phase(self._phase_log, "backend:cleanup:artifact:start")
         artifact_clean = remove_generated_web_test_artifacts(self._web_test_dir)
-        append_enterprise_phase(
-            self._phase_log,
-            f"backend:cleanup:artifact:return:clean={artifact_clean}",
-        )
-
-        cleaned = apache_clean and browser_clean and artifact_clean
-        append_enterprise_phase(self._phase_log, f"backend:cleanup:return:clean={cleaned}")
-        return cleaned
+        return apache_clean and browser_clean and artifact_clean
