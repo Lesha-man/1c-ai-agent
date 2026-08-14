@@ -26,6 +26,12 @@ from ._executor_validate import (
     validate_plan_identity,
     validate_preflight,
 )
+from ._executor_workspace import (
+    create_attempt_snapshot,
+    create_task_baseline,
+    diff as workspace_diff,
+    read_bytes as workspace_read_bytes,
+)
 from ._planner_types import Plan, PlannerValidationError, PlanStepKind
 from .state import (
     AttemptStatus,
@@ -105,8 +111,8 @@ class CodeExecutor:
             )
 
         try:
-            task_baseline = self._workspace.create_task_baseline()
-            attempt_snapshot = self._workspace.create_attempt_snapshot()
+            task_baseline = await create_task_baseline(self._workspace)
+            attempt_snapshot = await create_attempt_snapshot(self._workspace)
         except WorkspaceError as exc:
             return _blocked_before_attempt(
                 state,
@@ -128,7 +134,7 @@ class CodeExecutor:
 
         for step in plan.implementation_steps:
             if step.kind is PlanStepKind.DISCOVERY:
-                return finish_failure(
+                return await finish_failure(
                     self._workspace,
                     working,
                     attempt_id=attempt_id,
@@ -191,7 +197,7 @@ class CodeExecutor:
                     working = load_result
                     loaded = True
                 else:
-                    return finish_failure(
+                    return await finish_failure(
                         self._workspace,
                         working,
                         attempt_id=attempt_id,
@@ -207,7 +213,7 @@ class CodeExecutor:
                     )
 
         if not loaded:
-            return finish_failure(
+            return await finish_failure(
                 self._workspace,
                 working,
                 attempt_id=attempt_id,
@@ -237,12 +243,13 @@ class CodeExecutor:
         working = check
 
         try:
-            final_diff = self._workspace.diff(
+            final_diff = await workspace_diff(
+                self._workspace,
                 attempt_snapshot,
                 max_patch_chars=MAX_DIFF_PATCH_CHARS,
             )
         except WorkspaceError as exc:
-            return finish_failure(
+            return await finish_failure(
                 self._workspace,
                 working,
                 attempt_id=attempt_id,
@@ -256,7 +263,7 @@ class CodeExecutor:
             )
         unexpected = unexpected_diff_paths(final_diff, source_paths)
         if unexpected:
-            return finish_failure(
+            return await finish_failure(
                 self._workspace,
                 working,
                 attempt_id=attempt_id,
@@ -273,9 +280,12 @@ class CodeExecutor:
         for edit in edits:
             expected = edit.content.encode("utf-8")
             try:
-                actual = self._workspace.read_bytes(WorkspacePath(edit.path.value))
+                actual = await workspace_read_bytes(
+                    self._workspace,
+                    WorkspacePath(edit.path.value),
+                )
             except WorkspaceError as exc:
-                return finish_failure(
+                return await finish_failure(
                     self._workspace,
                     working,
                     attempt_id=attempt_id,
@@ -290,7 +300,7 @@ class CodeExecutor:
             if actual != expected:
                 actual_sha = hashlib.sha256(actual).hexdigest()
                 expected_sha = hashlib.sha256(expected).hexdigest()
-                return finish_failure(
+                return await finish_failure(
                     self._workspace,
                     working,
                     attempt_id=attempt_id,

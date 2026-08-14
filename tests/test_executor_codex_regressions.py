@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import threading
 from dataclasses import replace
 from typing import cast
 
@@ -8,6 +9,7 @@ import pytest
 
 from agent._executor_record import record_operation
 from agent._planner_state import apply_plan
+from agent.discovery import resolve_source_resource
 from agent.executor import CodeExecutor, ExecutionDecision, ExecutionResult, SourceEdit
 from agent.planner import Plan
 from agent.state import AttemptStatus, BlockerKind, TaskState, TaskStatus
@@ -26,6 +28,7 @@ from tests.executor_test_support import (
 )
 from tools.onec import (
     CapabilityName,
+    Diagnostic,
     FailureKind,
     MutationEffect,
     OneCTools,
@@ -38,7 +41,7 @@ from tools.onec import (
     SourcePath,
 )
 from tools.onec import MutationState as ToolMutationState
-from tools.workspace import Workspace, WorkspacePath
+from tools.workspace import Workspace, WorkspaceDiff, WorkspacePath, WorkspaceSnapshot
 
 
 async def _run(
@@ -323,3 +326,130 @@ def test_long_provider_diagnostic_is_preserved_in_durable_chunks() -> None:
     assert len(chunks) >= 2
     restored = "".join(item.summary.split(": ", 1)[1] for item in chunks)
     assert restored == message
+
+
+def test_provider_diagnostic_preserves_native_raw_excerpt() -> None:
+    state, plan = _state_and_plan()
+    state = state.start_attempt(
+        attempt_id="attempt-raw-diagnostic",
+        plan_revision=plan.revision,
+        started_at=NOW,
+        intended_scope=(PATH.value,),
+    )
+    raw = "1C /Out: syntax error at CommonModules/Calculation/Ext/Module.bsl:2"
+    scope = OperationScope.partial((ResourceRef.from_source_path(PATH),))
+    result: OperationResult[None] = OperationResult(
+        CapabilityName.WRITE_TEXT,
+        OperationStatus.FAILED,
+        0.01,
+        scope,
+        diagnostics=(Diagnostic.bounded("E-NATIVE", "owned 1C stderr", raw),),
+        failure=OperationFailure(
+            FailureKind.INTERNAL,
+            "write provider failed",
+            Retryability.SAFE,
+            ToolMutationState.NOT_MUTATED,
+        ),
+    )
+
+    recorded, evidence_ids = record_operation(
+        state,
+        attempt_id="attempt-raw-diagnostic",
+        operation_id="write-raw-diagnostic",
+        result=result,
+        now=NOW,
+    )
+
+    attempt = recorded.current_attempt
+    assert attempt is not None
+    outcome = attempt.tool_outcomes[-1]
+    assert outcome.diagnostic is not None
+    assert raw in outcome.diagnostic
+    assert any(
+        raw in item.summary for item in recorded.evidence if item.evidence_id in evidence_ids
+    )
+
+
+def test_accumulation_register_resolution_uses_canonical_loader_type() -> None:
+    layer, target = resolve_source_resource(
+        SourcePath("AccumulationRegisters/Sales/Ext/ManagerModule.bsl")
+    )
+
+    assert layer == "main"
+    assert target is not None
+    assert target.object_type == "AccumulationRegister"
+    assert target.name == "Sales"
+
+
+class ThreadRecordingWorkspace(FakeWorkspace):
+    def __init__(self) -> None:
+        super().__init__()
+        self.thread_calls: list[tuple[str, int]] = []
+
+    def _record_thread(self, operation: str) -> None:
+        self.thread_calls.append((operation, threading.get_ident()))
+
+    def create_task_baseline(self) -> WorkspaceSnapshot:
+        self._record_thread("create_task_baseline")
+        return super().create_task_baseline()
+
+    def create_attempt_snapshot(self) -> WorkspaceSnapshot:
+        self._record_thread("create_attempt_snapshot")
+        return super().create_attempt_snapshot()
+
+    def read_bytes(self, path: WorkspacePath) -> bytes:
+        self._record_thread("read_bytes")
+        return super().read_bytes(path)
+
+    def diff(
+        self,
+        snapshot: WorkspaceSnapshot,
+        *,
+        context_lines: int = 3,
+        max_patch_chars: int = 200_000,
+    ) -> WorkspaceDiff:
+        self._record_thread("diff")
+        return super().diff(
+            snapshot,
+            context_lines=context_lines,
+            max_patch_chars=max_patch_chars,
+        )
+
+    def rollback_attempt(self, snapshot: WorkspaceSnapshot) -> None:
+        self._record_thread("rollback_attempt")
+        super().rollback_attempt(snapshot)
+
+
+@pytest.mark.asyncio
+async def test_workspace_scans_reads_and_diffs_run_off_event_loop_thread() -> None:
+    event_loop_thread = threading.get_ident()
+    workspace = ThreadRecordingWorkspace()
+    tools = FakeTools(workspace)
+
+    result = await _execute(tools, workspace)
+
+    assert result.decision is ExecutionDecision.SUCCEEDED
+    required = {"create_task_baseline", "create_attempt_snapshot", "read_bytes", "diff"}
+    assert required <= {name for name, _ in workspace.thread_calls}
+    assert all(
+        thread_id != event_loop_thread
+        for name, thread_id in workspace.thread_calls
+        if name in required
+    )
+
+
+@pytest.mark.asyncio
+async def test_workspace_rollback_runs_off_event_loop_thread() -> None:
+    event_loop_thread = threading.get_ident()
+    workspace = ThreadRecordingWorkspace()
+    tools = FakeTools(workspace)
+    tools.unauthorized_write = True
+
+    result = await _execute(tools, workspace)
+
+    assert result.decision is ExecutionDecision.BLOCKED
+    rollback_threads = [
+        thread_id for name, thread_id in workspace.thread_calls if name == "rollback_attempt"
+    ]
+    assert rollback_threads
+    assert all(thread_id != event_loop_thread for thread_id in rollback_threads)

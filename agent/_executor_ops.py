@@ -23,6 +23,8 @@ from ._executor_record import (
 )
 from ._executor_types import ExecutionResult, SourceEdit, SourceMutation
 from ._executor_validate import result_scope_safety, unexpected_diff_paths
+from ._executor_workspace import diff as workspace_diff
+from ._executor_workspace import read_bytes as workspace_read_bytes
 from .state import BlockerKind, TaskState
 
 
@@ -49,9 +51,9 @@ async def execute_write(
     previous_mutations: tuple[SourceMutation, ...],
 ) -> WriteSuccess | ExecutionResult:
     try:
-        before = workspace.read_bytes(WorkspacePath(path.value))
+        before = await workspace_read_bytes(workspace, WorkspacePath(path.value))
     except WorkspaceError as exc:
-        return finish_failure(
+        return await finish_failure(
             workspace,
             state,
             attempt_id=attempt_id,
@@ -64,7 +66,7 @@ async def execute_write(
         )
     before_sha = hashlib.sha256(before).hexdigest()
     if before_sha != edit.expected_sha256:
-        return finish_failure(
+        return await finish_failure(
             workspace,
             state,
             attempt_id=attempt_id,
@@ -81,7 +83,7 @@ async def execute_write(
     requested = edit.content.encode("utf-8")
     requested_sha = hashlib.sha256(requested).hexdigest()
     if requested_sha == before_sha:
-        return finish_failure(
+        return await finish_failure(
             workspace,
             state,
             attempt_id=attempt_id,
@@ -108,7 +110,7 @@ async def execute_write(
         expected_operation=CapabilityName.WRITE_TEXT,
     )
     if safety is not None:
-        return finish_failure(
+        return await finish_failure(
             workspace,
             state,
             attempt_id=attempt_id,
@@ -122,7 +124,7 @@ async def execute_write(
             blocker_evidence=evidence_ids,
         )
     if not result.succeeded:
-        return finish_tool_failure(
+        return await finish_tool_failure(
             workspace,
             state,
             attempt_id=attempt_id,
@@ -135,13 +137,14 @@ async def execute_write(
             evidence_ids=evidence_ids,
         )
     try:
-        after = workspace.read_bytes(WorkspacePath(path.value))
-        current_diff = workspace.diff(
+        after = await workspace_read_bytes(workspace, WorkspacePath(path.value))
+        current_diff = await workspace_diff(
+            workspace,
             attempt_snapshot,
             max_patch_chars=MAX_DIFF_PATCH_CHARS,
         )
     except WorkspaceError as exc:
-        return finish_failure(
+        return await finish_failure(
             workspace,
             state,
             attempt_id=attempt_id,
@@ -154,7 +157,7 @@ async def execute_write(
         )
     after_sha = hashlib.sha256(after).hexdigest()
     if after != requested:
-        return finish_failure(
+        return await finish_failure(
             workspace,
             state,
             attempt_id=attempt_id,
@@ -182,7 +185,7 @@ async def execute_write(
     )
     unexpected = unexpected_diff_paths(current_diff, authorized_paths)
     if unexpected:
-        return finish_failure(
+        return await finish_failure(
             workspace,
             state,
             attempt_id=attempt_id,
@@ -226,7 +229,7 @@ async def execute_load(
         expected_operation=CapabilityName.LOAD_CHANGES,
     )
     if safety is not None:
-        return finish_failure(
+        return await finish_failure(
             workspace,
             state,
             attempt_id=attempt_id,
@@ -240,7 +243,7 @@ async def execute_load(
             blocker_evidence=evidence_ids,
         )
     if not result.succeeded:
-        return finish_tool_failure(
+        return await finish_tool_failure(
             workspace,
             state,
             attempt_id=attempt_id,
@@ -283,7 +286,7 @@ async def execute_check(
         require_affected_on_mutation=False,
     )
     if safety is not None:
-        return finish_failure(
+        return await finish_failure(
             workspace,
             state,
             attempt_id=attempt_id,
@@ -298,7 +301,7 @@ async def execute_check(
             blocker_kind=BlockerKind.SAFETY_BOUNDARY,
         )
     if not result.succeeded:
-        return finish_tool_failure(
+        return await finish_tool_failure(
             workspace,
             state,
             attempt_id=attempt_id,

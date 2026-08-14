@@ -4,7 +4,7 @@ from tools.onec import ConfigurationTarget, SearchMatch, SourcePath
 
 _OBJECT_DIRS = {
     "AccountingRegisters": "AccountingRegister",
-    "AccumulationRegisters": "AccoumulationRegister",
+    "AccumulationRegisters": "AccumulationRegister",
     "BusinessProcesses": "BusinessProcess",
     "CalculationRegisters": "CalculationRegister",
     "Catalogs": "Catalog",

@@ -14,6 +14,8 @@ from tools.onec import MutationState as ToolMutationState
 from tools.workspace import Workspace, WorkspaceDiff, WorkspaceError, WorkspaceSnapshot
 
 from ._executor_types import ExecutionDecision, ExecutionResult, SourceMutation
+from ._executor_workspace import diff as workspace_diff
+from ._executor_workspace import rollback_attempt as workspace_rollback_attempt
 from .state import (
     MAX_EVIDENCE_SUMMARY_CHARS,
     MAX_TOOL_DIAGNOSTIC_CHARS,
@@ -224,7 +226,7 @@ def record_diff_evidence(
     )
 
 
-def finish_tool_failure(
+async def finish_tool_failure(
     workspace: Workspace,
     state: TaskState,
     *,
@@ -246,7 +248,7 @@ def finish_tool_failure(
     unknown = result_has_unknown_mutation(result)
     cancelled = result.status is OperationStatus.CANCELLED
     unavailable = result.status is OperationStatus.UNAVAILABLE
-    return finish_failure(
+    return await finish_failure(
         workspace,
         state,
         attempt_id=attempt_id,
@@ -266,7 +268,7 @@ def finish_tool_failure(
     )
 
 
-def finish_failure(
+async def finish_failure(
     workspace: Workspace,
     state: TaskState,
     *,
@@ -285,7 +287,11 @@ def finish_failure(
 ) -> ExecutionResult:
     diff: WorkspaceDiff | None = None
     try:
-        diff = workspace.diff(attempt_snapshot, max_patch_chars=MAX_DIFF_PATCH_CHARS)
+        diff = await workspace_diff(
+            workspace,
+            attempt_snapshot,
+            max_patch_chars=MAX_DIFF_PATCH_CHARS,
+        )
         state = record_diff_evidence(state, attempt_id=attempt_id, diff=diff, now=now)
     except WorkspaceError as exc:
         reason = f"{reason}; failed-state workspace diff unavailable: {exc}"
@@ -295,7 +301,7 @@ def finish_failure(
     rolled_back = False
     if rollback:
         try:
-            workspace.rollback_attempt(attempt_snapshot)
+            await workspace_rollback_attempt(workspace, attempt_snapshot)
             rolled_back = True
         except WorkspaceError as exc:
             reason = f"{reason}; source rollback failed: {exc}"
@@ -369,7 +375,11 @@ def _operation_diagnostic(result: OperationResult[Any]) -> str | None:
     parts: list[str] = []
     if result.failure is not None:
         parts.append(result.failure.message)
-    parts.extend(f"{item.code}: {item.message}" for item in result.diagnostics)
+    for item in result.diagnostics:
+        detail = f"{item.code}: {item.message}"
+        if item.raw_excerpt:
+            detail += f" | raw: {item.raw_excerpt}"
+        parts.append(detail)
     return None if not parts else " | ".join(parts)
 
 
