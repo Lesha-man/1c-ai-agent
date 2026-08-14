@@ -29,8 +29,9 @@ line-length = 100
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 markers = [
-  "integration: tests that require a local 1C:Enterprise installation",
+  "integration: tests that require a local 1C:Enterprise installation or explicit external integration",
   "onec: tests that execute against a temporary 1C infobase",
+  "docs_live: opt-in tests that access public official 1C documentation",
 ]
 
 [tool.mypy]

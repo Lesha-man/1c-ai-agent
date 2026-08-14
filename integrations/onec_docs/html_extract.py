@@ -1,0 +1,115 @@
+from __future__ import annotations
+
+import html
+import re
+from dataclasses import dataclass
+from html.parser import HTMLParser
+
+_SPACE = re.compile(r"\s+")
+
+
+@dataclass(frozen=True, slots=True)
+class ParsedPage:
+    title: str
+    text: str
+    links: tuple[tuple[str, str], ...]
+
+
+class _Parser(HTMLParser):
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.links: list[tuple[str, str]] = []
+        self.text_parts: list[str] = []
+        self.title_parts: list[str] = []
+        self._href: str | None = None
+        self._anchor: list[str] = []
+        self._title = False
+        self._ignored = 0
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        tag = tag.lower()
+        if tag in {"script", "style", "noscript"}:
+            self._ignored += 1
+            return
+        if tag == "a":
+            self._href = next((value for key, value in attrs if key == "href"), None)
+            self._anchor = []
+        elif tag == "title":
+            self._title = True
+
+    def handle_endtag(self, tag: str) -> None:
+        tag = tag.lower()
+        if tag in {"script", "style", "noscript"}:
+            self._ignored = max(0, self._ignored - 1)
+            return
+        if tag == "a" and self._href:
+            label = clean_text(" ".join(self._anchor))
+            if label:
+                self.links.append((self._href, label))
+            self._href = None
+            self._anchor = []
+        elif tag == "title":
+            self._title = False
+        elif tag in {"p", "div", "li", "h1", "h2", "h3", "h4", "br", "tr"}:
+            self.text_parts.append("\n")
+
+    def handle_data(self, data: str) -> None:
+        if self._ignored:
+            return
+        if self._href is not None:
+            self._anchor.append(data)
+        if self._title:
+            self.title_parts.append(data)
+        self.text_parts.append(data)
+
+
+def parse_page(body: bytes) -> ParsedPage:
+    parser = _Parser()
+    parser.feed(body.decode("utf-8", errors="replace"))
+    return ParsedPage(
+        clean_text(" ".join(parser.title_parts)),
+        clean_text(" ".join(parser.text_parts)),
+        tuple(parser.links),
+    )
+
+
+def query_terms(query: str) -> tuple[str, ...]:
+    return tuple(term for term in re.findall(r"[\wА-Яа-яЁё-]+", query.casefold()) if len(term) >= 2)
+
+
+def match_score(label: str, terms: tuple[str, ...]) -> int:
+    folded = label.casefold()
+    hits = sum(term in folded for term in terms)
+    return hits * 100 - min(len(label), 99) if hits else 0
+
+
+def relevant_excerpt(text: str, query: str | None, max_bytes: int) -> str:
+    start = 0
+    if query:
+        folded = text.casefold()
+        positions = [folded.find(term) for term in query_terms(query)]
+        found = [position for position in positions if position >= 0]
+        if found:
+            start = max(0, min(found) - 800)
+    chars = min(max(0, len(text) - start), max_bytes // 2 + 2000)
+    return text[start : start + chars].strip()
+
+
+def bound_utf8(text: str, max_bytes: int) -> tuple[str, bool]:
+    encoded = text.encode("utf-8")
+    if len(encoded) <= max_bytes:
+        return text, False
+    prefix = encoded[:max_bytes]
+    while prefix:
+        try:
+            return prefix.decode("utf-8"), True
+        except UnicodeDecodeError:
+            prefix = prefix[:-1]
+    return "", True
+
+
+def clean_text(value: str) -> str:
+    return _SPACE.sub(" ", html.unescape(value)).strip()
+
+
+__all__ = ["ParsedPage", "bound_utf8", "match_score", "parse_page", "query_terms", "relevant_excerpt"]
