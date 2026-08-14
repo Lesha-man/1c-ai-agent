@@ -290,8 +290,10 @@ async def stop_apache(
         return True
     if powershell is None:
         return False
+    cleanup_env = dict(environment)
+    cleanup_env["ONEC_AI_OWNED_HTTPD"] = str(httpd)
     script = (
-        "$target=[System.IO.Path]::GetFullPath($args[0]); "
+        "$target=[System.IO.Path]::GetFullPath($env:ONEC_AI_OWNED_HTTPD); "
         "$p=@(Get-Process httpd -ErrorAction SilentlyContinue | Where-Object { "
         "try { [System.IO.Path]::GetFullPath($_.Path) -ieq $target } catch { $false } "
         "}); $p | Stop-Process -Force -ErrorAction SilentlyContinue; "
@@ -303,9 +305,9 @@ async def stop_apache(
     )
     outcome = await runner.run(
         Path(powershell),
-        ("-NoProfile", "-Command", script, str(httpd)),
+        ("-NoProfile", "-Command", script),
         OperationControls(timeout_seconds=15.0),
-        env=environment,
+        env=cleanup_env,
     )
     if not _cleanup_succeeded(outcome):
         print(
@@ -349,8 +351,10 @@ async def stop_browser_children(
     powershell = shutil.which("powershell.exe")
     if powershell is None or not browser_root.exists():
         return powershell is not None or not browser_root.exists()
+    cleanup_env = dict(environment)
+    cleanup_env["ONEC_AI_BROWSER_ROOT"] = str(browser_root)
     script = (
-        "$root=[System.IO.Path]::GetFullPath($args[0]).TrimEnd('\\')+'\\'; "
+        "$root=[System.IO.Path]::GetFullPath($env:ONEC_AI_BROWSER_ROOT).TrimEnd('\\')+'\\'; "
         "$p=@(Get-Process -ErrorAction SilentlyContinue | Where-Object { "
         "try { $path=[System.IO.Path]::GetFullPath($_.Path); "
         "$path.StartsWith($root,[System.StringComparison]::OrdinalIgnoreCase) } "
@@ -361,9 +365,9 @@ async def stop_browser_children(
     while True:
         outcome = await runner.run(
             Path(powershell),
-            ("-NoProfile", "-Command", script, str(browser_root)),
+            ("-NoProfile", "-Command", script),
             OperationControls(timeout_seconds=5.0),
-            env=environment,
+            env=cleanup_env,
         )
         if _cleanup_succeeded(outcome):
             return True
@@ -376,20 +380,20 @@ async def stop_browser_children(
             return False
         if perf_counter() >= deadline:
             snapshot_script = (
-                "$root=[System.IO.Path]::GetFullPath($args[0]).TrimEnd('\\')+'\\'; "
+                "$root=[System.IO.Path]::GetFullPath($env:ONEC_AI_BROWSER_ROOT).TrimEnd('\\')+'\\'; "
                 "$p=@(Get-Process -ErrorAction SilentlyContinue | Where-Object { "
                 "try { $path=[System.IO.Path]::GetFullPath($_.Path); "
                 "$path.StartsWith($root,[System.StringComparison]::OrdinalIgnoreCase) } "
                 "catch { $false } }); "
                 "$p | ForEach-Object { Write-Output "
-                "(\"remaining_browser pid={0} name={1} path={2}\" -f "
+                '("remaining_browser pid={0} name={1} path={2}" -f '
                 "$_.Id,$_.ProcessName,$_.Path) }"
             )
             snapshot = await runner.run(
                 Path(powershell),
-                ("-NoProfile", "-Command", snapshot_script, str(browser_root)),
+                ("-NoProfile", "-Command", snapshot_script),
                 OperationControls(timeout_seconds=5.0),
-                env=environment,
+                env=cleanup_env,
             )
             print(
                 f"[enterprise-cleanup] browser-timeout stdout={snapshot.stdout!r} "
