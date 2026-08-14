@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import asyncio
 import os
-import subprocess
 import sys
 from pathlib import Path
 
@@ -67,18 +66,16 @@ async def test_timeout_terminates_owned_descendant_tree(tmp_path: Path) -> None:
     assert outcome.termination_confirmed
     assert pid_path.is_file()
     descendant_pid = int(pid_path.read_text(encoding="utf-8"))
-    probe = subprocess.run(
-        [
-            "powershell.exe",
-            "-NoProfile",
-            "-Command",
-            (
-                f"if (Get-Process -Id {descendant_pid} -ErrorAction SilentlyContinue) "
-                "{ exit 2 } else { exit 0 }"
-            ),
-        ],
-        check=False,
-        capture_output=True,
-        text=True,
+    probe = await asyncio.create_subprocess_exec(
+        "powershell.exe",
+        "-NoProfile",
+        "-Command",
+        (
+            f"if (Get-Process -Id {descendant_pid} -ErrorAction SilentlyContinue) "
+            "{ exit 2 } else { exit 0 }"
+        ),
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
     )
-    assert probe.returncode == 0, probe.stdout + probe.stderr
+    stdout, stderr = await probe.communicate()
+    assert probe.returncode == 0, (stdout + stderr).decode("utf-8", errors="replace")
