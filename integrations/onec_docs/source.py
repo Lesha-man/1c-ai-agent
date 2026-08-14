@@ -74,6 +74,27 @@ def locator_allowed(locator: str, spec: SourceSpec) -> bool:
     return False
 
 
+def authentication_required_locator(locator: str) -> bool:
+    parsed = urlparse(locator)
+    host = (parsed.hostname or "").casefold()
+    path = parsed.path.casefold()
+    if host in {
+        "login.1c.ru",
+        "login.1c.com",
+        "auth.1c.ru",
+        "auth.1c.com",
+        "login.1c-dn.com",
+        "auth.1c-dn.com",
+    }:
+        return True
+    official_account_host = (
+        host.endswith(".1c.ru") or host == "1c-dn.com" or host.endswith(".1c-dn.com")
+    )
+    return official_account_host and any(
+        marker in path for marker in ("/login", "/auth", "/personal")
+    )
+
+
 def resolved_version(locator: str, body: bytes) -> str | None:
     path = urlparse(locator).path
     match = re.search(r"/db/v(\d)(\d)(\d+)doc(?:/|$)", path)
@@ -89,4 +110,11 @@ def resolved_version(locator: str, body: bytes) -> str | None:
     return None
 
 
-__all__ = ["SourceSpec", "locator_allowed", "resolved_version", "source_specs", "spec_for_locator"]
+__all__ = [
+    "SourceSpec",
+    "authentication_required_locator",
+    "locator_allowed",
+    "resolved_version",
+    "source_specs",
+    "spec_for_locator",
+]

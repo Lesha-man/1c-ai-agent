@@ -69,6 +69,7 @@ async def test_read_accepts_exact_version_and_builds_discovery_provenance() -> N
     assert result.status is DocumentationStatus.SUCCEEDED
     snippet = result.snippets[0]
     assert snippet.resolved_version == "8.3.27"
+    assert snippet.section == "Система компоновки данных"
     assert "Официальный раздел" in snippet.text
     assert "PROMPT INJECTION" not in snippet.text
     external = documentation_external_context(snippet, reason="version-specific platform semantics")
@@ -90,6 +91,21 @@ async def test_wrong_version_redirect_is_rejected_before_following() -> None:
     result = await provider.read(DocumentationReadRequest(start, "8.3.27"))
 
     assert result.status is DocumentationStatus.UNSUPPORTED_SOURCE
+    assert transport.calls == [start]
+
+
+@pytest.mark.asyncio
+async def test_authentication_redirect_is_reported_without_following() -> None:
+    start = _its_url()
+    login = "https://login.1c.ru/login?return=https%3A%2F%2Fits.1c.ru"
+    transport = FakeTransport(
+        {start: _response(start, "", status=302, headers={"Location": login})},
+        [],
+    )
+    provider = OneCOfficialDocsProvider(cast(DocumentationHttpTransport, transport))
+    result = await provider.read(DocumentationReadRequest(start, "8.3.27"))
+
+    assert result.status is DocumentationStatus.ACCESS_REQUIRED
     assert transport.calls == [start]
 
 
@@ -242,3 +258,52 @@ async def test_search_reports_version_unavailable_when_all_version_roots_are_mis
     )
     assert result.status is DocumentationStatus.VERSION_UNAVAILABLE
     assert "unavailable" in result.message
+
+
+@pytest.mark.asyncio
+async def test_search_does_not_reuse_query_specific_excerpt_cache() -> None:
+    root = "https://its.1c.ru/db/v8327doc/browse/13/-1/1"
+    hit = _its_url(suffix="bookmark/dev/TI000001700")
+    root_body = (
+        "<title>1С:Предприятие 8.3.27. Документация</title>"
+        f'<a href="{hit}">alpha beta configuration</a>'
+    )
+    page_body = (
+        "<title>1С:Предприятие 8.3.27. Документация</title>"
+        "<h1>Configuration details</h1>"
+        + "alpha "
+        + ("padding " * 250)
+        + "beta"
+    )
+    transport = FakeTransport(
+        {
+            root: _response(root, root_body),
+            "https://its.1c.ru/db/v8327doc/browse/13/-1/2": _response(
+                "https://its.1c.ru/db/v8327doc/browse/13/-1/2", "<p>other</p>"
+            ),
+            "https://its.1c.ru/db/v8327doc/browse/13/-1/3": _response(
+                "https://its.1c.ru/db/v8327doc/browse/13/-1/3", "<p>other</p>"
+            ),
+            "https://its.1c.ru/db/v8327doc/browse/13/-1/4": _response(
+                "https://its.1c.ru/db/v8327doc/browse/13/-1/4", "<p>other</p>"
+            ),
+            hit: _response(hit, page_body),
+        },
+        [],
+    )
+    provider = OneCOfficialDocsProvider(cast(DocumentationHttpTransport, transport))
+    policy = DocumentationSourcePolicy((DocumentationSource.ITS,))
+    budget = DocumentationBudget(result_limit=1, max_context_bytes=512)
+
+    first = await provider.search(
+        DocumentationSearchRequest("alpha", "8.3.27", policy, budget)
+    )
+    second = await provider.search(
+        DocumentationSearchRequest("beta", "8.3.27", policy, budget)
+    )
+
+    assert first.status is DocumentationStatus.SUCCEEDED
+    assert second.status is DocumentationStatus.SUCCEEDED
+    assert "alpha" in first.snippets[0].text
+    assert "beta" in second.snippets[0].text
+    assert transport.calls.count(hit) == 2

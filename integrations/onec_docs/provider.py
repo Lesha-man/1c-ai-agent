@@ -18,7 +18,14 @@ from tools.onec_docs import (
 
 from .html_extract import bound_utf8, match_score, parse_page, query_terms, relevant_excerpt
 from .http import DocumentationHttpTransport, HttpResponse, UrllibDocumentationTransport
-from .source import SourceSpec, locator_allowed, resolved_version, source_specs, spec_for_locator
+from .source import (
+    SourceSpec,
+    authentication_required_locator,
+    locator_allowed,
+    resolved_version,
+    source_specs,
+    spec_for_locator,
+)
 
 _REDIRECTS = frozenset({301, 302, 303, 307, 308})
 _ACCESS = frozenset({401, 403})
@@ -155,9 +162,10 @@ class OneCOfficialDocsProvider:
         budget: DocumentationBudget,
         query: str | None,
     ) -> DocumentationResult:
-        cached = self._cached(locator, version)
-        if cached is not None:
-            return DocumentationResult(DocumentationStatus.SUCCEEDED, version, (cached,))
+        if query is None:
+            cached = self._cached(locator, version)
+            if cached is not None:
+                return DocumentationResult(DocumentationStatus.SUCCEEDED, version, (cached,))
         fetched = await self._fetch(locator, spec, budget)
         if isinstance(fetched, DocumentationResult):
             return fetched
@@ -186,7 +194,7 @@ class OneCOfficialDocsProvider:
         digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
         snippet = DocumentationSnippet(
             title=page.title or text[:160],
-            section=text[:120],
+            section=page.headings[0] if page.headings else page.title or text[:120],
             text=text,
             canonical_locator=fetched.url,
             source=spec.source,
@@ -196,8 +204,9 @@ class OneCOfficialDocsProvider:
             content_sha256=digest,
             truncated=truncated,
         )
-        self._store(locator, snippet)
-        self._store(fetched.url, snippet)
+        if query is None:
+            self._store(locator, snippet)
+            self._store(fetched.url, snippet)
         return DocumentationResult(DocumentationStatus.SUCCEEDED, version, (snippet,))
 
     async def _fetch(
@@ -251,7 +260,20 @@ class OneCOfficialDocsProvider:
                         spec.version,
                         "redirect chain is malformed or too long",
                     )
-                current = urljoin(current, location)
+                target = urljoin(current, location)
+                if authentication_required_locator(target):
+                    return _failure(
+                        DocumentationStatus.ACCESS_REQUIRED,
+                        spec.version,
+                        "official documentation redirected to authentication",
+                    )
+                if not locator_allowed(target, spec):
+                    return _failure(
+                        DocumentationStatus.UNSUPPORTED_SOURCE,
+                        spec.version,
+                        "redirect left the approved official versioned source family",
+                    )
+                current = target
                 continue
             if response.status >= 500:
                 return _failure(

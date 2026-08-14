@@ -12,6 +12,7 @@ _SPACE = re.compile(r"\s+")
 class ParsedPage:
     title: str
     text: str
+    headings: tuple[str, ...]
     links: tuple[tuple[str, str], ...]
 
 
@@ -21,9 +22,11 @@ class _Parser(HTMLParser):
         self.links: list[tuple[str, str]] = []
         self.text_parts: list[str] = []
         self.title_parts: list[str] = []
+        self.headings: list[str] = []
         self._href: str | None = None
         self._anchor: list[str] = []
         self._title = False
+        self._heading: list[str] | None = None
         self._ignored = 0
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
@@ -36,6 +39,8 @@ class _Parser(HTMLParser):
             self._anchor = []
         elif tag == "title":
             self._title = True
+        elif tag in {"h1", "h2", "h3", "h4"}:
+            self._heading = []
 
     def handle_endtag(self, tag: str) -> None:
         tag = tag.lower()
@@ -50,7 +55,14 @@ class _Parser(HTMLParser):
             self._anchor = []
         elif tag == "title":
             self._title = False
-        elif tag in {"p", "div", "li", "h1", "h2", "h3", "h4", "br", "tr"}:
+        elif tag in {"h1", "h2", "h3", "h4"}:
+            if self._heading is not None:
+                heading = clean_text(" ".join(self._heading))
+                if heading:
+                    self.headings.append(heading)
+            self._heading = None
+            self.text_parts.append("\n")
+        elif tag in {"p", "div", "li", "br", "tr"}:
             self.text_parts.append("\n")
 
     def handle_data(self, data: str) -> None:
@@ -60,6 +72,8 @@ class _Parser(HTMLParser):
             self._anchor.append(data)
         if self._title:
             self.title_parts.append(data)
+        if self._heading is not None:
+            self._heading.append(data)
         self.text_parts.append(data)
 
 
@@ -69,6 +83,7 @@ def parse_page(body: bytes) -> ParsedPage:
     return ParsedPage(
         clean_text(" ".join(parser.title_parts)),
         clean_text(" ".join(parser.text_parts)),
+        tuple(parser.headings),
         tuple(parser.links),
     )
 
