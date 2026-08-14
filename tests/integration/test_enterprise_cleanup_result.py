@@ -99,7 +99,9 @@ async def test_cleanup_failure_cannot_turn_pass_into_success(tmp_path: Path) -> 
     scenario = _scenario()
     evidence_root = tmp_path / "evidence"
     result = await EnterpriseAcceptanceAdapter(
-        (scenario,), CleanupBackend(EnterpriseOutcome.PASSED, evidence_root), evidence_root=evidence_root
+        (scenario,),
+        CleanupBackend(EnterpriseOutcome.PASSED, evidence_root),
+        evidence_root=evidence_root,
     ).run_test(scenario.scenario_id)
 
     assert result.status is OperationStatus.FAILED

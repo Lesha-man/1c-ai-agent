@@ -16,6 +16,15 @@ from tools.onec import EvidenceKind, EvidenceRef
 from tools.onec import TestScenarioId as ScenarioId
 
 
+def _result_evidence() -> EvidenceRef:
+    return EvidenceRef(
+        "result",
+        EvidenceKind.TEST_RESULT,
+        "result.json",
+        media_type="application/json",
+    )
+
+
 def test_requested_failure_screenshot_is_required() -> None:
     scenario = AcceptanceScenario(
         scenario_id=ScenarioId("fixture.screenshot"),
@@ -31,6 +40,7 @@ def test_requested_failure_screenshot_is_required() -> None:
         0.1,
         "failed",
         steps=(EnterpriseStepResult("ready", False, "failed"),),
+        evidence=(_result_evidence(),),
         execution_started=True,
     )
 
@@ -44,6 +54,7 @@ def test_requested_failure_screenshot_is_required() -> None:
         "failed",
         steps=(EnterpriseStepResult("ready", False, "failed"),),
         evidence=(
+            _result_evidence(),
             EvidenceRef("shot", EvidenceKind.SCREENSHOT, "shot.png", media_type="image/png"),
         ),
         execution_started=True,

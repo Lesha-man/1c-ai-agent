@@ -32,17 +32,17 @@ def validate_backend_result(
     actual = tuple(step.step_id for step in result.steps)
     if actual != expected[: len(actual)]:
         return "backend step IDs are not an ordered prefix of the scenario"
-    if result.outcome is EnterpriseOutcome.PASSED:
-        if actual != expected or not all(step.passed for step in result.steps):
-            return "passed backend result does not contain all passing steps"
+    if result.outcome is EnterpriseOutcome.PASSED and (
+        actual != expected or not all(step.passed for step in result.steps)
+    ):
+        return "passed backend result does not contain all passing steps"
     if result.outcome is EnterpriseOutcome.ASSERTION_FAILED:
         if not result.steps or result.steps[-1].passed:
             return "assertion failure requires a terminal failed step"
         if any(not step.passed for step in result.steps[:-1]):
             return "assertion failure may contain only one terminal failed step"
-    if (
-        result.outcome in _STRUCTURED_RESULT_OUTCOMES
-        and not any(item.kind is EvidenceKind.TEST_RESULT for item in result.evidence)
+    if result.outcome in _STRUCTURED_RESULT_OUTCOMES and not any(
+        item.kind is EvidenceKind.TEST_RESULT for item in result.evidence
     ):
         return "executed backend result requires TEST_RESULT evidence"
     if (
