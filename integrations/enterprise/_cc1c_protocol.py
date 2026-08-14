@@ -1,0 +1,88 @@
+from __future__ import annotations
+
+import json
+
+from ._types import EnterpriseStepResult
+from .scenario import AcceptanceScenario, AcceptanceStepKind
+
+_RESULT_MARKER = "ONEC_AI_STEP="
+
+
+def _compile_scenario(scenario: AcceptanceScenario) -> str:
+    chunks = [
+        "const emit=(step_id,passed,summary)=>console.log('"
+        + _RESULT_MARKER
+        + "'+JSON.stringify({step_id,passed,summary}));",
+        "const assertion=(step_id,summary)=>{emit(step_id,false,summary);"
+        + "throw new Error('ONEC_AI_ASSERTION:'+step_id);};",
+    ]
+    for step in scenario.steps:
+        sid = json.dumps(step.step_id, ensure_ascii=False)
+        target = json.dumps(step.target, ensure_ascii=False)
+        if step.kind is AcceptanceStepKind.WEB_CLIENT_READY:
+            body = (
+                f"{{const p=getPage();const ready=await p.evaluate(() => "
+                f"Boolean(document.querySelector('#themesCell_theme_0')));"
+                f"if(!ready) assertion({sid},'1C application shell not ready');"
+                f"await getPageState();emit({sid},true,'web client ready');}}"
+            )
+        elif step.kind is AcceptanceStepKind.ASSERT_SECTION_PRESENT:
+            body = (
+                f"{{const s=await getSections();const t={target};"
+                f"if(!s.sections.some(x=>x.name===t)) "
+                f"assertion({sid},'required section not present');"
+                f"emit({sid},true,'required section present');}}"
+            )
+        elif step.kind is AcceptanceStepKind.NAVIGATE_SECTION:
+            body = (
+                f"await navigateSection({target}); emit({sid},true,'section navigation completed');"
+            )
+        elif step.kind is AcceptanceStepKind.ASSERT_COMMAND_PRESENT:
+            body = (
+                f"{{const c=await getCommands();const t={target};"
+                f"if(!c.some(x=>x.name===t)) assertion({sid},'required command not present');"
+                f"emit({sid},true,'required command present');}}"
+            )
+        elif step.kind is AcceptanceStepKind.OPEN_COMMAND:
+            body = f"await openCommand({target}); emit({sid},true,'command opened');"
+        else:
+            raise ValueError(f"unsupported Enterprise acceptance step: {step.kind.value}")
+        chunks.append(
+            "try{" + body + "}catch(e){"
+            f"if(!String(e?.message||e).startsWith('ONEC_AI_ASSERTION:'))"
+            f"emit({sid},false,'application/runtime error');throw e;}}"
+        )
+    return "\n".join(chunks) + "\n"
+
+
+def _parse_web_test_output(
+    stdout: str,
+) -> tuple[tuple[EnterpriseStepResult, ...], bool, str] | None:
+    try:
+        outer = json.loads(stdout)
+    except json.JSONDecodeError:
+        return None
+    if not isinstance(outer, dict) or not isinstance(outer.get("ok"), bool):
+        return None
+    output = outer.get("output", "")
+    error = outer.get("error", "")
+    if not isinstance(output, str) or not isinstance(error, str):
+        return None
+    steps: list[EnterpriseStepResult] = []
+    for line in output.splitlines():
+        if not line.startswith(_RESULT_MARKER):
+            continue
+        try:
+            item = json.loads(line[len(_RESULT_MARKER) :])
+            if not isinstance(item, dict):
+                return None
+            steps.append(
+                EnterpriseStepResult(
+                    step_id=item["step_id"],
+                    passed=item["passed"],
+                    summary=item["summary"],
+                )
+            )
+        except (KeyError, TypeError, ValueError, json.JSONDecodeError):
+            return None
+    return tuple(steps), outer["ok"], error

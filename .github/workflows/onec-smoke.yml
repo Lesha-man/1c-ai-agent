@@ -5,6 +5,7 @@ on:
     branches: [main]
     paths:
       - ".github/workflows/onec-smoke.yml"
+      - "integrations/enterprise/**"
       - "integrations/onec_cli/**"
       - "integrations/onec_mcp/**"
       - "scripts/ci/**"
@@ -15,6 +16,7 @@ on:
   pull_request:
     paths:
       - ".github/workflows/onec-smoke.yml"
+      - "integrations/enterprise/**"
       - "integrations/onec_cli/**"
       - "integrations/onec_mcp/**"
       - "scripts/ci/**"
@@ -119,14 +121,12 @@ jobs:
           CI_RESULTS_DIR: ${{ github.workspace }}\ci-results\fixture
         run: |
           $ErrorActionPreference = "Continue"
+          $logPath = ".\ci-results\onec-integration.txt"
           try {
-              $output = (& python -m pytest -m "integration and onec" -v 2>&1 | Out-String)
+              & python -u -m pytest -m "integration and onec" -v -s 2>&1 |
+                  Tee-Object -FilePath $logPath
               $exitCode = $LASTEXITCODE
-              @"
-          exit_code=$exitCode
-          $output
-          "@ | Set-Content -Path .\ci-results\onec-integration.txt -Encoding UTF8
-              Write-Host $output
+              "exit_code=$exitCode" | Add-Content -Path $logPath -Encoding UTF8
               if ($exitCode -ne 0) {
                   throw "real 1C pytest failed with exit code $exitCode"
               }
@@ -134,7 +134,7 @@ jobs:
           catch {
               $details = ($_ | Out-String)
               Write-Host $details
-              $details | Add-Content -Path .\ci-results\onec-integration.txt -Encoding UTF8
+              $details | Add-Content -Path $logPath -Encoding UTF8
               throw
           }
 
