@@ -137,7 +137,7 @@ def harden_run_owned_web_runtime(runtime_root: Path) -> bool:
         return False
 
     try:
-        web_publish.write_text(publish_text, encoding="utf-8")
+        web_publish.write_text(publish_text, encoding="utf-8-sig")
         session.write_text(session_text, encoding="utf-8")
     except (OSError, UnicodeError):
         return False
