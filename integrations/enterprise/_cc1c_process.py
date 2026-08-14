@@ -23,7 +23,7 @@ class TreeProcessOutcome:
 
 
 class WindowsOwnedTreeRunner:
-    """Run one exact child and terminate that PID tree on timeout/cancellation."""
+    """Run one exact child and terminate only that exact process on timeout/cancellation."""
 
     def __init__(
         self, *, poll_seconds: float = 0.05, capture_chars: int = _MAX_CAPTURE_CHARS
@@ -113,43 +113,24 @@ class WindowsOwnedTreeRunner:
         process: asyncio.subprocess.Process,
         communicate: asyncio.Task[tuple[bytes, bytes]],
     ) -> tuple[bytes, bytes, bool]:
+        termination_requested = True
         if process.returncode is None:
             try:
-                killer = await asyncio.create_subprocess_exec(
-                    "taskkill.exe",
-                    "/PID",
-                    str(process.pid),
-                    "/T",
-                    "/F",
-                    stdin=asyncio.subprocess.DEVNULL,
-                    stdout=asyncio.subprocess.DEVNULL,
-                    stderr=asyncio.subprocess.DEVNULL,
-                )
-                await asyncio.wait_for(killer.wait(), timeout=10.0)
-                tree_confirmed = killer.returncode == 0
-                if not tree_confirmed and process.returncode is None:
-                    try:
-                        process.kill()
-                    except ProcessLookupError:
-                        pass
-            except (OSError, TimeoutError):
-                tree_confirmed = False
-                try:
-                    process.kill()
-                except ProcessLookupError:
-                    pass
-        else:
-            tree_confirmed = True
+                process.kill()
+            except ProcessLookupError:
+                pass
+            except OSError:
+                termination_requested = False
         try:
             stdout, stderr = await asyncio.wait_for(asyncio.shield(communicate), timeout=10.0)
-            return stdout, stderr, tree_confirmed and process.returncode is not None
+            return stdout, stderr, termination_requested and process.returncode is not None
         except TimeoutError:
             communicate.cancel()
             try:
                 await communicate
             except asyncio.CancelledError:
                 pass
-            return b"", b"", tree_confirmed and process.returncode is not None
+            return b"", b"", False
 
     def _outcome(
         self,

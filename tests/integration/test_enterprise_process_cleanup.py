@@ -10,11 +10,11 @@ import pytest
 from integrations.enterprise._cc1c_process import WindowsOwnedTreeRunner
 from tools.onec import OperationControls
 
-pytestmark = pytest.mark.skipif(os.name != "nt", reason="owned tree cleanup uses Windows taskkill")
+pytestmark = pytest.mark.skipif(os.name != "nt", reason="owned process cleanup is Windows-specific")
 
 
 @pytest.mark.asyncio
-async def test_owned_tree_timeout_terminates_child() -> None:
+async def test_owned_process_timeout_terminates_child() -> None:
     runner = WindowsOwnedTreeRunner(poll_seconds=0.01)
     outcome = await runner.run(
         Path(sys.executable),

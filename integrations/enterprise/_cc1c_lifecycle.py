@@ -35,6 +35,8 @@ def child_environment(browser_root: Path) -> dict[str, str]:
         key: value for key, value in os.environ.items() if key.upper() in _CHILD_ENV_ALLOWLIST
     }
     environment["PLAYWRIGHT_BROWSERS_PATH"] = str(browser_root)
+    environment["WEB_TEST_DISABLE_HOST_EXTENSIONS"] = "1"
+    environment["WEB_TEST_HEADLESS"] = "1"
     environment["WEB_TEST_PRESERVE_CLIPBOARD"] = "0"
     return environment
 
@@ -46,6 +48,89 @@ def remaining_controls(controls: OperationControls, deadline: float) -> Operatio
         deadline=controls.deadline,
         cancellation=controls.cancellation,
     )
+
+
+def harden_run_owned_web_runtime(runtime_root: Path) -> bool:
+    """Constrain the pinned web runtime to loopback and non-interactive CI browser use."""
+    web_publish = runtime_root / "web-publish" / "web-publish.ps1"
+    session = runtime_root / "web-test" / "engine" / "core" / "session.mjs"
+    try:
+        publish_text = web_publish.read_text(encoding="utf-8-sig")
+        session_text = session.read_text(encoding="utf-8")
+    except (OSError, UnicodeError):
+        return False
+
+    publish_text, ok = _replace_count_or_accept(
+        publish_text,
+        "Listen $Port",
+        "Listen 127.0.0.1:$Port",
+        expected=1,
+    )
+    if not ok:
+        return False
+    session_text, ok = _replace_count_or_accept(
+        session_text,
+        "headless: false",
+        "headless: process.env.WEB_TEST_HEADLESS === '1'",
+        expected=2,
+    )
+    if not ok:
+        return False
+    session_text, ok = _replace_count_or_accept(
+        session_text,
+        "function findExtension(overridePath) {\n  if (overridePath) {",
+        (
+            "function findExtension(overridePath) {\n"
+            "  if (process.env.WEB_TEST_DISABLE_HOST_EXTENSIONS === '1') return null;\n"
+            "  if (overridePath) {"
+        ),
+        expected=1,
+    )
+    if not ok:
+        return False
+    session_text, ok = _replace_count_or_accept(
+        session_text,
+        "          '--start-maximized',\n          '--disable-extensions-except=' + extPath,",
+        (
+            "          '--start-maximized',\n"
+            "          '--disable-gpu',\n"
+            "          '--disable-extensions-except=' + extPath,"
+        ),
+        expected=1,
+    )
+    if not ok:
+        return False
+    session_text, ok = _replace_count_or_accept(
+        session_text,
+        "args: ['--start-maximized']",
+        "args: ['--start-maximized', '--disable-gpu']",
+        expected=1,
+    )
+    if not ok:
+        return False
+
+    try:
+        web_publish.write_text(publish_text, encoding="utf-8")
+        session.write_text(session_text, encoding="utf-8")
+    except (OSError, UnicodeError):
+        return False
+    return True
+
+
+def _replace_count_or_accept(
+    text: str,
+    old: str,
+    new: str,
+    *,
+    expected: int,
+) -> tuple[str, bool]:
+    old_count = text.count(old)
+    new_count = text.count(new)
+    if old_count == expected and new_count == 0:
+        return text.replace(old, new), True
+    if old_count == 0 and new_count == expected:
+        return text, True
+    return text, False
 
 
 async def publish(

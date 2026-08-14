@@ -7,6 +7,7 @@ import pytest
 from integrations.enterprise._cc1c_lifecycle import (
     _configure_apache_server_root,
     child_environment,
+    harden_run_owned_web_runtime,
 )
 
 
@@ -22,6 +23,8 @@ def test_child_environment_excludes_unrelated_secrets(
 
     assert secret_name not in environment
     assert environment["PLAYWRIGHT_BROWSERS_PATH"] == str(browser_root)
+    assert environment["WEB_TEST_DISABLE_HOST_EXTENSIONS"] == "1"
+    assert environment["WEB_TEST_HEADLESS"] == "1"
     assert environment["WEB_TEST_PRESERVE_CLIPBOARD"] == "0"
     assert environment["PATH"] == "C:\\Windows\\System32"
 
@@ -40,3 +43,61 @@ def test_run_owned_apache_server_root_is_rewritten(tmp_path: Path) -> None:
 
     assert f'Define SRVROOT "{apache_root.as_posix()}"' in updated
     assert 'Define SRVROOT "c:/Apache24"' not in updated
+
+
+def test_run_owned_web_runtime_is_hardened_for_ci(tmp_path: Path) -> None:
+    runtime_root = tmp_path / "enterprise-runtime"
+    web_publish = runtime_root / "web-publish" / "web-publish.ps1"
+    session = runtime_root / "web-test" / "engine" / "core" / "session.mjs"
+    web_publish.parent.mkdir(parents=True)
+    session.parent.mkdir(parents=True)
+    web_publish.write_text(
+        '$globalBlock = @"\nListen $Port\n"@\n',
+        encoding="utf-8",
+    )
+    session.write_text(
+        "function findExtension(overridePath) {\n"
+        "  if (overridePath) {\n"
+        "    return overridePath;\n"
+        "  }\n"
+        "  const first = {\n"
+        "    headless: false,\n"
+        "    args: [\n"
+        "      '--start-maximized',\n"
+        "      '--disable-extensions-except=' + extPath,\n"
+        "    ],\n"
+        "  };\n"
+        "  const second = {\n"
+        "    headless: false,\n"
+        "    args: ['--start-maximized'],\n"
+        "  };\n"
+        "}\n",
+        encoding="utf-8",
+    )
+
+    assert harden_run_owned_web_runtime(runtime_root)
+    assert harden_run_owned_web_runtime(runtime_root)
+
+    publish_text = web_publish.read_text(encoding="utf-8")
+    session_text = session.read_text(encoding="utf-8")
+    assert "Listen 127.0.0.1:$Port" in publish_text
+    assert "\nListen $Port\n" not in publish_text
+    assert session_text.count("headless: process.env.WEB_TEST_HEADLESS === '1'") == 2
+    assert session_text.count("'--disable-gpu'") == 2
+    assert "WEB_TEST_DISABLE_HOST_EXTENSIONS" in session_text
+
+
+def test_run_owned_web_runtime_hardening_fails_closed_on_unknown_layout(tmp_path: Path) -> None:
+    runtime_root = tmp_path / "enterprise-runtime"
+    web_publish = runtime_root / "web-publish" / "web-publish.ps1"
+    session = runtime_root / "web-test" / "engine" / "core" / "session.mjs"
+    web_publish.parent.mkdir(parents=True)
+    session.parent.mkdir(parents=True)
+    original_publish = "Listen $Port\n"
+    original_session = "export const changedUpstreamShape = true;\n"
+    web_publish.write_text(original_publish, encoding="utf-8")
+    session.write_text(original_session, encoding="utf-8")
+
+    assert not harden_run_owned_web_runtime(runtime_root)
+    assert web_publish.read_text(encoding="utf-8") == original_publish
+    assert session.read_text(encoding="utf-8") == original_session

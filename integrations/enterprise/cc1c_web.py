@@ -11,6 +11,7 @@ from tools.onec import MutationState, OperationControls
 from ._cc1c_execution import normalize_web_execution
 from ._cc1c_lifecycle import (
     child_environment,
+    harden_run_owned_web_runtime,
     publish,
     remaining_controls,
     remove_generated_web_test_artifacts,
@@ -78,6 +79,14 @@ class Cc1cWebTestBackend:
         if unavailable is not None:
             return EnterpriseBackendResult(EnterpriseOutcome.UNAVAILABLE, 0.0, unavailable)
         self._used = True
+        if not harden_run_owned_web_runtime(self._settings.runtime_root):
+            return EnterpriseBackendResult(
+                outcome=EnterpriseOutcome.PROTOCOL_ERROR,
+                duration_seconds=max(0.0, perf_counter() - started),
+                summary="Enterprise run-owned web runtime could not be hardened for CI isolation",
+                mutation_state=MutationState.NOT_MUTATED,
+                execution_started=False,
+            )
         if scenario.mutation_mode is not AcceptanceMutationMode.READ_ONLY:
             return EnterpriseBackendResult(
                 EnterpriseOutcome.UNAVAILABLE,
