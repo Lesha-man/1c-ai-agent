@@ -27,6 +27,8 @@ from ._planner_types import (
 from .discovery import DiscoveryBundle
 from .state import TaskState
 
+_DEFAULT_PLANNER_BUDGET = PlannerBudget()
+
 
 class Planner:
     """Read-only LLM planner over repository-owned semantic contracts."""
@@ -36,7 +38,7 @@ class Planner:
         model: ModelGateway,
         tools: OneCTools,
         *,
-        budget: PlannerBudget = PlannerBudget(),
+        budget: PlannerBudget = _DEFAULT_PLANNER_BUDGET,
     ) -> None:
         self._model = model
         self._tools = tools
@@ -77,9 +79,7 @@ class Planner:
                 failure = result.failure
                 detail = "model planning failed"
                 if failure is not None:
-                    detail = (
-                        f"model {failure.kind.value}: {failure.message}"
-                    )
+                    detail = f"model {failure.kind.value}: {failure.message}"
                 return self._blocked_result(
                     planning_state,
                     detail,
@@ -97,10 +97,7 @@ class Planner:
                         model_turns=turn,
                         follow_up_calls=follow_up_calls,
                     )
-                if (
-                    follow_up_calls + len(result.tool_calls)
-                    > self._budget.max_follow_up_calls
-                ):
+                if follow_up_calls + len(result.tool_calls) > self._budget.max_follow_up_calls:
                     return self._blocked_result(
                         planning_state,
                         "planner follow-up call budget exhausted",
@@ -110,10 +107,7 @@ class Planner:
                     )
                 for call in result.tool_calls:
                     signature = (call.name, call.arguments_json)
-                    if (
-                        signature in seen_calls
-                        or call.call_id in seen_call_ids
-                    ):
+                    if signature in seen_calls or call.call_id in seen_call_ids:
                         return self._blocked_result(
                             planning_state,
                             "planner rejected a duplicate follow-up call",
@@ -123,10 +117,7 @@ class Planner:
                         )
                     seen_calls.add(signature)
                     seen_call_ids.add(call.call_id)
-                    remaining = (
-                        self._budget.max_follow_up_evidence_chars
-                        - follow_up_chars
-                    )
+                    remaining = self._budget.max_follow_up_evidence_chars - follow_up_chars
                     if remaining <= 0:
                         return self._blocked_result(
                             planning_state,
@@ -173,8 +164,7 @@ class Planner:
                     follow_up_calls=follow_up_calls,
                 )
             follow_up_evidence: EvidenceRefs = {
-                item.segment_id: frozenset(item.resource_refs)
-                for item in follow_up
+                item.segment_id: frozenset(item.resource_refs) for item in follow_up
             }
             try:
                 decision, reason, plan = parse_planning_output(

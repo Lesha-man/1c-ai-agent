@@ -19,9 +19,7 @@ from ._planner_context import FollowUpEvidence
 from ._planner_types import PlannerValidationError
 from .discovery import resolve_source_resource
 
-_READ_ONLY_FOLLOW_UPS = frozenset(
-    {CapabilityName.SEARCH_CODE, CapabilityName.READ_TEXT}
-)
+_READ_ONLY_FOLLOW_UPS = frozenset({CapabilityName.SEARCH_CODE, CapabilityName.READ_TEXT})
 _MAX_SEARCH_MATCHES = 32
 _MAX_SEARCH_EXCERPT_CHARS = 1024
 
@@ -41,31 +39,30 @@ async def execute_follow_up(
     max_chars: int,
 ) -> FollowUpResult:
     if max_chars <= 0:
-        raise PlannerValidationError(
-            "planner follow-up evidence budget is exhausted"
-        )
+        raise PlannerValidationError("planner follow-up evidence budget is exhausted")
     if call.name not in _READ_ONLY_FOLLOW_UPS:
         raise PlannerValidationError(
-            "planning rejected mutating or unsupported model tool "
-            f"call: {call.name.value}"
+            f"planning rejected mutating or unsupported model tool call: {call.name.value}"
         )
 
     args = call.arguments()
     refs: set[str] = set()
     if call.name is CapabilityName.SEARCH_CODE:
         query = _string_argument(args, "query")
-        result = await tools.search_code(query, controls)
-        payload = _search_payload(result)
+        search_result = await tools.search_code(query, controls)
+        payload = _search_payload(search_result)
         provenance = f"search_code:{query}"
-        if result.value is not None:
-            for match in result.value[:_MAX_SEARCH_MATCHES]:
+        if search_result.value is not None:
+            for match in search_result.value[:_MAX_SEARCH_MATCHES]:
                 refs.update(_path_refs(match.path))
+        cancelled = search_result.status is OperationStatus.CANCELLED
     else:
         path = SourcePath(_string_argument(args, "path"))
-        result = await tools.read_text(path, controls)
-        payload = _read_payload(result, max_chars=max_chars)
+        read_result = await tools.read_text(path, controls)
+        payload = _read_payload(read_result, max_chars=max_chars)
         provenance = f"read_text:{path.value}"
         refs.update(_path_refs(path))
+        cancelled = read_result.status is OperationStatus.CANCELLED
 
     content = json.dumps(
         payload,
@@ -83,7 +80,7 @@ async def execute_follow_up(
     return FollowUpResult(
         evidence=evidence,
         chars=len(bounded),
-        cancelled=result.status is OperationStatus.CANCELLED,
+        cancelled=cancelled,
     )
 
 
@@ -142,7 +139,5 @@ def _path_refs(path: SourcePath) -> set[str]:
 def _string_argument(args: dict[str, object], name: str) -> str:
     value = args.get(name)
     if not isinstance(value, str):
-        raise PlannerValidationError(
-            f"planner tool argument {name!r} must be a string"
-        )
+        raise PlannerValidationError(f"planner tool argument {name!r} must be a string")
     return value

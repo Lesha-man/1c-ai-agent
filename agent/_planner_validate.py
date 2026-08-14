@@ -47,16 +47,10 @@ def validate_plan_semantics(plan: Plan) -> None:
 def _validate_scope(plan: Plan) -> None:
     mutating = tuple(item for item in plan.resources if item.mutating)
     if not mutating:
+        raise PlannerValidationError("executable plan requires at least one mutating resource")
+    if any(_is_broad(item.reference) for item in mutating) and not plan.broad_change_justification:
         raise PlannerValidationError(
-            "executable plan requires at least one mutating resource"
-        )
-    if (
-        any(_is_broad(item.reference) for item in mutating)
-        and not plan.broad_change_justification
-    ):
-        raise PlannerValidationError(
-            "broad/full configuration change requires explicit "
-            "evidence-based justification"
+            "broad/full configuration change requires explicit evidence-based justification"
         )
 
     observed = {_resource_class(item) for item in mutating}
@@ -76,17 +70,13 @@ def _validate_scope(plan: Plan) -> None:
         item.discovery_step_id is None for item in mutating
     ):
         raise PlannerValidationError(
-            "unknown mutating resource classification requires an "
-            "explicit discovery step"
+            "unknown mutating resource classification requires an explicit discovery step"
         )
     if (
         expected is PlanChangeClass.CODE_ONLY
-        and plan.expected_mutation
-        is not ExpectedMutationClass.SOURCE_EDIT
+        and plan.expected_mutation is not ExpectedMutationClass.SOURCE_EDIT
     ):
-        raise PlannerValidationError(
-            "code-only plan must use source-edit mutation class"
-        )
+        raise PlannerValidationError("code-only plan must use source-edit mutation class")
     if (
         expected
         in {
@@ -94,12 +84,9 @@ def _validate_scope(plan: Plan) -> None:
             PlanChangeClass.FORM,
             PlanChangeClass.MIXED,
         }
-        and plan.expected_mutation
-        is ExpectedMutationClass.SOURCE_EDIT
+        and plan.expected_mutation is ExpectedMutationClass.SOURCE_EDIT
     ):
-        raise PlannerValidationError(
-            "metadata/form plan cannot be source-edit-only"
-        )
+        raise PlannerValidationError("metadata/form plan cannot be source-edit-only")
 
 
 def _validate_verification(plan: Plan) -> None:
@@ -108,12 +95,9 @@ def _validate_verification(plan: Plan) -> None:
         for criterion_id in step.criterion_ids:
             by_criterion.setdefault(criterion_id, set()).add(step.kind)
     for criterion in plan.acceptance_criteria:
-        if criterion.verification_kind not in by_criterion.get(
-            criterion.criterion_id, set()
-        ):
+        if criterion.verification_kind not in by_criterion.get(criterion.criterion_id, set()):
             raise PlannerValidationError(
-                f"criterion {criterion.criterion_id!r} lacks matching "
-                "verification"
+                f"criterion {criterion.criterion_id!r} lacks matching verification"
             )
 
     kinds = {item.kind for item in plan.verification_steps}
@@ -126,25 +110,18 @@ def _validate_verification(plan: Plan) -> None:
         }
         and VerificationKind.DESIGNER not in kinds
     ):
-        raise PlannerValidationError(
-            "metadata/form change requires Designer verification"
-        )
+        raise PlannerValidationError("metadata/form change requires Designer verification")
     if (
-        plan.change_class
-        in {PlanChangeClass.FORM, PlanChangeClass.MIXED}
+        plan.change_class in {PlanChangeClass.FORM, PlanChangeClass.MIXED}
         and VerificationKind.ENTERPRISE not in kinds
     ):
-        raise PlannerValidationError(
-            "form/mixed change requires Enterprise verification"
-        )
+        raise PlannerValidationError("form/mixed change requires Enterprise verification")
     if (
         plan.change_class is PlanChangeClass.CODE_ONLY
         and _goal_is_behavioral(plan.task_goal)
         and VerificationKind.ENTERPRISE not in kinds
     ):
-        raise PlannerValidationError(
-            "behavioral code change requires Enterprise verification"
-        )
+        raise PlannerValidationError("behavioral code change requires Enterprise verification")
 
 
 def _validate_no_native_tool_names(plan: Plan) -> None:
@@ -169,18 +146,11 @@ def _validate_no_native_tool_names(plan: Plan) -> None:
 
 def _resource_class(resource: PlannedResource) -> PlanChangeClass:
     reference = resource.reference.casefold()
-    if (
-        "/forms/" in reference
-        or ".form." in reference
-        or ".commonform." in reference
-    ):
+    if "/forms/" in reference or ".form." in reference or ".commonform." in reference:
         return PlanChangeClass.FORM
     if reference.endswith(".bsl"):
         return PlanChangeClass.CODE_ONLY
-    if (
-        resource.kind is PlannedResourceKind.CONFIGURATION_TARGET
-        or reference.endswith(".xml")
-    ):
+    if resource.kind is PlannedResourceKind.CONFIGURATION_TARGET or reference.endswith(".xml"):
         return PlanChangeClass.METADATA
     return PlanChangeClass.UNKNOWN
 

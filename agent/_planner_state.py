@@ -19,9 +19,7 @@ _PLANNABLE_STATUSES = frozenset(
 
 def enter_planning(state: TaskState, *, now: str) -> TaskState:
     if state.status not in _PLANNABLE_STATUSES:
-        raise PlannerValidationError(
-            f"task status {state.status.value!r} cannot enter planning"
-        )
+        raise PlannerValidationError(f"task status {state.status.value!r} cannot enter planning")
     if state.status is TaskStatus.PLANNING:
         return state
     return state.transition(TaskStatus.PLANNING, updated_at=now)
@@ -41,9 +39,7 @@ def apply_plan(state: TaskState, plan: Plan, *, now: str) -> TaskState:
         current_ids = {item.criterion_id for item in updated.acceptance_criteria}
         plan_ids = {item.criterion_id for item in plan.acceptance_criteria}
         if current_ids != plan_ids:
-            raise PlannerValidationError(
-                "plan criteria do not match durable TaskState criteria"
-            )
+            raise PlannerValidationError("plan criteria do not match durable TaskState criteria")
         for criterion in plan.acceptance_criteria:
             updated = updated.revise_criterion(criterion, updated_at=now)
 

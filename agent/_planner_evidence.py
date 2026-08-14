@@ -57,9 +57,7 @@ def validate_provenance(
         if not resource.mutating or not resource.evidence_ids:
             continue
         linked_refs = {
-            ref
-            for evidence_id in resource.evidence_ids
-            for ref in evidence_refs[evidence_id]
+            ref for evidence_id in resource.evidence_ids for ref in evidence_refs[evidence_id]
         }
         if resource.reference not in linked_refs:
             raise PlannerValidationError(

@@ -14,12 +14,10 @@ from tools.onec import CapabilityName, OneCTools
 from ._planner_identity import expected_plan_id
 from ._planner_schema import planner_output_schema
 from ._planner_types import PlannerBudget
-from .discovery import DiscoveryBundle, DiscoverySourceKind
+from .discovery import DiscoveryBundle, DiscoveryProvenance, DiscoverySourceKind
 from .state import TaskState
 
-_READ_ONLY_FOLLOW_UPS = frozenset(
-    {CapabilityName.SEARCH_CODE, CapabilityName.READ_TEXT}
-)
+_READ_ONLY_FOLLOW_UPS = frozenset({CapabilityName.SEARCH_CODE, CapabilityName.READ_TEXT})
 _SYSTEM_POLICY = """You are the planning stage of a 1C development agent.
 Produce the smallest evidence-backed executable plan for the user goal.
 Planning is strictly read-only. You may request only the declared semantic search_code/read_text tools.
@@ -94,16 +92,8 @@ def build_planner_request(
         payload = {
             "evidence_id": snippet.snippet_id,
             "reason": snippet.reason,
-            "source_path": (
-                None
-                if snippet.source_path is None
-                else snippet.source_path.value
-            ),
-            "target": (
-                None
-                if snippet.target is None
-                else snippet.target.reference
-            ),
+            "source_path": (None if snippet.source_path is None else snippet.source_path.value),
+            "target": (None if snippet.target is None else snippet.target.reference),
             "text": snippet.text,
         }
         segments.append(
@@ -125,11 +115,7 @@ def build_planner_request(
                 "discovery-questions",
                 ContextSegmentKind.TOOL_EVIDENCE,
                 json.dumps(
-                    {
-                        "unresolved_questions": (
-                            discovery.unresolved_questions
-                        )
-                    },
+                    {"unresolved_questions": (discovery.unresolved_questions)},
                     ensure_ascii=False,
                     sort_keys=True,
                     separators=(",", ":"),
@@ -152,9 +138,7 @@ def build_planner_request(
         for schema in semantic_tool_schemas(tools.capabilities())
         if schema.name in _READ_ONLY_FOLLOW_UPS
     )
-    request_id = (
-        f"{expected_plan_id(state.task_id, next_revision)}-turn-{turn}"
-    )
+    request_id = f"{expected_plan_id(state.task_id, next_revision)}-turn-{turn}"
     return ModelRequest(
         request_id=request_id,
         segments=tuple(segments),
@@ -192,13 +176,11 @@ def _task_state_context(state: TaskState) -> str:
     )
 
 
-def _provenance_text(provenance: object) -> str:
-    origin = getattr(provenance, "origin")
-    revision = getattr(provenance, "revision")
-    path = getattr(provenance, "path")
-    line_start = getattr(provenance, "line_start")
-    line_end = getattr(provenance, "line_end")
-    line_range = (
-        "" if line_start is None else f":{line_start}-{line_end}"
-    )
+def _provenance_text(provenance: DiscoveryProvenance) -> str:
+    origin = provenance.origin
+    revision = provenance.revision
+    path = provenance.path
+    line_start = provenance.line_start
+    line_end = provenance.line_end
+    line_range = "" if line_start is None else f":{line_start}-{line_end}"
     return f"{origin}@{revision}:{path}{line_range}"

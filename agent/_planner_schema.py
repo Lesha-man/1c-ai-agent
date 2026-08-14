@@ -15,8 +15,8 @@ from ._planner_types import (
     ExpectedMutationClass,
     PlanChangeClass,
     PlannedResourceKind,
-    PlanStepKind,
     PlanningDecision,
+    PlanStepKind,
 )
 from .state import VerificationKind
 
@@ -37,11 +37,7 @@ _CAPABILITY = _enum_schema(
     max_length=128,
 )
 _VERIFICATION_KIND = _enum_schema(
-    tuple(
-        item.value
-        for item in VerificationKind
-        if item is not VerificationKind.CUSTOM
-    )
+    tuple(item.value for item in VerificationKind if item is not VerificationKind.CUSTOM)
 )
 _STRING_LIST = JsonSchema(
     JsonType.ARRAY,
@@ -60,9 +56,7 @@ _RESOURCE = JsonSchema(
         JsonProperty("resource_id", _ID),
         JsonProperty(
             "kind",
-            _enum_schema(
-                tuple(item.value for item in PlannedResourceKind)
-            ),
+            _enum_schema(tuple(item.value for item in PlannedResourceKind)),
         ),
         JsonProperty("reference", _TEXT),
         JsonProperty("mutating", JsonSchema(JsonType.BOOLEAN)),
@@ -173,9 +167,7 @@ _PLAN = JsonSchema(
         ),
         JsonProperty(
             "expected_mutation",
-            _enum_schema(
-                tuple(item.value for item in ExpectedMutationClass)
-            ),
+            _enum_schema(tuple(item.value for item in ExpectedMutationClass)),
         ),
         JsonProperty(
             "resources",

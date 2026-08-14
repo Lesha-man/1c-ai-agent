@@ -16,9 +16,7 @@ MAX_PLAN_LIST_ITEMS = 12
 MAX_PLAN_TEXT_CHARS = 2048
 MAX_PLAN_PROVENANCE_IDS = 32
 
-_READ_ONLY_PLANNING_CAPABILITIES = frozenset(
-    {CapabilityName.SEARCH_CODE, CapabilityName.READ_TEXT}
-)
+_READ_ONLY_PLANNING_CAPABILITIES = frozenset({CapabilityName.SEARCH_CODE, CapabilityName.READ_TEXT})
 _TAUTOLOGICAL_CRITERION_PHRASES = (
     "file changed",
     "file is changed",
@@ -147,17 +145,13 @@ class PlanStep:
         )
         _require_unique(self.depends_on, "step depends_on")
         if not self.capabilities:
-            raise PlannerValidationError(
-                "plan step requires at least one semantic capability"
-            )
+            raise PlannerValidationError("plan step requires at least one semantic capability")
         if not isinstance(self.mutates, bool):
             raise PlannerValidationError("step mutates must be a boolean")
         if self.kind is PlanStepKind.DISCOVERY:
             if self.mutates:
                 raise PlannerValidationError("planning discovery step cannot mutate")
-            if any(
-                item not in _READ_ONLY_PLANNING_CAPABILITIES for item in self.capabilities
-            ):
+            if any(item not in _READ_ONLY_PLANNING_CAPABILITIES for item in self.capabilities):
                 raise PlannerValidationError(
                     "planning discovery step may use only search-code/read-text"
                 )
@@ -222,9 +216,7 @@ class Plan:
         if not isinstance(self.change_class, PlanChangeClass):
             raise PlannerValidationError("change_class must be a PlanChangeClass")
         if not isinstance(self.expected_mutation, ExpectedMutationClass):
-            raise PlannerValidationError(
-                "expected_mutation must be an ExpectedMutationClass"
-            )
+            raise PlannerValidationError("expected_mutation must be an ExpectedMutationClass")
         if not self.resources or len(self.resources) > MAX_PLAN_RESOURCES:
             raise PlannerValidationError("plan resources must be within the bounded size")
         if not self.implementation_steps or len(self.implementation_steps) > MAX_PLAN_STEPS:
@@ -232,13 +224,9 @@ class Plan:
                 "plan implementation steps must be within the bounded size"
             )
         if not self.verification_steps or len(self.verification_steps) > MAX_PLAN_VERIFICATIONS:
-            raise PlannerValidationError(
-                "plan verification steps must be within the bounded size"
-            )
+            raise PlannerValidationError("plan verification steps must be within the bounded size")
         if not self.acceptance_criteria or len(self.acceptance_criteria) > MAX_PLAN_CRITERIA:
-            raise PlannerValidationError(
-                "plan acceptance criteria must be within the bounded size"
-            )
+            raise PlannerValidationError("plan acceptance criteria must be within the bounded size")
         for name, values in (
             ("preconditions", self.preconditions),
             ("risks", self.risks),
@@ -280,14 +268,9 @@ class Plan:
                 )
             unknown_dependencies = sorted(set(step.depends_on) - seen_steps)
             if unknown_dependencies:
-                raise PlannerValidationError(
-                    "step dependencies must reference earlier plan steps"
-                )
+                raise PlannerValidationError("step dependencies must reference earlier plan steps")
             seen_steps.add(step.step_id)
-        step_index = {
-            item.step_id: index
-            for index, item in enumerate(self.implementation_steps)
-        }
+        step_index = {item.step_id: index for index, item in enumerate(self.implementation_steps)}
         for resource in self.resources:
             if (
                 resource.discovery_step_id is not None
@@ -310,8 +293,7 @@ class Plan:
                     if (
                         resource.resource_id in consumer.resource_ids
                         and consumer.kind is PlanStepKind.IMPLEMENTATION
-                        and step_index[resource.discovery_step_id]
-                        >= step_index[consumer.step_id]
+                        and step_index[resource.discovery_step_id] >= step_index[consumer.step_id]
                     ):
                         raise PlannerValidationError(
                             "resource discovery step must precede its implementation step"
@@ -323,9 +305,7 @@ class Plan:
             if step.kind is PlanStepKind.IMPLEMENTATION and step.mutates
             for resource_id in step.resource_ids
         }
-        expected_mutated_resources = {
-            item.resource_id for item in self.resources if item.mutating
-        }
+        expected_mutated_resources = {item.resource_id for item in self.resources if item.mutating}
         if mutated_resources != expected_mutated_resources:
             raise PlannerValidationError(
                 "mutating resources must exactly match resources used by mutating implementation steps"
@@ -333,18 +313,12 @@ class Plan:
 
         required = set(self.required_capabilities)
         if not required:
-            raise PlannerValidationError(
-                "plan requires at least one semantic capability"
-            )
+            raise PlannerValidationError("plan requires at least one semantic capability")
         used = {
-            capability
-            for step in self.implementation_steps
-            for capability in step.capabilities
+            capability for step in self.implementation_steps for capability in step.capabilities
         }
         used.update(
-            item.capability
-            for item in self.verification_steps
-            if item.capability is not None
+            item.capability for item in self.verification_steps if item.capability is not None
         )
         if used != required:
             raise PlannerValidationError(
@@ -353,29 +327,24 @@ class Plan:
 
         criterion_ids = {item.criterion_id for item in self.acceptance_criteria}
         verified: set[str] = set()
-        for step in self.verification_steps:
-            unknown_resources = sorted(set(step.resource_ids) - resource_ids)
+        for verification in self.verification_steps:
+            unknown_resources = sorted(set(verification.resource_ids) - resource_ids)
             if unknown_resources:
                 raise PlannerValidationError(
                     f"verification references unknown resources: {unknown_resources}"
                 )
-            unknown_criteria = sorted(set(step.criterion_ids) - criterion_ids)
+            unknown_criteria = sorted(set(verification.criterion_ids) - criterion_ids)
             if unknown_criteria:
                 raise PlannerValidationError(
                     f"verification references unknown criteria: {unknown_criteria}"
                 )
-            verified.update(step.criterion_ids)
+            verified.update(verification.criterion_ids)
         if verified != criterion_ids:
-            raise PlannerValidationError(
-                "every acceptance criterion must have a verification step"
-            )
+            raise PlannerValidationError("every acceptance criterion must have a verification step")
         for criterion in self.acceptance_criteria:
             _validate_observable_criterion(criterion)
 
-        if not any(
-            item.kind is PlanStepKind.IMPLEMENTATION
-            for item in self.implementation_steps
-        ):
+        if not any(item.kind is PlanStepKind.IMPLEMENTATION for item in self.implementation_steps):
             raise PlannerValidationError("executable plan requires an implementation step")
 
 

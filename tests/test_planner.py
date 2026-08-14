@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from collections.abc import Mapping
 from typing import cast
 
 import pytest
@@ -124,10 +125,8 @@ def _tools(*, run_test: bool = True) -> tuple[OneCTools, FakeTools]:
 def _state(goal: str | None = None) -> TaskState:
     return TaskState.create(
         task_id="task-24",
-        goal=goal or (
-            "When the user posts the fixture document, "
-            "the calculated total must be correct"
-        ),
+        goal=goal
+        or ("When the user posts the fixture document, the calculated total must be correct"),
         created_at=NOW,
     )
 
@@ -139,11 +138,7 @@ def _bundle(
     ambiguous: bool = False,
 ) -> DiscoveryBundle:
     source = SourcePath(path)
-    target = (
-        ConfigurationTarget("CommonModule", "Calculation")
-        if path.endswith(".bsl")
-        else None
-    )
+    target = ConfigurationTarget("CommonModule", "Calculation") if path.endswith(".bsl") else None
     snippet = DiscoverySnippet(
         "evidence-1",
         DiscoverySourceKind.SOURCE,
@@ -206,50 +201,59 @@ def _plan(
             "task_goal": state.goal,
             "rationale": "Change only the evidence-backed module.",
             "change_class": ("metadata" if path.endswith(".xml") else "code-only"),
-            "expected_mutation": ("configuration-change" if path.endswith(".xml") else "source-edit"),
-            "resources": [{
-                "resource_id": "r1",
-                "kind": "source-path",
-                "reference": path,
-                "mutating": True,
-                "justification": "Direct discovery match.",
-                "evidence_ids": [evidence],
-            }],
-            "implementation_steps": [{
-                "step_id": "edit",
-                "kind": "implementation",
-                "summary": "Apply the narrow source edit.",
-                "resource_ids": ["r1"],
-                "capabilities": ["write_text"],
-                "depends_on": [],
-                "mutates": True,
-            }],
+            "expected_mutation": (
+                "configuration-change" if path.endswith(".xml") else "source-edit"
+            ),
+            "resources": [
+                {
+                    "resource_id": "r1",
+                    "kind": "source-path",
+                    "reference": path,
+                    "mutating": True,
+                    "justification": "Direct discovery match.",
+                    "evidence_ids": [evidence],
+                }
+            ],
+            "implementation_steps": [
+                {
+                    "step_id": "edit",
+                    "kind": "implementation",
+                    "summary": "Apply the narrow source edit.",
+                    "resource_ids": ["r1"],
+                    "capabilities": ["write_text"],
+                    "depends_on": [],
+                    "mutates": True,
+                }
+            ],
             "required_capabilities": ["write_text", verification_cap],
             "preconditions": ["The discovered source is current."],
             "risks": [],
             "unknowns": [],
-            "verification_steps": [{
-                "verification_id": "accept",
-                "kind": verification,
-                "summary": "Verify the requested observable outcome.",
-                "resource_ids": ["r1"],
-                "criterion_ids": ["criterion-1"],
-                "capability": verification_cap,
-            }],
-            "acceptance_criteria": [{
-                "criterion_id": "criterion-1",
-                "requirement": (
-                    "Posting the fixture document produces the "
-                    "expected calculated total."
-                ),
-                "verification_kind": verification,
-            }],
+            "verification_steps": [
+                {
+                    "verification_id": "accept",
+                    "kind": verification,
+                    "summary": "Verify the requested observable outcome.",
+                    "resource_ids": ["r1"],
+                    "criterion_ids": ["criterion-1"],
+                    "capability": verification_cap,
+                }
+            ],
+            "acceptance_criteria": [
+                {
+                    "criterion_id": "criterion-1",
+                    "requirement": (
+                        "Posting the fixture document produces the expected calculated total."
+                    ),
+                    "verification_kind": verification,
+                }
+            ],
             "provenance_ids": [evidence],
         },
     }
 
 
-def _response(payload: dict[str, object]) -> RawModelResponse:
+def _response(payload: Mapping[str, object]) -> RawModelResponse:
     return RawModelResponse(
         ModelFinishReason.STOP,
         structured_output_json=json.dumps(payload),
@@ -305,17 +309,17 @@ async def test_follow_up_search_can_resolve_ambiguity() -> None:
         evidence="followup-call-1",
         path="CommonModules/Resolved/Ext/Module.bsl",
     )
-    model = ScriptedModel((
-        ScriptedStep(
-            response=RawModelResponse(
-                ModelFinishReason.TOOL_CALLS,
-                tool_calls=(
-                    RawToolCall("call-1", "search_code", '{"query":"Resolved"}'),
-                ),
-            )
-        ),
-        ScriptedStep(response=_response(final)),
-    ))
+    model = ScriptedModel(
+        (
+            ScriptedStep(
+                response=RawModelResponse(
+                    ModelFinishReason.TOOL_CALLS,
+                    tool_calls=(RawToolCall("call-1", "search_code", '{"query":"Resolved"}'),),
+                )
+            ),
+            ScriptedStep(response=_response(final)),
+        )
+    )
     result = await Planner(model, tools).plan(
         state,
         _bundle(state, ambiguous=True),
@@ -331,14 +335,16 @@ async def test_mutating_or_native_model_tool_never_executes() -> None:
     state = _state()
     tools, raw = _tools()
     for name in ("write_text", "mcp.call_tool"):
-        model = ScriptedModel((
-            ScriptedStep(
-                response=RawModelResponse(
-                    ModelFinishReason.TOOL_CALLS,
-                    tool_calls=(RawToolCall("c1", name, "{}"),),
-                )
-            ),
-        ))
+        model = ScriptedModel(
+            (
+                ScriptedStep(
+                    response=RawModelResponse(
+                        ModelFinishReason.TOOL_CALLS,
+                        tool_calls=(RawToolCall("c1", name, "{}"),),
+                    )
+                ),
+            )
+        )
         result = await Planner(model, tools).plan(state, _bundle(state), now=NOW)
         assert result.state.status is TaskStatus.BLOCKED
         assert raw.mutations == []

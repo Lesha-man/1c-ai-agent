@@ -41,9 +41,7 @@ def decode_plan(
 
     resources = decode_resources(value["resources"])
     required = tuple(CapabilityName(item) for item in value["required_capabilities"])
-    unavailable = sorted(
-        item.value for item in required if item not in available_capabilities
-    )
+    unavailable = sorted(item.value for item in required if item not in available_capabilities)
     if unavailable:
         raise PlannerUnsupportedError(
             f"plan requires unavailable semantic capabilities: {unavailable}"

@@ -37,9 +37,7 @@ def decode_steps(values: list[dict[str, Any]]) -> tuple[PlanStep, ...]:
             kind=PlanStepKind(item["kind"]),
             summary=item["summary"],
             resource_ids=tuple(item["resource_ids"]),
-            capabilities=tuple(
-                CapabilityName(name) for name in item["capabilities"]
-            ),
+            capabilities=tuple(CapabilityName(name) for name in item["capabilities"]),
             depends_on=tuple(item["depends_on"]),
             mutates=item["mutates"],
         )
@@ -60,11 +58,7 @@ def decode_verifications(
                 summary=item["summary"],
                 resource_ids=tuple(item["resource_ids"]),
                 criterion_ids=tuple(item["criterion_ids"]),
-                capability=(
-                    None
-                    if raw_capability is None
-                    else CapabilityName(raw_capability)
-                ),
+                capability=(None if raw_capability is None else CapabilityName(raw_capability)),
             )
         )
     return tuple(result)
@@ -74,22 +68,14 @@ def decode_criteria(
     values: list[dict[str, Any]],
     state: TaskState,
 ) -> tuple[AcceptanceCriterion, ...]:
-    existing = {
-        item.criterion_id: item for item in state.acceptance_criteria
-    }
+    existing = {item.criterion_id: item for item in state.acceptance_criteria}
     incoming_ids = {item["criterion_id"] for item in values}
     if existing and incoming_ids != set(existing):
-        raise PlannerValidationError(
-            "replanning must preserve existing acceptance criterion IDs"
-        )
+        raise PlannerValidationError("replanning must preserve existing acceptance criterion IDs")
     return tuple(
         AcceptanceCriterion(
             criterion_id=item["criterion_id"],
-            revision=(
-                1
-                if not existing
-                else existing[item["criterion_id"]].revision + 1
-            ),
+            revision=(1 if not existing else existing[item["criterion_id"]].revision + 1),
             requirement=item["requirement"],
             verification_kind=VerificationKind(item["verification_kind"]),
         )
