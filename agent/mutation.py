@@ -353,9 +353,8 @@ def _classify_path(parts: tuple[str, ...], value: str) -> tuple[_PathMutationKin
             _PathMutationKind.STRUCTURAL,
             "configuration-root metadata is conservatively database-configuration structural",
         )
-    if (
-        ("Forms" in parts or (parts and parts[0] == "CommonForms"))
-        and value.casefold().endswith(".xml")
+    if ("Forms" in parts or (parts and parts[0] == "CommonForms")) and value.casefold().endswith(
+        ".xml"
     ):
         return _PathMutationKind.FORM, "managed-form XML path => form/interface-only"
     if parts and parts[0] in _STRUCTURAL_ROOTS and value.casefold().endswith(".xml"):
