@@ -1,0 +1,528 @@
+from __future__ import annotations
+
+import hashlib
+import json
+from dataclasses import dataclass
+from enum import StrEnum
+from typing import Any
+
+from tools.model import (
+    ContextBudget,
+    ContextSegment,
+    ContextSegmentKind,
+    JsonProperty,
+    JsonSchema,
+    JsonType,
+    ModelControls,
+    ModelGateway,
+    ModelRequest,
+)
+from tools.onec import SourcePath
+from tools.workspace import Workspace, WorkspaceError, WorkspacePath
+
+from ._executor_types import SourceEdit
+from ._planner_types import Plan
+from .state import MutationState, TaskState, ToolOutcomeStatus
+from .verifier import VerificationOutcome, VerificationReport
+
+_MAX_CONTEXT = 24_000
+_MAX_SOURCE_CONTEXT = 8_000
+_MAX_DIAG = 1_200
+_MAX_ATTEMPTS_IN_CONTEXT = 6
+
+
+class CorrectiveDecision(StrEnum):
+    RETRY = "retry"
+    REPLAN = "replan"
+    NEEDS_HUMAN = "needs_human"
+    UNSUPPORTED = "unsupported"
+    STOP_FAILED = "stop_failed"
+    BLOCKED = "blocked"
+    CANCELLED = "cancelled"
+    EXHAUSTED = "exhausted"
+    REPEATED_FAILURE = "repeated_failure"
+    CYCLE = "cycle"
+    RECONCILE_REQUIRED = "reconcile_required"
+
+
+@dataclass(frozen=True, slots=True)
+class SourceContext:
+    path: SourcePath
+    sha256: str
+    content: str
+
+
+@dataclass(frozen=True, slots=True)
+class CorrectiveContext:
+    failure_signature: str
+    content: str
+    evidence_ids: tuple[str, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class CorrectiveAction:
+    decision: CorrectiveDecision
+    diagnosis: str
+    justification: str
+    evidence_ids: tuple[str, ...] = ()
+    edits: tuple[SourceEdit, ...] = ()
+    verification_only: bool = False
+    failure_signature: str = ""
+
+
+class RetryController:
+    """Deterministic retry gates around one bounded structured model turn."""
+
+    def __init__(self, model: ModelGateway) -> None:
+        self._model = model
+
+    async def propose(
+        self,
+        state: TaskState,
+        plan: Plan,
+        report: VerificationReport,
+        *,
+        workspace: Workspace | None = None,
+        controls: ModelControls = ModelControls(),
+    ) -> CorrectiveAction:
+        signature = report.failure_signature
+        if report.completed:
+            return _stop(CorrectiveDecision.STOP_FAILED, "task is already complete", signature)
+        outcomes = {item.outcome for item in report.results}
+        if VerificationOutcome.CANCELLED in outcomes:
+            return _stop(CorrectiveDecision.CANCELLED, "verification was cancelled", signature)
+        if VerificationOutcome.UNSUPPORTED in outcomes:
+            return _stop(
+                CorrectiveDecision.UNSUPPORTED,
+                "required verification capability is unsupported",
+                signature,
+            )
+        if VerificationOutcome.BLOCKED in outcomes:
+            return _stop(
+                CorrectiveDecision.BLOCKED,
+                "required verification is explicitly blocked",
+                signature,
+            )
+        if len(state.attempts) >= state.max_attempts:
+            return _stop(CorrectiveDecision.EXHAUSTED, "attempt budget exhausted", signature)
+        if has_unresolved_unknown_mutation(state):
+            return _stop(
+                CorrectiveDecision.RECONCILE_REQUIRED,
+                (
+                    "unresolved unknown mutation requires reconciliation or disposable "
+                    "fixture recreation"
+                ),
+                signature,
+            )
+        if _same_failure_seen(state, signature):
+            return _stop(
+                CorrectiveDecision.REPEATED_FAILURE,
+                "identical deterministic failure signature already occurred",
+                signature,
+            )
+        if _has_cycle(state):
+            return _stop(
+                CorrectiveDecision.CYCLE,
+                "attempt states entered an equivalent-state cycle",
+                signature,
+            )
+
+        try:
+            source_context = _read_source_context(plan, workspace)
+            context = build_corrective_context(
+                state,
+                plan,
+                report,
+                source_context=source_context,
+            )
+        except (WorkspaceError, ValueError) as exc:
+            return _stop(
+                CorrectiveDecision.BLOCKED,
+                f"corrective context unavailable: {exc}",
+                signature,
+            )
+        request = ModelRequest(
+            request_id=f"repair-{state.task_id}-{len(state.attempts) + 1}",
+            segments=(
+                ContextSegment(
+                    "repair-policy",
+                    ContextSegmentKind.SYSTEM_POLICY,
+                    (
+                        "Choose the smallest evidence-backed correction. Never claim verification. "
+                        "Return retry only with material edits, or verification_only only when a "
+                        "non-deterministic/unavailable check justifies a rerun. Do not replay "
+                        "unknown mutations. Stay within the supplied source paths."
+                    ),
+                ),
+                ContextSegment(
+                    "repair-state",
+                    ContextSegmentKind.TASK_STATE,
+                    context.content,
+                    provenance="durable TaskState + bounded verification evidence",
+                ),
+                ContextSegment(
+                    "repair-goal",
+                    ContextSegmentKind.USER_GOAL,
+                    state.goal,
+                    provenance="task goal",
+                ),
+            ),
+            output_schema=_corrective_schema(),
+            budget=ContextBudget(
+                max_total_chars=40_000,
+                max_segment_chars=26_000,
+                max_segments=8,
+                max_output_schema_chars=12_000,
+                max_structured_output_chars=32_768,
+            ),
+        )
+        result = await self._model.invoke(request, controls)
+        if not result.succeeded or result.structured_output_json is None:
+            detail = "model repair decision failed"
+            if result.failure is not None:
+                detail += f": {result.failure.kind.value}: {result.failure.message}"
+            return _stop(CorrectiveDecision.BLOCKED, detail, signature)
+        try:
+            payload = json.loads(result.structured_output_json)
+            action = _parse_action(payload, signature)
+            _validate_action(action, context, plan, report)
+        except (TypeError, ValueError, KeyError) as exc:
+            return _stop(
+                CorrectiveDecision.BLOCKED,
+                f"invalid corrective model decision: {exc}",
+                signature,
+            )
+        return action
+
+
+def build_corrective_context(
+    state: TaskState,
+    plan: Plan,
+    report: VerificationReport,
+    *,
+    source_context: tuple[SourceContext, ...] = (),
+) -> CorrectiveContext:
+    failed = [
+        {
+            "criterion_id": item.criterion_id,
+            "outcome": item.outcome.value,
+            "diagnostic": item.diagnostic[:_MAX_DIAG],
+            "evidence_ids": list(item.evidence_ids),
+        }
+        for item in report.results
+        if item.outcome is not VerificationOutcome.PASSED
+    ]
+    attempts: list[dict[str, object]] = []
+    for attempt in state.attempts[-_MAX_ATTEMPTS_IN_CONTEXT:]:
+        attempts.append(
+            {
+                "attempt_number": attempt.attempt_number,
+                "attempt_id": attempt.attempt_id,
+                "status": attempt.status.value,
+                "changed_resources": list(attempt.changed_resources),
+                "diff_evidence_ids": list(attempt.diff_evidence_ids),
+                "failure_diagnosis": (attempt.failure_diagnosis or "")[:_MAX_DIAG],
+                "tool_failures": [
+                    {
+                        "capability": outcome.capability.value,
+                        "status": outcome.status.value,
+                        "failure_kind": None
+                        if outcome.failure_kind is None
+                        else outcome.failure_kind.value,
+                        "diagnostic": (outcome.diagnostic or "")[:_MAX_DIAG],
+                    }
+                    for outcome in attempt.tool_outcomes
+                    if outcome.status is not ToolOutcomeStatus.SUCCEEDED
+                ],
+            }
+        )
+    sources = [
+        {
+            "path": item.path.value,
+            "sha256": item.sha256,
+            "content": item.content[:_MAX_SOURCE_CONTEXT],
+        }
+        for item in source_context
+    ]
+    skills = [
+        {
+            "evidence_id": item.evidence_id,
+            "source": item.source,
+            "summary": item.summary[:600],
+        }
+        for item in state.evidence
+        if "skill" in item.source.casefold() or "skill" in item.evidence_id.casefold()
+    ][-8:]
+    mutation = [
+        {
+            "attempt_id": attempt.attempt_id,
+            "outcomes": [
+                {
+                    "capability": outcome.capability.value,
+                    "mutation_state": outcome.mutation_state.value,
+                    "failure_kind": None
+                    if outcome.failure_kind is None
+                    else outcome.failure_kind.value,
+                }
+                for outcome in attempt.tool_outcomes
+                if outcome.mutation_state is not MutationState.NOT_APPLICABLE
+            ],
+        }
+        for attempt in state.attempts[-3:]
+    ]
+    latest_diff_ids = set(state.attempts[-1].diff_evidence_ids) if state.attempts else set()
+    diff_evidence = [
+        {
+            "evidence_id": item.evidence_id,
+            "summary": item.summary[:_MAX_DIAG],
+            "artifact_ref": item.artifact_ref,
+        }
+        for item in state.evidence
+        if item.evidence_id in latest_diff_ids
+    ]
+    mutation_classification = [
+        {
+            "evidence_id": item.evidence_id,
+            "summary": item.summary[:_MAX_DIAG],
+            "artifact_ref": item.artifact_ref,
+        }
+        for item in state.evidence
+        if "mutation" in item.source.casefold()
+    ][-4:]
+    payload: dict[str, Any] = {
+        "task_id": state.task_id,
+        "plan_id": plan.plan_id,
+        "plan_revision": plan.revision,
+        "failure_signature": report.failure_signature,
+        "failed_criteria": failed,
+        "attempts": attempts,
+        "source_context": sources,
+        "mutation": mutation,
+        "mutation_classification": mutation_classification,
+        "current_diff_evidence": diff_evidence,
+        "selected_skill_provenance": skills,
+        "allowed_capabilities": sorted(item.value for item in plan.required_capabilities),
+        "remaining_attempts": max(0, state.max_attempts - len(state.attempts)),
+    }
+    content = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    if len(content) > _MAX_CONTEXT:
+        payload["attempts"] = attempts[-2:]
+        for item in payload["source_context"]:
+            item["content"] = item["content"][:2000]
+        content = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    if len(content) > _MAX_CONTEXT:
+        payload["source_context"] = [
+            {"path": item["path"], "sha256": item["sha256"], "content": ""}
+            for item in payload["source_context"]
+        ]
+        payload["attempts"] = attempts[-1:]
+        payload["selected_skill_provenance"] = skills[-2:]
+        content = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    if len(content) > _MAX_CONTEXT:
+        raise ValueError("bounded corrective context exceeds hard repair context budget")
+    evidence_ids = tuple(
+        dict.fromkeys(
+            evidence_id
+            for item in report.results
+            for evidence_id in item.evidence_ids
+        )
+    )
+    return CorrectiveContext(report.failure_signature, content, evidence_ids)
+
+
+def _read_source_context(
+    plan: Plan,
+    workspace: Workspace | None,
+) -> tuple[SourceContext, ...]:
+    if workspace is None:
+        return ()
+    result: list[SourceContext] = []
+    for resource in plan.resources:
+        if not resource.mutating or not resource.reference.casefold().endswith(".bsl"):
+            continue
+        path = SourcePath(resource.reference)
+        content = workspace.read_bytes(WorkspacePath(path.value))
+        result.append(
+            SourceContext(
+                path,
+                hashlib.sha256(content).hexdigest(),
+                content.decode("utf-8", errors="replace"),
+            )
+        )
+    return tuple(result)
+
+
+def _parse_action(payload: object, signature: str) -> CorrectiveAction:
+    if not isinstance(payload, dict):
+        raise TypeError("corrective output must be an object")
+    decision = CorrectiveDecision(str(payload["decision"]))
+    edits_value = payload["edits"]
+    if not isinstance(edits_value, list):
+        raise TypeError("edits must be an array")
+    edits: list[SourceEdit] = []
+    for item in edits_value:
+        if not isinstance(item, dict):
+            raise TypeError("edit must be an object")
+        edits.append(
+            SourceEdit(
+                SourcePath(str(item["path"])),
+                str(item["expected_sha256"]),
+                str(item["content"]),
+            )
+        )
+    evidence = payload["evidence_ids"]
+    if not isinstance(evidence, list) or any(not isinstance(item, str) for item in evidence):
+        raise TypeError("evidence_ids must be a string array")
+    return CorrectiveAction(
+        decision,
+        str(payload["diagnosis"])[:2000],
+        str(payload["justification"])[:2000],
+        tuple(evidence),
+        tuple(edits),
+        bool(payload["verification_only"]),
+        signature,
+    )
+
+
+def _validate_action(
+    action: CorrectiveAction,
+    context: CorrectiveContext,
+    plan: Plan,
+    report: VerificationReport,
+) -> None:
+    if not set(action.evidence_ids).issubset(context.evidence_ids):
+        raise ValueError("corrective decision references evidence outside bounded context")
+    allowed_paths = {
+        item.reference
+        for item in plan.resources
+        if item.mutating and item.reference.casefold().endswith(".bsl")
+    }
+    if any(edit.path.value not in allowed_paths for edit in action.edits):
+        raise ValueError("corrective edit is outside plan-authorized source paths")
+    if len({edit.path for edit in action.edits}) != len(action.edits):
+        raise ValueError("corrective action contains duplicate source edits")
+    if action.decision is CorrectiveDecision.RETRY:
+        if not action.edits and not action.verification_only:
+            raise ValueError("retry requires material edits or justified verification-only rerun")
+        if action.edits and action.verification_only:
+            raise ValueError("retry cannot mix edits with verification_only")
+        if action.verification_only and any(
+            item.outcome is VerificationOutcome.FAILED for item in report.results
+        ):
+            raise ValueError("deterministic failed criterion cannot use verification-only retry")
+        for edit in action.edits:
+            if hashlib.sha256(edit.content.encode("utf-8")).hexdigest() == edit.expected_sha256:
+                raise ValueError("retry edit is a no-op")
+    elif action.edits or action.verification_only:
+        raise ValueError("non-retry decision cannot carry executable corrections")
+
+
+def _corrective_schema() -> JsonSchema:
+    edit = JsonSchema(
+        JsonType.OBJECT,
+        properties=(
+            JsonProperty("path", JsonSchema(JsonType.STRING, max_length=1024)),
+            JsonProperty("expected_sha256", JsonSchema(JsonType.STRING, max_length=64)),
+            JsonProperty("content", JsonSchema(JsonType.STRING, max_length=500_000)),
+        ),
+    )
+    return JsonSchema(
+        JsonType.OBJECT,
+        properties=(
+            JsonProperty(
+                "decision",
+                JsonSchema(
+                    JsonType.STRING,
+                    enum_values=(
+                        CorrectiveDecision.RETRY.value,
+                        CorrectiveDecision.REPLAN.value,
+                        CorrectiveDecision.NEEDS_HUMAN.value,
+                        CorrectiveDecision.UNSUPPORTED.value,
+                        CorrectiveDecision.STOP_FAILED.value,
+                    ),
+                ),
+            ),
+            JsonProperty("diagnosis", JsonSchema(JsonType.STRING, max_length=2000)),
+            JsonProperty("justification", JsonSchema(JsonType.STRING, max_length=2000)),
+            JsonProperty(
+                "evidence_ids",
+                JsonSchema(
+                    JsonType.ARRAY,
+                    items=JsonSchema(JsonType.STRING, max_length=256),
+                    max_items=32,
+                ),
+            ),
+            JsonProperty(
+                "edits",
+                JsonSchema(JsonType.ARRAY, items=edit, max_items=32),
+            ),
+            JsonProperty("verification_only", JsonSchema(JsonType.BOOLEAN)),
+        ),
+    )
+
+
+def has_unresolved_unknown_mutation(state: TaskState) -> bool:
+    resolved = {(item.attempt_id, item.operation_id) for item in state.mutation_resolutions}
+    return any(
+        outcome.mutation_state is MutationState.UNKNOWN
+        and (attempt.attempt_id, outcome.operation_id) not in resolved
+        for attempt in state.attempts
+        for outcome in attempt.tool_outcomes
+    )
+
+
+def _same_failure_seen(state: TaskState, signature: str) -> bool:
+    marker = f"failure_signature={signature}"
+    return any(marker in (attempt.failure_diagnosis or "") for attempt in state.attempts[:-1])
+
+
+def _has_cycle(state: TaskState) -> bool:
+    if len(state.attempts) < 4:
+        return False
+    fingerprints = [
+        _attempt_state_fingerprint(state, attempt.attempt_id)
+        for attempt in state.attempts[-4:]
+    ]
+    return (
+        all(fingerprints)
+        and fingerprints[0] == fingerprints[2]
+        and fingerprints[1] == fingerprints[3]
+    )
+
+
+def _attempt_state_fingerprint(
+    state: TaskState,
+    attempt_id: str,
+) -> tuple[tuple[str, str], ...]:
+    items: list[tuple[str, str]] = []
+    prefix = f"{attempt_id}:"
+    for evidence in state.evidence:
+        if evidence.source != "workspace.source-hash":
+            continue
+        if evidence.attempt_id != attempt_id and not evidence.evidence_id.startswith(prefix):
+            continue
+        parts: dict[str, str] = {}
+        for field in evidence.summary.split("; "):
+            key, separator, value = field.partition("=")
+            if separator:
+                parts[key] = value
+        path = parts.get("path")
+        after = parts.get("after_sha256")
+        if path and after:
+            items.append((path, after))
+    return tuple(sorted(items))
+
+
+def _stop(decision: CorrectiveDecision, reason: str, signature: str) -> CorrectiveAction:
+    return CorrectiveAction(decision, reason, reason, failure_signature=signature)
+
+
+__all__ = [
+    "CorrectiveAction",
+    "CorrectiveContext",
+    "CorrectiveDecision",
+    "RetryController",
+    "SourceContext",
+    "build_corrective_context",
+    "has_unresolved_unknown_mutation",
+]

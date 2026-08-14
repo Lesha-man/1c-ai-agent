@@ -48,7 +48,7 @@ from .state import (
 
 
 class CodeExecutor:
-    """Mechanical first-attempt executor for a validated code-only BSL plan."""
+    """Mechanical bounded executor for one code-only BSL attempt."""
 
     def __init__(self, tools: OneCTools, workspace: Workspace) -> None:
         self._tools = tools
@@ -67,13 +67,7 @@ class CodeExecutor:
         if state.status is not TaskStatus.EXECUTING:
             return _blocked_before_attempt(
                 state,
-                "first code-only attempt requires executing TaskState",
-                now=now,
-            )
-        if state.attempts:
-            return _blocked_before_attempt(
-                state,
-                "first code-only executor does not own retry attempts",
+                "code-only attempt requires executing TaskState",
                 now=now,
             )
         try:
@@ -207,7 +201,7 @@ class CodeExecutor:
                         attempt_id=attempt_id,
                         now=now,
                         reason=(
-                            "unsupported first-attempt implementation capability: "
+                            "unsupported code-only implementation capability: "
                             f"{capability.value}"
                         ),
                         task_baseline=task_baseline,
