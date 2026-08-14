@@ -16,6 +16,8 @@ explicit cleanup contract.
   their owning Issues.
 - `tests/golden/pack.py` validates the pack, enforces mutation scopes and materializes fresh
   fixture copies outside the repository.
+- `tests/golden/protection.py` fingerprints task/oracle/fixture source before a product-agent
+  run and verifies it remained unchanged afterward.
 - `scripts/validate-golden-pack.py` is the command-line validator/materializer.
 
 The checked-in `fixtures/onec/TestConfiguration` is immutable benchmark source. A run edits
@@ -43,10 +45,11 @@ files to make itself pass.
 
 ## Eligibility
 
-Eligibility is data, not a failed score. `code-business-rule`, `code-derived-value` and
-`discovery-indirect-module` are active on the current merged capabilities. Retry tasks are
-defined but remain `not-supported-yet` until the repair-loop capability is merged. Metadata,
-form and mixed tasks remain `not-supported-yet` until their owning capability Issues merge.
+Eligibility is data, not a failed score. The current merged capabilities activate
+`code-business-rule`, `code-derived-value`, `discovery-indirect-module`,
+`retry-designer-failure`, and `retry-enterprise-failure`. The retry, Enterprise-acceptance
+and cleanup/recovery coverage families became active when Issue #27 merged. Metadata, form
+and mixed tasks remain `not-supported-yet` until their owning capability Issues merge.
 
 When capabilities change, update the versioned manifest and coverage data rather than
 weakening an oracle. A successful write/load command is never sufficient acceptance:

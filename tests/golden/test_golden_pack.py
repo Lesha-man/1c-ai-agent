@@ -27,8 +27,17 @@ def test_pack_is_valid_and_exposes_current_coverage() -> None:
         "code-business-rule",
         "code-derived-value",
         "discovery-indirect-module",
+        "retry-designer-failure",
+        "retry-enterprise-failure",
     }
-    assert "retry-designer-failure" in report["not_supported_task_ids"]
+    assert set(report["not_supported_task_ids"]) == {
+        "metadata-simple-attribute",
+        "form-simple-control",
+        "mixed-code-metadata",
+    }
+    assert report["coverage"]["retry"] == "active"
+    assert report["coverage"]["enterprise-acceptance"] == "active"
+    assert report["coverage"]["cleanup-recovery"] == "active"
     assert report["coverage"]["metadata"] == "not-supported-yet"
 
 
@@ -48,6 +57,14 @@ def test_materialization_is_fresh_and_order_independent(tmp_path: Path) -> None:
     assert json.loads((second / ".golden-run.json").read_text(encoding="utf-8"))["task_id"] == (
         "code-derived-value"
     )
+
+
+def test_retry_tasks_materialize_after_repair_loop_merge(tmp_path: Path) -> None:
+    designer = materialize_task("retry-designer-failure", tmp_path / "retry-designer")
+    enterprise = materialize_task("retry-enterprise-failure", tmp_path / "retry-enterprise")
+
+    assert designer["task_id"] == "retry-designer-failure"
+    assert enterprise["task_id"] == "retry-enterprise-failure"
 
 
 def test_materializer_rejects_not_yet_supported_task(tmp_path: Path) -> None:
