@@ -184,8 +184,7 @@ def test_classifier_overflow_bounds_paths_and_preserves_planner_context() -> Non
     assert "bound 32" in classification.facts[0]
     assert any("first 32 path identities" in fact for fact in classification.facts)
     assert any(
-        "planner intent=code-only; actual class=unknown" in fact
-        for fact in classification.facts
+        "planner intent=code-only; actual class=unknown" in fact for fact in classification.facts
     )
 
 
