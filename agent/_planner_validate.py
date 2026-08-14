@@ -193,9 +193,7 @@ def _validate_verification(plan: Plan) -> None:
                 f"criterion {criterion.criterion_id!r} lacks matching verification"
             )
 
-    required_kinds = {
-        item.verification_kind for item in plan.acceptance_criteria if item.required
-    }
+    required_kinds = {item.verification_kind for item in plan.acceptance_criteria if item.required}
     if (
         plan.change_class
         in {

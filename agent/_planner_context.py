@@ -174,8 +174,7 @@ def visible_initial_evidence_ids(
     budget: PlannerBudget,
 ) -> frozenset[str]:
     return frozenset(
-        item.snippet_id
-        for item in discovery.snippets[: budget.max_initial_evidence_segments]
+        item.snippet_id for item in discovery.snippets[: budget.max_initial_evidence_segments]
     )
 
 

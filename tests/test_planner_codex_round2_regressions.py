@@ -40,7 +40,6 @@ from tools.onec import (
     Capability,
     CapabilityManifest,
     CapabilityName,
-    ConfigurationTarget,
     MutationEffect,
     OneCTools,
     SourcePath,
@@ -374,11 +373,7 @@ def test_static_verification_rejects_mutating_capabilities(
         for item in plan.required_capabilities
         if item is not CapabilityName.CHECK_CONFIGURATION
     )
-    required = (
-        base_required
-        if capability in base_required
-        else base_required + (capability,)
-    )
+    required = base_required if capability in base_required else base_required + (capability,)
     modified = replace(
         plan,
         verification_steps=(verification,),
@@ -396,7 +391,11 @@ def test_planner_context_discloses_omitted_discovery_evidence() -> None:
         truncated=True,
         truncation_reasons=("max snippets reached",),
     )
-    state = TaskState.create("task-context", "goal", NOW)
+    state = TaskState.create(
+        task_id="task-context",
+        goal="goal",
+        created_at=NOW,
+    )
     request = build_planner_request(
         state=state,
         discovery=discovery,
