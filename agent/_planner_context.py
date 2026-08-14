@@ -1,0 +1,204 @@
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass
+
+from tools.model import (
+    ContextSegment,
+    ContextSegmentKind,
+    ModelRequest,
+    semantic_tool_schemas,
+)
+from tools.onec import CapabilityName, OneCTools
+
+from ._planner_identity import expected_plan_id
+from ._planner_schema import planner_output_schema
+from ._planner_types import PlannerBudget
+from .discovery import DiscoveryBundle, DiscoverySourceKind
+from .state import TaskState
+
+_READ_ONLY_FOLLOW_UPS = frozenset(
+    {CapabilityName.SEARCH_CODE, CapabilityName.READ_TEXT}
+)
+_SYSTEM_POLICY = """You are the planning stage of a 1C development agent.
+Produce the smallest evidence-backed executable plan for the user goal.
+Planning is strictly read-only. You may request only the declared semantic search_code/read_text tools.
+Never invent objects, paths, native provider/MCP names, or unsupported capabilities.
+Every mutating resource needs matching discovery provenance or an explicit read-only discovery step.
+Acceptance criteria must describe observable user/business outcomes and executable verification.
+Return exactly the requested structured output. If evidence is ambiguous or missing, use needs-human; if a required capability is unavailable, use unsupported.
+"""
+
+
+@dataclass(frozen=True, slots=True)
+class FollowUpEvidence:
+    segment_id: str
+    content: str
+    provenance: str
+    resource_refs: tuple[str, ...] = ()
+
+
+def build_planner_request(
+    *,
+    state: TaskState,
+    discovery: DiscoveryBundle,
+    tools: OneCTools,
+    follow_up: tuple[FollowUpEvidence, ...],
+    turn: int,
+    budget: PlannerBudget,
+) -> ModelRequest:
+    next_revision = len(state.plan_revisions) + 1
+    segments: list[ContextSegment] = [
+        ContextSegment(
+            "planner-policy",
+            ContextSegmentKind.SYSTEM_POLICY,
+            _SYSTEM_POLICY,
+            "repository planner policy",
+        ),
+        ContextSegment(
+            "task-state",
+            ContextSegmentKind.TASK_STATE,
+            _task_state_context(state),
+            "TaskState durable planning seam",
+        ),
+        ContextSegment(
+            "user-goal",
+            ContextSegmentKind.USER_GOAL,
+            state.goal,
+            "TaskState.goal",
+        ),
+    ]
+    if discovery.selected_skill_ids:
+        segments.append(
+            ContextSegment(
+                "selected-skills",
+                ContextSegmentKind.SELECTED_SKILL,
+                json.dumps(
+                    {"selected_skill_ids": discovery.selected_skill_ids},
+                    ensure_ascii=False,
+                    sort_keys=True,
+                    separators=(",", ":"),
+                ),
+                "DiscoveryBundle.selected_skill_ids",
+            )
+        )
+    for index, snippet in enumerate(
+        discovery.snippets[: budget.max_initial_evidence_segments],
+        start=1,
+    ):
+        kind = (
+            ContextSegmentKind.SELECTED_SKILL
+            if snippet.kind is DiscoverySourceKind.SKILL
+            else ContextSegmentKind.TOOL_EVIDENCE
+        )
+        payload = {
+            "evidence_id": snippet.snippet_id,
+            "reason": snippet.reason,
+            "source_path": (
+                None
+                if snippet.source_path is None
+                else snippet.source_path.value
+            ),
+            "target": (
+                None
+                if snippet.target is None
+                else snippet.target.reference
+            ),
+            "text": snippet.text,
+        }
+        segments.append(
+            ContextSegment(
+                f"discovery-{index}",
+                kind,
+                json.dumps(
+                    payload,
+                    ensure_ascii=False,
+                    sort_keys=True,
+                    separators=(",", ":"),
+                ),
+                _provenance_text(snippet.provenance),
+            )
+        )
+    if discovery.unresolved_questions:
+        segments.append(
+            ContextSegment(
+                "discovery-questions",
+                ContextSegmentKind.TOOL_EVIDENCE,
+                json.dumps(
+                    {
+                        "unresolved_questions": (
+                            discovery.unresolved_questions
+                        )
+                    },
+                    ensure_ascii=False,
+                    sort_keys=True,
+                    separators=(",", ":"),
+                ),
+                "bounded discovery unresolved questions",
+            )
+        )
+    segments.extend(
+        ContextSegment(
+            item.segment_id,
+            ContextSegmentKind.TOOL_EVIDENCE,
+            item.content,
+            item.provenance,
+        )
+        for item in follow_up
+    )
+
+    schemas = tuple(
+        schema
+        for schema in semantic_tool_schemas(tools.capabilities())
+        if schema.name in _READ_ONLY_FOLLOW_UPS
+    )
+    request_id = (
+        f"{expected_plan_id(state.task_id, next_revision)}-turn-{turn}"
+    )
+    return ModelRequest(
+        request_id=request_id,
+        segments=tuple(segments),
+        tools=schemas,
+        output_schema=planner_output_schema(),
+    )
+
+
+def _task_state_context(state: TaskState) -> str:
+    next_revision = len(state.plan_revisions) + 1
+    payload = {
+        "task_id": state.task_id,
+        "goal": state.goal,
+        "status": state.status.value,
+        "next_plan_revision": next_revision,
+        "expected_plan_id": expected_plan_id(
+            state.task_id,
+            next_revision,
+        ),
+        "acceptance_criteria": [
+            {
+                "criterion_id": item.criterion_id,
+                "revision": item.revision,
+                "requirement": item.requirement,
+                "verification_kind": item.verification_kind.value,
+            }
+            for item in state.acceptance_criteria
+        ],
+    }
+    return json.dumps(
+        payload,
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+    )
+
+
+def _provenance_text(provenance: object) -> str:
+    origin = getattr(provenance, "origin")
+    revision = getattr(provenance, "revision")
+    path = getattr(provenance, "path")
+    line_start = getattr(provenance, "line_start")
+    line_end = getattr(provenance, "line_end")
+    line_range = (
+        "" if line_start is None else f":{line_start}-{line_end}"
+    )
+    return f"{origin}@{revision}:{path}{line_range}"
