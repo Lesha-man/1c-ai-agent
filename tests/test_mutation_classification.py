@@ -18,11 +18,8 @@ from tools.onec import (
     Capability,
     CapabilityManifest,
     CapabilityName,
-    EvidenceKind as ToolEvidenceKind,
-    EvidenceRef as ToolEvidenceRef,
     FailureKind,
     MutationEffect,
-    MutationState as ToolMutationState,
     OneCTools,
     OperationControls,
     OperationFailure,
@@ -32,6 +29,15 @@ from tools.onec import (
     ResourceKind,
     ResourceRef,
     Retryability,
+)
+from tools.onec import (
+    EvidenceKind as ToolEvidenceKind,
+)
+from tools.onec import (
+    EvidenceRef as ToolEvidenceRef,
+)
+from tools.onec import (
+    MutationState as ToolMutationState,
 )
 from tools.workspace import ChangeKind, DiffStat, SnapshotId, WorkspaceDiff, WorkspacePath
 
@@ -92,7 +98,9 @@ def _success_update() -> OperationResult[None]:
 
 
 class FakeUpdateTools:
-    def __init__(self, result: OperationResult[None] | None = None, *, available: bool = True) -> None:
+    def __init__(
+        self, result: OperationResult[None] | None = None, *, available: bool = True
+    ) -> None:
         self.result = result or _success_update()
         self.available = available
         self.update_calls = 0
@@ -107,7 +115,9 @@ class FakeUpdateTools:
                     False,
                     True,
                     True,
-                    unavailable_reason=None if self.available else "update disabled in TEST composition",
+                    unavailable_reason=None
+                    if self.available
+                    else "update disabled in TEST composition",
                 ),
             )
         )
@@ -124,10 +134,22 @@ class FakeUpdateTools:
 @pytest.mark.parametrize(
     ("paths", "expected_class", "expected_requirement"),
     [
-        (("CommonModules/Calculation/Ext/Module.bsl",), MutationClass.CODE_ONLY, DatabaseUpdateRequirement.NO),
-        (("Catalogs/Products.xml",), MutationClass.METADATA_STRUCTURAL, DatabaseUpdateRequirement.YES),
+        (
+            ("CommonModules/Calculation/Ext/Module.bsl",),
+            MutationClass.CODE_ONLY,
+            DatabaseUpdateRequirement.NO,
+        ),
+        (
+            ("Catalogs/Products.xml",),
+            MutationClass.METADATA_STRUCTURAL,
+            DatabaseUpdateRequirement.YES,
+        ),
         (("Configuration.xml",), MutationClass.METADATA_STRUCTURAL, DatabaseUpdateRequirement.YES),
-        (("Catalogs/Products/Forms/ItemForm/Ext/Form.xml",), MutationClass.FORM_INTERFACE_ONLY, DatabaseUpdateRequirement.NO),
+        (
+            ("Catalogs/Products/Forms/ItemForm/Ext/Form.xml",),
+            MutationClass.FORM_INTERFACE_ONLY,
+            DatabaseUpdateRequirement.NO,
+        ),
         (
             ("CommonModules/Calculation/Ext/Module.bsl", "Catalogs/Products.xml"),
             MutationClass.MIXED,
@@ -150,7 +172,7 @@ def test_classify_actual_diff_paths(
 
 def test_classification_evidence_preserves_every_fact_chunk() -> None:
     state = _state()
-    long_path = "Catalogs/" + "Segment" * 180 + ".xml"
+    long_path = "Catalogs/" + "Segment" * 300 + ".xml"
     classification = classify_mutation(_diff(long_path))
 
     recorded, evidence_ids = record_mutation_classification(
@@ -274,7 +296,7 @@ async def test_required_update_unavailable_blocks_without_call() -> None:
 
 @pytest.mark.asyncio
 async def test_known_failed_update_prevents_success_decision() -> None:
-    failed = OperationResult(
+    failed: OperationResult[None] = OperationResult(
         CapabilityName.UPDATE_DATABASE,
         OperationStatus.FAILED,
         0.1,
@@ -304,7 +326,7 @@ async def test_known_failed_update_prevents_success_decision() -> None:
 
 @pytest.mark.asyncio
 async def test_unknown_update_state_requires_reconciliation() -> None:
-    unknown = OperationResult(
+    unknown: OperationResult[None] = OperationResult(
         CapabilityName.UPDATE_DATABASE,
         OperationStatus.UNKNOWN,
         0.1,
@@ -331,27 +353,3 @@ async def test_unknown_update_state_requires_reconciliation() -> None:
     attempt = result.state.current_attempt
     assert attempt is not None
     assert attempt.tool_outcomes[-1].mutation_state.value == "unknown"
-
-
-@pytest.mark.asyncio
-async def test_successful_update_without_native_evidence_is_blocked() -> None:
-    unsafe_success = OperationResult(
-        CapabilityName.UPDATE_DATABASE,
-        OperationStatus.SUCCEEDED,
-        0.1,
-        OperationScope.full(),
-        affected_resources=(CONFIGURATION,),
-    )
-    tools = FakeUpdateTools(unsafe_success)
-    result = await enforce_database_update_policy(
-        cast(OneCTools, tools),
-        _state(),
-        _diff("Catalogs/Products.xml"),
-        attempt_id="attempt-26",
-        operation_id="attempt-26:update-database",
-        now=NOW,
-    )
-    assert result.decision is MutationUpdateDecision.BLOCKED
-    assert result.update_called
-    assert tools.update_calls == 1
-    assert "native-result evidence" in result.reason

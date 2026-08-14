@@ -7,13 +7,15 @@ from typing import Any
 from tools.onec import (
     DEFAULT_CONTROLS,
     CapabilityName,
-    EvidenceKind as ToolEvidenceKind,
     OneCTools,
     OperationControls,
     OperationResult,
     OperationScope,
     OperationStatus,
     ResourceKind,
+)
+from tools.onec import (
+    EvidenceKind as ToolEvidenceKind,
 )
 from tools.onec import MutationState as ToolMutationState
 from tools.workspace import WorkspaceDiff
@@ -129,18 +131,20 @@ def classify_mutation(
 ) -> MutationClassification:
     stats = diff.stats
     if not stats:
-        facts = ["actual diff contains no changed paths"]
-        _append_planner_fact(facts, planned_change_class, MutationClass.NO_OP)
-        return _classification(MutationClass.NO_OP, (), tuple(facts))
+        noop_facts = ["actual diff contains no changed paths"]
+        _append_planner_fact(noop_facts, planned_change_class, MutationClass.NO_OP)
+        return _classification(MutationClass.NO_OP, (), tuple(noop_facts))
     if len(stats) > _MAX_CLASSIFIED_PATHS:
-        facts = (
-            f"actual diff contains {len(stats)} paths, exceeding classifier bound "
-            f"{_MAX_CLASSIFIED_PATHS}",
+        overflow_facts = (
+            (
+                f"actual diff contains {len(stats)} paths, exceeding classifier bound "
+                f"{_MAX_CLASSIFIED_PATHS}"
+            ),
         )
         return _classification(
             MutationClass.UNKNOWN,
             tuple(item.path.value for item in stats),
-            facts,
+            overflow_facts,
         )
 
     path_kinds: list[_PathMutationKind] = []
@@ -207,10 +211,7 @@ def record_mutation_classification(
             for offset in range(0, len(fact), _CLASSIFICATION_FACT_CHUNK_CHARS)
         ) or ("",)
         for chunk_index, chunk in enumerate(chunks, start=1):
-            fact_id = (
-                f"{attempt_id}:{operation_id}:fact:{fact_index}:"
-                f"{chunk_index}"
-            )
+            fact_id = f"{attempt_id}:{operation_id}:fact:{fact_index}:{chunk_index}"
             fact_evidence = EvidenceRef(
                 evidence_id=fact_id,
                 kind=EvidenceKind.IMPLEMENTATION,
@@ -272,7 +273,9 @@ async def enforce_database_update_policy(
 
     capability = tools.capabilities().get(CapabilityName.UPDATE_DATABASE)
     if capability is None or not capability.available:
-        reason = "not declared" if capability is None else capability.unavailable_reason or "unavailable"
+        reason = (
+            "not declared" if capability is None else capability.unavailable_reason or "unavailable"
+        )
         return MutationUpdateResult(
             MutationUpdateDecision.BLOCKED,
             classification,
@@ -306,8 +309,7 @@ async def enforce_database_update_policy(
             True,
         )
     if result.status is OperationStatus.UNKNOWN or (
-        result.failure is not None
-        and result.failure.mutation_state is ToolMutationState.UNKNOWN
+        result.failure is not None and result.failure.mutation_state is ToolMutationState.UNKNOWN
     ):
         return MutationUpdateResult(
             MutationUpdateDecision.UNKNOWN,
@@ -351,9 +353,11 @@ def _classify_path(parts: tuple[str, ...], value: str) -> tuple[_PathMutationKin
             _PathMutationKind.STRUCTURAL,
             "configuration-root metadata is conservatively database-configuration structural",
         )
-    if "Forms" in parts or (parts and parts[0] == "CommonForms"):
-        if value.casefold().endswith(".xml"):
-            return _PathMutationKind.FORM, "managed-form XML path => form/interface-only"
+    if (
+        ("Forms" in parts or (parts and parts[0] == "CommonForms"))
+        and value.casefold().endswith(".xml")
+    ):
+        return _PathMutationKind.FORM, "managed-form XML path => form/interface-only"
     if parts and parts[0] in _STRUCTURAL_ROOTS and value.casefold().endswith(".xml"):
         return (
             _PathMutationKind.STRUCTURAL,
