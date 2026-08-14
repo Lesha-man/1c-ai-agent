@@ -29,6 +29,7 @@ from .source import (
 
 _REDIRECTS = frozenset({301, 302, 303, 307, 308})
 _ACCESS = frozenset({401, 403})
+_MAX_LABEL_CHARS = 512
 
 
 class OneCOfficialDocsProvider:
@@ -95,7 +96,7 @@ class OneCOfficialDocsProvider:
                 break
         if not selected:
             if successful_roots == 0 and failures:
-                return _preferred_failure(failures, request.requested_version)
+                return _preferred_root_failure(failures, request.requested_version)
             return _failure(
                 DocumentationStatus.NO_RESULT,
                 request.requested_version,
@@ -103,6 +104,7 @@ class OneCOfficialDocsProvider:
             )
 
         snippets: list[DocumentationSnippet] = []
+        read_failures: list[DocumentationResult] = []
         remaining = request.budget.max_context_bytes
         for spec, locator in selected:
             result = await self._read_locator(
@@ -113,6 +115,7 @@ class OneCOfficialDocsProvider:
                 request.query,
             )
             if result.status is not DocumentationStatus.SUCCEEDED:
+                read_failures.append(result)
                 continue
             snippet = result.snippets[0]
             text, truncated = bound_utf8(snippet.text, remaining)
@@ -123,6 +126,8 @@ class OneCOfficialDocsProvider:
             if remaining <= 0:
                 break
         if not snippets:
+            if read_failures:
+                return _preferred_failure(read_failures, request.requested_version)
             return _failure(
                 DocumentationStatus.NO_RESULT,
                 request.requested_version,
@@ -165,7 +170,12 @@ class OneCOfficialDocsProvider:
         if query is None:
             cached = self._cached(locator, version)
             if cached is not None:
-                return DocumentationResult(DocumentationStatus.SUCCEEDED, version, (cached,))
+                text, truncated = bound_utf8(cached.text, budget.max_context_bytes)
+                return DocumentationResult(
+                    DocumentationStatus.SUCCEEDED,
+                    version,
+                    (_with_text(cached, text, cached.truncated or truncated),),
+                )
         fetched = await self._fetch(locator, spec, budget)
         if isinstance(fetched, DocumentationResult):
             return fetched
@@ -192,9 +202,11 @@ class OneCOfficialDocsProvider:
                 "page contained no readable text",
             )
         digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
+        title = _bounded_label(page.title, text[:160])
+        section = _bounded_label(page.headings[0] if page.headings else page.title, title)
         snippet = DocumentationSnippet(
-            title=page.title or text[:160],
-            section=page.headings[0] if page.headings else page.title or text[:120],
+            title=title,
+            section=section,
             text=text,
             canonical_locator=fetched.url,
             source=spec.source,
@@ -342,6 +354,13 @@ def _with_text(
     )
 
 
+def _bounded_label(value: str, fallback: str) -> str:
+    bounded = value.strip()[:_MAX_LABEL_CHARS].strip()
+    if bounded:
+        return bounded
+    return fallback.strip()[:_MAX_LABEL_CHARS].strip()
+
+
 def _header(response: HttpResponse, name: str) -> str | None:
     return next(
         (value for key, value in response.headers.items() if key.casefold() == name.casefold()),
@@ -357,7 +376,7 @@ def _failure(
     return DocumentationResult(status, version, message=message)
 
 
-def _preferred_failure(
+def _preferred_root_failure(
     failures: list[DocumentationResult],
     version: str,
 ) -> DocumentationResult:
@@ -367,6 +386,13 @@ def _preferred_failure(
             version,
             "requested platform documentation family was unavailable at every approved root",
         )
+    return _preferred_failure(failures, version)
+
+
+def _preferred_failure(
+    failures: list[DocumentationResult],
+    version: str,
+) -> DocumentationResult:
     for status in (
         DocumentationStatus.ACCESS_REQUIRED,
         DocumentationStatus.VERSION_UNAVAILABLE,

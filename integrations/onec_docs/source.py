@@ -7,6 +7,7 @@ from urllib.parse import urlparse
 from tools.onec_docs import DocumentationSource, normalize_platform_version
 
 _VERSION_TEXT = re.compile(r"(?:1C:Enterprise|1С:Предприятие)\s*8\.3\.(\d+)", re.IGNORECASE)
+_MAX_LOCATOR_CHARS = 2048
 
 
 @dataclass(frozen=True, slots=True)
@@ -56,10 +57,17 @@ def spec_for_locator(
 
 
 def locator_allowed(locator: str, spec: SourceSpec) -> bool:
+    if len(locator) > _MAX_LOCATOR_CHARS:
+        return False
     parsed = urlparse(locator)
+    try:
+        port = parsed.port
+    except ValueError:
+        return False
     if (
         parsed.scheme != "https"
         or parsed.hostname != spec.host
+        or port not in (None, 443)
         or parsed.username
         or parsed.password
     ):

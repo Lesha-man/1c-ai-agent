@@ -8,6 +8,10 @@ DOCS_SCHEMA_VERSION = 1
 _MAX_QUERY_CHARS = 512
 _MAX_LOCATOR_CHARS = 2048
 _MAX_MESSAGE_CHARS = 2048
+_MAX_TITLE_CHARS = 512
+_MAX_SECTION_CHARS = 512
+_MAX_SNIPPET_BYTES = 256 * 1024
+_MAX_TIMESTAMP_CHARS = 128
 
 
 class DocumentationSource(StrEnum):
@@ -129,6 +133,14 @@ class DocumentationSnippet:
             )
         ):
             raise ValueError("documentation snippet requires title/section/text/provenance")
+        if len(self.title) > _MAX_TITLE_CHARS or len(self.section) > _MAX_SECTION_CHARS:
+            raise ValueError("documentation title/section exceeds the contract bound")
+        if len(self.canonical_locator) > _MAX_LOCATOR_CHARS:
+            raise ValueError("documentation canonical locator exceeds the contract bound")
+        if len(self.retrieved_at) > _MAX_TIMESTAMP_CHARS:
+            raise ValueError("documentation retrieval timestamp exceeds the contract bound")
+        if len(self.text.encode("utf-8")) > _MAX_SNIPPET_BYTES:
+            raise ValueError("documentation snippet text exceeds the contract bound")
         requested = normalize_platform_version(self.requested_version)
         resolved = normalize_platform_version(self.resolved_version)
         if requested != resolved:

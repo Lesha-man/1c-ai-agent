@@ -6,6 +6,22 @@ from dataclasses import dataclass
 from html.parser import HTMLParser
 
 _SPACE = re.compile(r"\s+")
+_IGNORED_TAGS = frozenset(
+    {
+        "aside",
+        "button",
+        "footer",
+        "form",
+        "header",
+        "iframe",
+        "nav",
+        "noscript",
+        "script",
+        "style",
+        "svg",
+        "template",
+    }
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -31,8 +47,12 @@ class _Parser(HTMLParser):
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         tag = tag.lower()
-        if tag in {"script", "style", "noscript"}:
-            self._ignored += 1
+        if self._ignored:
+            if tag in _IGNORED_TAGS:
+                self._ignored += 1
+            return
+        if tag in _IGNORED_TAGS:
+            self._ignored = 1
             return
         if tag == "a":
             self._href = next((value for key, value in attrs if key == "href"), None)
@@ -44,8 +64,9 @@ class _Parser(HTMLParser):
 
     def handle_endtag(self, tag: str) -> None:
         tag = tag.lower()
-        if tag in {"script", "style", "noscript"}:
-            self._ignored = max(0, self._ignored - 1)
+        if self._ignored:
+            if tag in _IGNORED_TAGS:
+                self._ignored = max(0, self._ignored - 1)
             return
         if tag == "a" and self._href:
             label = clean_text(" ".join(self._anchor))
