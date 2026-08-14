@@ -143,7 +143,7 @@ def classify_mutation(
         )
         return _classification(
             MutationClass.UNKNOWN,
-            tuple(item.path.value for item in stats),
+            tuple(item.path.value for item in stats[:_MAX_CLASSIFIED_PATHS]),
             overflow_facts,
         )
 

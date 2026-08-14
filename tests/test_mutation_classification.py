@@ -170,6 +170,17 @@ def test_classify_actual_diff_paths(
     assert classification.facts
 
 
+def test_classifier_overflow_bounds_recorded_paths() -> None:
+    paths = tuple(f"Catalogs/Item{index}.xml" for index in range(33))
+    classification = classify_mutation(_diff(*paths))
+
+    assert classification.mutation_class is MutationClass.UNKNOWN
+    assert classification.database_update_required is DatabaseUpdateRequirement.UNKNOWN
+    assert classification.changed_paths == paths[:32]
+    assert "33 paths" in classification.facts[0]
+    assert "bound 32" in classification.facts[0]
+
+
 def test_classification_evidence_preserves_every_fact_chunk() -> None:
     state = _state()
     long_path = "Catalogs/" + "Segment" * 300 + ".xml"
