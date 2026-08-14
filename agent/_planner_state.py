@@ -14,6 +14,7 @@ from .state import (
     BlockerKind,
     EvidenceKind,
     EvidenceRef,
+    MutationState,
     PlanRevision,
     TaskState,
     TaskStatus,
@@ -32,9 +33,21 @@ _PLAN_DIGEST_SOURCE = "planner.plan-digest"
 
 def enter_planning(state: TaskState, *, now: str) -> TaskState:
     if state.attempts:
-        raise PlannerValidationError(
-            "attempt-bearing tasks require the later retry/reconciliation stage before replanning"
-        )
+        if state.status is not TaskStatus.PLANNING or state.current_attempt is not None:
+            raise PlannerValidationError(
+                "attempt-bearing tasks can replan only from the explicit retry-stage planning state"
+            )
+        resolved = {(item.attempt_id, item.operation_id) for item in state.mutation_resolutions}
+        if any(
+            outcome.mutation_state is MutationState.UNKNOWN
+            and (attempt.attempt_id, outcome.operation_id) not in resolved
+            for attempt in state.attempts
+            for outcome in attempt.tool_outcomes
+        ):
+            raise PlannerValidationError(
+                "retry-stage replanning requires authoritative unknown-mutation reconciliation"
+            )
+        return state
     if state.status not in _PLANNABLE_STATUSES:
         raise PlannerValidationError(f"task status {state.status.value!r} cannot enter planning")
     if state.status is TaskStatus.PLANNING:

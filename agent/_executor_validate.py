@@ -24,12 +24,19 @@ from ._planner_types import (
 )
 from ._planner_validate import validate_plan_semantics
 from .discovery import resolve_source_resource
-from .state import TaskState, TaskStatus
+from .state import AcceptanceCriterion, TaskState, TaskStatus, VerificationKind
 
 _SUPPORTED_IMPLEMENTATION_CAPABILITIES = frozenset(
     {CapabilityName.WRITE_TEXT, CapabilityName.LOAD_CHANGES}
 )
-_SUPPORTED_VERIFICATION_CAPABILITIES = frozenset({None, CapabilityName.CHECK_CONFIGURATION})
+_SUPPORTED_VERIFICATION_CAPABILITIES = frozenset(
+    {
+        None,
+        CapabilityName.READ_TEXT,
+        CapabilityName.CHECK_CONFIGURATION,
+        CapabilityName.RUN_TEST,
+    }
+)
 _PLAN_DIGEST_SOURCE = "planner.plan-digest"
 _MAX_UNAVAILABLE_REASON_CHARS = 512
 
@@ -45,9 +52,11 @@ def validate_plan_identity(state: TaskState, plan: Plan) -> None:
         or plan.plan_id != current_plan.plan_id
     ):
         raise ExecutorValidationError("executor plan is not the current TaskState plan")
-    if tuple(plan.acceptance_criteria) != tuple(state.acceptance_criteria):
+    if tuple(_criterion_contract(item) for item in plan.acceptance_criteria) != tuple(
+        _criterion_contract(item) for item in state.acceptance_criteria
+    ):
         raise ExecutorValidationError(
-            "executor plan criteria do not match current TaskState criteria"
+            "executor plan criteria contracts do not match current TaskState criteria"
         )
 
     revision_ids = set(current_plan.evidence_ids)
@@ -75,6 +84,18 @@ def validate_plan_identity(state: TaskState, plan: Plan) -> None:
         )
 
 
+def _criterion_contract(
+    criterion: AcceptanceCriterion,
+) -> tuple[str, int, str, VerificationKind, bool]:
+    return (
+        criterion.criterion_id,
+        criterion.revision,
+        criterion.requirement,
+        criterion.verification_kind,
+        criterion.required,
+    )
+
+
 def validate_preflight(
     state: TaskState,
     plan: Plan,
@@ -82,14 +103,12 @@ def validate_preflight(
     manifest: CapabilityManifest,
 ) -> tuple[tuple[SourcePath, ...], OperationScope]:
     if state.status is not TaskStatus.EXECUTING:
-        raise ExecutorValidationError("first code-only attempt requires executing TaskState")
-    if state.attempts:
-        raise ExecutorValidationError("first code-only executor does not own retry attempts")
+        raise ExecutorValidationError("code-only attempt requires executing TaskState")
     validate_plan_identity(state, plan)
     if plan.change_class is not PlanChangeClass.CODE_ONLY:
-        raise ExecutorValidationError("first executor supports only code-only plans")
+        raise ExecutorValidationError("code-only executor supports only code-only plans")
     if plan.expected_mutation is not ExpectedMutationClass.SOURCE_EDIT:
-        raise ExecutorValidationError("first executor supports only source-edit mutation plans")
+        raise ExecutorValidationError("code-only executor supports only source-edit mutation plans")
 
     effects = {item.name: item.mutation_effect for item in manifest.capabilities}
     validate_plan_semantics(plan, effects)
@@ -100,14 +119,14 @@ def validate_preflight(
         unsupported = set(step.capabilities) - _SUPPORTED_IMPLEMENTATION_CAPABILITIES
         if unsupported:
             raise ExecutorValidationError(
-                "first executor does not support implementation capabilities: "
+                "code-only executor does not support implementation capabilities: "
                 + ", ".join(sorted(item.value for item in unsupported))
             )
     for verification in plan.verification_steps:
         if verification.capability not in _SUPPORTED_VERIFICATION_CAPABILITIES:
             value = "none" if verification.capability is None else verification.capability.value
             raise ExecutorValidationError(
-                f"first executor does not support verification capability: {value}"
+                f"code-only executor cannot defer verification capability: {value}"
             )
     if CapabilityName.UPDATE_DATABASE in plan.required_capabilities:
         raise ExecutorValidationError("code-only executor must not run update_database")
@@ -137,9 +156,7 @@ def validate_preflight(
         if CapabilityName.LOAD_CHANGES in step.capabilities
     ]
     if len(load_steps) != 1:
-        raise ExecutorValidationError(
-            "first code-only executor requires exactly one partial load step"
-        )
+        raise ExecutorValidationError("code-only executor requires exactly one partial load step")
     mutating = tuple(item for item in plan.resources if item.mutating)
     if not mutating or any(item.kind is not PlannedResourceKind.SOURCE_PATH for item in mutating):
         raise ExecutorValidationError("code-only executor requires mutating source-path resources")
@@ -158,29 +175,35 @@ def validate_preflight(
             "partial load step must exactly cover the planned source resources"
         )
     edit_paths = tuple(item.path for item in edits)
+    if not edit_paths:
+        raise ExecutorValidationError("code-only attempt requires at least one source edit")
     if len(edit_paths) != len(set(edit_paths)):
         raise ExecutorValidationError("source edits contain duplicate paths")
-    if set(edit_paths) != set(source_paths):
+    planned_paths = set(source_paths)
+    edited_paths = set(edit_paths)
+    if not state.attempts:
+        if edited_paths != planned_paths:
+            raise ExecutorValidationError(
+                "first-attempt source edits must exactly match plan-authorized mutating paths"
+            )
+    elif not edited_paths.issubset(planned_paths):
         raise ExecutorValidationError(
-            "source edits must exactly match plan-authorized mutating paths"
+            "retry source edits must stay within plan-authorized mutating paths"
         )
+    runtime_paths = tuple(path for path in source_paths if path in edited_paths)
 
     targets = []
-    for path in source_paths:
+    for path in runtime_paths:
         layer, target = resolve_source_resource(path)
         if layer != "main":
             raise ExecutorValidationError(
-                "first code-only executor does not support extension source edits"
+                "code-only executor does not support extension source edits"
             )
         if target is None:
             raise ExecutorValidationError(f"cannot derive metadata load scope for {path.value}")
         targets.append(target)
-    target_refs = {target.reference for target in targets}
-    if len(target_refs) != 1:
-        raise ExecutorValidationError(
-            "first code-only executor supports one metadata-object load scope per attempt"
-        )
-    return source_paths, OperationScope.partial((ResourceRef.from_target(targets[0]),))
+    load_resources = tuple(dict.fromkeys(ResourceRef.from_target(target) for target in targets))
+    return runtime_paths, OperationScope.partial(load_resources)
 
 
 def missing_capabilities(plan: Plan, manifest: CapabilityManifest) -> tuple[str, ...]:
