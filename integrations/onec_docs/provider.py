@@ -29,7 +29,9 @@ from .http import DocumentationHttpTransport, HttpResponse, UrllibDocumentationT
 from .source import (
     SourceSpec,
     authentication_required_locator,
+    fetch_identity,
     locator_allowed,
+    public_locator,
     resolved_version,
     source_specs,
     spec_for_locator,
@@ -38,6 +40,18 @@ from .source import (
 _REDIRECTS = frozenset({301, 302, 303, 307, 308})
 _ACCESS = frozenset({401, 403, 407})
 _MAX_LABEL_CHARS = 512
+_HTML_MEDIA_TYPES = frozenset({"text/html", "application/xhtml+xml"})
+_HTML_PREFIX_MARKERS = (
+    b"<!doctype html",
+    b"<html",
+    b"<title",
+    b"<body",
+    b"<h1",
+    b"<h2",
+    b"<p",
+    b"<a ",
+    b"<form",
+)
 
 
 class OneCOfficialDocsProvider:
@@ -101,18 +115,17 @@ class OneCOfficialDocsProvider:
             successful_roots += 1
             for href, label in page.links:
                 locator = _safe_join(response.url, href)
-                if locator is None:
-                    continue
+                identity = fetch_identity(locator) if locator is not None else None
                 score = match_score(label, terms)
-                if score and locator_allowed(locator, spec):
-                    matches.append((score, source_rank[spec.source], spec, locator))
+                if score and identity is not None and locator_allowed(identity, spec):
+                    matches.append((score, source_rank[spec.source], spec, identity))
         matches.sort(key=lambda item: (-item[0], item[1], item[3]))
         selected: list[tuple[SourceSpec, str]] = []
         seen: set[str] = set()
-        for _, _, spec, locator in matches:
-            if locator not in seen:
-                seen.add(locator)
-                selected.append((spec, locator))
+        for _, _, spec, identity in matches:
+            if identity not in seen:
+                seen.add(identity)
+                selected.append((spec, identity))
             if len(selected) >= request.budget.result_limit:
                 break
         if not selected:
@@ -166,14 +179,15 @@ class OneCOfficialDocsProvider:
             request.requested_version,
             request.source_policy.sources,
         )
-        if spec is None:
+        identity = fetch_identity(request.locator)
+        if spec is None or identity is None:
             return _failure(
                 DocumentationStatus.UNSUPPORTED_SOURCE,
                 request.requested_version,
                 "locator is outside approved exact-version official source families",
             )
         return await self._read_locator(
-            request.locator,
+            identity,
             spec,
             request.requested_version,
             request.budget,
@@ -229,6 +243,13 @@ class OneCOfficialDocsProvider:
                 version,
                 "page contained no readable text",
             )
+        canonical_locator = public_locator(fetched.url)
+        if canonical_locator is None:
+            return _failure(
+                DocumentationStatus.MALFORMED,
+                version,
+                "accepted documentation locator could not be sanitized",
+            )
         truncated = excerpt_truncated or second_truncation
         digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
         title = _bounded_label(page.title, text[:160])
@@ -237,7 +258,7 @@ class OneCOfficialDocsProvider:
             title=title,
             section=section,
             text=text,
-            canonical_locator=fetched.url,
+            canonical_locator=canonical_locator,
             source=spec.source,
             requested_version=version,
             resolved_version=resolved,
@@ -247,7 +268,9 @@ class OneCOfficialDocsProvider:
         )
         if query is None:
             self._store(locator, snippet, budget.max_context_bytes)
-            self._store(fetched.url, snippet, budget.max_context_bytes)
+            response_identity = fetch_identity(fetched.url)
+            if response_identity is not None:
+                self._store(response_identity, snippet, budget.max_context_bytes)
         return DocumentationResult(DocumentationStatus.SUCCEEDED, version, (snippet,))
 
     async def _fetch(
@@ -332,13 +355,14 @@ class OneCOfficialDocsProvider:
                         spec.version,
                         "official documentation redirected to authentication",
                     )
-                if not locator_allowed(target, spec):
+                identity = fetch_identity(target)
+                if identity is None or not locator_allowed(identity, spec):
                     return _failure(
                         DocumentationStatus.UNSUPPORTED_SOURCE,
                         spec.version,
                         "redirect left the approved official versioned source family",
                     )
-                current = target
+                current = identity
                 continue
             if response.status >= 500:
                 return _failure(
@@ -353,13 +377,20 @@ class OneCOfficialDocsProvider:
                     f"official locator returned HTTP {response.status}",
                 )
             final_url = response.url or current
-            if not locator_allowed(final_url, spec):
+            final_identity = fetch_identity(final_url)
+            if final_identity is None or not locator_allowed(final_identity, spec):
                 return _failure(
                     DocumentationStatus.UNSUPPORTED_SOURCE,
                     spec.version,
                     "transport final URL left the approved source family",
                 )
-            return HttpResponse(final_url, response.status, response.headers, response.body)
+            if not _is_html_response(response):
+                return _failure(
+                    DocumentationStatus.MALFORMED,
+                    spec.version,
+                    "successful official response was not HTML documentation",
+                )
+            return HttpResponse(final_identity, response.status, response.headers, response.body)
         raise AssertionError("unreachable redirect loop")
 
     def _cached(
@@ -438,6 +469,15 @@ def _header(response: HttpResponse, name: str) -> str | None:
         (value for key, value in response.headers.items() if key.casefold() == name.casefold()),
         None,
     )
+
+
+def _is_html_response(response: HttpResponse) -> bool:
+    content_type = _header(response, "content-type")
+    if content_type:
+        media_type = content_type.split(";", 1)[0].strip().casefold()
+        return media_type in _HTML_MEDIA_TYPES
+    prefix = response.body.lstrip()[:1024].casefold()
+    return any(marker in prefix for marker in _HTML_PREFIX_MARKERS)
 
 
 def _failure(

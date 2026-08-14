@@ -24,6 +24,7 @@ def documentation_external_context(
             sha256=snippet.content_sha256,
         ),
         reason=reason,
+        truncated=snippet.truncated,
     )
 
 

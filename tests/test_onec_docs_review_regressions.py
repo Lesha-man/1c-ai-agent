@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import socket
 from dataclasses import dataclass
 from http.client import HTTPException
 from typing import ClassVar, cast
@@ -285,6 +286,17 @@ async def test_search_ties_preserve_configured_source_preference(
     assert result.snippets[0].source is expected_source
 
 
+class _StaticResolver:
+    async def resolve(
+        self,
+        host: str,
+        port: int,
+        deadline: float,
+    ) -> tuple[http_module.ResolvedAddress, ...]:
+        del host, deadline
+        return ((socket.AF_INET, socket.SOCK_STREAM, 0, ("127.0.0.1", port)),)
+
+
 class _FakeSocket:
     def __init__(self) -> None:
         self.timeouts: list[float] = []
@@ -309,12 +321,9 @@ class _TimeoutConnection:
 
     def __init__(self, host: str, port: int, timeout: float) -> None:
         del host, port, timeout
-        self.sock = _FakeSocket()
+        self.sock: _FakeSocket | None = None
         self.closed = False
         self.__class__.instances.append(self)
-
-    def connect(self) -> None:
-        return None
 
     def request(self, method: str, target: str, headers: dict[str, str]) -> None:
         del method, target, headers
@@ -331,10 +340,13 @@ async def test_stdlib_transport_closes_connection_when_total_read_deadline_fires
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _TimeoutConnection.instances.clear()
-    monkeypatch.setattr(http_module, "HTTPSConnection", _TimeoutConnection)
+    fake_socket = _FakeSocket()
+    monkeypatch.setattr(http_module, "HTTPConnection", _TimeoutConnection)
+    monkeypatch.setattr(http_module, "_open_tls_socket", lambda *args: fake_socket)
+    transport = UrllibDocumentationTransport(cast(http_module.DocumentationResolver, _StaticResolver()))
 
     with pytest.raises(TimeoutError):
-        await UrllibDocumentationTransport().get(
+        await transport.get(
             _its_url(),
             timeout_seconds=1.0,
             max_bytes=4096,
@@ -342,4 +354,4 @@ async def test_stdlib_transport_closes_connection_when_total_read_deadline_fires
 
     connection = _TimeoutConnection.instances[-1]
     assert connection.closed
-    assert connection.sock.timeouts
+    assert fake_socket.timeouts

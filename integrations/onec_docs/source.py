@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from urllib.parse import urlsplit
+from urllib.parse import SplitResult, urlsplit, urlunsplit
 
 from tools.onec_docs import DocumentationSource, normalize_platform_version
 
@@ -62,28 +62,50 @@ def locator_allowed(locator: str, spec: SourceSpec) -> bool:
     parsed = _parse_locator(locator)
     if parsed is None:
         return False
-    scheme, host, port, path = parsed
-    if scheme != "https" or host != spec.host or port not in (None, 443):
+    try:
+        port = parsed.port
+    except ValueError:
         return False
-    if not _canonical_path(path):
+    if (
+        parsed.scheme != "https"
+        or (parsed.hostname or "").casefold() != spec.host
+        or port not in (None, 443)
+    ):
         return False
     if spec.source is DocumentationSource.ITS:
         family = "v" + "".join(spec.version.split(".")) + "doc"
-        return path == f"/db/{family}" or path.startswith(f"/db/{family}/")
+        return parsed.path == f"/db/{family}" or parsed.path.startswith(f"/db/{family}/")
     if spec.source is DocumentationSource.ONEC_DN:
-        return path == "/library/1c_enterprise_documentation/" or (
-            path.startswith("/library/") and "8_3_27" in path
+        return parsed.path == "/library/1c_enterprise_documentation/" or (
+            parsed.path.startswith("/library/") and "8_3_27" in parsed.path
         )
     return False
+
+
+def fetch_identity(locator: str) -> str | None:
+    """Return the fragment-free locator used for network/cache/dedup identity."""
+    parsed = _parse_locator(locator)
+    if parsed is None:
+        return None
+    host = (parsed.hostname or "").casefold()
+    return urlunsplit((parsed.scheme, host, parsed.path, parsed.query, ""))
+
+
+def public_locator(locator: str) -> str | None:
+    """Return credential-safe public provenance without query or fragment data."""
+    parsed = _parse_locator(locator)
+    if parsed is None:
+        return None
+    host = (parsed.hostname or "").casefold()
+    return urlunsplit((parsed.scheme, host, parsed.path, "", ""))
 
 
 def authentication_required_locator(locator: str) -> bool:
     parsed = _parse_locator(locator, require_canonical_path=False)
     if parsed is None:
         return False
-    _, host, _, path = parsed
-    host = host.casefold()
-    path = path.casefold()
+    host = (parsed.hostname or "").casefold()
+    path = parsed.path.casefold()
     if host in {
         "login.1c.ru",
         "login.1c.com",
@@ -103,7 +125,7 @@ def resolved_version(locator: str, body: bytes) -> str | None:
     parsed = _parse_locator(locator)
     if parsed is None:
         return None
-    path = parsed[3]
+    path = parsed.path
     match = re.search(r"/db/v(\d)(\d)(\d+)doc(?:/|$)", path)
     if match:
         return f"{match.group(1)}.{match.group(2)}.{int(match.group(3))}"
@@ -121,19 +143,19 @@ def _parse_locator(
     locator: str,
     *,
     require_canonical_path: bool = True,
-) -> tuple[str, str, int | None, str] | None:
+) -> SplitResult | None:
     if not locator or len(locator) > _MAX_LOCATOR_CHARS:
         return None
     try:
         parsed = urlsplit(locator)
-        port = parsed.port
+        _ = parsed.port
     except ValueError:
         return None
     if not parsed.hostname or parsed.username or parsed.password:
         return None
     if require_canonical_path and not _canonical_path(parsed.path):
         return None
-    return parsed.scheme, parsed.hostname.casefold(), port, parsed.path
+    return parsed
 
 
 def _canonical_path(path: str) -> bool:
@@ -148,7 +170,9 @@ def _canonical_path(path: str) -> bool:
 __all__ = [
     "SourceSpec",
     "authentication_required_locator",
+    "fetch_identity",
     "locator_allowed",
+    "public_locator",
     "resolved_version",
     "source_specs",
     "spec_for_locator",

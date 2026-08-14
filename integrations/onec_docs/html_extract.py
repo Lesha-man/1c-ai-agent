@@ -65,6 +65,9 @@ class _Parser(HTMLParser):
         if tag in _IGNORED_TAGS:
             self._ignored = 1
             return
+        if tag == "br":
+            self.text_parts.append("\n")
+            return
         if tag == "a":
             self._href = attributes.get("href") or None
             self._anchor = []
@@ -94,16 +97,17 @@ class _Parser(HTMLParser):
                     self.headings.append(heading)
             self._heading = None
             self.text_parts.append("\n")
-        elif tag in {"p", "div", "li", "br", "tr"}:
+        elif tag in {"p", "div", "li", "tr"}:
             self.text_parts.append("\n")
 
     def handle_data(self, data: str) -> None:
         if self._ignored:
             return
-        if self._href is not None:
-            self._anchor.append(data)
         if self._title:
             self.title_parts.append(data)
+            return
+        if self._href is not None:
+            self._anchor.append(data)
         if self._heading is not None:
             self._heading.append(data)
         self.text_parts.append(data)
