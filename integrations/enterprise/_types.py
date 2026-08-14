@@ -5,7 +5,7 @@ from enum import StrEnum
 from math import isfinite
 from typing import Protocol
 
-from tools.onec import EvidenceRef, MutationState, OperationControls
+from tools.onec import Diagnostic, EvidenceRef, MutationState, OperationControls
 
 from .scenario import AcceptanceScenario
 
@@ -54,6 +54,7 @@ class EnterpriseBackendResult:
     mutation_state: MutationState = MutationState.NOT_MUTATED
     execution_started: bool = False
     cleanup_confirmed: bool = True
+    diagnostics: tuple[Diagnostic, ...] = ()
 
     def __post_init__(self) -> None:
         if not isinstance(self.outcome, EnterpriseOutcome):
@@ -77,6 +78,10 @@ class EnterpriseBackendResult:
             raise TypeError("enterprise execution_started must be boolean")
         if not isinstance(self.cleanup_confirmed, bool):
             raise TypeError("enterprise cleanup_confirmed must be boolean")
+        if not isinstance(self.diagnostics, tuple) or any(
+            not isinstance(item, Diagnostic) for item in self.diagnostics
+        ):
+            raise TypeError("enterprise diagnostics must be Diagnostic values")
         if not self.execution_started and self.mutation_state is not MutationState.NOT_MUTATED:
             raise ValueError("unstarted enterprise execution cannot report mutation")
         object.__setattr__(self, "summary", summary)

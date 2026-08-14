@@ -27,12 +27,8 @@ from tools.onec import (
     OperationResult,
     OperationStatus,
 )
-from tools.onec import (
-    TestObservation as OneCTestObservation,
-)
-from tools.onec import (
-    TestScenarioId as OneCTestScenarioId,
-)
+from tools.onec import TestObservation as OneCTestObservation
+from tools.onec import TestScenarioId as OneCTestScenarioId
 
 ROOT = Path(__file__).resolve().parents[2]
 FIXTURE = ROOT / "fixtures" / "onec" / "TestConfiguration"
@@ -216,10 +212,7 @@ async def _run_scenario(
 @pytest.mark.integration
 @pytest.mark.onec
 @pytest.mark.asyncio
-async def test_enterprise_acceptance_pass_and_controlled_failure(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+async def test_enterprise_acceptance_pass_and_controlled_failure(tmp_path: Path) -> None:
     executable = _require_windows_onec()
     runner = WindowsOwnedTreeRunner()
     run_root = tmp_path / "enterprise-run"
@@ -279,9 +272,6 @@ async def test_enterprise_acceptance_pass_and_controlled_failure(
             "11-update-db",
         )
         await _prepare_runtime(runner, run_root, diagnostics)
-
-        node_root = run_root / "enterprise-runtime" / "node"
-        monkeypatch.setenv("PATH", f"{node_root}{os.pathsep}{os.environ.get('PATH', '')}")
 
         passing = _scenario("fixture.enterprise.pass", "КРЛФ ПС")
         pass_result = await _run_scenario(

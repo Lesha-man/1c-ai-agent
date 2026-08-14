@@ -1,10 +1,14 @@
 from __future__ import annotations
 
 import asyncio
+import os
+import sys
+import tempfile
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from time import perf_counter
+from uuid import uuid4
 
 from tools.onec import OperationControls
 
@@ -22,8 +26,17 @@ class TreeProcessOutcome:
     termination_confirmed: bool = True
 
 
+@dataclass(frozen=True, slots=True)
+class _OwnedLaunch:
+    executable: Path
+    arguments: tuple[str, ...]
+    job_name: str | None = None
+    ready_path: Path | None = None
+    go_path: Path | None = None
+
+
 class WindowsOwnedTreeRunner:
-    """Run one exact child and terminate only that exact process on timeout/cancellation."""
+    """Run an exact child; on Windows interruptions terminate its owned Job Object."""
 
     def __init__(
         self, *, poll_seconds: float = 0.05, capture_chars: int = _MAX_CAPTURE_CHARS
@@ -48,10 +61,13 @@ class WindowsOwnedTreeRunner:
         limit = _timeout_seconds(controls)
         if limit <= 0:
             return TreeProcessOutcome(started=False, exit_code=None, timed_out=True)
+
+        launch = _owned_launch(executable, arguments)
+        started = perf_counter()
         try:
             process = await asyncio.create_subprocess_exec(
-                str(executable),
-                *arguments,
+                str(launch.executable),
+                *launch.arguments,
                 cwd=str(cwd) if cwd is not None else None,
                 stdin=asyncio.subprocess.PIPE if stdin is not None else asyncio.subprocess.DEVNULL,
                 stdout=asyncio.subprocess.PIPE,
@@ -59,37 +75,113 @@ class WindowsOwnedTreeRunner:
                 env=dict(env) if env is not None else None,
             )
         except (OSError, ValueError) as exc:
+            _remove_markers(launch)
             return TreeProcessOutcome(started=False, exit_code=None, stderr=str(exc))
-        communicate = asyncio.create_task(process.communicate(stdin))
-        started = perf_counter()
+
+        communicate: asyncio.Task[tuple[bytes, bytes]] | None = None
         try:
+            if launch.ready_path is not None:
+                early = await self._start_windows_target(process, launch, controls, started, limit)
+                if early is not None:
+                    stdout, stderr = await process.communicate()
+                    return self._outcome(
+                        process.returncode,
+                        stdout,
+                        stderr,
+                        timed_out=early == "timeout",
+                        cancelled=early == "cancelled",
+                        termination_confirmed=process.returncode is not None,
+                    )
+
+            communicate = asyncio.create_task(process.communicate(stdin))
             while not communicate.done():
                 if controls.cancellation is not None and controls.cancellation.is_cancelled:
-                    stdout, stderr, confirmed = await self._stop_tree(process, communicate)
-                    return self._outcome(
-                        process.returncode,
-                        stdout,
-                        stderr,
-                        cancelled=True,
-                        termination_confirmed=confirmed,
-                    )
+                    return await self._interrupted(process, communicate, launch, cancelled=True)
                 if perf_counter() - started >= limit:
-                    stdout, stderr, confirmed = await self._stop_tree(process, communicate)
-                    return self._outcome(
-                        process.returncode,
-                        stdout,
-                        stderr,
-                        timed_out=True,
-                        termination_confirmed=confirmed,
-                    )
+                    return await self._interrupted(process, communicate, launch, timed_out=True)
                 await asyncio.wait({communicate}, timeout=self._poll_seconds)
             stdout, stderr = await communicate
             return self._outcome(process.returncode, stdout, stderr)
         except asyncio.CancelledError:
-            cleanup = asyncio.create_task(self._stop_tree(process, communicate))
-            while True:
-                try:
-                    stdout, stderr, confirmed = await asyncio.shield(cleanup)
+            return await self._cancelled(process, communicate, launch)
+        finally:
+            _remove_markers(launch)
+
+    async def _start_windows_target(
+        self,
+        process: asyncio.subprocess.Process,
+        launch: _OwnedLaunch,
+        controls: OperationControls,
+        started: float,
+        limit: float,
+    ) -> str | None:
+        assert launch.ready_path is not None and launch.go_path is not None
+        while not launch.ready_path.is_file():
+            if process.returncode is not None:
+                return "startup-failed"
+            if controls.cancellation is not None and controls.cancellation.is_cancelled:
+                process.kill()
+                return "cancelled"
+            elapsed = perf_counter() - started
+            if elapsed >= limit:
+                process.kill()
+                return "timeout"
+            if elapsed >= min(limit, 10.0):
+                process.kill()
+                return "startup-failed"
+            try:
+                await asyncio.wait_for(process.wait(), timeout=self._poll_seconds)
+            except TimeoutError:
+                pass
+        try:
+            descriptor = os.open(
+                launch.go_path,
+                os.O_CREAT | os.O_EXCL | os.O_WRONLY,
+                0o600,
+            )
+            os.close(descriptor)
+        except OSError:
+            process.kill()
+            return "startup-failed"
+        return None
+
+    async def _cancelled(
+        self,
+        process: asyncio.subprocess.Process,
+        communicate: asyncio.Task[tuple[bytes, bytes]] | None,
+        launch: _OwnedLaunch,
+    ) -> TreeProcessOutcome:
+        if communicate is None:
+            communicate = asyncio.create_task(process.communicate())
+            target_may_exist = launch.go_path is not None and launch.go_path.is_file()
+            if not target_may_exist:
+                if process.returncode is None:
+                    try:
+                        process.kill()
+                    except (ProcessLookupError, OSError):
+                        pass
+                stdout, stderr = await communicate
+                return self._outcome(
+                    process.returncode,
+                    stdout,
+                    stderr,
+                    cancelled=True,
+                    termination_confirmed=process.returncode is not None,
+                )
+        cleanup = asyncio.create_task(self._stop_owned(process, communicate, launch))
+        while True:
+            try:
+                stdout, stderr, confirmed = await asyncio.shield(cleanup)
+                return self._outcome(
+                    process.returncode,
+                    stdout,
+                    stderr,
+                    cancelled=True,
+                    termination_confirmed=confirmed,
+                )
+            except asyncio.CancelledError:
+                if cleanup.done():
+                    stdout, stderr, confirmed = cleanup.result()
                     return self._outcome(
                         process.returncode,
                         stdout,
@@ -97,33 +189,55 @@ class WindowsOwnedTreeRunner:
                         cancelled=True,
                         termination_confirmed=confirmed,
                     )
-                except asyncio.CancelledError:
-                    if cleanup.done():
-                        stdout, stderr, confirmed = cleanup.result()
-                        return self._outcome(
-                            process.returncode,
-                            stdout,
-                            stderr,
-                            cancelled=True,
-                            termination_confirmed=confirmed,
-                        )
 
-    async def _stop_tree(
+    async def _interrupted(
         self,
         process: asyncio.subprocess.Process,
         communicate: asyncio.Task[tuple[bytes, bytes]],
+        launch: _OwnedLaunch,
+        *,
+        timed_out: bool = False,
+        cancelled: bool = False,
+    ) -> TreeProcessOutcome:
+        stdout, stderr, confirmed = await self._stop_owned(process, communicate, launch)
+        return self._outcome(
+            process.returncode,
+            stdout,
+            stderr,
+            timed_out=timed_out,
+            cancelled=cancelled,
+            termination_confirmed=confirmed,
+        )
+
+    async def _stop_owned(
+        self,
+        process: asyncio.subprocess.Process,
+        communicate: asyncio.Task[tuple[bytes, bytes]],
+        launch: _OwnedLaunch,
     ) -> tuple[bytes, bytes, bool]:
-        termination_requested = True
-        if process.returncode is None:
+        confirmed = True
+        if launch.job_name is not None:
+            from ._windows_job import terminate_named_job
+
+            try:
+                confirmed = await asyncio.to_thread(terminate_named_job, launch.job_name, 10.0)
+            except OSError:
+                confirmed = False
+            if not confirmed and process.returncode is None:
+                try:
+                    process.kill()
+                except (ProcessLookupError, OSError):
+                    pass
+        elif process.returncode is None:
             try:
                 process.kill()
             except ProcessLookupError:
                 pass
             except OSError:
-                termination_requested = False
+                confirmed = False
         try:
             stdout, stderr = await asyncio.wait_for(asyncio.shield(communicate), timeout=10.0)
-            return stdout, stderr, termination_requested and process.returncode is not None
+            return stdout, stderr, confirmed and process.returncode is not None
         except TimeoutError:
             communicate.cancel()
             try:
@@ -151,6 +265,33 @@ class WindowsOwnedTreeRunner:
             cancelled=cancelled,
             termination_confirmed=termination_confirmed,
         )
+
+
+def _owned_launch(executable: Path, arguments: tuple[str, ...]) -> _OwnedLaunch:
+    if os.name != "nt":
+        return _OwnedLaunch(executable, arguments)
+    token = uuid4().hex
+    job_name = f"onec-ai-enterprise-{token}"
+    temp_root = Path(tempfile.gettempdir())
+    ready = temp_root / f"{job_name}.ready"
+    go = temp_root / f"{job_name}.go"
+    wrapper = Path(__file__).with_name("_windows_job.py")
+    return _OwnedLaunch(
+        Path(sys.executable),
+        (str(wrapper), job_name, str(ready), str(go), str(executable), *arguments),
+        job_name,
+        ready,
+        go,
+    )
+
+
+def _remove_markers(launch: _OwnedLaunch) -> None:
+    for path in (launch.ready_path, launch.go_path):
+        if path is not None:
+            try:
+                path.unlink(missing_ok=True)
+            except OSError:
+                pass
 
 
 def _timeout_seconds(controls: OperationControls) -> float:

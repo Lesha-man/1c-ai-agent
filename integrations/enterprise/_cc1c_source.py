@@ -55,6 +55,7 @@ class Cc1cWebTestSettings:
         require_child(infobase, run_root, "infobase_path")
         require_child(apache, run_root, "apache_root")
         require_child(runtime, run_root, "runtime_root")
+        require_child(cc_root, run_root, "cc_skills_root")
         if apache.exists() or apache.is_symlink():
             raise ValueError(
                 "apache_root must not already exist; backend owns its run-specific copy"
@@ -68,6 +69,8 @@ class Cc1cWebTestSettings:
             raise ValueError("run_root is not marked as this adapter's disposable TEST run")
         require_real_directory(infobase, "infobase_path")
         require_real_file(infobase / "1Cv8.1CD", "disposable infobase database")
+        require_real_directory(runtime, "runtime_root")
+        require_real_directory(cc_root, "cc_skills_root")
         require_real_file(onec_bin / "1cv8.exe", "1C platform executable")
         SkillCatalog(cc_root)
         if not runtime_matches_pinned_source(cc_root, runtime):

@@ -6,6 +6,7 @@ from typing import cast
 
 from tools.onec import (
     DEFAULT_CONTROLS,
+    MAX_DIAGNOSTICS,
     CapabilityName,
     Diagnostic,
     FailureKind,
@@ -102,8 +103,10 @@ class EnterpriseAcceptanceAdapter(EnterpriseSurface):
                 "Enterprise evidence validation failed",
             )
 
+        reserved = 2 if not result.cleanup_confirmed else 1
         diagnostics_items = [
-            Diagnostic.bounded(f"enterprise.{result.outcome.value}", result.summary)
+            Diagnostic.bounded(f"enterprise.{result.outcome.value}", result.summary),
+            *result.diagnostics[: max(0, MAX_DIAGNOSTICS - reserved)],
         ]
         if not result.cleanup_confirmed:
             diagnostics_items.append(
@@ -222,9 +225,15 @@ class EnterpriseAcceptanceAdapter(EnterpriseSurface):
         scope: OperationScope,
         message: str,
     ) -> OperationResult[TestObservation]:
+        diagnostics = result.diagnostics[:MAX_DIAGNOSTICS]
         state = unknown_if_needed(scenario, result)
         if state is MutationState.UNKNOWN:
-            return unknown(scope, result.duration_seconds, message)
+            return unknown(
+                scope,
+                result.duration_seconds,
+                message,
+                diagnostics=diagnostics,
+            )
         return failure(
             scope,
             FailureKind.INTERNAL,
@@ -232,4 +241,5 @@ class EnterpriseAcceptanceAdapter(EnterpriseSurface):
             state,
             message,
             duration=result.duration_seconds,
+            diagnostics=diagnostics,
         )

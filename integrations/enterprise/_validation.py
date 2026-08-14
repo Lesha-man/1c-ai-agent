@@ -8,11 +8,14 @@ from pathlib import Path
 from tools.onec import EvidenceKind, EvidenceRef, MutationState
 
 from ._types import EnterpriseBackendResult, EnterpriseOutcome
-from .scenario import AcceptanceMutationMode, AcceptanceScenario
+from .scenario import AcceptanceEvidence, AcceptanceMutationMode, AcceptanceScenario
 
 _MAX_TEST_RESULT_BYTES = 1024 * 1024
 _MAX_SCREENSHOT_BYTES = 8 * 1024 * 1024
 _FILE_ATTRIBUTE_REPARSE_POINT = 0x400
+_SCREENSHOT_FAILURE_OUTCOMES = frozenset(
+    {EnterpriseOutcome.ASSERTION_FAILED, EnterpriseOutcome.APPLICATION_ERROR}
+)
 
 
 def validate_backend_result(
@@ -32,6 +35,12 @@ def validate_backend_result(
             return "assertion failure requires a terminal failed step"
         if any(not step.passed for step in result.steps[:-1]):
             return "assertion failure may contain only one terminal failed step"
+    if (
+        AcceptanceEvidence.SCREENSHOT_ON_FAILURE in scenario.expected_evidence
+        and result.outcome in _SCREENSHOT_FAILURE_OUTCOMES
+        and not any(item.kind is EvidenceKind.SCREENSHOT for item in result.evidence)
+    ):
+        return "failure result requires requested SCREENSHOT evidence"
     if scenario.mutation_mode is AcceptanceMutationMode.READ_ONLY and (
         result.mutation_state is not MutationState.NOT_MUTATED
     ):

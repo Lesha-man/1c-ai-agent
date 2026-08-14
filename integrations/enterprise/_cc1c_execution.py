@@ -4,7 +4,7 @@ from ._cc1c_evidence import result_with_evidence
 from ._cc1c_process import TreeProcessOutcome
 from ._cc1c_protocol import _parse_web_test_output
 from ._cc1c_source import Cc1cWebTestSettings
-from ._cc1c_terminal import process_terminal
+from ._cc1c_terminal import process_diagnostics, process_terminal
 from ._types import EnterpriseBackendResult, EnterpriseOutcome
 from .scenario import AcceptanceScenario
 
@@ -46,6 +46,10 @@ def normalize_web_execution(
             "1C web client reported an application/runtime error",
             steps,
             execution_started=True,
+            diagnostics=process_diagnostics(
+                execution,
+                "1C web client reported an application/runtime error",
+            ),
         )
     return result_with_evidence(
         settings,
@@ -112,4 +116,5 @@ def _protocol_or_browser_failure(
         summary,
         (),
         execution_started=True,
+        diagnostics=process_diagnostics(execution, summary),
     )
