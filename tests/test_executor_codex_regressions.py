@@ -289,7 +289,7 @@ def test_long_provider_diagnostic_is_preserved_in_durable_chunks() -> None:
     )
     message = "X" * 4096
     scope = OperationScope.partial((ResourceRef.from_source_path(PATH),))
-    result = OperationResult(
+    result: OperationResult[None] = OperationResult(
         CapabilityName.WRITE_TEXT,
         OperationStatus.FAILED,
         0.01,

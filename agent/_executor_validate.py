@@ -231,8 +231,7 @@ def result_scope_safety(
             f"{item.kind.value}:{item.identifier}" for item in unexpected
         )
     known_mutated_failure = (
-        result.failure is not None
-        and result.failure.mutation_state is ToolMutationState.MUTATED
+        result.failure is not None and result.failure.mutation_state is ToolMutationState.MUTATED
     )
     if (
         require_affected_on_mutation

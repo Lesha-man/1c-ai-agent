@@ -46,6 +46,7 @@ from tools.workspace import (
     Workspace,
     WorkspaceDiff,
     WorkspaceError,
+    WorkspaceErrorKind,
     WorkspacePath,
     WorkspaceSnapshot,
 )
@@ -107,7 +108,7 @@ class FakeWorkspace:
     ) -> WorkspaceDiff:
         del context_lines
         if self.fail_diff:
-            raise WorkspaceError("forced diff failure")
+            raise WorkspaceError(WorkspaceErrorKind.READ_FAILED, "forced diff failure")
         before = self._snapshots[snapshot.snapshot_id]
         paths = sorted(set(before) | set(self._files), key=lambda item: item.value)
         stats: list[DiffStat] = []
