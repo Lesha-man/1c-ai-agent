@@ -30,7 +30,9 @@ loopback, Chromium runs headless with GPU and host-profile extension loading
 disabled, and upstream Chromium `SIGKILL` fallbacks are removed. After
 `browser.close()` the backend only waits for run-owned Chromium processes to exit;
 it never force-kills browser processes. Apache cleanup remains scoped to the exact
-run-owned `httpd.exe` path.
+run-owned `httpd.exe` path. After cleanup, the two hardened web scripts are restored
+byte-for-byte from the pinned `cc-1c-skills` materialization so a later scenario
+must pass the same strict source-provenance check before it can execute.
 
 ## Reproducible runtime bootstrap
 

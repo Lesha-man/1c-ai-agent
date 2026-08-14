@@ -154,6 +154,33 @@ def harden_run_owned_web_runtime(runtime_root: Path) -> bool:
     return True
 
 
+def restore_run_owned_web_runtime(runtime_root: Path, cc_skills_root: Path) -> bool:
+    """Restore the two pinned scripts modified by runtime hardening."""
+    source_publish = (
+        cc_skills_root / ".claude" / "skills" / "web-publish" / "scripts" / "web-publish.ps1"
+    )
+    source_session = (
+        cc_skills_root
+        / ".claude"
+        / "skills"
+        / "web-test"
+        / "scripts"
+        / "engine"
+        / "core"
+        / "session.mjs"
+    )
+    runtime_publish = runtime_root / "web-publish" / "web-publish.ps1"
+    runtime_session = runtime_root / "web-test" / "engine" / "core" / "session.mjs"
+    try:
+        publish_bytes = source_publish.read_bytes()
+        session_bytes = source_session.read_bytes()
+        runtime_publish.write_bytes(publish_bytes)
+        runtime_session.write_bytes(session_bytes)
+    except OSError:
+        return False
+    return True
+
+
 def _replace_count_or_accept(
     text: str,
     old: str,
