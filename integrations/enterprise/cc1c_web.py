@@ -40,6 +40,8 @@ class Cc1cWebTestBackend:
         self._runner = runner or WindowsOwnedTreeRunner()
         self._used = False
         self._cleanup_confirmed = False
+        self._publication_attempted = False
+        self._web_test_attempted = False
         self._web_test_dir = settings.runtime_root / "web-test"
         self._web_publish = settings.runtime_root / "web-publish" / "web-publish.ps1"
         self._browser_root = settings.runtime_root / "playwright-browsers"
@@ -114,6 +116,7 @@ class Cc1cWebTestBackend:
             )
 
         deadline = perf_counter() + _timeout_seconds(controls)
+        self._publication_attempted = True
         append_enterprise_phase(self._phase_log, "backend:publication:start")
         publication = await publish(
             self._settings,
@@ -156,6 +159,7 @@ class Cc1cWebTestBackend:
         node = Path(shutil.which("node.exe") or shutil.which("node") or "node")
         web_url = f"http://127.0.0.1:{self._settings.port}/{self._settings.publication_name}"
         try:
+            self._web_test_attempted = True
             append_enterprise_phase(self._phase_log, "backend:web-test-process:start")
             execution = await self._runner.run(
                 node,
@@ -199,13 +203,40 @@ class Cc1cWebTestBackend:
 
     async def _cleanup(self) -> bool:
         append_enterprise_phase(self._phase_log, "backend:cleanup:start")
-        apache_clean = await stop_apache(self._settings, self._runner, self._child_env)
-        browser_clean = await stop_browser_children(
-            self._browser_root,
-            self._runner,
-            self._child_env,
-        )
+
+        if self._web_test_attempted:
+            append_enterprise_phase(self._phase_log, "backend:cleanup:browser:start")
+            browser_clean = await stop_browser_children(
+                self._browser_root,
+                self._runner,
+                self._child_env,
+            )
+            append_enterprise_phase(
+                self._phase_log,
+                f"backend:cleanup:browser:return:clean={browser_clean}",
+            )
+        else:
+            browser_clean = True
+            append_enterprise_phase(self._phase_log, "backend:cleanup:browser:skipped:not-started")
+
+        if self._publication_attempted:
+            append_enterprise_phase(self._phase_log, "backend:cleanup:apache:start")
+            apache_clean = await stop_apache(self._settings, self._runner, self._child_env)
+            append_enterprise_phase(
+                self._phase_log,
+                f"backend:cleanup:apache:return:clean={apache_clean}",
+            )
+        else:
+            apache_clean = True
+            append_enterprise_phase(self._phase_log, "backend:cleanup:apache:skipped:not-started")
+
+        append_enterprise_phase(self._phase_log, "backend:cleanup:artifact:start")
         artifact_clean = remove_generated_web_test_artifacts(self._web_test_dir)
+        append_enterprise_phase(
+            self._phase_log,
+            f"backend:cleanup:artifact:return:clean={artifact_clean}",
+        )
+
         cleaned = apache_clean and browser_clean and artifact_clean
         append_enterprise_phase(self._phase_log, f"backend:cleanup:return:clean={cleaned}")
         return cleaned

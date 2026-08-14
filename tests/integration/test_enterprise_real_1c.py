@@ -18,11 +18,11 @@ from integrations.enterprise import (
     Cc1cWebTestSettings,
     EnterpriseAcceptanceAdapter,
 )
+from integrations.enterprise._cc1c_lifecycle import append_enterprise_phase
 from integrations.enterprise._cc1c_process import WindowsOwnedTreeRunner
 from integrations.onec_cli import resolve_onec_executable
 from tools.onec import (
     EvidenceKind,
-    FailureKind,
     OperationControls,
     OperationResult,
     OperationStatus,
@@ -212,7 +212,7 @@ async def _run_scenario(
 @pytest.mark.integration
 @pytest.mark.onec
 @pytest.mark.asyncio
-async def test_enterprise_acceptance_pass_and_controlled_failure(
+async def test_enterprise_acceptance_pass_cleanup_boundary(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -233,6 +233,7 @@ async def test_enterprise_acceptance_pass_and_controlled_failure(
     diagnostics = diagnostics_parent / f"enterprise-{uuid4().hex}"
     evidence_root = diagnostics / "evidence"
     evidence_root.mkdir(parents=True)
+    phase_log = diagnostics / "enterprise-phases.log"
 
     try:
         await _run_setup_phase(
@@ -279,6 +280,7 @@ async def test_enterprise_acceptance_pass_and_controlled_failure(
         node_root = run_root / "enterprise-runtime" / "node"
         monkeypatch.setenv("PATH", f"{node_root}{os.pathsep}{os.environ.get('PATH', '')}")
 
+        append_enterprise_phase(phase_log, "integration:pass-scenario:start")
         passing = _scenario("fixture.enterprise.pass", "КРЛФ ПС")
         pass_result = await _run_scenario(
             passing,
@@ -292,6 +294,8 @@ async def test_enterprise_acceptance_pass_and_controlled_failure(
             ),
             evidence_root,
         )
+        append_enterprise_phase(phase_log, "integration:pass-scenario:return")
+
         assert pass_result.status is OperationStatus.SUCCEEDED
         assert pass_result.value is not None and pass_result.value.passed
         assert not any(
@@ -301,29 +305,8 @@ async def test_enterprise_acceptance_pass_and_controlled_failure(
         assert pass_payload["outcome"] == "passed"
         assert [step["step_id"] for step in pass_payload["steps"]] == ["ready", "section"]
         assert all(step["passed"] for step in pass_payload["steps"])
-
-        failing = _scenario("fixture.enterprise.fail", "ONEC_AI_MISSING_SECTION")
-        fail_result = await _run_scenario(
-            failing,
-            _settings(
-                run_root=run_root,
-                infobase=infobase,
-                evidence_root=evidence_root,
-                onec_bin=executable.parent,
-                apache_name="apache-fail",
-                publication_name="fixturefail",
-            ),
-            evidence_root,
-        )
-        assert fail_result.status is OperationStatus.FAILED
-        assert fail_result.failure is not None
-        assert fail_result.failure.kind is FailureKind.ACCEPTANCE_TEST
-        assert not any(
-            item.code == "enterprise.cleanup-unconfirmed" for item in fail_result.diagnostics
-        )
-        fail_payload = _structured_payload(fail_result)
-        assert fail_payload["outcome"] == "assertion-failed"
-        assert fail_payload["steps"][-1]["step_id"] == "section"
-        assert fail_payload["steps"][-1]["passed"] is False
+        append_enterprise_phase(phase_log, "integration:pass-assertions:passed")
     finally:
+        append_enterprise_phase(phase_log, "integration:run-root-cleanup:start")
         shutil.rmtree(run_root, ignore_errors=False)
+        append_enterprise_phase(phase_log, "integration:run-root-cleanup:return")

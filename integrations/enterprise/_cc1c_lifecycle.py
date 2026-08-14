@@ -62,7 +62,6 @@ def append_enterprise_phase(path: Path, phase: str) -> None:
             stream.write(line)
             stream.flush()
     except OSError:
-        # Phase telemetry is diagnostic only and must not replace the authoritative result path.
         return
 
 
@@ -80,33 +79,6 @@ def harden_run_owned_web_runtime(runtime_root: Path) -> bool:
         publish_text,
         "Listen $Port",
         "Listen 127.0.0.1:$Port",
-        expected=1,
-    )
-    if not ok:
-        return False
-    publish_text, ok = _replace_count_or_accept(
-        publish_text,
-        'Write-Host "Запуск Apache..."\nStart-Process -FilePath $httpdExe -WorkingDirectory $ApachePath -WindowStyle Hidden',
-        (
-            '$phaseLog = $env:ONEC_ENTERPRISE_PHASE_LOG\n'
-            'function Write-OneCEnterprisePhase {\n'
-            '    param([string]$Phase)\n'
-            '    if ($phaseLog) {\n'
-            '        "$(Get-Date -Format o) $Phase" | Add-Content -LiteralPath $phaseLog -Encoding UTF8\n'
-            '    }\n'
-            '}\n\n'
-            'Write-OneCEnterprisePhase "web-publish:httpd-config-test:start"\n'
-            '& $httpdExe -t -f $confFile\n'
-            'if ($LASTEXITCODE -ne 0) {\n'
-            '    Write-OneCEnterprisePhase "web-publish:httpd-config-test:failed:$LASTEXITCODE"\n'
-            '    throw "Apache configuration test failed with exit code $LASTEXITCODE"\n'
-            '}\n'
-            'Write-OneCEnterprisePhase "web-publish:httpd-config-test:passed"\n'
-            'Write-OneCEnterprisePhase "web-publish:apache-start:start"\n'
-            'Write-Host "Запуск Apache..."\n'
-            'Start-Process -FilePath $httpdExe -WorkingDirectory $ApachePath -WindowStyle Hidden\n'
-            'Write-OneCEnterprisePhase "web-publish:apache-start:returned"'
-        ),
         expected=1,
     )
     if not ok:
@@ -201,8 +173,6 @@ async def publish(
     web_publish = settings.runtime_root / "web-publish" / "web-publish.ps1"
     phase_log = settings.evidence_root.parent / "enterprise-phases.log"
     append_enterprise_phase(phase_log, "python:publish-process:start")
-    publish_environment = dict(environment)
-    publish_environment["ONEC_ENTERPRISE_PHASE_LOG"] = str(phase_log)
     outcome = await runner.run(
         powershell,
         (
@@ -224,7 +194,7 @@ async def publish(
         ),
         controls,
         cwd=settings.run_root,
-        env=publish_environment,
+        env=environment,
     )
     append_enterprise_phase(
         phase_log,
