@@ -135,16 +135,21 @@ def classify_mutation(
         _append_planner_fact(noop_facts, planned_change_class, MutationClass.NO_OP)
         return _classification(MutationClass.NO_OP, (), tuple(noop_facts))
     if len(stats) > _MAX_CLASSIFIED_PATHS:
-        overflow_facts = (
+        overflow_facts = [
             (
                 f"actual diff contains {len(stats)} paths, exceeding classifier bound "
                 f"{_MAX_CLASSIFIED_PATHS}"
             ),
-        )
+            (
+                f"changed_paths retains only the first {_MAX_CLASSIFIED_PATHS} path identities "
+                "for bounded overflow evidence"
+            ),
+        ]
+        _append_planner_fact(overflow_facts, planned_change_class, MutationClass.UNKNOWN)
         return _classification(
             MutationClass.UNKNOWN,
             tuple(item.path.value for item in stats[:_MAX_CLASSIFIED_PATHS]),
-            overflow_facts,
+            tuple(overflow_facts),
         )
 
     path_kinds: list[_PathMutationKind] = []

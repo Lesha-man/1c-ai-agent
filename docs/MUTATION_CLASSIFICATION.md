@@ -31,7 +31,7 @@ The initial structural set is deliberately narrow and conservative: `Configurati
 6. records the normalized tool outcome/evidence before returning;
 7. treats an unknown mutation state as reconciliation-required and never reports success without native-result evidence.
 
-The classifier processes at most 32 paths semantically in one attempt. A wider change is classified `unknown` and fails closed; its complete changed-path set remains present on the classification while the bound itself is the recorded decision fact.
+The classifier processes at most 32 paths semantically in one attempt. A wider change is classified `unknown` and fails closed. For overflow classifications, `changed_paths` intentionally contains only the first 32 path identities; durable facts retain the total path count, the truncation rule, and any planner-versus-actual context. The field is therefore a bounded diagnostic prefix in the overflow case, not a complete path inventory.
 
 The first code-only executor remains intentionally narrower than the generic policy seam. Immediately before Designer verification it classifies the current workspace diff, persists classification evidence and proceeds only for `code-only/no-update`. Any drift outside that class is a safety blocker; it never broadens itself into metadata execution owned by later Issues.
 

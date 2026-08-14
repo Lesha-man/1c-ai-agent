@@ -170,15 +170,23 @@ def test_classify_actual_diff_paths(
     assert classification.facts
 
 
-def test_classifier_overflow_bounds_recorded_paths() -> None:
+def test_classifier_overflow_bounds_paths_and_preserves_planner_context() -> None:
     paths = tuple(f"Catalogs/Item{index}.xml" for index in range(33))
-    classification = classify_mutation(_diff(*paths))
+    classification = classify_mutation(
+        _diff(*paths),
+        planned_change_class=PlanChangeClass.CODE_ONLY,
+    )
 
     assert classification.mutation_class is MutationClass.UNKNOWN
     assert classification.database_update_required is DatabaseUpdateRequirement.UNKNOWN
     assert classification.changed_paths == paths[:32]
     assert "33 paths" in classification.facts[0]
     assert "bound 32" in classification.facts[0]
+    assert any("first 32 path identities" in fact for fact in classification.facts)
+    assert any(
+        "planner intent=code-only; actual class=unknown" in fact
+        for fact in classification.facts
+    )
 
 
 def test_classification_evidence_preserves_every_fact_chunk() -> None:
