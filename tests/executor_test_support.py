@@ -4,6 +4,7 @@ import hashlib
 from pathlib import Path
 from typing import cast
 
+from agent._planner_state import apply_plan
 from agent.executor import CodeExecutor, ExecutionResult, SourceEdit
 from agent.planner import (
     ExpectedMutationClass,
@@ -15,13 +16,7 @@ from agent.planner import (
     PlanStepKind,
     VerificationStep,
 )
-from agent.state import (
-    AcceptanceCriterion,
-    PlanRevision,
-    TaskState,
-    TaskStatus,
-    VerificationKind,
-)
+from agent.state import AcceptanceCriterion, TaskState, TaskStatus, VerificationKind
 from tools.onec import (
     Capability,
     CapabilityManifest,
@@ -40,15 +35,9 @@ from tools.onec import (
     Retryability,
     SourcePath,
 )
-from tools.onec import (
-    EvidenceKind as ToolEvidenceKind,
-)
-from tools.onec import (
-    EvidenceRef as ToolEvidenceRef,
-)
-from tools.onec import (
-    MutationState as ToolMutationState,
-)
+from tools.onec import EvidenceKind as ToolEvidenceKind
+from tools.onec import EvidenceRef as ToolEvidenceRef
+from tools.onec import MutationState as ToolMutationState
 from tools.workspace import (
     ChangeKind,
     DiffStat,
@@ -56,6 +45,7 @@ from tools.workspace import (
     SnapshotId,
     Workspace,
     WorkspaceDiff,
+    WorkspaceError,
     WorkspacePath,
     WorkspaceSnapshot,
 )
@@ -76,6 +66,8 @@ class FakeWorkspace:
         self._snapshots: dict[SnapshotId, dict[WorkspacePath, bytes]] = {}
         self._task_baseline: WorkspaceSnapshot | None = None
         self.rollback_count = 0
+        self.snapshot_count = 0
+        self.fail_diff = False
 
     @property
     def workspace_id(self) -> str:
@@ -114,6 +106,8 @@ class FakeWorkspace:
         max_patch_chars: int = 200_000,
     ) -> WorkspaceDiff:
         del context_lines
+        if self.fail_diff:
+            raise WorkspaceError("forced diff failure")
         before = self._snapshots[snapshot.snapshot_id]
         paths = sorted(set(before) | set(self._files), key=lambda item: item.value)
         stats: list[DiffStat] = []
@@ -167,6 +161,7 @@ class FakeWorkspace:
         pass
 
     def _snapshot(self) -> WorkspaceSnapshot:
+        self.snapshot_count += 1
         payload = b"\0".join(
             path.value.encode() + b"\0" + content
             for path, content in sorted(self._files.items(), key=lambda item: item[0].value)
@@ -190,15 +185,28 @@ class FakeTools:
         self.check_result: OperationResult[None] | None = None
         self.unauthorized_write = False
         self.written_override: bytes | None = None
+        self.check_written_override: bytes | None = None
+        self.capability_overrides: dict[CapabilityName, Capability] = {}
 
     def capabilities(self) -> CapabilityManifest:
-        return CapabilityManifest(
-            (
-                _cap(CapabilityName.WRITE_TEXT, MutationEffect.WORKSPACE, partial=True),
-                _cap(CapabilityName.LOAD_CHANGES, MutationEffect.INFOBASE, partial=True),
-                _cap(CapabilityName.CHECK_CONFIGURATION, MutationEffect.READ_ONLY),
-            )
-        )
+        capabilities = {
+            CapabilityName.WRITE_TEXT: _cap(
+                CapabilityName.WRITE_TEXT,
+                MutationEffect.WORKSPACE,
+                partial=True,
+            ),
+            CapabilityName.LOAD_CHANGES: _cap(
+                CapabilityName.LOAD_CHANGES,
+                MutationEffect.INFOBASE,
+                partial=True,
+            ),
+            CapabilityName.CHECK_CONFIGURATION: _cap(
+                CapabilityName.CHECK_CONFIGURATION,
+                MutationEffect.READ_ONLY,
+            ),
+        }
+        capabilities.update(self.capability_overrides)
+        return CapabilityManifest(tuple(capabilities.values()))
 
     async def write_text(
         self,
@@ -234,7 +242,13 @@ class FakeTools:
     ) -> OperationResult[None]:
         del controls
         self.calls.append("check_configuration")
-        return self.check_result or _success_check()
+        result = self.check_result or _success_check()
+        if result.succeeded and self.check_written_override is not None:
+            self.workspace.write_bytes(
+                WorkspacePath(PATH.value),
+                self.check_written_override,
+            )
+        return result
 
     async def update_database(self, controls: OperationControls) -> OperationResult[None]:
         del controls
@@ -247,14 +261,17 @@ def _cap(
     effect: MutationEffect,
     *,
     partial: bool = False,
+    available: bool = True,
+    unavailable_reason: str | None = None,
 ) -> Capability:
     return Capability(
         name,
-        True,
+        available,
         effect,
         partial,
         effect is not MutationEffect.READ_ONLY,
         True,
+        unavailable_reason=unavailable_reason,
     )
 
 
@@ -328,14 +345,9 @@ def _state_and_plan() -> tuple[TaskState, Plan]:
         task_id="task-25",
         goal=plan.task_goal,
         created_at=NOW,
-        acceptance_criteria=(criterion,),
     )
     state = state.transition(TaskStatus.PLANNING, updated_at=NOW)
-    state = state.add_plan_revision(
-        PlanRevision(1, plan.plan_id, NOW, plan.rationale),
-        updated_at=NOW,
-    )
-    state = state.transition(TaskStatus.EXECUTING, updated_at=NOW)
+    state = apply_plan(state, plan, now=NOW)
     return state, plan
 
 

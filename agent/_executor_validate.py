@@ -10,9 +10,11 @@ from tools.onec import (
     ResourceRef,
     SourcePath,
 )
+from tools.onec import MutationState as ToolMutationState
 from tools.workspace import WorkspaceDiff
 
 from ._executor_types import ExecutorValidationError, SourceEdit
+from ._planner_identity import canonical_plan_digest
 from ._planner_types import (
     ExpectedMutationClass,
     Plan,
@@ -28,18 +30,11 @@ _SUPPORTED_IMPLEMENTATION_CAPABILITIES = frozenset(
     {CapabilityName.WRITE_TEXT, CapabilityName.LOAD_CHANGES}
 )
 _SUPPORTED_VERIFICATION_CAPABILITIES = frozenset({None, CapabilityName.CHECK_CONFIGURATION})
+_PLAN_DIGEST_SOURCE = "planner.plan-digest"
+_MAX_UNAVAILABLE_REASON_CHARS = 512
 
 
-def validate_preflight(
-    state: TaskState,
-    plan: Plan,
-    edits: tuple[SourceEdit, ...],
-    manifest: CapabilityManifest,
-) -> tuple[tuple[SourcePath, ...], OperationScope]:
-    if state.status is not TaskStatus.EXECUTING:
-        raise ExecutorValidationError("first code-only attempt requires executing TaskState")
-    if state.attempts:
-        raise ExecutorValidationError("first code-only executor does not own retry attempts")
+def validate_plan_identity(state: TaskState, plan: Plan) -> None:
     if not state.plan_revisions:
         raise ExecutorValidationError("executor requires a durable current plan revision")
     current_plan = state.plan_revisions[-1]
@@ -54,6 +49,43 @@ def validate_preflight(
         raise ExecutorValidationError(
             "executor plan criteria do not match current TaskState criteria"
         )
+
+    revision_ids = set(current_plan.evidence_ids)
+    digest_items = tuple(
+        item
+        for item in state.evidence
+        if item.evidence_id in revision_ids and item.source == _PLAN_DIGEST_SOURCE
+    )
+    if len(digest_items) != 1:
+        raise ExecutorValidationError(
+            "current durable plan revision lacks one canonical executable-plan digest"
+        )
+    digest = canonical_plan_digest(plan)
+    expected_id = f"{plan.plan_id}:canonical-digest"
+    expected_ref = f"plan-digest:sha256:{digest}"
+    expected_summary = f"canonical executable plan sha256={digest}"
+    item = digest_items[0]
+    if (
+        item.evidence_id != expected_id
+        or item.artifact_ref != expected_ref
+        or item.summary != expected_summary
+    ):
+        raise ExecutorValidationError(
+            "supplied executable plan does not match the durable plan revision digest"
+        )
+
+
+def validate_preflight(
+    state: TaskState,
+    plan: Plan,
+    edits: tuple[SourceEdit, ...],
+    manifest: CapabilityManifest,
+) -> tuple[tuple[SourcePath, ...], OperationScope]:
+    if state.status is not TaskStatus.EXECUTING:
+        raise ExecutorValidationError("first code-only attempt requires executing TaskState")
+    if state.attempts:
+        raise ExecutorValidationError("first code-only executor does not own retry attempts")
+    validate_plan_identity(state, plan)
     if plan.change_class is not PlanChangeClass.CODE_ONLY:
         raise ExecutorValidationError("first executor supports only code-only plans")
     if plan.expected_mutation is not ExpectedMutationClass.SOURCE_EDIT:
@@ -135,7 +167,11 @@ def validate_preflight(
 
     targets = []
     for path in source_paths:
-        _, target = resolve_source_resource(path)
+        layer, target = resolve_source_resource(path)
+        if layer != "main":
+            raise ExecutorValidationError(
+                "first code-only executor does not support extension source edits"
+            )
         if target is None:
             raise ExecutorValidationError(f"cannot derive metadata load scope for {path.value}")
         targets.append(target)
@@ -148,14 +184,18 @@ def validate_preflight(
 
 
 def missing_capabilities(plan: Plan, manifest: CapabilityManifest) -> tuple[str, ...]:
-    missing = []
+    missing: list[str] = []
     for name in plan.required_capabilities:
         item = manifest.get(name)
-        if item is None or not item.available:
-            missing.append(name.value)
+        if item is None:
+            missing.append(f"{name.value}: not declared")
+            continue
+        if not item.available:
+            reason = (item.unavailable_reason or "unavailable")[:_MAX_UNAVAILABLE_REASON_CHARS]
+            missing.append(f"{name.value}: {reason}")
             continue
         if name is CapabilityName.LOAD_CHANGES and not item.supports_partial:
-            missing.append(f"{name.value}(partial)")
+            missing.append(f"{name.value}(partial): partial scope unsupported")
     return tuple(sorted(missing))
 
 
@@ -170,8 +210,14 @@ def result_scope_safety(
     result: OperationResult[Any],
     expected_scope: OperationScope,
     *,
-    require_affected_on_success: bool = True,
+    expected_operation: CapabilityName,
+    require_affected_on_mutation: bool = True,
 ) -> str | None:
+    if result.operation is not expected_operation:
+        return (
+            f"tool returned operation {result.operation.value!r} for invoked capability "
+            f"{expected_operation.value!r}"
+        )
     if result.scope != expected_scope:
         return (
             f"tool returned {result.scope.kind.value} scope that differs from the requested "
@@ -184,8 +230,16 @@ def result_scope_safety(
         return "tool reported mutations outside the authorized scope: " + ", ".join(
             f"{item.kind.value}:{item.identifier}" for item in unexpected
         )
-    if result.succeeded and require_affected_on_success and actual != authorized:
-        return "successful mutating tool did not report the exact authorized affected resources"
+    known_mutated_failure = (
+        result.failure is not None
+        and result.failure.mutation_state is ToolMutationState.MUTATED
+    )
+    if (
+        require_affected_on_mutation
+        and (result.succeeded or known_mutated_failure)
+        and actual != authorized
+    ):
+        return "mutating tool did not report the exact authorized affected resources"
     return None
 
 

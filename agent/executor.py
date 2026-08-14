@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import hashlib
+
 from tools.onec import DEFAULT_CONTROLS, CapabilityName, OneCTools, OperationControls, SourcePath
-from tools.workspace import Workspace, WorkspaceError
+from tools.workspace import Workspace, WorkspaceError, WorkspacePath
 
 from ._executor_ops import WriteSuccess, execute_check, execute_load, execute_write
 from ._executor_record import (
@@ -21,6 +23,7 @@ from ._executor_validate import (
     missing_capabilities,
     resource_reference,
     unexpected_diff_paths,
+    validate_plan_identity,
     validate_preflight,
 )
 from ._planner_types import Plan, PlannerValidationError, PlanStepKind
@@ -63,22 +66,43 @@ class CodeExecutor:
                 "first code-only executor does not own retry attempts",
                 now=now,
             )
+        try:
+            validate_plan_identity(state, plan)
+        except (ExecutorValidationError, ValueError, TypeError) as exc:
+            return _blocked_before_attempt(state, str(exc), now=now)
 
         manifest = self._tools.capabilities()
         missing = missing_capabilities(plan, manifest)
         if missing:
-            reason = "required semantic capabilities are unavailable: " + ", ".join(missing)
-            blocked = state.transition(
-                TaskStatus.BLOCKED,
-                updated_at=now,
-                blocker=Blocker(BlockerKind.UNSUPPORTED_CAPABILITY, reason),
-            )
+            reason = "required semantic capabilities are unavailable: " + "; ".join(missing)
+            try:
+                blocked = state.transition(
+                    TaskStatus.BLOCKED,
+                    updated_at=now,
+                    blocker=Blocker(BlockerKind.UNSUPPORTED_CAPABILITY, reason[:2048]),
+                )
+            except TaskStateError:
+                blocked = state
             return ExecutionResult(ExecutionDecision.BLOCKED, blocked, None, reason)
 
         try:
             source_paths, load_scope = validate_preflight(state, plan, edits, manifest)
         except (ExecutorValidationError, PlannerValidationError, TaskStateError, ValueError) as exc:
             return _blocked_before_attempt(state, str(exc), now=now)
+
+        try:
+            working = state.start_attempt(
+                attempt_id=attempt_id,
+                plan_revision=plan.revision,
+                started_at=now,
+                intended_scope=tuple(path.value for path in source_paths),
+            )
+        except TaskStateError as exc:
+            return _blocked_before_attempt(
+                state,
+                f"attempt metadata is invalid: {exc}",
+                now=now,
+            )
 
         try:
             task_baseline = self._workspace.create_task_baseline()
@@ -90,12 +114,6 @@ class CodeExecutor:
                 now=now,
             )
 
-        working = state.start_attempt(
-            attempt_id=attempt_id,
-            plan_revision=plan.revision,
-            started_at=now,
-            intended_scope=tuple(path.value for path in source_paths),
-        )
         working = add_snapshot_evidence(
             working,
             attempt_id=attempt_id,
@@ -251,6 +269,43 @@ class CodeExecutor:
                 rollback=False,
                 blocked=True,
             )
+
+        for edit in edits:
+            expected = edit.content.encode("utf-8")
+            try:
+                actual = self._workspace.read_bytes(WorkspacePath(edit.path.value))
+            except WorkspaceError as exc:
+                return finish_failure(
+                    self._workspace,
+                    working,
+                    attempt_id=attempt_id,
+                    now=now,
+                    reason=f"final source attestation failed for {edit.path.value}: {exc}",
+                    task_baseline=task_baseline,
+                    attempt_snapshot=attempt_snapshot,
+                    mutations=tuple(mutations),
+                    rollback=False,
+                    blocked=True,
+                )
+            if actual != expected:
+                actual_sha = hashlib.sha256(actual).hexdigest()
+                expected_sha = hashlib.sha256(expected).hexdigest()
+                return finish_failure(
+                    self._workspace,
+                    working,
+                    attempt_id=attempt_id,
+                    now=now,
+                    reason=(
+                        f"final source bytes changed after authorized write for {edit.path.value}: "
+                        f"expected {expected_sha}, found {actual_sha}"
+                    ),
+                    task_baseline=task_baseline,
+                    attempt_snapshot=attempt_snapshot,
+                    mutations=tuple(mutations),
+                    rollback=False,
+                    blocked=True,
+                )
+
         working = record_diff_evidence(
             working,
             attempt_id=attempt_id,
@@ -283,14 +338,16 @@ class CodeExecutor:
 
 
 def _blocked_before_attempt(state: TaskState, reason: str, *, now: str) -> ExecutionResult:
+    blocked = state
     if state.status is TaskStatus.EXECUTING:
-        blocked = state.transition(
-            TaskStatus.BLOCKED,
-            updated_at=now,
-            blocker=Blocker(BlockerKind.SAFETY_BOUNDARY, reason[:2048]),
-        )
-    else:
-        blocked = state
+        try:
+            blocked = state.transition(
+                TaskStatus.BLOCKED,
+                updated_at=now,
+                blocker=Blocker(BlockerKind.SAFETY_BOUNDARY, reason[:2048]),
+            )
+        except TaskStateError:
+            blocked = state
     return ExecutionResult(ExecutionDecision.BLOCKED, blocked, None, reason)
 
 

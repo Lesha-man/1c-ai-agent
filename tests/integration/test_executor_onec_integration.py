@@ -12,6 +12,7 @@ from uuid import uuid4
 
 import pytest
 
+from agent._planner_state import apply_plan
 from agent.executor import CodeExecutor, ExecutionDecision, SourceEdit
 from agent.planner import (
     ExpectedMutationClass,
@@ -23,7 +24,7 @@ from agent.planner import (
     PlanStepKind,
     VerificationStep,
 )
-from agent.state import AcceptanceCriterion, PlanRevision, TaskState, TaskStatus, VerificationKind
+from agent.state import AcceptanceCriterion, TaskState, TaskStatus, VerificationKind
 from integrations.onec_cli import OneCCliAdapter, OneCCliSettings, resolve_onec_executable
 from integrations.onec_mcp import OneCMcpSettings, OneCMcpTools, materialize_onec_mcp
 from integrations.workspace import FilesystemWorkspace
@@ -284,14 +285,9 @@ def _state_and_plan() -> tuple[TaskState, Plan]:
         task_id=plan.task_id,
         goal=goal,
         created_at=NOW,
-        acceptance_criteria=(criterion,),
     )
     state = state.transition(TaskStatus.PLANNING, updated_at=NOW)
-    state = state.add_plan_revision(
-        PlanRevision(1, plan.plan_id, NOW, plan.rationale),
-        updated_at=NOW,
-    )
-    state = state.transition(TaskStatus.EXECUTING, updated_at=NOW)
+    state = apply_plan(state, plan, now=NOW)
     return state, plan
 
 

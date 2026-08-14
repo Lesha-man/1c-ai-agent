@@ -4,6 +4,7 @@ import hashlib
 from dataclasses import dataclass
 
 from tools.onec import (
+    CapabilityName,
     OneCTools,
     OperationControls,
     OperationScope,
@@ -100,21 +101,12 @@ async def execute_write(
         result=result,
         now=now,
     )
-    if not result.succeeded:
-        return finish_tool_failure(
-            workspace,
-            state,
-            attempt_id=attempt_id,
-            now=now,
-            result=result,
-            task_baseline=task_baseline,
-            attempt_snapshot=attempt_snapshot,
-            mutations=previous_mutations,
-            rollback=True,
-            evidence_ids=evidence_ids,
-        )
     expected_scope = OperationScope.partial((ResourceRef.from_source_path(path),))
-    safety = result_scope_safety(result, expected_scope)
+    safety = result_scope_safety(
+        result,
+        expected_scope,
+        expected_operation=CapabilityName.WRITE_TEXT,
+    )
     if safety is not None:
         return finish_failure(
             workspace,
@@ -127,6 +119,20 @@ async def execute_write(
             mutations=previous_mutations,
             rollback=True,
             blocked=True,
+            blocker_evidence=evidence_ids,
+        )
+    if not result.succeeded:
+        return finish_tool_failure(
+            workspace,
+            state,
+            attempt_id=attempt_id,
+            now=now,
+            result=result,
+            task_baseline=task_baseline,
+            attempt_snapshot=attempt_snapshot,
+            mutations=previous_mutations,
+            rollback=True,
+            evidence_ids=evidence_ids,
         )
     try:
         after = workspace.read_bytes(WorkspacePath(path.value))
@@ -214,7 +220,11 @@ async def execute_load(
         result=result,
         now=now,
     )
-    safety = result_scope_safety(result, scope)
+    safety = result_scope_safety(
+        result,
+        scope,
+        expected_operation=CapabilityName.LOAD_CHANGES,
+    )
     if safety is not None:
         return finish_failure(
             workspace,
@@ -227,6 +237,7 @@ async def execute_load(
             mutations=mutations,
             rollback=False,
             blocked=True,
+            blocker_evidence=evidence_ids,
         )
     if not result.succeeded:
         return finish_tool_failure(
@@ -268,7 +279,8 @@ async def execute_check(
     safety = result_scope_safety(
         result,
         OperationScope.full(),
-        require_affected_on_success=False,
+        expected_operation=CapabilityName.CHECK_CONFIGURATION,
+        require_affected_on_mutation=False,
     )
     if safety is not None:
         return finish_failure(
@@ -282,6 +294,7 @@ async def execute_check(
             mutations=mutations,
             rollback=False,
             blocked=True,
+            blocker_evidence=evidence_ids,
             blocker_kind=BlockerKind.SAFETY_BOUNDARY,
         )
     if not result.succeeded:

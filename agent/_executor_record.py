@@ -10,13 +10,13 @@ from tools.onec import (
     OperationStatus,
     SourcePath,
 )
-from tools.onec import (
-    MutationState as ToolMutationState,
-)
+from tools.onec import MutationState as ToolMutationState
 from tools.workspace import Workspace, WorkspaceDiff, WorkspaceError, WorkspaceSnapshot
 
 from ._executor_types import ExecutionDecision, ExecutionResult, SourceMutation
 from .state import (
+    MAX_EVIDENCE_SUMMARY_CHARS,
+    MAX_TOOL_DIAGNOSTIC_CHARS,
     AttemptStatus,
     Blocker,
     BlockerKind,
@@ -31,6 +31,7 @@ from .state import (
 
 MAX_DIFF_PATCH_CHARS = 200_000
 _MAX_EVIDENCE_PATCH_EXCERPT = 1_200
+_DIAGNOSTIC_CHUNK_CHARS = min(1_600, MAX_EVIDENCE_SUMMARY_CHARS - 128)
 _NON_MUTATING_FAILURE_KINDS = frozenset(
     {
         FailureKind.INVALID_INPUT,
@@ -97,30 +98,37 @@ def record_operation(
         evidence_ids.append(evidence_id)
 
     diagnostic = _operation_diagnostic(result)
-    if diagnostic is not None and len(diagnostic) > 2048 and not evidence_ids:
-        diagnostic_evidence = EvidenceRef(
+    if diagnostic is not None and len(diagnostic) > MAX_TOOL_DIAGNOSTIC_CHARS:
+        chunks = tuple(
+            diagnostic[index : index + _DIAGNOSTIC_CHUNK_CHARS]
+            for index in range(0, len(diagnostic), _DIAGNOSTIC_CHUNK_CHARS)
+        )
+        digest = hashlib.sha256(diagnostic.encode("utf-8")).hexdigest()
+        for index, chunk in enumerate(chunks, start=1):
+            evidence_id = f"{attempt_id}:{operation_id}:diagnostic:{index}:{digest[:12]}"
+            evidence = EvidenceRef(
+                evidence_id=evidence_id,
+                kind=EvidenceKind.IMPLEMENTATION,
+                source=f"OneCTools.{result.operation.value}.diagnostic-chunk",
+                recorded_at=now,
+                summary=f"diagnostic chunk {index}/{len(chunks)} sha256={digest}: {chunk}",
+                attempt_id=attempt_id,
+                operation_id=operation_id,
+            )
+            state = state.add_evidence(evidence, updated_at=now)
+            evidence_ids.append(evidence_id)
+    elif not result.succeeded and not evidence_ids:
+        evidence = EvidenceRef(
             evidence_id=f"{attempt_id}:{operation_id}:diagnostic",
             kind=EvidenceKind.IMPLEMENTATION,
             source=f"OneCTools.{result.operation.value}",
             recorded_at=now,
-            summary=diagnostic[:2048],
+            summary=(diagnostic or f"{result.operation.value} failed")[:MAX_EVIDENCE_SUMMARY_CHARS],
             attempt_id=attempt_id,
             operation_id=operation_id,
         )
-        state = state.add_evidence(diagnostic_evidence, updated_at=now)
-        evidence_ids.append(diagnostic_evidence.evidence_id)
-    if not result.succeeded and not evidence_ids:
-        diagnostic_evidence = EvidenceRef(
-            evidence_id=f"{attempt_id}:{operation_id}:diagnostic",
-            kind=EvidenceKind.IMPLEMENTATION,
-            source=f"OneCTools.{result.operation.value}",
-            recorded_at=now,
-            summary=(diagnostic or f"{result.operation.value} failed")[:2048],
-            attempt_id=attempt_id,
-            operation_id=operation_id,
-        )
-        state = state.add_evidence(diagnostic_evidence, updated_at=now)
-        evidence_ids.append(diagnostic_evidence.evidence_id)
+        state = state.add_evidence(evidence, updated_at=now)
+        evidence_ids.append(evidence.evidence_id)
 
     outcome = ToolOutcome.bounded(
         operation_id=operation_id,
@@ -193,7 +201,7 @@ def record_diff_evidence(
     summary = (
         f"base_snapshot={diff.base_snapshot.value}; patch_sha256={patch_digest}; "
         f"truncated={diff.truncated}; stats={stat_text}; patch_excerpt={excerpt!r}"
-    )[:2048]
+    )[:MAX_EVIDENCE_SUMMARY_CHARS]
     evidence_id = f"{attempt_id}:diff:{patch_digest}"
     if any(item.evidence_id == evidence_id for item in state.evidence):
         return state
@@ -275,6 +283,15 @@ def finish_failure(
     blocker_evidence: tuple[str, ...] = (),
     blocker_kind: BlockerKind = BlockerKind.SAFETY_BOUNDARY,
 ) -> ExecutionResult:
+    diff: WorkspaceDiff | None = None
+    try:
+        diff = workspace.diff(attempt_snapshot, max_patch_chars=MAX_DIFF_PATCH_CHARS)
+        state = record_diff_evidence(state, attempt_id=attempt_id, diff=diff, now=now)
+    except WorkspaceError as exc:
+        reason = f"{reason}; failed-state workspace diff unavailable: {exc}"
+        blocked = True
+        unknown = True
+
     rolled_back = False
     if rollback:
         try:
@@ -284,12 +301,7 @@ def finish_failure(
             reason = f"{reason}; source rollback failed: {exc}"
             blocked = True
             unknown = True
-    diff: WorkspaceDiff | None = None
-    try:
-        diff = workspace.diff(attempt_snapshot, max_patch_chars=MAX_DIFF_PATCH_CHARS)
-        state = record_diff_evidence(state, attempt_id=attempt_id, diff=diff, now=now)
-    except WorkspaceError:
-        pass
+
     current = state.current_attempt
     tool_outcomes = () if current is None else current.tool_outcomes
     diff_ids = () if current is None else current.diff_evidence_ids
