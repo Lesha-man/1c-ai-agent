@@ -3,6 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from enum import StrEnum
 
+from tools.model import ModelFailure
 from tools.onec import CapabilityName
 
 from .state import AcceptanceCriterion, TaskState, VerificationKind
@@ -49,6 +50,7 @@ class PlanningDecision(StrEnum):
     NEEDS_HUMAN = "needs-human"
     UNSUPPORTED = "unsupported"
     BLOCKED = "blocked"
+    CANCELLED = "cancelled"
 
 
 class PlanChangeClass(StrEnum):
@@ -156,7 +158,9 @@ class PlanStep:
                     "planning discovery step may use only search-code/read-text"
                 )
         elif self.mutates and not self.resource_ids:
-            raise PlannerValidationError("mutating implementation step requires a resource")
+            raise PlannerValidationError(
+                "mutating implementation step requires a resource"
+            )
 
 
 @dataclass(frozen=True, slots=True)
@@ -172,12 +176,16 @@ class VerificationStep:
         _require_id(self.verification_id, "verification_id")
         _require_text(self.summary, "verification summary")
         if not isinstance(self.kind, VerificationKind):
-            raise PlannerValidationError("verification kind must be a VerificationKind")
+            raise PlannerValidationError(
+                "verification kind must be a VerificationKind"
+            )
         _require_unique(self.resource_ids, "verification resource_ids")
         _require_unique(self.criterion_ids, "verification criterion_ids")
         if not self.criterion_ids:
             raise PlannerValidationError("verification step requires acceptance criteria")
-        if self.capability is not None and not isinstance(self.capability, CapabilityName):
+        if self.capability is not None and not isinstance(
+            self.capability, CapabilityName
+        ):
             raise PlannerValidationError(
                 "verification capability must be a repository-owned CapabilityName"
             )
@@ -218,14 +226,25 @@ class Plan:
         if not isinstance(self.expected_mutation, ExpectedMutationClass):
             raise PlannerValidationError("expected_mutation must be an ExpectedMutationClass")
         if not self.resources or len(self.resources) > MAX_PLAN_RESOURCES:
-            raise PlannerValidationError("plan resources must be within the bounded size")
-        if not self.implementation_steps or len(self.implementation_steps) > MAX_PLAN_STEPS:
+            raise PlannerValidationError(
+                "plan resources must be within the bounded size"
+            )
+        if (
+            not self.implementation_steps
+            or len(self.implementation_steps) > MAX_PLAN_STEPS
+        ):
             raise PlannerValidationError(
                 "plan implementation steps must be within the bounded size"
             )
-        if not self.verification_steps or len(self.verification_steps) > MAX_PLAN_VERIFICATIONS:
+        if (
+            not self.verification_steps
+            or len(self.verification_steps) > MAX_PLAN_VERIFICATIONS
+        ):
             raise PlannerValidationError("plan verification steps must be within the bounded size")
-        if not self.acceptance_criteria or len(self.acceptance_criteria) > MAX_PLAN_CRITERIA:
+        if (
+            not self.acceptance_criteria
+            or len(self.acceptance_criteria) > MAX_PLAN_CRITERIA
+        ):
             raise PlannerValidationError("plan acceptance criteria must be within the bounded size")
         for name, values in (
             ("preconditions", self.preconditions),
@@ -237,8 +256,15 @@ class Plan:
             _require_unique(values, name)
             for value in values:
                 _require_text(value, name)
-        _require_unique(tuple(item.resource_id for item in self.resources), "resource IDs")
-        _require_unique(tuple(item.step_id for item in self.implementation_steps), "step IDs")
+
+        _require_unique(
+            tuple(item.resource_id for item in self.resources),
+            "resource IDs",
+        )
+        _require_unique(
+            tuple(item.step_id for item in self.implementation_steps),
+            "step IDs",
+        )
         _require_unique(
             tuple(item.verification_id for item in self.verification_steps),
             "verification IDs",
@@ -253,12 +279,18 @@ class Plan:
         )
         _require_unique(self.provenance_ids, "plan provenance_ids")
         if len(self.provenance_ids) > MAX_PLAN_PROVENANCE_IDS:
-            raise PlannerValidationError("plan provenance_ids exceed the plan bound")
+            raise PlannerValidationError(
+                "plan provenance_ids exceed the plan bound"
+            )
         if self.broad_change_justification is not None:
-            _require_text(self.broad_change_justification, "broad change justification")
+            _require_text(
+                self.broad_change_justification,
+                "broad change justification",
+            )
 
         resource_ids = {item.resource_id for item in self.resources}
         step_ids = {item.step_id for item in self.implementation_steps}
+        step_index = {item.step_id: index for index, item in enumerate(self.implementation_steps)}
         seen_steps: set[str] = set()
         for step in self.implementation_steps:
             unknown_resources = sorted(set(step.resource_ids) - resource_ids)
@@ -270,7 +302,7 @@ class Plan:
             if unknown_dependencies:
                 raise PlannerValidationError("step dependencies must reference earlier plan steps")
             seen_steps.add(step.step_id)
-        step_index = {item.step_id: index for index, item in enumerate(self.implementation_steps)}
+
         for resource in self.resources:
             if (
                 resource.discovery_step_id is not None
@@ -279,25 +311,30 @@ class Plan:
                 raise PlannerValidationError(
                     "resource discovery_step_id must reference a plan step"
                 )
-            if resource.discovery_step_id is not None:
-                step = next(
-                    item
-                    for item in self.implementation_steps
-                    if item.step_id == resource.discovery_step_id
+            if resource.discovery_step_id is None:
+                continue
+            step = next(
+                item
+                for item in self.implementation_steps
+                if item.step_id == resource.discovery_step_id
+            )
+            if step.kind is not PlanStepKind.DISCOVERY:
+                raise PlannerValidationError(
+                    "resource discovery_step_id must reference a discovery step"
                 )
-                if step.kind is not PlanStepKind.DISCOVERY:
+            if resource.resource_id not in step.resource_ids:
+                raise PlannerValidationError(
+                    "resource discovery step must explicitly reference the resource it establishes"
+                )
+            for consumer in self.implementation_steps:
+                if (
+                    resource.resource_id in consumer.resource_ids
+                    and consumer.kind is PlanStepKind.IMPLEMENTATION
+                    and step_index[resource.discovery_step_id] >= step_index[consumer.step_id]
+                ):
                     raise PlannerValidationError(
-                        "resource discovery_step_id must reference a discovery step"
+                        "resource discovery step must precede its implementation step"
                     )
-                for consumer in self.implementation_steps:
-                    if (
-                        resource.resource_id in consumer.resource_ids
-                        and consumer.kind is PlanStepKind.IMPLEMENTATION
-                        and step_index[resource.discovery_step_id] >= step_index[consumer.step_id]
-                    ):
-                        raise PlannerValidationError(
-                            "resource discovery step must precede its implementation step"
-                        )
 
         mutated_resources = {
             resource_id
@@ -308,7 +345,8 @@ class Plan:
         expected_mutated_resources = {item.resource_id for item in self.resources if item.mutating}
         if mutated_resources != expected_mutated_resources:
             raise PlannerValidationError(
-                "mutating resources must exactly match resources used by mutating implementation steps"
+                "mutating resources must exactly match resources used by "
+                "mutating implementation steps"
             )
 
         required = set(self.required_capabilities)
@@ -325,7 +363,9 @@ class Plan:
                 "required_capabilities must exactly match capabilities used by plan steps"
             )
 
-        criterion_ids = {item.criterion_id for item in self.acceptance_criteria}
+        criterion_ids = {
+            item.criterion_id for item in self.acceptance_criteria
+        }
         verified: set[str] = set()
         for verification in self.verification_steps:
             unknown_resources = sorted(set(verification.resource_ids) - resource_ids)
@@ -345,7 +385,9 @@ class Plan:
             _validate_observable_criterion(criterion)
 
         if not any(item.kind is PlanStepKind.IMPLEMENTATION for item in self.implementation_steps):
-            raise PlannerValidationError("executable plan requires an implementation step")
+            raise PlannerValidationError(
+                "executable plan requires an implementation step"
+            )
 
 
 @dataclass(frozen=True, slots=True)
@@ -356,35 +398,56 @@ class PlanningResult:
     model_turns: int
     follow_up_calls: int
     reason: str
+    model_failure: ModelFailure | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.decision, PlanningDecision):
-            raise PlannerValidationError("decision must be a PlanningDecision")
+            raise PlannerValidationError(
+                "decision must be a PlanningDecision"
+            )
         if self.model_turns < 0 or self.follow_up_calls < 0:
-            raise PlannerValidationError("planner counters must be non-negative")
+            raise PlannerValidationError(
+                "planner counters must be non-negative"
+            )
         _require_text(self.reason, "planning result reason")
         if self.decision is PlanningDecision.PLAN and self.plan is None:
-            raise PlannerValidationError("successful planning result requires a plan")
+            raise PlannerValidationError(
+                "successful planning result requires a plan"
+            )
         if self.decision is not PlanningDecision.PLAN and self.plan is not None:
             raise PlannerValidationError("non-plan result cannot carry a plan")
+        if self.model_failure is not None and self.decision not in {
+            PlanningDecision.BLOCKED,
+            PlanningDecision.CANCELLED,
+        }:
+            raise PlannerValidationError(
+                "model failure details are valid only for blocked/cancelled planning results"
+            )
 
 
-def _validate_observable_criterion(criterion: AcceptanceCriterion) -> None:
+def _validate_observable_criterion(
+    criterion: AcceptanceCriterion,
+) -> None:
     lowered = criterion.requirement.casefold()
-    if any(phrase in lowered for phrase in _TAUTOLOGICAL_CRITERION_PHRASES):
+    if any(
+        phrase in lowered for phrase in _TAUTOLOGICAL_CRITERION_PHRASES
+    ):
         raise PlannerValidationError(
             f"criterion {criterion.criterion_id!r} is an implementation tautology"
         )
     if criterion.verification_kind is VerificationKind.CUSTOM:
         raise PlannerValidationError(
-            "planner-generated criteria must use an executable repository verification kind"
+            "planner-generated criteria must use an executable repository "
+            "verification kind"
         )
 
 
 def _require_id(value: str, field_name: str) -> None:
     _require_text(value, field_name, max_chars=128)
     if any(char.isspace() for char in value):
-        raise PlannerValidationError(f"{field_name} must not contain whitespace")
+        raise PlannerValidationError(
+            f"{field_name} must not contain whitespace"
+        )
 
 
 def _require_text(
@@ -394,11 +457,20 @@ def _require_text(
     max_chars: int = MAX_PLAN_TEXT_CHARS,
 ) -> None:
     if not isinstance(value, str) or not value.strip():
-        raise PlannerValidationError(f"{field_name} must be a non-empty string")
+        raise PlannerValidationError(
+            f"{field_name} must be a non-empty string"
+        )
     if len(value) > max_chars:
-        raise PlannerValidationError(f"{field_name} exceeds the plan bound")
+        raise PlannerValidationError(
+            f"{field_name} exceeds the plan bound"
+        )
 
 
-def _require_unique(values: tuple[str, ...], field_name: str) -> None:
+def _require_unique(
+    values: tuple[str, ...],
+    field_name: str,
+) -> None:
     if len(values) != len(set(values)):
-        raise PlannerValidationError(f"{field_name} must not contain duplicates")
+        raise PlannerValidationError(
+            f"{field_name} must not contain duplicates"
+        )

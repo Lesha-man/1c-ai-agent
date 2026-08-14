@@ -15,7 +15,9 @@ from ._planner_types import (
 from .state import AcceptanceCriterion, TaskState, VerificationKind
 
 
-def decode_resources(values: list[dict[str, Any]]) -> tuple[PlannedResource, ...]:
+def decode_resources(
+    values: list[dict[str, Any]],
+) -> tuple[PlannedResource, ...]:
     return tuple(
         PlannedResource(
             resource_id=item["resource_id"],
@@ -78,6 +80,7 @@ def decode_criteria(
             revision=(1 if not existing else existing[item["criterion_id"]].revision + 1),
             requirement=item["requirement"],
             verification_kind=VerificationKind(item["verification_kind"]),
+            required=(True if not existing else existing[item["criterion_id"]].required),
         )
         for item in values
     )

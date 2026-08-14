@@ -2,7 +2,10 @@ from __future__ import annotations
 
 from tools.model import (
     DEFAULT_MODEL_CONTROLS,
+    ModelContractError,
     ModelControls,
+    ModelFailure,
+    ModelFailureKind,
     ModelGateway,
 )
 from tools.onec import DEFAULT_CONTROLS, OneCTools, OperationControls
@@ -13,19 +16,29 @@ from ._planner_parse import parse_planning_output
 from ._planner_state import (
     apply_non_plan_decision,
     apply_plan,
+    bound_reason,
     enter_planning,
 )
 from ._planner_tools import execute_follow_up
 from ._planner_types import (
+    PLAN_SCHEMA_VERSION,
+    ExpectedMutationClass,
+    Plan,
+    PlanChangeClass,
+    PlannedResource,
+    PlannedResourceKind,
     PlannerAmbiguityError,
     PlannerBudget,
     PlannerUnsupportedError,
     PlannerValidationError,
+    PlanStep,
+    PlanStepKind,
     PlanningDecision,
     PlanningResult,
+    VerificationStep,
 )
-from .discovery import DiscoveryBundle
-from .state import TaskState
+from .discovery import DISCOVERY_SCHEMA_VERSION, DiscoveryBundle
+from .state import TaskState, TaskStateError
 
 _DEFAULT_PLANNER_BUDGET = PlannerBudget()
 
@@ -54,35 +67,67 @@ class Planner:
         operation_controls: OperationControls = DEFAULT_CONTROLS,
     ) -> PlanningResult:
         planning_state = enter_planning(state, now=now)
+        discovery_problem = _validate_discovery_binding(
+            planning_state,
+            discovery,
+        )
+        if discovery_problem is not None:
+            return self._blocked_result(
+                planning_state,
+                discovery_problem,
+                now=now,
+                model_turns=0,
+                follow_up_calls=0,
+            )
+
         follow_up: list[FollowUpEvidence] = []
         follow_up_chars = 0
         follow_up_calls = 0
         seen_calls: set[tuple[object, ...]] = set()
         seen_call_ids: set[str] = set()
+        manifest = self._tools.capabilities()
         available = frozenset(
             capability.name
-            for capability in self._tools.capabilities().capabilities
+            for capability in manifest.capabilities
             if capability.available
         )
+        capability_effects = {
+            capability.name: capability.mutation_effect
+            for capability in manifest.capabilities
+        }
 
         for turn in range(1, self._budget.max_model_turns + 1):
-            request = build_planner_request(
-                state=planning_state,
-                discovery=discovery,
-                tools=self._tools,
-                follow_up=tuple(follow_up),
-                turn=turn,
-                budget=self._budget,
-            )
+            try:
+                request = build_planner_request(
+                    state=planning_state,
+                    discovery=discovery,
+                    tools=self._tools,
+                    follow_up=tuple(follow_up),
+                    turn=turn,
+                    budget=self._budget,
+                )
+            except ModelContractError as exc:
+                return self._blocked_result(
+                    planning_state,
+                    f"planner context/schema budget failed: {exc}",
+                    now=now,
+                    model_turns=turn - 1,
+                    follow_up_calls=follow_up_calls,
+                )
             result = await self._model.invoke(request, model_controls)
             if not result.succeeded:
                 failure = result.failure
-                detail = "model planning failed"
-                if failure is not None:
-                    detail = f"model {failure.kind.value}: {failure.message}"
-                return self._blocked_result(
+                if failure is None:
+                    return self._blocked_result(
+                        planning_state,
+                        "model planning failed without structured failure details",
+                        now=now,
+                        model_turns=turn,
+                        follow_up_calls=follow_up_calls,
+                    )
+                return self._model_failure_result(
                     planning_state,
-                    detail,
+                    failure,
                     now=now,
                     model_turns=turn,
                     follow_up_calls=follow_up_calls,
@@ -97,7 +142,10 @@ class Planner:
                         model_turns=turn,
                         follow_up_calls=follow_up_calls,
                     )
-                if follow_up_calls + len(result.tool_calls) > self._budget.max_follow_up_calls:
+                if (
+                    follow_up_calls + len(result.tool_calls)
+                    > self._budget.max_follow_up_calls
+                ):
                     return self._blocked_result(
                         planning_state,
                         "planner follow-up call budget exhausted",
@@ -117,7 +165,10 @@ class Planner:
                         )
                     seen_calls.add(signature)
                     seen_call_ids.add(call.call_id)
-                    remaining = self._budget.max_follow_up_evidence_chars - follow_up_chars
+                    remaining = (
+                        self._budget.max_follow_up_evidence_chars
+                        - follow_up_chars
+                    )
                     if remaining <= 0:
                         return self._blocked_result(
                             planning_state,
@@ -145,8 +196,9 @@ class Planner:
                     follow_up_chars += follow_up_result.chars
                     follow_up.append(follow_up_result.evidence)
                     if follow_up_result.cancelled:
-                        return self._blocked_result(
+                        return self._non_plan_result(
                             planning_state,
+                            PlanningDecision.CANCELLED,
                             "planner follow-up discovery was cancelled",
                             now=now,
                             model_turns=turn,
@@ -163,8 +215,10 @@ class Planner:
                     model_turns=turn,
                     follow_up_calls=follow_up_calls,
                 )
+
             follow_up_evidence: EvidenceRefs = {
-                item.segment_id: frozenset(item.resource_refs) for item in follow_up
+                item.segment_id: frozenset(item.resource_refs)
+                for item in follow_up
             }
             try:
                 decision, reason, plan = parse_planning_output(
@@ -172,6 +226,7 @@ class Planner:
                     state=planning_state,
                     discovery=discovery,
                     available_capabilities=available,
+                    capability_effects=capability_effects,
                     follow_up_evidence=follow_up_evidence,
                 )
             except PlannerUnsupportedError as exc:
@@ -211,14 +266,23 @@ class Planner:
                     follow_up_calls=follow_up_calls,
                 )
             assert plan is not None
-            next_state = apply_plan(planning_state, plan, now=now)
+            try:
+                next_state = apply_plan(planning_state, plan, now=now)
+            except (PlannerValidationError, TaskStateError) as exc:
+                return self._blocked_result(
+                    planning_state,
+                    f"planner state validation failed: {exc}",
+                    now=now,
+                    model_turns=turn,
+                    follow_up_calls=follow_up_calls,
+                )
             return PlanningResult(
                 PlanningDecision.PLAN,
                 next_state,
                 plan,
                 turn,
                 follow_up_calls,
-                reason,
+                bound_reason(reason),
             )
 
         return self._blocked_result(
@@ -227,6 +291,30 @@ class Planner:
             now=now,
             model_turns=self._budget.max_model_turns,
             follow_up_calls=follow_up_calls,
+        )
+
+    def _model_failure_result(
+        self,
+        state: TaskState,
+        failure: ModelFailure,
+        *,
+        now: str,
+        model_turns: int,
+        follow_up_calls: int,
+    ) -> PlanningResult:
+        decision = (
+            PlanningDecision.CANCELLED
+            if failure.kind is ModelFailureKind.CANCELLED
+            else PlanningDecision.BLOCKED
+        )
+        return self._non_plan_result(
+            state,
+            decision,
+            f"model {failure.kind.value}: {failure.message}",
+            now=now,
+            model_turns=model_turns,
+            follow_up_calls=follow_up_calls,
+            model_failure=failure,
         )
 
     def _blocked_result(
@@ -256,11 +344,13 @@ class Planner:
         now: str,
         model_turns: int,
         follow_up_calls: int,
+        model_failure: ModelFailure | None = None,
     ) -> PlanningResult:
+        bounded_reason = bound_reason(reason)
         next_state = apply_non_plan_decision(
             state,
             decision,
-            reason,
+            bounded_reason,
             now=now,
         )
         return PlanningResult(
@@ -269,5 +359,40 @@ class Planner:
             None,
             model_turns,
             follow_up_calls,
-            reason,
+            bounded_reason,
+            model_failure=model_failure,
         )
+
+
+def _validate_discovery_binding(
+    state: TaskState,
+    discovery: DiscoveryBundle,
+) -> str | None:
+    if discovery.schema_version != DISCOVERY_SCHEMA_VERSION:
+        return (
+            "planner received unsupported discovery schema version "
+            f"{discovery.schema_version}"
+        )
+    if discovery.task_goal.strip() != state.goal.strip():
+        return "planner discovery bundle belongs to a different task goal"
+    return None
+
+
+__all__ = [
+    "PLAN_SCHEMA_VERSION",
+    "ExpectedMutationClass",
+    "Plan",
+    "PlanChangeClass",
+    "PlannedResource",
+    "PlannedResourceKind",
+    "Planner",
+    "PlannerAmbiguityError",
+    "PlannerBudget",
+    "PlannerUnsupportedError",
+    "PlannerValidationError",
+    "PlanStep",
+    "PlanStepKind",
+    "PlanningDecision",
+    "PlanningResult",
+    "VerificationStep",
+]

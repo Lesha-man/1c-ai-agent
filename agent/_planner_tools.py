@@ -61,7 +61,8 @@ async def execute_follow_up(
         read_result = await tools.read_text(path, controls)
         payload = _read_payload(read_result, max_chars=max_chars)
         provenance = f"read_text:{path.value}"
-        refs.update(_path_refs(path))
+        if read_result.succeeded and read_result.value is not None:
+            refs.update(_path_refs(read_result.value.path))
         cancelled = read_result.status is OperationStatus.CANCELLED
 
     content = json.dumps(

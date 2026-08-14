@@ -1,5 +1,9 @@
 from __future__ import annotations
 
+from collections.abc import Mapping
+
+from tools.onec import CapabilityName, MutationEffect
+
 from ._planner_types import (
     ExpectedMutationClass,
     Plan,
@@ -7,6 +11,7 @@ from ._planner_types import (
     PlannedResource,
     PlannedResourceKind,
     PlannerValidationError,
+    PlanStepKind,
 )
 from .state import VerificationKind
 
@@ -36,11 +41,23 @@ _NATIVE_TOOL_MARKERS = (
     "1c_mcp",
     "provider sdk",
 )
+_PLATFORM_VERIFICATION_KINDS = frozenset(
+    {
+        VerificationKind.DESIGNER,
+        VerificationKind.DATABASE,
+        VerificationKind.ENTERPRISE,
+    }
+)
 
 
-def validate_plan_semantics(plan: Plan) -> None:
+def validate_plan_semantics(
+    plan: Plan,
+    capability_effects: Mapping[CapabilityName, MutationEffect],
+) -> None:
     _validate_scope(plan)
+    _validate_step_effects(plan, capability_effects)
     _validate_verification(plan)
+    _validate_load_before_platform_verification(plan)
     _validate_no_native_tool_names(plan)
 
 
@@ -61,6 +78,7 @@ def _validate_scope(plan: Plan) -> None:
         expected = next(iter(observed))
     else:
         expected = PlanChangeClass.UNKNOWN
+
     if plan.change_class is not expected:
         raise PlannerValidationError(
             f"change_class {plan.change_class.value!r} does not match "
@@ -89,11 +107,42 @@ def _validate_scope(plan: Plan) -> None:
         raise PlannerValidationError("metadata/form plan cannot be source-edit-only")
 
 
+def _validate_step_effects(
+    plan: Plan,
+    capability_effects: Mapping[CapabilityName, MutationEffect],
+) -> None:
+    for step in plan.implementation_steps:
+        if step.kind is not PlanStepKind.IMPLEMENTATION:
+            continue
+        effects: list[MutationEffect] = []
+        for capability in step.capabilities:
+            effect = capability_effects.get(capability)
+            if effect is None:
+                raise PlannerValidationError(
+                    f"plan capability {capability.value!r} has no runtime mutation-effect contract"
+                )
+            effects.append(effect)
+        expected_mutates = any(effect is not MutationEffect.READ_ONLY for effect in effects)
+        if step.mutates is not expected_mutates:
+            raise PlannerValidationError(
+                f"step {step.step_id!r} mutates flag contradicts semantic capability effects"
+            )
+
+
 def _validate_verification(plan: Plan) -> None:
+    criteria = {item.criterion_id: item for item in plan.acceptance_criteria}
     by_criterion: dict[str, set[VerificationKind]] = {}
     for step in plan.verification_steps:
+        _validate_verification_capability(step.kind, step.capability)
         for criterion_id in step.criterion_ids:
+            criterion = criteria[criterion_id]
+            if criterion.verification_kind is not step.kind:
+                raise PlannerValidationError(
+                    f"verification {step.verification_id!r} kind does not match "
+                    f"criterion {criterion_id!r} verification kind"
+                )
             by_criterion.setdefault(criterion_id, set()).add(step.kind)
+
     for criterion in plan.acceptance_criteria:
         if criterion.verification_kind not in by_criterion.get(criterion.criterion_id, set()):
             raise PlannerValidationError(
@@ -124,13 +173,52 @@ def _validate_verification(plan: Plan) -> None:
         raise PlannerValidationError("behavioral code change requires Enterprise verification")
 
 
+def _validate_verification_capability(
+    kind: VerificationKind,
+    capability: CapabilityName | None,
+) -> None:
+    required = {
+        VerificationKind.DESIGNER: CapabilityName.CHECK_CONFIGURATION,
+        VerificationKind.ENTERPRISE: CapabilityName.RUN_TEST,
+        VerificationKind.DATABASE: CapabilityName.UPDATE_DATABASE,
+    }.get(kind)
+    if required is not None and capability is not required:
+        raise PlannerValidationError(
+            f"{kind.value} verification requires semantic capability {required.value}"
+        )
+
+
+def _validate_load_before_platform_verification(plan: Plan) -> None:
+    if not any(item.kind in _PLATFORM_VERIFICATION_KINDS for item in plan.verification_steps):
+        return
+    steps = plan.implementation_steps
+    for write_index, write_step in enumerate(steps):
+        if CapabilityName.WRITE_TEXT not in write_step.capabilities:
+            continue
+        for resource_id in write_step.resource_ids:
+            if any(
+                index > write_index
+                and CapabilityName.LOAD_CHANGES in step.capabilities
+                and resource_id in step.resource_ids
+                for index, step in enumerate(steps)
+            ):
+                continue
+            raise PlannerValidationError(
+                "platform verification after source edits requires each written resource "
+                "to be loaded by a later load_changes implementation step"
+            )
+
+
 def _validate_no_native_tool_names(plan: Plan) -> None:
     values = [
         plan.rationale,
         *plan.preconditions,
         *plan.risks,
         *plan.unknowns,
+        *(item.requirement for item in plan.acceptance_criteria),
     ]
+    if plan.broad_change_justification is not None:
+        values.append(plan.broad_change_justification)
     values.extend(item.reference for item in plan.resources)
     values.extend(item.justification for item in plan.resources)
     values.extend(item.summary for item in plan.implementation_steps)

@@ -2,22 +2,35 @@ from __future__ import annotations
 
 from dataclasses import replace
 
-from ._planner_types import MAX_PLAN_TEXT_CHARS, Plan, PlannerValidationError, PlanningDecision
-from .state import Blocker, BlockerKind, PlanRevision, TaskState, TaskStatus
+from ._planner_types import (
+    MAX_PLAN_TEXT_CHARS,
+    Plan,
+    PlannerValidationError,
+    PlanningDecision,
+)
+from .state import (
+    Blocker,
+    BlockerKind,
+    PlanRevision,
+    TaskState,
+    TaskStatus,
+)
 
 _PLANNABLE_STATUSES = frozenset(
     {
         TaskStatus.CREATED,
         TaskStatus.DISCOVERING,
         TaskStatus.PLANNING,
-        TaskStatus.BLOCKED,
         TaskStatus.NEEDS_HUMAN,
-        TaskStatus.RETRYING,
     }
 )
 
 
 def enter_planning(state: TaskState, *, now: str) -> TaskState:
+    if state.attempts:
+        raise PlannerValidationError(
+            "attempt-bearing tasks require the later retry/reconciliation stage before replanning"
+        )
     if state.status not in _PLANNABLE_STATUSES:
         raise PlannerValidationError(f"task status {state.status.value!r} cannot enter planning")
     if state.status is TaskStatus.PLANNING:
@@ -27,7 +40,9 @@ def enter_planning(state: TaskState, *, now: str) -> TaskState:
 
 def apply_plan(state: TaskState, plan: Plan, *, now: str) -> TaskState:
     if state.status is not TaskStatus.PLANNING:
-        raise PlannerValidationError("plan can enter TaskState only from planning status")
+        raise PlannerValidationError(
+            "plan can enter TaskState only from planning status"
+        )
     updated = state
     if not updated.acceptance_criteria:
         updated = replace(
@@ -36,7 +51,9 @@ def apply_plan(state: TaskState, plan: Plan, *, now: str) -> TaskState:
             updated_at=now,
         )
     else:
-        current_ids = {item.criterion_id for item in updated.acceptance_criteria}
+        current_ids = {
+            item.criterion_id for item in updated.acceptance_criteria
+        }
         plan_ids = {item.criterion_id for item in plan.acceptance_criteria}
         if current_ids != plan_ids:
             raise PlannerValidationError("plan criteria do not match durable TaskState criteria")
@@ -45,7 +62,9 @@ def apply_plan(state: TaskState, plan: Plan, *, now: str) -> TaskState:
 
     durable_evidence_ids = {item.evidence_id for item in updated.evidence}
     revision_evidence_ids = tuple(
-        item for item in plan.provenance_ids if item in durable_evidence_ids
+        item
+        for item in plan.provenance_ids
+        if item in durable_evidence_ids
     )
     updated = updated.add_plan_revision(
         PlanRevision(
@@ -71,6 +90,8 @@ def apply_non_plan_decision(
         raise PlannerValidationError(
             "planning decision can enter TaskState only from planning status"
         )
+    if decision is PlanningDecision.CANCELLED:
+        return state.transition(TaskStatus.CANCELLED, updated_at=now)
     if decision is PlanningDecision.NEEDS_HUMAN:
         status = TaskStatus.NEEDS_HUMAN
         kind = BlockerKind.AMBIGUOUS_REQUIREMENT
