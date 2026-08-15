@@ -282,7 +282,9 @@ async def test_planner_binds_typed_metadata_request_and_manifest_context() -> No
             ),
         ),
     )
-    context = {segment.segment_id: segment.content for segment in model.received_requests[0].segments}
+    context = {
+        segment.segment_id: segment.content for segment in model.received_requests[0].segments
+    }
     assert "metadata-capabilities" in context
     assert PROVENANCE.revision in context["metadata-capabilities"]
     assert model.received_requests[0].tools == ()

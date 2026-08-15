@@ -137,11 +137,17 @@ def _validate_metadata_capabilities(
     if not requests:
         return
     if manifest is None:
-        raise PlannerUnsupportedError("plan requires metadata authoring but no metadata tools are configured")
+        raise PlannerUnsupportedError(
+            "plan requires metadata authoring but no metadata tools are configured"
+        )
     for planned in requests:
         capability = manifest.get(planned.operation)
         if capability is None or not capability.available:
-            reason = "not declared" if capability is None else capability.unavailable_reason or "unavailable"
+            reason = (
+                "not declared"
+                if capability is None
+                else capability.unavailable_reason or "unavailable"
+            )
             raise PlannerUnsupportedError(
                 f"metadata operation {planned.operation.value!r} is unavailable: {reason}"
             )

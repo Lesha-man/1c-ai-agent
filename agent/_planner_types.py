@@ -195,7 +195,9 @@ class MetadataPlanRequest:
         if not isinstance(self.operation, MetadataOperationName):
             raise PlannerValidationError("metadata plan operation must be repository-owned")
         if not isinstance(self.request, AddAttributeRequest):
-            raise PlannerValidationError("metadata plan request must be a typed AddAttributeRequest")
+            raise PlannerValidationError(
+                "metadata plan request must be a typed AddAttributeRequest"
+            )
         if self.operation is not MetadataOperationName.ADD_ATTRIBUTE:
             raise PlannerValidationError("unsupported metadata plan operation")
 
@@ -246,10 +248,14 @@ class Plan:
         if not self.acceptance_criteria or len(self.acceptance_criteria) > MAX_PLAN_CRITERIA:
             raise PlannerValidationError("plan acceptance criteria must be within the bounded size")
         if len(self.metadata_requests) > 1:
-            raise PlannerValidationError("Product Alpha metadata plan supports exactly one edit request")
+            raise PlannerValidationError(
+                "Product Alpha metadata plan supports exactly one edit request"
+            )
         for item in self.metadata_requests:
             if not isinstance(item, MetadataPlanRequest):
-                raise PlannerValidationError("metadata_requests must contain typed metadata requests")
+                raise PlannerValidationError(
+                    "metadata_requests must contain typed metadata requests"
+                )
         for name, values in (
             ("preconditions", self.preconditions),
             ("risks", self.risks),
@@ -403,7 +409,10 @@ class Plan:
             for item in self.resources
             if item.mutating and item.kind is PlannedResourceKind.CONFIGURATION_TARGET
         )
-        if len(target_resources) != 1 or target_resources[0].reference != planned.request.target.reference:
+        if (
+            len(target_resources) != 1
+            or target_resources[0].reference != planned.request.target.reference
+        ):
             raise PlannerValidationError(
                 "typed metadata request must exactly match one mutating configuration target"
             )
@@ -423,7 +432,10 @@ class Plan:
         required_kinds = {
             item.verification_kind for item in self.acceptance_criteria if item.required
         }
-        if VerificationKind.DESIGNER not in required_kinds or VerificationKind.DATABASE not in required_kinds:
+        if (
+            VerificationKind.DESIGNER not in required_kinds
+            or VerificationKind.DATABASE not in required_kinds
+        ):
             raise PlannerValidationError(
                 "typed metadata request requires Designer and database acceptance criteria"
             )
