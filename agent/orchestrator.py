@@ -36,7 +36,15 @@ from .retry import (
     RetryController,
     has_unresolved_unknown_mutation,
 )
-from .state import Blocker, BlockerKind, TaskState, TaskStateError, TaskStatus
+from .state import (
+    Blocker,
+    BlockerKind,
+    EvidenceKind,
+    EvidenceRef,
+    TaskState,
+    TaskStateError,
+    TaskStatus,
+)
 from .verifier import (
     AcceptanceVerifier,
     VerificationAssertion,
@@ -47,6 +55,7 @@ from .verifier import (
 _MAX_REPAIR_MODEL_TURNS = 3
 _MAX_VERIFICATION_ONLY_RERUNS = 1
 _MAX_LOOP_SECONDS = 600.0
+_FORM_SEMANTIC_RETRY_SOURCE = "agent.orchestrator.form-semantic-retry"
 
 
 class RepairOrchestrator(_RepairStopMixin):
@@ -360,6 +369,35 @@ class RepairOrchestrator(_RepairStopMixin):
                         "all required acceptance criteria have current authoritative PASS evidence",
                         last_report,
                     )
+                form_retry_used = any(
+                    item.source == _FORM_SEMANTIC_RETRY_SOURCE for item in working.evidence
+                )
+                if (
+                    form_plan
+                    and execution.decision is ExecutionDecision.FAILED
+                    and execution.rolled_back
+                    and len(working.attempts) < working.max_attempts
+                    and not form_retry_used
+                ):
+                    retry_now = now()
+                    working = working.add_evidence(
+                        EvidenceRef(
+                            evidence_id=f"{attempt_id}:form-semantic-retry",
+                            kind=EvidenceKind.IMPLEMENTATION,
+                            source=_FORM_SEMANTIC_RETRY_SOURCE,
+                            recorded_at=retry_now,
+                            summary=(
+                                "form executor restored the failed attempt to its pre-edit source "
+                                "snapshot before any unresolved infobase mutation; replay the "
+                                "validated semantic form operation once"
+                            ),
+                            artifact_ref=f"form-semantic-retry:{attempt_id}",
+                        ),
+                        updated_at=retry_now,
+                    )
+                    working = working.transition(TaskStatus.RETRYING, updated_at=retry_now)
+                    working = working.transition(TaskStatus.EXECUTING, updated_at=retry_now)
+                    continue
 
                 while True:
                     if _deadline_exceeded(budget, started, now()):
