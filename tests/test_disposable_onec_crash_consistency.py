@@ -55,7 +55,9 @@ async def test_owned_infobase_without_completed_bootstrap_marker_is_recreated(
 
 
 @pytest.mark.asyncio
-async def test_bootstrap_process_cancellation_propagates_after_owned_cleanup(tmp_path: Path) -> None:
+async def test_bootstrap_process_cancellation_propagates_after_owned_cleanup(
+    tmp_path: Path,
+) -> None:
     settings = _settings(tmp_path)
     environment = DisposableOneCEnvironment(
         settings,

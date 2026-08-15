@@ -168,8 +168,7 @@ class TaskRunStore:
                 self._task_dir.rmdir()
             except OSError as cleanup_exc:
                 exc.add_note(
-                    "partial runtime task-directory cleanup failed: "
-                    f"{type(cleanup_exc).__name__}"
+                    f"partial runtime task-directory cleanup failed: {type(cleanup_exc).__name__}"
                 )
             raise
 

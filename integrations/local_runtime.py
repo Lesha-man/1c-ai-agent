@@ -316,7 +316,7 @@ class LocalRuntimeSession:
             mcp_error = exc
         try:
             await self.model.close()
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             if mcp_error is not None:
                 exc.add_note(f"MCP close also failed: {type(mcp_error).__name__}")
             raise

@@ -1,12 +1,12 @@
 from __future__ import annotations
 
+import asyncio
 import hashlib
 from collections.abc import Callable
 from pathlib import Path
 
 import pytest
 
-import agent.runtime as runtime_module
 from agent._executor_types import SourceEdit
 from agent.authoring import InitialAuthoringDecision, InitialAuthoringResult
 from agent.discovery import DiscoveryRequest
@@ -47,7 +47,9 @@ class _NeverOrchestrator:
 
 
 @pytest.mark.asyncio
-async def test_preflight_rejects_missing_required_plan_before_external_setup(tmp_path: Path) -> None:
+async def test_preflight_rejects_missing_required_plan_before_external_setup(
+    tmp_path: Path,
+) -> None:
     workspace = FakeWorkspace()
     state, _ = _state_and_plan()
     store = _store_for_executing_state(tmp_path, workspace)
@@ -106,7 +108,7 @@ async def test_blocked_durable_task_resumes_through_fresh_planning(tmp_path: Pat
     store.save_checkpoint(blocked, checkpoint, updated_at=NOW)
     runner = _runner(workspace)
 
-    prepared = await runner._prepare_resume(  # noqa: SLF001
+    prepared = await runner._prepare_resume(
         store,
         now=lambda: NOW,
         controls=RuntimeControls(),
@@ -136,7 +138,7 @@ async def test_preflight_workspace_scans_use_thread_offload(
         called.append(getattr(function, "__name__", "call"))
         return function(*args, **kwargs)
 
-    monkeypatch.setattr(runtime_module.asyncio, "to_thread", fake_to_thread)
+    monkeypatch.setattr(asyncio, "to_thread", fake_to_thread)
 
     assert await runner.preflight_resume(store) is None
     assert "diff" in called
@@ -165,7 +167,7 @@ def test_failed_store_initialization_removes_owned_partial_task_directory(
         updated_at=state.updated_at,
     )
     store = TaskRunStore(tmp_path / "partial-task")
-    original_write = store._write_json  # noqa: SLF001
+    original_write = store._write_json
 
     def fail_manifest(name: str, payload: object) -> None:
         if name == "runtime.json":
