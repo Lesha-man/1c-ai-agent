@@ -12,12 +12,26 @@ if str(ROOT) not in sys.path:
 from tests.golden.pack import GoldenPackError, materialize_task, validate_pack
 
 
+def _report_is_within_destination(report: Path, destination: Path) -> bool:
+    resolved_destination = destination.expanduser().resolve()
+    resolved_report = report.expanduser().resolve()
+    return resolved_report == resolved_destination or resolved_destination in resolved_report.parents
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Validate or materialize the Golden 1C pack.")
     parser.add_argument("--materialize", metavar="TASK_ID")
     parser.add_argument("--destination", type=Path)
     parser.add_argument("--report", type=Path)
     args = parser.parse_args()
+
+    if (
+        args.materialize is not None
+        and args.destination is not None
+        and args.report is not None
+        and _report_is_within_destination(args.report, args.destination)
+    ):
+        parser.error("--report must be outside --destination for a materialized Golden task")
 
     try:
         if args.materialize is not None:

@@ -83,7 +83,64 @@ def test_oracle_requires_positive_authoritative_assertion() -> None:
     }
 
     with pytest.raises(GoldenPackError, match="positive authoritative"):
-        pack._validate_oracle("example", oracle)
+        pack._validate_oracle("example", {}, oracle)
+
+
+def test_oracle_must_cover_every_required_criterion(monkeypatch: pytest.MonkeyPatch) -> None:
+    oracles = [
+        {**item, "assertions": [dict(assertion) for assertion in item["assertions"]]}
+        for item in pack.load_oracles()
+    ]
+    enterprise = next(item for item in oracles if item["task_id"] == "retry-enterprise-failure")
+    enterprise["assertions"] = [
+        assertion
+        for assertion in enterprise["assertions"]
+        if assertion["assertion_id"] != "designer-clean"
+    ]
+    monkeypatch.setattr(pack, "load_oracles", lambda: tuple(oracles))
+
+    with pytest.raises(GoldenPackError, match="required criterion designer-clean"):
+        pack.validate_pack()
+
+
+def test_empty_capability_prerequisites_are_rejected(monkeypatch: pytest.MonkeyPatch) -> None:
+    tasks = [dict(item) for item in pack.load_tasks()]
+    metadata = next(item for item in tasks if item["task_id"] == "metadata-simple-attribute")
+    metadata["capability_prerequisites"] = []
+    monkeypatch.setattr(pack, "load_tasks", lambda: tuple(tasks))
+
+    with pytest.raises(GoldenPackError, match="non-empty string array"):
+        pack.validate_pack()
+
+
+@pytest.mark.parametrize(
+    "budget",
+    (
+        {},
+        {"max_attempts": 0, "max_seconds": 60},
+        {"max_attempts": 3, "max_seconds": 0},
+        {"max_attempts": 3, "max_seconds": float("inf")},
+        {"max_attempts": 11, "max_seconds": 60},
+        {"max_attempts": 3, "max_seconds": 3601},
+    ),
+)
+def test_task_budget_requires_positive_bounded_values(budget: object) -> None:
+    with pytest.raises(GoldenPackError, match="budget"):
+        pack._validate_task_budget("example", budget)
+
+
+def test_coverage_must_reference_every_task(monkeypatch: pytest.MonkeyPatch) -> None:
+    coverage = [
+        {**item, "task_ids": list(item["task_ids"])} for item in pack.load_coverage()
+    ]
+    for item in coverage:
+        item["task_ids"] = [
+            task_id for task_id in item["task_ids"] if task_id != "code-derived-value"
+        ]
+    monkeypatch.setattr(pack, "load_coverage", lambda: tuple(coverage))
+
+    with pytest.raises(GoldenPackError, match="coverage report omits tasks"):
+        pack.validate_pack()
 
 
 def test_fixture_source_cannot_escape_repository_fixture_root() -> None:

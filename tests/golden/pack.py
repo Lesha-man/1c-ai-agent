@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import shutil
 from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path, PurePosixPath
@@ -10,6 +11,8 @@ from typing import Any, cast
 ROOT = Path(__file__).resolve().parents[2]
 DATA_ROOT = ROOT / "tests" / "golden" / "data"
 _SCHEMA_VERSION = 1
+_MAX_TASK_ATTEMPTS = 10
+_MAX_TASK_SECONDS = 3600.0
 _REQUIRED_FAMILIES = frozenset(
     {
         "code-only",
@@ -87,7 +90,11 @@ def load_coverage() -> tuple[dict[str, Any], ...]:
 
 
 def _strings(value: object, label: str) -> tuple[str, ...]:
-    if not isinstance(value, list) or any(not isinstance(item, str) or not item for item in value):
+    if (
+        not isinstance(value, list)
+        or not value
+        or any(not isinstance(item, str) or not item for item in value)
+    ):
         raise GoldenPackError(f"{label} must be a non-empty string array")
     return tuple(cast(str, item) for item in value)
 
@@ -222,13 +229,52 @@ def _validate_task_fixture(
         raise GoldenPackError(f"task {task_id} fixture_version disagrees with manifest fixture")
 
 
-def _validate_oracle(task_id: str, oracle: Mapping[str, Any]) -> None:
+def _validate_task_budget(task_id: str, value: object) -> None:
+    budget = _mapping(value, f"task {task_id}.budget")
+    attempts = budget.get("max_attempts")
+    seconds = budget.get("max_seconds")
+    if (
+        isinstance(attempts, bool)
+        or not isinstance(attempts, int)
+        or attempts < 1
+        or attempts > _MAX_TASK_ATTEMPTS
+    ):
+        raise GoldenPackError(
+            f"task {task_id} budget.max_attempts must be between 1 and {_MAX_TASK_ATTEMPTS}"
+        )
+    if (
+        isinstance(seconds, bool)
+        or not isinstance(seconds, (int, float))
+        or not math.isfinite(float(seconds))
+        or float(seconds) <= 0
+        or float(seconds) > _MAX_TASK_SECONDS
+    ):
+        raise GoldenPackError(
+            f"task {task_id} budget.max_seconds must be finite and between 0 and "
+            f"{int(_MAX_TASK_SECONDS)}"
+        )
+
+
+def _validate_oracle(
+    task_id: str,
+    task: Mapping[str, Any],
+    oracle: Mapping[str, Any],
+) -> None:
     assertions = oracle.get("assertions")
     if not isinstance(assertions, list) or not assertions:
         raise GoldenPackError(f"oracle {task_id} requires assertions")
     if any(not isinstance(item, dict) for item in assertions):
         raise GoldenPackError(f"oracle {task_id} assertions must be objects")
     assertion_objects = tuple(cast(dict[str, Any], item) for item in assertions)
+    assertions_by_id: dict[str, Mapping[str, Any]] = {}
+    for assertion in assertion_objects:
+        assertion_id = assertion.get("assertion_id")
+        if not isinstance(assertion_id, str) or not assertion_id:
+            raise GoldenPackError(f"oracle {task_id} assertion_id must be a non-empty string")
+        if assertion_id in assertions_by_id:
+            raise GoldenPackError(f"oracle {task_id} has duplicate assertion {assertion_id}")
+        assertions_by_id[assertion_id] = assertion
+
     if not any(
         item.get("kind") in _POSITIVE_AUTHORITATIVE_KINDS and item.get("authoritative") is True
         for item in assertion_objects
@@ -239,6 +285,45 @@ def _validate_oracle(task_id: str, oracle: Mapping[str, Any]) -> None:
         for item in assertion_objects
     ):
         raise GoldenPackError(f"oracle {task_id} lacks an authoritative negative/control assertion")
+
+    criteria = task.get("acceptance_criteria")
+    if not isinstance(criteria, list) or not criteria or any(not isinstance(item, dict) for item in criteria):
+        raise GoldenPackError(f"task {task_id} requires acceptance criteria objects")
+    verification_methods = set(
+        _strings(task.get("verification_methods"), f"task {task_id}.verification_methods")
+    )
+    criterion_ids: set[str] = set()
+    for raw_criterion in criteria:
+        criterion = cast(dict[str, Any], raw_criterion)
+        criterion_id = criterion.get("criterion_id")
+        verification = criterion.get("verification")
+        required = criterion.get("required")
+        if not isinstance(criterion_id, str) or not criterion_id:
+            raise GoldenPackError(f"task {task_id} criterion_id must be a non-empty string")
+        if criterion_id in criterion_ids:
+            raise GoldenPackError(f"task {task_id} has duplicate criterion {criterion_id}")
+        criterion_ids.add(criterion_id)
+        if not isinstance(verification, str) or verification not in verification_methods:
+            raise GoldenPackError(
+                f"task {task_id} criterion {criterion_id} uses undeclared verification {verification!r}"
+            )
+        if not isinstance(required, bool):
+            raise GoldenPackError(f"task {task_id} criterion {criterion_id} required must be boolean")
+        if not required:
+            continue
+        assertion = assertions_by_id.get(criterion_id)
+        if assertion is None:
+            raise GoldenPackError(
+                f"oracle {task_id} lacks assertion for required criterion {criterion_id}"
+            )
+        if assertion.get("authoritative") is not True:
+            raise GoldenPackError(
+                f"oracle {task_id} assertion {criterion_id} must be authoritative"
+            )
+        if assertion.get("kind") != verification:
+            raise GoldenPackError(
+                f"oracle {task_id} assertion {criterion_id} kind must match {verification}"
+            )
 
 
 def _derived_coverage_status(
@@ -319,7 +404,6 @@ def validate_pack() -> dict[str, Any]:
             raise GoldenPackError("oracle references an unknown task")
         if task_id in oracle_index:
             raise GoldenPackError(f"duplicate oracle for task {task_id}")
-        _validate_oracle(task_id, oracle)
         oracle_index[task_id] = oracle
     if set(oracle_index) != set(task_index):
         raise GoldenPackError("every golden task must have exactly one hidden oracle")
@@ -353,9 +437,8 @@ def validate_pack() -> dict[str, Any]:
             raise GoldenPackError(f"task {task_id} allowed/forbidden scopes overlap")
         if ".golden-run.json" not in forbidden:
             raise GoldenPackError(f"task {task_id} must protect the run manifest")
-        criteria = task.get("acceptance_criteria")
-        if not isinstance(criteria, list) or not criteria:
-            raise GoldenPackError(f"task {task_id} requires acceptance criteria")
+        _validate_task_budget(task_id, task.get("budget"))
+        _validate_oracle(task_id, task, oracle_index[task_id])
         if task.get("eligibility") == "supported":
             if task.get("family") == "code-only":
                 supported_code += 1
@@ -368,6 +451,7 @@ def validate_pack() -> dict[str, Any]:
 
     coverage_index: dict[str, Mapping[str, Any]] = {}
     derived_coverage: dict[str, str] = {}
+    covered_task_ids: set[str] = set()
     for item in coverage:
         family = item.get("family")
         if not isinstance(family, str) or not family:
@@ -385,11 +469,15 @@ def validate_pack() -> dict[str, Any]:
             raise GoldenPackError(
                 f"coverage {family} status must be {expected_status}, got {status}"
             )
+        covered_task_ids.update(task_ids)
         coverage_index[family] = item
         derived_coverage[family] = expected_status
     missing_families = _REQUIRED_FAMILIES - set(coverage_index)
     if missing_families:
         raise GoldenPackError(f"coverage report misses families: {sorted(missing_families)}")
+    missing_tasks = set(task_index) - covered_task_ids
+    if missing_tasks:
+        raise GoldenPackError(f"coverage report omits tasks: {sorted(missing_tasks)}")
 
     protected = _strings(manifest.get("protected_repository_paths"), "protected_repository_paths")
     _validate_protection_coverage(protected, fixture_root)
