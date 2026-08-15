@@ -3,6 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from enum import StrEnum
 
+from tools.metadata import AddAttributeRequest, MetadataOperationName
 from tools.model import ModelFailure
 from tools.onec import CapabilityName
 
@@ -186,6 +187,20 @@ class VerificationStep:
 
 
 @dataclass(frozen=True, slots=True)
+class MetadataPlanRequest:
+    operation: MetadataOperationName
+    request: AddAttributeRequest
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.operation, MetadataOperationName):
+            raise PlannerValidationError("metadata plan operation must be repository-owned")
+        if not isinstance(self.request, AddAttributeRequest):
+            raise PlannerValidationError("metadata plan request must be a typed AddAttributeRequest")
+        if self.operation is not MetadataOperationName.ADD_ATTRIBUTE:
+            raise PlannerValidationError("unsupported metadata plan operation")
+
+
+@dataclass(frozen=True, slots=True)
 class Plan:
     plan_id: str
     revision: int
@@ -205,6 +220,7 @@ class Plan:
     provenance_ids: tuple[str, ...]
     broad_change_justification: str | None = None
     schema_version: int = PLAN_SCHEMA_VERSION
+    metadata_requests: tuple[MetadataPlanRequest, ...] = ()
 
     def __post_init__(self) -> None:
         if self.schema_version != PLAN_SCHEMA_VERSION:
@@ -229,6 +245,11 @@ class Plan:
             raise PlannerValidationError("plan verification steps must be within the bounded size")
         if not self.acceptance_criteria or len(self.acceptance_criteria) > MAX_PLAN_CRITERIA:
             raise PlannerValidationError("plan acceptance criteria must be within the bounded size")
+        if len(self.metadata_requests) > 1:
+            raise PlannerValidationError("Product Alpha metadata plan supports exactly one edit request")
+        for item in self.metadata_requests:
+            if not isinstance(item, MetadataPlanRequest):
+                raise PlannerValidationError("metadata_requests must contain typed metadata requests")
         for name, values in (
             ("preconditions", self.preconditions),
             ("risks", self.risks),
@@ -363,8 +384,49 @@ class Plan:
         for criterion in self.acceptance_criteria:
             _validate_observable_criterion(criterion)
 
+        if self.metadata_requests:
+            self._validate_metadata_request_binding()
+
         if not any(item.kind is PlanStepKind.IMPLEMENTATION for item in self.implementation_steps):
             raise PlannerValidationError("executable plan requires an implementation step")
+
+    def _validate_metadata_request_binding(self) -> None:
+        if self.change_class is not PlanChangeClass.METADATA:
+            raise PlannerValidationError("typed metadata request requires metadata change_class")
+        if self.expected_mutation is not ExpectedMutationClass.CONFIGURATION_CHANGE:
+            raise PlannerValidationError(
+                "typed metadata request requires configuration-change mutation class"
+            )
+        planned = self.metadata_requests[0]
+        target_resources = tuple(
+            item
+            for item in self.resources
+            if item.mutating and item.kind is PlannedResourceKind.CONFIGURATION_TARGET
+        )
+        if len(target_resources) != 1 or target_resources[0].reference != planned.request.target.reference:
+            raise PlannerValidationError(
+                "typed metadata request must exactly match one mutating configuration target"
+            )
+        target_id = target_resources[0].resource_id
+        authoring_steps = tuple(
+            step
+            for step in self.implementation_steps
+            if step.kind is PlanStepKind.IMPLEMENTATION
+            and step.mutates
+            and target_id in step.resource_ids
+            and CapabilityName.DUMP_OBJECTS in step.capabilities
+        )
+        if len(authoring_steps) != 1:
+            raise PlannerValidationError(
+                "typed metadata request requires one exact dump-backed authoring step"
+            )
+        required_kinds = {
+            item.verification_kind for item in self.acceptance_criteria if item.required
+        }
+        if VerificationKind.DESIGNER not in required_kinds or VerificationKind.DATABASE not in required_kinds:
+            raise PlannerValidationError(
+                "typed metadata request requires Designer and database acceptance criteria"
+            )
 
 
 @dataclass(frozen=True, slots=True)
