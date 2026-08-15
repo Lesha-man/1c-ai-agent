@@ -198,7 +198,7 @@
 					<app:functionality>Videoconferences</app:functionality>
 					<app:use>false</app:use>
 				</app:functionality>
-					<app:functionality>
+				<app:functionality>
 					<app:functionality>NFC</app:functionality>
 					<app:use>false</app:use>
 				</app:functionality>
@@ -239,15 +239,15 @@
 			<ObjectAutonumerationMode>NotAutoFree</ObjectAutonumerationMode>
 			<ModalityUseMode>DontUse</ModalityUseMode>
 			<SynchronousPlatformExtensionAndAddInCallUseMode>DontUse</SynchronousPlatformExtensionAndAddInCallUseMode>
-			<interfaceCompatibilityMode>TaxiEnableVersion8_2</interfaceCompatibilityMode>
+			<InterfaceCompatibilityMode>TaxiEnableVersion8_2</InterfaceCompatibilityMode>
 			<DatabaseTablespacesUseMode>DontUse</DatabaseTablespacesUseMode>
 			<CompatibilityMode>Version8_3_27</CompatibilityMode>
 			<DefaultConstantsForm/>
-			</Properties>
+		</Properties>
 		<ChildObjects>
 			<Language>Русский</Language>
 			<CommonModule>М</CommonModule>
-			<CommonModule>Ворой</CommonModule>
+			<CommonModule>Второй</CommonModule>
 			<Subsystem>КрлфПС</Subsystem>
 			<Catalog>GoldenItem</Catalog>
 		</ChildObjects>
