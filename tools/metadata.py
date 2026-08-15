@@ -161,7 +161,7 @@ class MetadataToolProvenance:
         material = (
             f"{self.repository}\x00{self.revision}\x00{self.skill_id}\x00"
             f"{self.script_path}\x00{self.script_sha256}"
-        ).encode("utf-8")
+        ).encode()
         return f"metadata-tool:sha256:{hashlib.sha256(material).hexdigest()}"
 
 
