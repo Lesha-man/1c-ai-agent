@@ -16,7 +16,12 @@ from tools.metadata import (
     MetadataOperationName,
     MetadataScalarKind,
 )
-from tools.onec import ConfigurationTarget, MutationState, OperationControls, OperationStatus
+from tools.onec import (
+    ConfigurationTarget,
+    MutationState,
+    OperationControls,
+    OperationStatus,
+)
 
 
 _BASE_XML = """<?xml version="1.0" encoding="UTF-8"?>
@@ -77,7 +82,9 @@ def _skills_root(tmp_path: Path) -> Path:
         "allowed-tools: Bash, Read\n---\nUse the validated metadata editor.\n",
         encoding="utf-8",
     )
-    (scripts / "meta-edit.ps1").write_text("# pinned fake meta-edit for unit tests\n", encoding="utf-8")
+    (scripts / "meta-edit.ps1").write_text(
+        "# pinned fake meta-edit for unit tests\n", encoding="utf-8"
+    )
     return root
 
 
@@ -212,7 +219,9 @@ async def test_success_with_wrong_generated_type_is_rejected(tmp_path: Path) -> 
 
 
 @pytest.mark.asyncio
-async def test_upstream_validation_failure_preserves_mutation_classification(tmp_path: Path) -> None:
+async def test_upstream_validation_failure_preserves_mutation_classification(
+    tmp_path: Path,
+) -> None:
     source = _source_root(tmp_path)
     runner = ScriptedRunner(
         ProcessOutcome(True, 1, 0.01, stderr="Validation failed: invalid metadata"),

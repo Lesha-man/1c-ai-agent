@@ -389,8 +389,7 @@ def _type_matches(properties: ET.Element | None, expected: MetadataAttributeType
             return False
         return (
             _descendant_int(type_element, "Digits") == expected.number_digits
-            and _descendant_int(type_element, "FractionDigits")
-            == expected.number_fraction_digits
+            and _descendant_int(type_element, "FractionDigits") == expected.number_fraction_digits
         )
     return "boolean" in type_values
 

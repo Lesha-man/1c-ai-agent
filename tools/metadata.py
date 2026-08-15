@@ -140,7 +140,9 @@ class MetadataToolProvenance:
             )
         ):
             raise ValueError("metadata tool provenance fields must not be empty")
-        if len(self.revision) != 40 or any(char not in "0123456789abcdef" for char in self.revision):
+        if len(self.revision) != 40 or any(
+            char not in "0123456789abcdef" for char in self.revision
+        ):
             raise ValueError("metadata tool revision must be a lowercase git SHA")
         if len(self.script_sha256) != 64 or any(
             char not in "0123456789abcdef" for char in self.script_sha256
