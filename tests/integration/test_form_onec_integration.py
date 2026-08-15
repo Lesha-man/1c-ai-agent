@@ -52,6 +52,7 @@ from tools.onec import (
 )
 from tools.workspace import Workspace
 
+# Reuse the Enterprise integration settings helper, whose disposable marker identity is fixed.
 _RUN_ID = "enterprise-real"
 _SCENARIO_ID = OneCTestScenarioId("enterprise")
 
@@ -153,7 +154,7 @@ def _add_baseline_form(skills_root: Path, fixture_source: Path, run_root: Path) 
         timeout=120,
     )
     (run_root / "form-add.log").write_text(
-        f"stdout:\n{completed.stdout}\n\nstderr:\n{completed.stderr}\n",
+        f"stdout:\n{completed.stdout}\n\nstderr<\n{completed.stderr}\n",
         encoding="utf-8",
     )
     if completed.returncode != 0:
@@ -185,7 +186,9 @@ def _scenario() -> AcceptanceScenario:
 @pytest.mark.integration
 @pytest.mark.onec
 @pytest.mark.asyncio
-async def test_real_onec_managed_form_semantic_edit_and_enterprise_attestation() -> None:
+async def test_real_onec_managed_form_semantic_edit_and_enterprise_attestation(
+    tmp_path: Path,
+) -> None:
     executable = _require_windows_onec()
     run_root = ROOT / ".tmp-integration" / f"form-plan-{uuid4().hex}"
     fixture_source = run_root / "fixture-source"
@@ -201,7 +204,9 @@ async def test_real_onec_managed_form_semantic_edit_and_enterprise_attestation()
     verify_mcp_evidence = run_root / "verify-mcp-evidence"
     configured_diagnostics = os.environ.get("CI_RESULTS_DIR")
     diagnostics_parent = (
-        Path(configured_diagnostics) if configured_diagnostics else run_root / "diagnostics"
+        Path(configured_diagnostics)
+        if configured_diagnostics
+        else tmp_path / "form-integration-results"
     )
     diagnostics = diagnostics_parent / f"form-{uuid4().hex}"
     enterprise_evidence = diagnostics / "enterprise-evidence"

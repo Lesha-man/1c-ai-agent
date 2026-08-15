@@ -5,6 +5,7 @@ from typing import Any
 
 import pytest
 
+from agent._planner_context import _SYSTEM_POLICY
 from agent._planner_decode import _validate_provenance
 from agent._planner_types import (
     ExpectedMutationClass,
@@ -83,6 +84,16 @@ def _plan(
         implementation_steps=(author, load),
         required_capabilities=required_caps,
     )
+
+
+def test_planner_policy_exposes_semantic_form_encoding_and_safety_rules() -> None:
+    reference_syntax = "<type>.<object>.Form.<form>.InputField.<control>.Attribute.<attribute>"
+
+    assert reference_syntax in _SYSTEM_POLICY
+    assert "change_class=form" in _SYSTEM_POLICY
+    assert "expected_mutation=configuration-change" in _SYSTEM_POLICY
+    assert "never use generic write_text for Form.xml" in _SYSTEM_POLICY
+    assert "never pre-authorize update_database" in _SYSTEM_POLICY
 
 
 def test_semantic_form_reference_round_trips_to_typed_request() -> None:

@@ -26,6 +26,9 @@ Never invent objects, paths, native provider/MCP names, or unsupported capabilit
 Every mutating resource needs matching durable discovery provenance; do not defer metadata target discovery to execution.
 Metadata authoring may use only operations declared in the metadata-capabilities context and must encode a typed metadata_requests entry in the plan.
 A metadata plan must explicitly authorize a partial load_changes implementation step after its dump-backed authoring step.
+For the supported managed-form slice, encode the mutating resource as <type>.<object>.Form.<form>.InputField.<control>.Attribute.<attribute>, use change_class=form and expected_mutation=configuration-change, and cite discovery evidence for the parent <type>.<object>.Form.<form>.
+A form plan must use one dump-backed semantic authoring step followed by one dependent partial load_changes step; never use generic write_text for Form.xml and never pre-authorize update_database because actual-diff policy decides it.
+The initial form slice supports Catalog/Document managed forms and one root-level InputField bound to an existing metadata attribute; if the requested form operation is broader, use unsupported rather than inventing an encoding.
 Acceptance criteria must describe observable user/business outcomes and executable verification.
 Discovery context may be bounded or truncated; treat discovery-bounds as authoritative and never cite omitted evidence.
 Return exactly the requested structured output. If evidence is ambiguous or missing, use needs-human; if a required capability is unavailable, use unsupported.
