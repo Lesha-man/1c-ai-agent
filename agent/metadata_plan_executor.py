@@ -1,0 +1,56 @@
+from __future__ import annotations
+
+from tools.metadata import MetadataOperationName, MetadataTools
+from tools.onec import DEFAULT_CONTROLS, OneCTools, OperationControls
+from tools.workspace import Workspace
+
+from ._executor_types import ExecutionResult
+from ._planner_types import Plan
+from .metadata_executor import MetadataExecutor, _blocked_before_attempt
+from .state import TaskState
+
+
+class MetadataPlanExecutor:
+    """Product-level metadata executor bound exclusively to the durable plan intent."""
+
+    def __init__(
+        self,
+        metadata_tools: MetadataTools,
+        tools: OneCTools,
+        workspace: Workspace,
+    ) -> None:
+        self._delegate = MetadataExecutor(metadata_tools, tools, workspace)
+
+    async def execute(
+        self,
+        state: TaskState,
+        plan: Plan,
+        *,
+        attempt_id: str,
+        now: str,
+        controls: OperationControls = DEFAULT_CONTROLS,
+    ) -> ExecutionResult:
+        if len(plan.metadata_requests) != 1:
+            return _blocked_before_attempt(
+                state,
+                "metadata plan executor requires exactly one digest-bound metadata request",
+                now=now,
+            )
+        planned = plan.metadata_requests[0]
+        if planned.operation is not MetadataOperationName.ADD_ATTRIBUTE:
+            return _blocked_before_attempt(
+                state,
+                f"unsupported digest-bound metadata operation: {planned.operation.value}",
+                now=now,
+            )
+        return await self._delegate.execute(
+            state,
+            plan,
+            planned.request,
+            attempt_id=attempt_id,
+            now=now,
+            controls=controls,
+        )
+
+
+__all__ = ["MetadataPlanExecutor"]
