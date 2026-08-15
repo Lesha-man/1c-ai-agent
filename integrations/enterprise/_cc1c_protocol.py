@@ -35,7 +35,8 @@ def _compile_scenario(scenario: AcceptanceScenario) -> str:
             )
         elif step.kind is AcceptanceStepKind.NAVIGATE_SECTION:
             body = (
-                f"await navigateSection({target}); emit({sid},true,'section navigation completed');"
+                f"await navigateSection({target}); "
+                f"emit({sid},true,'section navigation completed');"
             )
         elif step.kind is AcceptanceStepKind.ASSERT_COMMAND_PRESENT:
             body = (
@@ -45,6 +46,16 @@ def _compile_scenario(scenario: AcceptanceScenario) -> str:
             )
         elif step.kind is AcceptanceStepKind.OPEN_COMMAND:
             body = f"await openCommand({target}); emit({sid},true,'command opened');"
+        elif step.kind is AcceptanceStepKind.CLICK_ELEMENT:
+            body = f"await clickElement({target}); emit({sid},true,'element clicked');"
+        elif step.kind is AcceptanceStepKind.ASSERT_FIELD_USABLE:
+            body = (
+                f"{{const f=await getFormState();const t={target};"
+                f"const x=f.fields.find(v=>v.name===t);"
+                f"if(!x) assertion({sid},'required field not present');"
+                f"if(x.disabled===true) assertion({sid},'required field is disabled');"
+                f"emit({sid},true,'required field present and usable');}}"
+            )
         else:
             raise ValueError(f"unsupported Enterprise acceptance step: {step.kind.value}")
         chunks.append(
