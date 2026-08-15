@@ -1,0 +1,111 @@
+from __future__ import annotations
+
+import hashlib
+import json
+from typing import cast
+
+import pytest
+
+from agent.authoring import InitialAuthoringDecision, InitialEditAuthor
+from integrations.llm.scripted import ScriptedModel, ScriptedStep
+from tests.executor_test_support import (
+    FakeWorkspace,
+    ORIGINAL,
+    OTHER,
+    PATH,
+    UPDATED,
+    _state_and_plan,
+)
+from tools.model import ModelFinishReason, RawModelResponse
+from tools.workspace import Workspace
+
+
+def _response(
+    *,
+    path: str = PATH.value,
+    sha256: str | None = None,
+    content: str = UPDATED,
+) -> RawModelResponse:
+    digest = hashlib.sha256(ORIGINAL).hexdigest() if sha256 is None else sha256
+    return RawModelResponse(
+        ModelFinishReason.STOP,
+        structured_output_json=json.dumps(
+            {"edits": [{"path": path, "expected_sha256": digest, "content": content}]}
+        ),
+    )
+
+
+@pytest.mark.asyncio
+async def test_initial_authoring_returns_hash_bound_authorized_edit() -> None:
+    state, plan = _state_and_plan()
+    workspace = FakeWorkspace()
+    model = ScriptedModel((ScriptedStep(response=_response()),))
+
+    result = await InitialEditAuthor(model, cast(Workspace, workspace)).author(state, plan)
+
+    assert result.decision is InitialAuthoringDecision.SUCCEEDED
+    assert result.edits[0].path == PATH
+    assert result.edits[0].expected_sha256 == hashlib.sha256(ORIGINAL).hexdigest()
+    assert result.edits[0].content == UPDATED
+    request = model.received_requests[0]
+    state_segment = next(
+        item for item in request.segments if item.segment_id == "initial-edit-state"
+    )
+    assert PATH.value in state_segment.content
+    assert ORIGINAL.decode("utf-8") in state_segment.content
+    assert OTHER.value not in state_segment.content
+
+
+@pytest.mark.asyncio
+async def test_initial_authoring_rejects_stale_or_fabricated_hash() -> None:
+    state, plan = _state_and_plan()
+    model = ScriptedModel((ScriptedStep(response=_response(sha256="0" * 64)),))
+
+    result = await InitialEditAuthor(model, cast(Workspace, FakeWorkspace())).author(state, plan)
+
+    assert result.decision is InitialAuthoringDecision.BLOCKED
+    assert "stale or fabricated" in result.reason
+
+
+@pytest.mark.asyncio
+async def test_initial_authoring_rejects_edit_outside_plan_authorized_paths() -> None:
+    state, plan = _state_and_plan()
+    model = ScriptedModel((ScriptedStep(response=_response(path=OTHER.value)),))
+
+    result = await InitialEditAuthor(model, cast(Workspace, FakeWorkspace())).author(state, plan)
+
+    assert result.decision is InitialAuthoringDecision.BLOCKED
+    assert "outside plan-authorized" in result.reason
+
+
+@pytest.mark.asyncio
+async def test_initial_authoring_rejects_noop_edit() -> None:
+    state, plan = _state_and_plan()
+    model = ScriptedModel(
+        (ScriptedStep(response=_response(content=ORIGINAL.decode("utf-8"))),)
+    )
+
+    result = await InitialEditAuthor(model, cast(Workspace, FakeWorkspace())).author(state, plan)
+
+    assert result.decision is InitialAuthoringDecision.BLOCKED
+    assert "no-op" in result.reason
+
+
+@pytest.mark.asyncio
+async def test_initial_authoring_rejects_empty_edit_set_even_if_schema_accepts_array() -> None:
+    state, plan = _state_and_plan()
+    model = ScriptedModel(
+        (
+            ScriptedStep(
+                response=RawModelResponse(
+                    ModelFinishReason.STOP,
+                    structured_output_json=json.dumps({"edits": []}),
+                )
+            ),
+        )
+    )
+
+    result = await InitialEditAuthor(model, cast(Workspace, FakeWorkspace())).author(state, plan)
+
+    assert result.decision is InitialAuthoringDecision.BLOCKED
+    assert "at least one edit" in result.reason
