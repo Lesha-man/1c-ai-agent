@@ -6,7 +6,7 @@ from typing import cast
 import pytest
 
 from integrations.runtime_tools import ProductOneCTools
-from tests.executor_test_support import FakeWorkspace, ORIGINAL, PATH, UPDATED
+from tests.executor_test_support import ORIGINAL, PATH, UPDATED, FakeWorkspace
 from tools.onec import (
     Capability,
     CapabilityManifest,
@@ -30,7 +30,6 @@ from tools.onec import (
     TextSnapshot,
 )
 from tools.workspace import Workspace, WorkspacePath
-
 
 _EFFECTS = {
     CapabilityName.SEARCH_CODE: MutationEffect.READ_ONLY,
