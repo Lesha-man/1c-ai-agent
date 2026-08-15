@@ -32,9 +32,7 @@ def _bound_state_and_plan() -> tuple[TaskState, Plan]:
     _, base = _state_and_plan()
     plan = replace(
         base,
-        metadata_requests=(
-            MetadataPlanRequest(MetadataOperationName.ADD_ATTRIBUTE, _request()),
-        ),
+        metadata_requests=(MetadataPlanRequest(MetadataOperationName.ADD_ATTRIBUTE, _request()),),
     )
     state = TaskState.create(
         task_id=plan.task_id,
