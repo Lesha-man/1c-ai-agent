@@ -182,9 +182,7 @@ def _plan_and_state() -> tuple[Plan, TaskState]:
         ),
         acceptance_criteria=(designer, database),
         provenance_ids=(),
-        metadata_requests=(
-            MetadataPlanRequest(MetadataOperationName.ADD_ATTRIBUTE, REQUEST),
-        ),
+        metadata_requests=(MetadataPlanRequest(MetadataOperationName.ADD_ATTRIBUTE, REQUEST),),
     )
     state = TaskState.create(
         task_id=plan.task_id,
@@ -203,14 +201,7 @@ def _compile_catalog(skills_root: Path, fixture_source: Path, run_root: Path) ->
         json.dumps({"type": "Catalog", "name": TARGET.name}, ensure_ascii=False),
         encoding="utf-8",
     )
-    script = (
-        skills_root
-        / ".claude"
-        / "skills"
-        / "meta-compile"
-        / "scripts"
-        / "meta-compile.ps1"
-    )
+    script = skills_root / ".claude" / "skills" / "meta-compile" / "scripts" / "meta-compile.ps1"
     if not script.is_file():
         pytest.fail(f"pinned meta-compile script is missing: {script}")
     completed = subprocess.run(
@@ -290,9 +281,7 @@ def _assert_string_attribute(path: Path) -> None:
         if node is not type_node and _local_name(node.tag) == "Type"
     }
     lengths = {
-        (node.text or "").strip()
-        for node in type_node.iter()
-        if _local_name(node.tag) == "Length"
+        (node.text or "").strip() for node in type_node.iter() if _local_name(node.tag) == "Length"
     }
     assert "xs:string" in type_values
     assert "50" in lengths
@@ -313,6 +302,8 @@ async def test_real_onec_typed_metadata_plan_roundtrip() -> None:
     infobase = run_root / "infobase"
     seed = run_root / "seed-infobase"
     evidence_root = run_root / "cli-evidence"
+    mcp_evidence = run_root / "mcp-evidence"
+    verify_mcp_evidence = run_root / "verify-mcp-evidence"
     diagnostics = Path(os.environ.get("CI_RESULTS_DIR", str(run_root / "diagnostics")))
     run_root.mkdir(parents=True, exist_ok=False)
     shutil.copytree(FIXTURE, fixture_source)
@@ -351,7 +342,15 @@ async def test_real_onec_typed_metadata_plan_roundtrip() -> None:
         )
 
         materialize_onec_mcp(mcp_root)
-        mcp = OneCMcpTools(_mcp_settings(infobase, source_root, mcp_root))
+        mcp = OneCMcpTools(
+            _mcp_settings(
+                upstream=mcp_root,
+                executable=executable,
+                infobase=infobase,
+                workspace=source_root,
+                evidence=mcp_evidence,
+            )
+        )
         manifest = await mcp.probe_capabilities(OperationControls(timeout_seconds=60))
         manifest.require(CapabilityName.DUMP_OBJECTS)
         manifest.require(CapabilityName.LOAD_CHANGES)
@@ -366,7 +365,7 @@ async def test_real_onec_typed_metadata_plan_roundtrip() -> None:
         tools = _MetadataExecutorTools(mcp, cli)
         workspace = FilesystemWorkspace(
             source_root,
-            source_state,
+            state_root=source_state,
             allowed_roots=(WorkspacePath(SOURCE.value),),
         )
         metadata_tools = PinnedMetadataEditor(
@@ -403,7 +402,15 @@ async def test_real_onec_typed_metadata_plan_roundtrip() -> None:
 
         await mcp.close()
         mcp = None
-        verifier_mcp = OneCMcpTools(_mcp_settings(infobase, verify_root, mcp_root))
+        verifier_mcp = OneCMcpTools(
+            _mcp_settings(
+                upstream=mcp_root,
+                executable=executable,
+                infobase=infobase,
+                workspace=verify_root,
+                evidence=verify_mcp_evidence,
+            )
+        )
         verify_manifest = await verifier_mcp.probe_capabilities(
             OperationControls(timeout_seconds=60)
         )
