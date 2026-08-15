@@ -36,7 +36,7 @@ def test_compiler_uses_semantic_web_test_helpers_for_form_field() -> None:
 
     code = _compile_scenario(scenario)
 
-    assert "navigateLink(\"Catalog.GoldenItem\")" in code
+    assert 'navigateLink("Catalog.GoldenItem")' in code
     assert "clickElement(" in code
     assert "getFormState()" in code
     assert ".fields.find(v=>v.name===t)" in code

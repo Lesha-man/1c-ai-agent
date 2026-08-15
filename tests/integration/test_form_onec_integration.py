@@ -27,6 +27,7 @@ from integrations.enterprise._cc1c_process import WindowsOwnedTreeRunner
 from integrations.onec_cli import AsyncOwnedProcessRunner, OneCCliAdapter, OneCCliSettings
 from integrations.onec_mcp import OneCMcpTools, materialize_onec_mcp
 from integrations.workspace import FilesystemWorkspace
+from tests.executor_test_support import NOW
 from tests.integration.test_enterprise_real_1c import _prepare_runtime, _settings
 from tests.integration.test_executor_onec_integration import (
     FIXTURE,
@@ -35,7 +36,7 @@ from tests.integration.test_executor_onec_integration import (
     _require_windows_onec,
     _run_setup_phase,
 )
-from tests.test_form_executor import FORM, FORM_WS, NOW, REQUEST, TARGET, _state_and_plan
+from tests.test_form_executor import FORM, FORM_WS, REQUEST, TARGET, _state_and_plan
 from tools.forms import FormTools
 from tools.onec import (
     CapabilityManifest,
@@ -47,7 +48,11 @@ from tools.onec import (
     OperationScope,
     ResourceRef,
     SourcePath,
+)
+from tools.onec import (
     TestObservation as OneCTestObservation,
+)
+from tools.onec import (
     TestScenarioId as OneCTestScenarioId,
 )
 from tools.workspace import Workspace
@@ -154,7 +159,7 @@ def _add_baseline_form(skills_root: Path, fixture_source: Path, run_root: Path) 
         timeout=120,
     )
     (run_root / "form-add.log").write_text(
-        f"stdout:\n{completed.stdout}\n\nstderr<\n{completed.stderr}\n",
+        f"stdout:\n{completed.stdout}\n\nstderr:\n{completed.stderr}\n",
         encoding="utf-8",
     )
     if completed.returncode != 0:
@@ -325,8 +330,7 @@ async def test_real_onec_managed_form_semantic_edit_and_enterprise_attestation(
         assert len(execution.source_mutations) == 1
         assert execution.source_mutations[0].path == FORM
         assert any(
-            item.source == "FormTools.attest_bound_input_field"
-            for item in execution.state.evidence
+            item.source == "FormTools.attest_bound_input_field" for item in execution.state.evidence
         )
 
         report = await AcceptanceVerifier(cast(OneCTools, tools)).verify(
