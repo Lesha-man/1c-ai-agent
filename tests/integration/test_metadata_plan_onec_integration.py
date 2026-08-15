@@ -317,11 +317,7 @@ async def test_real_onec_typed_metadata_plan_roundtrip() -> None:
         powershell = _compile_catalog(materialized_skills, fixture_source, run_root)
         _run_setup_phase(
             executable,
-            [
-                "CREATEINFOBASE",
-                f'File="{seed}"',
-                "/DisableStartupDialogs",
-            ],
+            ["CREATEINFOBASE", f"File={seed};"],
             run_root,
             "create-infobase",
         )
@@ -330,12 +326,12 @@ async def test_real_onec_typed_metadata_plan_roundtrip() -> None:
             executable,
             [
                 "DESIGNER",
-                f"/F{infobase}",
+                "/F",
+                str(infobase),
                 "/LoadConfigFromFiles",
                 str(fixture_source),
                 "-Format",
                 "Hierarchical",
-                "/DisableStartupDialogs",
             ],
             run_root,
             "load-fixture",
