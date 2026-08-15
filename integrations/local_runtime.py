@@ -118,11 +118,6 @@ class _LocalRecovery(InterruptedRunRecovery):
                 "TEST reconciliation requires blocked execution or active verification state"
             )
 
-        # An execution-time UNKNOWN can invalidate both the source bytes and every SHA-bound
-        # corrective edit derived from them. Restore the task baseline, recreate TEST state, then
-        # return PLANNING so TaskRunner performs fresh discovery/authoring rather than replaying
-        # stale edits. Verification-time UNKNOWN preserves the already-authored source and only
-        # recreates the external TEST state before re-verification.
         execution_unknown = state.status is TaskStatus.BLOCKED
         if execution_unknown:
             await asyncio.to_thread(self._workspace.rollback_task)
@@ -220,22 +215,35 @@ class LocalRuntimeSession:
             ToolReportProvenance("workspace-write", "repository workspace adapter"),
         )
 
-    async def ensure_environment(self) -> None:
+    async def ensure_environment(self) -> bool:
         marker = self.store.mutation_window_status()
         if marker is MutationWindowStatus.AMBIGUOUS:
-            return
-        await self.environment.ensure(self.config.runtime_controls.operation)
+            return False
+        return await self.environment.ensure(self.config.runtime_controls.operation)
 
     async def run(self, *, now: Callable[[], str]) -> RuntimeRunResult:
         try:
-            preflight = self.runner.preflight_resume(self.store)
+            preflight = await self.runner.preflight_resume(self.store)
         except Exception:  # noqa: BLE001
             return _sanitized_runtime_failure(self.store, "runtime preflight failed")
         if preflight is not None:
             return preflight
 
+        created_environment = False
         try:
-            await self.ensure_environment()
+            created_environment = await self.ensure_environment()
+        except asyncio.CancelledError:
+            try:
+                return await self.runner.cancel_before_mutation(
+                    self.store,
+                    now=now(),
+                    reason="cancelled while preparing disposable TEST environment",
+                )
+            except Exception:  # noqa: BLE001
+                return _sanitized_runtime_failure(
+                    self.store,
+                    "cancellation persistence failed while preparing disposable TEST",
+                )
         except Exception:  # noqa: BLE001
             return _sanitized_runtime_failure(
                 self.store,
@@ -243,7 +251,21 @@ class LocalRuntimeSession:
             )
 
         try:
-            return await self.runner.run(
+            post_bootstrap = await self.runner.preflight_resume(self.store)
+        except Exception:  # noqa: BLE001
+            post_bootstrap = _sanitized_runtime_failure(
+                self.store,
+                "post-bootstrap runtime preflight failed",
+            )
+        if post_bootstrap is not None:
+            if created_environment:
+                cleanup_failure = _cleanup_created_environment(self.environment)
+                if cleanup_failure is not None:
+                    return _sanitized_runtime_failure(self.store, cleanup_failure)
+            return post_bootstrap
+
+        try:
+            result = await self.runner.run(
                 self.store,
                 self.request,
                 now=now,
@@ -252,7 +274,17 @@ class LocalRuntimeSession:
         except asyncio.CancelledError:
             raise
         except Exception:  # noqa: BLE001
-            return _sanitized_runtime_failure(self.store, "task runtime component failed")
+            result = _sanitized_runtime_failure(self.store, "task runtime component failed")
+
+        if created_environment and result.runtime_blocked and not result.ambiguous_mutation:
+            cleanup_failure = _cleanup_created_environment(self.environment)
+            if cleanup_failure is not None:
+                return RuntimeRunResult(
+                    result.state,
+                    cleanup_failure,
+                    runtime_blocked=True,
+                )
+        return result
 
     def finalize(self, result: RuntimeRunResult) -> LocalSessionFinalization:
         manifest = self.store.load_manifest()
@@ -277,8 +309,19 @@ class LocalRuntimeSession:
         self.workspace.cleanup()
 
     async def close(self) -> None:
-        await self.recovery.mcp.close()
-        await self.model.close()
+        mcp_error: Exception | None = None
+        try:
+            await self.recovery.mcp.close()
+        except Exception as exc:  # noqa: BLE001
+            mcp_error = exc
+        try:
+            await self.model.close()
+        except Exception as exc:  # noqa: BLE001
+            if mcp_error is not None:
+                exc.add_note(f"MCP close also failed: {type(mcp_error).__name__}")
+            raise
+        if mcp_error is not None:
+            raise mcp_error
 
 
 def create_new_local_session(
@@ -469,6 +512,15 @@ def _build_onec_bindings(
         )
     )
     return _EnvironmentBindings(mcp, cli)
+
+
+def _cleanup_created_environment(environment: DisposableOneCEnvironment) -> str | None:
+    try:
+        if environment.settings.run_root.exists():
+            environment.cleanup()
+    except Exception:  # noqa: BLE001
+        return "owned disposable TEST cleanup failed after rejected runtime preflight"
+    return None
 
 
 def _sanitized_runtime_failure(store: TaskRunStore, reason: str) -> RuntimeRunResult:

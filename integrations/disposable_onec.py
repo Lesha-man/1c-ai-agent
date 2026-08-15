@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import os
 import shutil
 import stat
@@ -80,22 +81,23 @@ class DisposableOneCEnvironment:
         controls: OperationControls,
         *,
         recreate: bool = False,
-    ) -> None:
+    ) -> bool:
+        """Ensure a ready owned TEST; return True only when this call built a fresh one."""
+
         if recreate and self.settings.run_root.exists():
             self.cleanup()
         if self.settings.run_root.exists():
             self._validate_owned_root()
             try:
                 self._validate_ready_existing()
-                return
+                return False
             except DisposableOneCError:
-                # A safely owned run without the post-UpdateDBCfg readiness marker is a torn
-                # bootstrap, not a reusable TEST. Delete only the proven-owned tree and rebuild.
                 self.cleanup()
         await self._create(controls)
+        return True
 
-    async def recreate(self, controls: OperationControls) -> None:
-        await self.ensure(controls, recreate=True)
+    async def recreate(self, controls: OperationControls) -> bool:
+        return await self.ensure(controls, recreate=True)
 
     async def _create(self, controls: OperationControls) -> None:
         run = self.settings.run_root
@@ -176,7 +178,7 @@ class DisposableOneCEnvironment:
             controls,
         )
         if outcome.cancelled:
-            raise DisposableOneCError(f"1C bootstrap phase {phase} was cancelled")
+            raise asyncio.CancelledError(f"1C bootstrap phase {phase} was cancelled")
         if outcome.timed_out or not outcome.termination_confirmed:
             raise DisposableOneCError(f"1C bootstrap phase {phase} did not terminate cleanly")
         native = _read_native_result(result_path)

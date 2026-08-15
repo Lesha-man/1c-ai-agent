@@ -28,9 +28,7 @@ _STOP_STATUSES = frozenset(
     {
         TaskStatus.COMPLETED,
         TaskStatus.FAILED,
-        TaskStatus.BLOCKED,
         TaskStatus.CANCELLED,
-        TaskStatus.NEEDS_HUMAN,
         TaskStatus.UNSUPPORTED,
     }
 )
@@ -180,8 +178,8 @@ class TaskRunner:
         store.initialize(state, manifest)
         return state
 
-    def preflight_resume(self, store: TaskRunStore) -> RuntimeRunResult | None:
-        """Validate durable identity/workspace before any external TEST mutation is allowed."""
+    async def preflight_resume(self, store: TaskRunStore) -> RuntimeRunResult | None:
+        """Validate durable identity, plan and workspace before external TEST mutation."""
 
         state = store.load_state()
         manifest = store.load_manifest()
@@ -194,10 +192,24 @@ class TaskRunner:
                 source_origin=self._identity.source_origin,
                 source_revision=self._identity.source_revision,
             )
-            self._workspace.diff(manifest.baseline, max_patch_chars=1)
+            await asyncio.to_thread(self._workspace.diff, manifest.baseline, max_patch_chars=1)
+            if state.plan_revisions:
+                plan = store.load_plan()
+                if plan is None:
+                    return RuntimeRunResult(
+                        state,
+                        "durable task has plan revisions but no persisted executable plan",
+                        runtime_blocked=True,
+                    )
+            elif state.status in {TaskStatus.EXECUTING, TaskStatus.RETRYING, TaskStatus.VERIFYING}:
+                return RuntimeRunResult(
+                    state,
+                    "persisted executable phase has no durable executable plan",
+                    runtime_blocked=True,
+                )
             marker_status = store.mutation_window_status()
             if marker_status is not MutationWindowStatus.AMBIGUOUS:
-                current = self._workspace.create_attempt_snapshot()
+                current = await asyncio.to_thread(self._workspace.create_attempt_snapshot)
                 mismatch = _snapshot_mismatch(current, manifest.checkpoint)
                 if mismatch is not None:
                     return RuntimeRunResult(state, mismatch, runtime_blocked=True)
@@ -211,6 +223,20 @@ class TaskRunner:
                 runtime_blocked=True,
             )
         return None
+
+    async def cancel_before_mutation(
+        self,
+        store: TaskRunStore,
+        *,
+        now: str,
+        reason: str = "cancelled while preparing disposable TEST environment",
+    ) -> RuntimeRunResult:
+        state = store.load_state()
+        if state.is_terminal:
+            return RuntimeRunResult(state, reason)
+        stopped = state.transition(TaskStatus.CANCELLED, updated_at=now)
+        stable = await self._persist_read_only_state(store, stopped, now=now)
+        return stable or RuntimeRunResult(stopped, reason)
 
     async def run(
         self,
@@ -287,7 +313,7 @@ class TaskRunner:
         now: Callable[[], str],
         controls: RuntimeControls,
     ) -> TaskState | RuntimeRunResult:
-        blocked = self.preflight_resume(store)
+        blocked = await self.preflight_resume(store)
         if blocked is not None:
             return blocked
         state = store.load_state()
@@ -302,7 +328,7 @@ class TaskRunner:
                 controls=controls,
             )
 
-        current = self._workspace.create_attempt_snapshot()
+        current = await asyncio.to_thread(self._workspace.create_attempt_snapshot)
         mismatch = _snapshot_mismatch(current, manifest.checkpoint)
         if mismatch is not None:
             return RuntimeRunResult(state, mismatch, runtime_blocked=True)
@@ -310,6 +336,10 @@ class TaskRunner:
             store.close_mutation_window()
         if manifest.checkpoint_state_sha256 != state_sha256(state):
             store.save_checkpoint(state, current, updated_at=now())
+        if state.status in {TaskStatus.BLOCKED, TaskStatus.NEEDS_HUMAN}:
+            resumed = state.transition(TaskStatus.PLANNING, updated_at=now())
+            stable = await self._persist_read_only_state(store, resumed, now=now())
+            return stable or resumed
         return state
 
     async def _recover_ambiguous(
@@ -347,14 +377,14 @@ class TaskRunner:
                 runtime_blocked=True,
             )
         try:
-            self._workspace.rollback_attempt(manifest.checkpoint)
+            await asyncio.to_thread(self._workspace.rollback_attempt, manifest.checkpoint)
             await self._interrupted_recovery.recover_disposable_environment(
                 marker.pre_state,
                 plan,
                 now=now(),
                 controls=controls.operation,
             )
-            current = self._workspace.create_attempt_snapshot()
+            current = await asyncio.to_thread(self._workspace.create_attempt_snapshot)
         except asyncio.CancelledError:
             return RuntimeRunResult(
                 state,
@@ -426,7 +456,7 @@ class TaskRunner:
     ) -> tuple[TaskState, Plan] | RuntimeRunResult:
         if state.status is TaskStatus.CREATED:
             state = state.transition(TaskStatus.DISCOVERING, updated_at=now())
-            stable = self._persist_read_only_state(store, state, now=now())
+            stable = await self._persist_read_only_state(store, state, now=now())
             if stable is not None:
                 return stable
         try:
@@ -440,14 +470,14 @@ class TaskRunner:
             )
         except asyncio.CancelledError:
             cancelled = state.transition(TaskStatus.CANCELLED, updated_at=now())
-            stable = self._persist_read_only_state(store, cancelled, now=now())
+            stable = await self._persist_read_only_state(store, cancelled, now=now())
             return stable or RuntimeRunResult(cancelled, "discovery/planning cancelled")
         if planning.decision is not PlanningDecision.PLAN or planning.plan is None:
-            stable = self._persist_read_only_state(store, planning.state, now=now())
+            stable = await self._persist_read_only_state(store, planning.state, now=now())
             return stable or RuntimeRunResult(planning.state, planning.reason)
 
         store.save_plan(planning.plan)
-        stable = self._persist_read_only_state(store, planning.state, now=now())
+        stable = await self._persist_read_only_state(store, planning.state, now=now())
         if stable is not None:
             return stable
         return planning.state, planning.plan
@@ -465,7 +495,7 @@ class TaskRunner:
             authoring = await self._authoring.author(state, plan, controls=controls.model)
         except asyncio.CancelledError:
             stopped = state.transition(TaskStatus.CANCELLED, updated_at=now())
-            stable = self._persist_read_only_state(store, stopped, now=now())
+            stable = await self._persist_read_only_state(store, stopped, now=now())
             return stable or RuntimeRunResult(stopped, "initial authoring cancelled")
         if authoring.decision is not InitialAuthoringDecision.SUCCEEDED:
             cancelled = authoring.decision is InitialAuthoringDecision.CANCELLED
@@ -479,9 +509,12 @@ class TaskRunner:
             if target is TaskStatus.BLOCKED:
                 blocker = Blocker(BlockerKind.SAFETY_BOUNDARY, reason)
             stopped = state.transition(target, updated_at=now(), blocker=blocker)
-            stable = self._persist_read_only_state(store, stopped, now=now())
+            stable = await self._persist_read_only_state(store, stopped, now=now())
             return stable or RuntimeRunResult(stopped, reason)
 
+        mismatch = await self._checkpoint_mismatch(store)
+        if mismatch is not None:
+            return RuntimeRunResult(state, mismatch, runtime_blocked=True)
         store.open_mutation_window(state, opened_at=now())
         try:
             result = await self._orchestrator.run(
@@ -512,7 +545,7 @@ class TaskRunner:
 
         try:
             store.save_state(result.state)
-            checkpoint = self._workspace.create_attempt_snapshot()
+            checkpoint = await asyncio.to_thread(self._workspace.create_attempt_snapshot)
             store.save_checkpoint(result.state, checkpoint, updated_at=now())
         except (RuntimeStoreError, WorkspaceError) as exc:
             reason = _component_failure_reason(
@@ -535,7 +568,12 @@ class TaskRunner:
             )
         return RuntimeRunResult(result.state, result.reason)
 
-    def _persist_read_only_state(
+    async def _checkpoint_mismatch(self, store: TaskRunStore) -> str | None:
+        manifest = store.load_manifest()
+        current = await asyncio.to_thread(self._workspace.create_attempt_snapshot)
+        return _snapshot_mismatch(current, manifest.checkpoint)
+
+    async def _persist_read_only_state(
         self,
         store: TaskRunStore,
         state: TaskState,
@@ -543,7 +581,7 @@ class TaskRunner:
         now: str,
     ) -> RuntimeRunResult | None:
         manifest = store.load_manifest()
-        current = self._workspace.create_attempt_snapshot()
+        current = await asyncio.to_thread(self._workspace.create_attempt_snapshot)
         mismatch = _snapshot_mismatch(current, manifest.checkpoint)
         if mismatch is not None:
             return RuntimeRunResult(store.load_state(), mismatch, runtime_blocked=True)

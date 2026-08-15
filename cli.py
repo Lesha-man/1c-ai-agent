@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Protocol
 from uuid import uuid4
 
-from agent.report import FinalReport
+from agent.report import FinalReport, persist_final_report
 from agent.runtime import RuntimeRunResult
 from agent.runtime_store import RuntimeStoreError
 from agent.state import TaskStatus
@@ -104,12 +104,19 @@ async def run_cli_async(
     try:
         args = _parser().parse_args(list(argv))
     except SystemExit as exc:
-        # argparse uses status 2 for invalid invocations, but Product Alpha reserves 2 for a
-        # terminal task failure. Preserve --help=0 while mapping every parse error to config=5.
         return EXIT_SUCCESS if exc.code == 0 else EXIT_CONFIGURATION
-    if bool(args.task) == bool(args.resume):
+
+    task_value = args.task.strip() if isinstance(args.task, str) else None
+    resume_value = args.resume.strip() if isinstance(args.resume, str) else None
+    if (task_value is None) == (resume_value is None):
         print("exactly one task or --resume target is required", file=sys.stderr)
         return EXIT_CONFIGURATION
+    if task_value == "" or resume_value == "":
+        print("task and --resume targets must not be blank", file=sys.stderr)
+        return EXIT_CONFIGURATION
+    args.task = task_value
+    args.resume = resume_value
+
     try:
         config = config_loader(args.config)
         config = config.with_overrides(
@@ -171,8 +178,6 @@ async def run_cli_async(
             print("runtime error: durable runtime state is unavailable or invalid", file=sys.stderr)
             return EXIT_RUNTIME
         except Exception as exc:  # noqa: BLE001
-            # Last-resort shell boundary: concrete LocalRuntimeSession already converts valid-state
-            # component failures into sanitized RuntimeRunResult values.
             print(f"runtime error: {type(exc).__name__}", file=sys.stderr)
             return EXIT_RUNTIME
         print(
@@ -207,6 +212,12 @@ async def run_cli_async(
             print(f"owned-resource close error: {type(exc).__name__}", file=sys.stderr)
         session = None
 
+        if cleanup_failed or close_failed:
+            _degrade_finalization_after_boundary_failure(
+                finalized,
+                cleanup_failed=cleanup_failed,
+                close_failed=close_failed,
+            )
         _emit_report(finalized.report, finalized.path, machine=args.json)
         if cleanup_failed or close_failed:
             return EXIT_RUNTIME
@@ -245,6 +256,34 @@ def _resume_path(config: LocalRuntimeConfig, value: str) -> Path:
     if candidate.exists():
         return candidate
     return config.task_paths(value).task_dir
+
+
+def _degrade_finalization_after_boundary_failure(
+    finalized: LocalSessionFinalization,
+    *,
+    cleanup_failed: bool,
+    close_failed: bool,
+) -> None:
+    reasons: list[str] = []
+    if cleanup_failed:
+        reasons.append("owned terminal cleanup failed")
+    if close_failed:
+        reasons.append("owned resource close failed")
+    report = finalized.report
+    report.payload["verified"] = False
+    report.payload["runtime_blocked"] = True
+    report.payload["runtime_reason"] = "; ".join(reasons)
+    report.payload["manual_action"] = (
+        "Inspect owned-resource cleanup/close state before treating this task as successful."
+    )
+    if finalized.path.exists():
+        try:
+            persist_final_report(finalized.path.parent, report)
+        except Exception as exc:  # noqa: BLE001
+            print(
+                f"final-report runtime-failure update error: {type(exc).__name__}",
+                file=sys.stderr,
+            )
 
 
 def _emit_report(report: FinalReport, path: Path, *, machine: bool) -> None:

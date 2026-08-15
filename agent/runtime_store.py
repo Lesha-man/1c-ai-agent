@@ -152,8 +152,26 @@ class TaskRunStore:
             self._task_dir.mkdir(parents=True, exist_ok=False)
         except FileExistsError as exc:
             raise RuntimeStoreError(f"task directory already exists: {self._task_dir}") from exc
-        self._write_json(_STATE_FILE, state.to_dict())
-        self._write_json(_MANIFEST_FILE, _manifest_to_dict(manifest))
+        try:
+            self._write_json(_STATE_FILE, state.to_dict())
+            self._write_json(_MANIFEST_FILE, _manifest_to_dict(manifest))
+        except BaseException as exc:
+            for name in (_STATE_FILE, _MANIFEST_FILE):
+                try:
+                    (self._task_dir / name).unlink(missing_ok=True)
+                except OSError as cleanup_exc:
+                    exc.add_note(
+                        f"partial runtime initialization cleanup failed for {name}: "
+                        f"{type(cleanup_exc).__name__}"
+                    )
+            try:
+                self._task_dir.rmdir()
+            except OSError as cleanup_exc:
+                exc.add_note(
+                    "partial runtime task-directory cleanup failed: "
+                    f"{type(cleanup_exc).__name__}"
+                )
+            raise
 
     def load_state(self) -> TaskState:
         payload = self._read_json(_STATE_FILE)
