@@ -7,7 +7,7 @@ import pytest
 
 from agent._planner_state import apply_plan
 from agent.metadata_plan_executor import MetadataPlanExecutor
-from agent.planner import MetadataPlanRequest, Plan
+from agent.planner import MetadataPlanRequest, Plan, PlannerValidationError
 from agent.retry import has_unresolved_unknown_mutation
 from agent.state import EvidenceKind, EvidenceRef, MutationResolution, TaskState, TaskStatus
 from agent.state import MutationState as StateMutationState
@@ -42,17 +42,7 @@ from tools.workspace import Workspace
 
 
 def _bound_state_and_plan() -> tuple[TaskState, Plan]:
-    _, base = _state_and_plan()
-    plan = replace(
-        base,
-        metadata_requests=(MetadataPlanRequest(MetadataOperationName.ADD_ATTRIBUTE, _request()),),
-    )
-    state = TaskState.create(
-        task_id=plan.task_id,
-        goal=plan.task_goal,
-        created_at=NOW,
-    ).transition(TaskStatus.PLANNING, updated_at=NOW)
-    return apply_plan(state, plan, now=NOW), plan
+    return _state_and_plan()
 
 
 def _executor(
@@ -141,33 +131,21 @@ async def test_metadata_plan_executor_uses_only_digest_bound_request() -> None:
 
     assert result.decision.value == "succeeded"
     assert metadata.calls == 1
+    assert metadata.attest_calls == 1
     assert platform.calls == [
         "dump_objects",
         "load_changes",
         "check_configuration",
         "update_database",
+        "dump_objects",
     ]
 
 
-@pytest.mark.asyncio
-async def test_metadata_plan_executor_blocks_missing_bound_request_before_mutation() -> None:
-    workspace = MetadataWorkspace()
-    metadata = FakeMetadataTools(workspace)
-    platform = FakePlatformTools(workspace)
-    state, plan = _state_and_plan()
+def test_metadata_plan_rejects_missing_bound_request_before_persistence() -> None:
+    _, plan = _state_and_plan()
 
-    result = await _executor(metadata, platform, workspace).execute(
-        state,
-        plan,
-        attempt_id="metadata-plan-attempt-missing",
-        now=NOW,
-    )
-
-    assert result.decision.value == "blocked"
-    assert result.state.status is TaskStatus.BLOCKED
-    assert "exactly one digest-bound metadata request" in result.reason
-    assert metadata.calls == 0
-    assert platform.calls == []
+    with pytest.raises(PlannerValidationError, match="exactly one typed metadata request"):
+        replace(plan, metadata_requests=())
 
 
 @pytest.mark.asyncio
@@ -230,6 +208,7 @@ async def test_unknown_metadata_load_is_retried_only_after_fresh_fixture_reconci
     assert first.state.status is TaskStatus.BLOCKED
     assert has_unresolved_unknown_mutation(first.state)
     assert abandoned_metadata.calls == 1
+    assert abandoned_metadata.attest_calls == 0
     assert abandoned_platform.calls == ["dump_objects", "load_changes"]
 
     reconciler = _FreshFixtureReconciler()
@@ -256,10 +235,12 @@ async def test_unknown_metadata_load_is_retried_only_after_fresh_fixture_reconci
         "succeeded",
     )
     assert fresh_metadata.calls == 1
+    assert fresh_metadata.attest_calls == 1
     assert fresh_platform.calls == [
         "dump_objects",
         "load_changes",
         "check_configuration",
         "update_database",
+        "dump_objects",
     ]
     assert not has_unresolved_unknown_mutation(second.state)

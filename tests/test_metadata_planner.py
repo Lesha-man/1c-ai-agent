@@ -23,6 +23,7 @@ from tools.metadata import (
     AddAttributeRequest,
     MetadataAttributeDefinition,
     MetadataAttributeType,
+    MetadataAttestationResult,
     MetadataCapability,
     MetadataCapabilityManifest,
     MetadataEditResult,
@@ -95,6 +96,14 @@ class PlannerMetadataTools:
     ) -> MetadataEditResult:
         del request, controls
         raise AssertionError("planner must never execute metadata mutation")
+
+    async def attest_attribute(
+        self,
+        request: AddAttributeRequest,
+        controls: OperationControls,
+    ) -> MetadataAttestationResult:
+        del request, controls
+        raise AssertionError("planner must never execute metadata attestation")
 
 
 def _cap(
@@ -189,10 +198,20 @@ def _payload(state: TaskState) -> dict[str, object]:
                     "capabilities": ["dump_objects"],
                     "depends_on": [],
                     "mutates": True,
-                }
+                },
+                {
+                    "step_id": "load",
+                    "kind": "implementation",
+                    "summary": "Partially load only the attested metadata source.",
+                    "resource_ids": ["target"],
+                    "capabilities": ["load_changes"],
+                    "depends_on": ["author"],
+                    "mutates": True,
+                },
             ],
             "required_capabilities": [
                 "dump_objects",
+                "load_changes",
                 "check_configuration",
                 "update_database",
             ],
@@ -258,7 +277,7 @@ def _model(payload: dict[str, object]) -> ScriptedModel:
 
 
 @pytest.mark.asyncio
-async def test_planner_binds_typed_metadata_request_and_manifest_context() -> None:
+async def test_planner_binds_typed_metadata_request_and_opaque_manifest_context() -> None:
     state = _state()
     model = _model(_payload(state))
     platform = cast(OneCTools, PlannerPlatformTools())
@@ -282,11 +301,15 @@ async def test_planner_binds_typed_metadata_request_and_manifest_context() -> No
             ),
         ),
     )
+    assert CapabilityName.LOAD_CHANGES in result.plan.required_capabilities
     context = {
         segment.segment_id: segment.content for segment in model.received_requests[0].segments
     }
-    assert "metadata-capabilities" in context
-    assert PROVENANCE.revision in context["metadata-capabilities"]
+    metadata_context = context["metadata-capabilities"]
+    assert PROVENANCE.attestation_id in metadata_context
+    assert PROVENANCE.revision not in metadata_context
+    assert PROVENANCE.skill_id not in metadata_context
+    assert PROVENANCE.script_path not in metadata_context
     assert model.received_requests[0].tools == ()
 
 
@@ -337,6 +360,62 @@ async def test_planner_blocks_metadata_request_target_drift() -> None:
     assert result.decision is PlanningDecision.BLOCKED
     assert result.state.status is TaskStatus.BLOCKED
     assert "must exactly match one mutating configuration target" in result.reason
+
+
+@pytest.mark.asyncio
+async def test_planner_blocks_metadata_plan_without_typed_request() -> None:
+    state = _state()
+    payload = deepcopy(_payload(state))
+    plan = cast(dict[str, object], payload["plan"])
+    plan["metadata_requests"] = []
+
+    result = await Planner(
+        _model(payload),
+        cast(OneCTools, PlannerPlatformTools()),
+        metadata_tools=cast(MetadataTools, PlannerMetadataTools()),
+    ).plan(state, _bundle(state), now=NOW)
+
+    assert result.decision is PlanningDecision.BLOCKED
+    assert "exactly one typed metadata request" in result.reason
+
+
+@pytest.mark.asyncio
+async def test_planner_blocks_metadata_plan_without_authorized_partial_load() -> None:
+    state = _state()
+    payload = deepcopy(_payload(state))
+    plan = cast(dict[str, object], payload["plan"])
+    steps = cast(list[dict[str, object]], plan["implementation_steps"])
+    plan["implementation_steps"] = [item for item in steps if item["step_id"] != "load"]
+    required = cast(list[str], plan["required_capabilities"])
+    plan["required_capabilities"] = [item for item in required if item != "load_changes"]
+
+    result = await Planner(
+        _model(payload),
+        cast(OneCTools, PlannerPlatformTools()),
+        metadata_tools=cast(MetadataTools, PlannerMetadataTools()),
+    ).plan(state, _bundle(state), now=NOW)
+
+    assert result.decision is PlanningDecision.BLOCKED
+    assert "partial-load implementation step" in result.reason
+
+
+@pytest.mark.asyncio
+async def test_planner_blocks_unresolved_metadata_target_discovery() -> None:
+    state = _state()
+    payload = deepcopy(_payload(state))
+    plan = cast(dict[str, object], payload["plan"])
+    resources = cast(list[dict[str, object]], plan["resources"])
+    resources[0]["evidence_ids"] = []
+    resources[0]["discovery_step_id"] = "author"
+
+    result = await Planner(
+        _model(payload),
+        cast(OneCTools, PlannerPlatformTools()),
+        metadata_tools=cast(MetadataTools, PlannerMetadataTools()),
+    ).plan(state, _bundle(state), now=NOW)
+
+    assert result.decision is PlanningDecision.BLOCKED
+    assert result.state.status is TaskStatus.BLOCKED
 
 
 @pytest.mark.asyncio

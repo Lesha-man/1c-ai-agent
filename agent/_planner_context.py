@@ -23,8 +23,9 @@ _SYSTEM_POLICY = """You are the planning stage of a 1C development agent.
 Produce the smallest evidence-backed executable plan for the user goal.
 Planning is strictly read-only. You may request only the declared semantic search_code/read_text tools.
 Never invent objects, paths, native provider/MCP names, or unsupported capabilities.
-Every mutating resource needs matching discovery provenance or an explicit read-only discovery step.
+Every mutating resource needs matching durable discovery provenance; do not defer metadata target discovery to execution.
 Metadata authoring may use only operations declared in the metadata-capabilities context and must encode a typed metadata_requests entry in the plan.
+A metadata plan must explicitly authorize a partial load_changes implementation step after its dump-backed authoring step.
 Acceptance criteria must describe observable user/business outcomes and executable verification.
 Discovery context may be bounded or truncated; treat discovery-bounds as authoritative and never cite omitted evidence.
 Return exactly the requested structured output. If evidence is ambiguous or missing, use needs-human; if a required capability is unavailable, use unsupported.
@@ -199,16 +200,8 @@ def _metadata_capability_context(manifest: MetadataCapabilityManifest) -> str:
                 "supported_object_types": item.supported_object_types,
                 "supported_scalar_types": tuple(kind.value for kind in item.supported_scalar_types),
                 "unavailable_reason": item.unavailable_reason,
-                "provenance": (
-                    None
-                    if item.provenance is None
-                    else {
-                        "repository": item.provenance.repository,
-                        "revision": item.provenance.revision,
-                        "skill_id": item.provenance.skill_id,
-                        "script_path": item.provenance.script_path,
-                        "script_sha256": item.provenance.script_sha256,
-                    }
+                "tool_attestation": (
+                    None if item.provenance is None else item.provenance.attestation_id
                 ),
             }
             for item in manifest.capabilities

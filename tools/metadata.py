@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 from dataclasses import dataclass
 from enum import StrEnum
 from math import isfinite
@@ -37,6 +38,12 @@ class MetadataFailureKind(StrEnum):
     TIMEOUT = "timeout"
     CANCELLED = "cancelled"
     UNKNOWN_STATE = "unknown_state"
+
+
+_OBJECT_SOURCE_DIRECTORIES = {
+    "Catalog": "Catalogs",
+    "Document": "Documents",
+}
 
 
 @dataclass(frozen=True, slots=True)
@@ -149,6 +156,19 @@ class MetadataToolProvenance:
         ):
             raise ValueError("metadata tool script digest must be SHA-256")
 
+    @property
+    def attestation_id(self) -> str:
+        material = "\x00".join(
+            (
+                self.repository,
+                self.revision,
+                self.skill_id,
+                self.script_path,
+                self.script_sha256,
+            )
+        ).encode("utf-8")
+        return f"metadata-tool:sha256:{hashlib.sha256(material).hexdigest()}"
+
 
 @dataclass(frozen=True, slots=True)
 class MetadataFailure:
@@ -190,6 +210,23 @@ class MetadataEditReceipt:
 
 
 @dataclass(frozen=True, slots=True)
+class MetadataAttributeAttestation:
+    target: ConfigurationTarget
+    attribute: MetadataAttributeDefinition
+    source_path: WorkspacePath
+    source_sha256: str
+    tool_attestation: str
+
+    def __post_init__(self) -> None:
+        if len(self.source_sha256) != 64 or any(
+            char not in "0123456789abcdef" for char in self.source_sha256
+        ):
+            raise ValueError("metadata attestation source_sha256 must be SHA-256")
+        if not self.tool_attestation.startswith("metadata-tool:sha256:"):
+            raise ValueError("metadata attestation requires an opaque tool attestation")
+
+
+@dataclass(frozen=True, slots=True)
 class MetadataEditResult:
     operation: MetadataOperationName
     status: OperationStatus
@@ -211,6 +248,32 @@ class MetadataEditResult:
             self.failure is None or self.failure.kind is not MetadataFailureKind.UNKNOWN_STATE
         ):
             raise ValueError("unknown metadata result requires UNKNOWN_STATE failure")
+
+    @property
+    def succeeded(self) -> bool:
+        return self.status is OperationStatus.SUCCEEDED
+
+
+@dataclass(frozen=True, slots=True)
+class MetadataAttestationResult:
+    operation: MetadataOperationName
+    status: OperationStatus
+    duration_seconds: float
+    request: AddAttributeRequest
+    attestation: MetadataAttributeAttestation | None = None
+    diagnostics: tuple[Diagnostic, ...] = ()
+    failure: MetadataFailure | None = None
+
+    def __post_init__(self) -> None:
+        if not isfinite(self.duration_seconds) or self.duration_seconds < 0:
+            raise ValueError("metadata attestation duration must be finite and non-negative")
+        if self.status is OperationStatus.SUCCEEDED:
+            if self.attestation is None or self.failure is not None:
+                raise ValueError("successful metadata attestation requires evidence and no failure")
+        elif self.failure is None:
+            raise ValueError("non-success metadata attestation requires structured failure")
+        if self.status is OperationStatus.UNKNOWN:
+            raise ValueError("read-only metadata attestation cannot have unknown mutation state")
 
     @property
     def succeeded(self) -> bool:
@@ -258,6 +321,21 @@ class MetadataTools(Protocol):
         controls: OperationControls = DEFAULT_CONTROLS,
     ) -> MetadataEditResult: ...
 
+    async def attest_attribute(
+        self,
+        request: AddAttributeRequest,
+        controls: OperationControls = DEFAULT_CONTROLS,
+    ) -> MetadataAttestationResult: ...
+
+
+def metadata_root_source_path(target: ConfigurationTarget) -> WorkspacePath:
+    if target.child_path:
+        raise ValueError("metadata root source path requires a top-level target")
+    directory = _OBJECT_SOURCE_DIRECTORIES.get(target.object_type)
+    if directory is None:
+        raise ValueError(f"unsupported metadata object type: {target.object_type}")
+    return WorkspacePath(f"{directory}/{target.name}.xml")
+
 
 def _is_metadata_identifier(value: str) -> bool:
     if not value or len(value) > 128:
@@ -270,8 +348,10 @@ def _is_metadata_identifier(value: str) -> bool:
 
 __all__ = [
     "AddAttributeRequest",
+    "MetadataAttributeAttestation",
     "MetadataAttributeDefinition",
     "MetadataAttributeType",
+    "MetadataAttestationResult",
     "MetadataCapability",
     "MetadataCapabilityManifest",
     "MetadataEditReceipt",
@@ -282,4 +362,5 @@ __all__ = [
     "MetadataScalarKind",
     "MetadataToolProvenance",
     "MetadataTools",
+    "metadata_root_source_path",
 ]

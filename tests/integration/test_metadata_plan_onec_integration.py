@@ -153,9 +153,19 @@ def _plan_and_state() -> tuple[Plan, TaskState]:
                 (),
                 True,
             ),
+            PlanStep(
+                "load",
+                PlanStepKind.IMPLEMENTATION,
+                "Partially load only the attested catalog metadata source.",
+                ("target",),
+                (CapabilityName.LOAD_CHANGES,),
+                ("author",),
+                True,
+            ),
         ),
         required_capabilities=(
             CapabilityName.DUMP_OBJECTS,
+            CapabilityName.LOAD_CHANGES,
             CapabilityName.CHECK_CONFIGURATION,
             CapabilityName.UPDATE_DATABASE,
         ),
@@ -385,6 +395,9 @@ async def test_real_onec_typed_metadata_plan_roundtrip() -> None:
         )
         assert execution.decision.value == "succeeded", execution.reason
         assert execution.state.status is TaskStatus.VERIFYING
+        assert any(
+            item.source == "MetadataTools.attest_attribute" for item in execution.state.evidence
+        )
 
         report = await AcceptanceVerifier(cast(OneCTools, tools)).verify(
             execution.state,
@@ -430,7 +443,8 @@ async def test_real_onec_typed_metadata_plan_roundtrip() -> None:
                     "type": "String(50)",
                     "task_status": report.state.status.value,
                     "criteria": [item.outcome.value for item in report.results],
-                    "fresh_redump": True,
+                    "production_fresh_redump_attested": True,
+                    "independent_fresh_redump": True,
                 },
                 ensure_ascii=False,
                 indent=2,

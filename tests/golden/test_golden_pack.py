@@ -30,14 +30,16 @@ def test_pack_is_valid_and_exposes_current_coverage() -> None:
         "retry-designer-failure",
         "retry-enterprise-failure",
         "metadata-simple-attribute",
+    }
+    assert set(report["not_supported_task_ids"]) == {
+        "form-simple-control",
         "mixed-code-metadata",
     }
-    assert set(report["not_supported_task_ids"]) == {"form-simple-control"}
     assert report["coverage"]["retry"] == "active"
     assert report["coverage"]["enterprise-acceptance"] == "active"
     assert report["coverage"]["cleanup-recovery"] == "active"
     assert report["coverage"]["metadata"] == "active"
-    assert report["coverage"]["mixed"] == "active"
+    assert report["coverage"]["mixed"] == "not-supported-yet"
     assert report["coverage"]["forms"] == "not-supported-yet"
 
 
@@ -67,9 +69,10 @@ def test_retry_tasks_materialize_after_repair_loop_merge(tmp_path: Path) -> None
     assert enterprise["task_id"] == "retry-enterprise-failure"
 
 
-def test_materializer_rejects_not_yet_supported_task(tmp_path: Path) -> None:
+@pytest.mark.parametrize("task_id", ("form-simple-control", "mixed-code-metadata"))
+def test_materializer_rejects_not_yet_supported_task(tmp_path: Path, task_id: str) -> None:
     with pytest.raises(GoldenPackError, match="not supported yet"):
-        materialize_task("form-simple-control", tmp_path / "form")
+        materialize_task(task_id, tmp_path / task_id)
 
 
 def test_mutation_guard_rejects_oracle_and_unrelated_paths() -> None:

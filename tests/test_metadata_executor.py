@@ -10,6 +10,7 @@ from agent.executor import ExecutionDecision, ExecutionResult
 from agent.metadata_executor import MetadataExecutor
 from agent.planner import (
     ExpectedMutationClass,
+    MetadataPlanRequest,
     Plan,
     PlanChangeClass,
     PlannedResource,
@@ -22,8 +23,10 @@ from agent.state import AcceptanceCriterion, TaskState, TaskStatus, Verification
 from tests.executor_test_support import NOW, FakeWorkspace
 from tools.metadata import (
     AddAttributeRequest,
+    MetadataAttributeAttestation,
     MetadataAttributeDefinition,
     MetadataAttributeType,
+    MetadataAttestationResult,
     MetadataCapability,
     MetadataCapabilityManifest,
     MetadataEditReceipt,
@@ -61,7 +64,8 @@ from tools.workspace import Workspace, WorkspacePath
 TARGET = ConfigurationTarget("Catalog", "GoldenItem")
 SOURCE = SourcePath("Catalogs/GoldenItem.xml")
 SOURCE_WS = WorkspacePath(SOURCE.value)
-OTHER_WS = WorkspacePath("Catalogs/Other.xml")
+OTHER = SourcePath("Catalogs/Other.xml")
+OTHER_WS = WorkspacePath(OTHER.value)
 BASE_XML = b"<Catalog><Properties><Name>GoldenItem</Name></Properties><ChildObjects /></Catalog>\n"
 EDITED_XML = (
     b"<Catalog><Properties><Name>GoldenItem</Name></Properties><ChildObjects>"
@@ -89,6 +93,7 @@ class FakeMetadataTools:
         self.workspace = workspace
         self.mode = mode
         self.calls = 0
+        self.attest_calls = 0
 
     def capabilities(self) -> MetadataCapabilityManifest:
         return MetadataCapabilityManifest(
@@ -159,6 +164,40 @@ class FakeMetadataTools:
             ),
         )
 
+    async def attest_attribute(
+        self,
+        request: AddAttributeRequest,
+        controls: OperationControls,
+    ) -> MetadataAttestationResult:
+        del controls
+        self.attest_calls += 1
+        current = self.workspace.read_bytes(SOURCE_WS)
+        if self.mode == "attestation-failure" or current != EDITED_XML:
+            return MetadataAttestationResult(
+                MetadataOperationName.ADD_ATTRIBUTE,
+                OperationStatus.FAILED,
+                0.01,
+                request,
+                failure=MetadataFailure(
+                    MetadataFailureKind.SOURCE_VALIDATION,
+                    "fresh dump does not contain the requested attribute",
+                    Retryability.NEVER,
+                ),
+            )
+        return MetadataAttestationResult(
+            MetadataOperationName.ADD_ATTRIBUTE,
+            OperationStatus.SUCCEEDED,
+            0.01,
+            request,
+            attestation=MetadataAttributeAttestation(
+                TARGET,
+                request.attribute,
+                SOURCE_WS,
+                hashlib.sha256(current).hexdigest(),
+                PROVENANCE.attestation_id,
+            ),
+        )
+
 
 class FakePlatformTools:
     def __init__(self, workspace: MetadataWorkspace) -> None:
@@ -168,6 +207,11 @@ class FakePlatformTools:
         self.loaded_scope: OperationScope | None = None
         self.load_result: OperationResult[None] | None = None
         self.update_result: OperationResult[None] | None = None
+        self.database_source = BASE_XML
+        self.pending_source: bytes | None = None
+        self.apply_loaded_on_update = True
+        self.initial_dump_mode = "normal"
+        self.dump_count = 0
 
     def capabilities(self) -> CapabilityManifest:
         return CapabilityManifest(
@@ -187,20 +231,30 @@ class FakePlatformTools:
     ) -> OperationResult[tuple[SourcePath, ...]]:
         del controls
         self.calls.append("dump_objects")
+        self.dump_count += 1
         assert targets == (TARGET,)
-        self.workspace.write_bytes(SOURCE_WS, BASE_XML)
+        if self.dump_count == 1 and self.initial_dump_mode == "wrong-target":
+            self.workspace.write_bytes(OTHER_WS, BASE_XML)
+            values = (OTHER,)
+        elif self.dump_count == 1 and self.initial_dump_mode == "unrelated":
+            self.workspace.write_bytes(SOURCE_WS, self.database_source)
+            self.workspace.write_bytes(OTHER_WS, BASE_XML)
+            values = (SOURCE, OTHER)
+        else:
+            self.workspace.write_bytes(SOURCE_WS, self.database_source)
+            values = (SOURCE,)
         return OperationResult(
             CapabilityName.DUMP_OBJECTS,
             OperationStatus.SUCCEEDED,
             0.01,
             scope,
-            value=(SOURCE,),
+            value=values,
             affected_resources=scope.resources,
             evidence=(
                 ToolEvidenceRef(
-                    "dump-native",
+                    f"dump-native-{self.dump_count}",
                     ToolEvidenceKind.SOURCE_DUMP,
-                    "memory://Catalogs/GoldenItem.xml",
+                    "memory://metadata-dump",
                 ),
             ),
         )
@@ -215,7 +269,7 @@ class FakePlatformTools:
         self.calls.append("load_changes")
         self.loaded_paths = paths
         self.loaded_scope = scope
-        return self.load_result or OperationResult(
+        result = self.load_result or OperationResult(
             CapabilityName.LOAD_CHANGES,
             OperationStatus.SUCCEEDED,
             0.01,
@@ -229,6 +283,9 @@ class FakePlatformTools:
                 ),
             ),
         )
+        if result.succeeded:
+            self.pending_source = self.workspace.read_bytes(SOURCE_WS)
+        return result
 
     async def check_configuration(
         self,
@@ -256,7 +313,7 @@ class FakePlatformTools:
     ) -> OperationResult[None]:
         del controls
         self.calls.append("update_database")
-        return self.update_result or OperationResult(
+        result = self.update_result or OperationResult(
             CapabilityName.UPDATE_DATABASE,
             OperationStatus.SUCCEEDED,
             0.01,
@@ -270,6 +327,9 @@ class FakePlatformTools:
                 ),
             ),
         )
+        if result.succeeded and self.apply_loaded_on_update and self.pending_source is not None:
+            self.database_source = self.pending_source
+        return result
 
 
 def _cap(
@@ -301,6 +361,7 @@ def _state_and_plan() -> tuple[TaskState, Plan]:
         "The required database configuration update completes authoritatively.",
         VerificationKind.DATABASE,
     )
+    request = _request()
     plan = Plan(
         plan_id="plan-metadata-29",
         revision=1,
@@ -329,9 +390,19 @@ def _state_and_plan() -> tuple[TaskState, Plan]:
                 (),
                 True,
             ),
+            PlanStep(
+                "load",
+                PlanStepKind.IMPLEMENTATION,
+                "Partially load only the attested target metadata source.",
+                ("target",),
+                (CapabilityName.LOAD_CHANGES,),
+                ("dump",),
+                True,
+            ),
         ),
         required_capabilities=(
             CapabilityName.DUMP_OBJECTS,
+            CapabilityName.LOAD_CHANGES,
             CapabilityName.CHECK_CONFIGURATION,
             CapabilityName.UPDATE_DATABASE,
         ),
@@ -358,6 +429,7 @@ def _state_and_plan() -> tuple[TaskState, Plan]:
         ),
         acceptance_criteria=(designer, database),
         provenance_ids=(),
+        metadata_requests=(MetadataPlanRequest(MetadataOperationName.ADD_ATTRIBUTE, request),),
     )
     state = TaskState.create(
         task_id=plan.task_id,
@@ -401,7 +473,9 @@ async def test_metadata_executor_runs_exact_structural_pipeline() -> None:
         "load_changes",
         "check_configuration",
         "update_database",
+        "dump_objects",
     ]
+    assert metadata.attest_calls == 1
     assert platform.loaded_paths == (SOURCE,)
     assert platform.loaded_scope == OperationScope.partial((ResourceRef.from_target(TARGET),))
     assert workspace.read_bytes(SOURCE_WS) == EDITED_XML
@@ -409,10 +483,43 @@ async def test_metadata_executor_runs_exact_structural_pipeline() -> None:
     finished = result.state.attempts[-1]
     assert finished.status.value == "succeeded"
     assert any(item.capability is CapabilityName.UPDATE_DATABASE for item in finished.tool_outcomes)
-    assert any(
-        item.source == "MetadataTools.add_attribute" and PROVENANCE.revision in item.summary
-        for item in result.state.evidence
+    metadata_evidence = next(
+        item for item in result.state.evidence if item.source == "MetadataTools.add_attribute"
     )
+    assert PROVENANCE.attestation_id in metadata_evidence.summary
+    assert PROVENANCE.revision not in metadata_evidence.summary
+    assert PROVENANCE.skill_id not in metadata_evidence.summary
+    assert any(item.source == "MetadataTools.attest_attribute" for item in result.state.evidence)
+
+
+@pytest.mark.asyncio
+async def test_initial_dump_must_return_exact_target_root() -> None:
+    workspace = MetadataWorkspace()
+    metadata = FakeMetadataTools(workspace)
+    platform = FakePlatformTools(workspace)
+    platform.initial_dump_mode = "wrong-target"
+
+    result = await _execute(metadata, platform, workspace)
+
+    assert result.decision is ExecutionDecision.BLOCKED
+    assert "exact requested metadata root" in result.reason
+    assert metadata.calls == 0
+    assert platform.calls == ["dump_objects"]
+
+
+@pytest.mark.asyncio
+async def test_initial_dump_rejects_unrelated_workspace_materialization() -> None:
+    workspace = MetadataWorkspace()
+    metadata = FakeMetadataTools(workspace)
+    platform = FakePlatformTools(workspace)
+    platform.initial_dump_mode = "unrelated"
+
+    result = await _execute(metadata, platform, workspace)
+
+    assert result.decision is ExecutionDecision.BLOCKED
+    assert "outside the requested metadata object" in result.reason
+    assert metadata.calls == 0
+    assert platform.calls == ["dump_objects"]
 
 
 @pytest.mark.asyncio
@@ -500,6 +607,23 @@ async def test_update_failure_keeps_source_aligned_with_already_loaded_configura
 
 
 @pytest.mark.asyncio
+async def test_update_success_without_database_effect_fails_fresh_redump_attestation() -> None:
+    workspace = MetadataWorkspace()
+    metadata = FakeMetadataTools(workspace)
+    platform = FakePlatformTools(workspace)
+    platform.apply_loaded_on_update = False
+
+    result = await _execute(metadata, platform, workspace)
+
+    assert result.decision is ExecutionDecision.FAILED
+    assert platform.calls[-1] == "dump_objects"
+    assert metadata.attest_calls == 1
+    assert "post-update typed metadata attestation failed" in result.reason
+    assert result.state.status is TaskStatus.VERIFYING
+    assert not result.rolled_back
+
+
+@pytest.mark.asyncio
 async def test_unknown_metadata_mutation_blocks_without_rollback_or_replay() -> None:
     workspace = MetadataWorkspace()
     metadata = FakeMetadataTools(workspace, "unknown")
@@ -510,5 +634,6 @@ async def test_unknown_metadata_mutation_blocks_without_rollback_or_replay() -> 
     assert result.decision is ExecutionDecision.UNKNOWN
     assert result.state.status is TaskStatus.BLOCKED
     assert metadata.calls == 1
+    assert metadata.attest_calls == 0
     assert platform.calls == ["dump_objects"]
     assert not result.rolled_back

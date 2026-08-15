@@ -9,7 +9,9 @@ from time import perf_counter
 from integrations.onec_cli.process import ProcessRequest, ProcessRunner, ProcessStartupError
 from tools.metadata import (
     AddAttributeRequest,
+    MetadataAttributeAttestation,
     MetadataAttributeType,
+    MetadataAttestationResult,
     MetadataCapability,
     MetadataCapabilityManifest,
     MetadataEditReceipt,
@@ -19,6 +21,7 @@ from tools.metadata import (
     MetadataOperationName,
     MetadataScalarKind,
     MetadataToolProvenance,
+    metadata_root_source_path,
 )
 from tools.onec import (
     DEFAULT_CONTROLS,
@@ -99,20 +102,13 @@ class PinnedMetadataEditor:
         controls: OperationControls = DEFAULT_CONTROLS,
     ) -> MetadataEditResult:
         started_at = perf_counter()
-        if request.target.object_type not in _SUPPORTED_OBJECT_DIRS:
+        invalid = _request_scope_error(request)
+        if invalid is not None:
             return _failure(
                 request,
                 started_at,
                 MetadataFailureKind.INVALID_REQUEST,
-                f"unsupported metadata object type: {request.target.object_type}",
-                Retryability.NEVER,
-            )
-        if request.attribute.value_type.kind not in _SUPPORTED_SCALARS:
-            return _failure(
-                request,
-                started_at,
-                MetadataFailureKind.INVALID_REQUEST,
-                f"unsupported metadata scalar type: {request.attribute.value_type.kind.value}",
+                invalid,
                 Retryability.NEVER,
             )
         if controls.cancellation is not None and controls.cancellation.is_cancelled:
@@ -125,9 +121,7 @@ class PinnedMetadataEditor:
                 status=OperationStatus.CANCELLED,
             )
 
-        relative = WorkspacePath(
-            f"{_SUPPORTED_OBJECT_DIRS[request.target.object_type]}/{request.target.name}.xml"
-        )
+        relative = metadata_root_source_path(request.target)
         path = self._safe_source_path(relative)
         if path is None or not path.is_file():
             return _failure(
@@ -302,6 +296,82 @@ class PinnedMetadataEditor:
             diagnostics=diagnostics,
         )
 
+    async def attest_attribute(
+        self,
+        request: AddAttributeRequest,
+        controls: OperationControls = DEFAULT_CONTROLS,
+    ) -> MetadataAttestationResult:
+        started_at = perf_counter()
+        invalid = _request_scope_error(request)
+        if invalid is not None:
+            return _attestation_failure(
+                request,
+                started_at,
+                MetadataFailureKind.INVALID_REQUEST,
+                invalid,
+                Retryability.NEVER,
+            )
+        if controls.cancellation is not None and controls.cancellation.is_cancelled:
+            return _attestation_failure(
+                request,
+                started_at,
+                MetadataFailureKind.CANCELLED,
+                "metadata attestation cancelled before source inspection",
+                Retryability.NEVER,
+                status=OperationStatus.CANCELLED,
+            )
+        relative = metadata_root_source_path(request.target)
+        path = self._safe_source_path(relative)
+        if path is None or not path.is_file():
+            return _attestation_failure(
+                request,
+                started_at,
+                MetadataFailureKind.TARGET_NOT_FOUND,
+                f"metadata source object not found: {relative.value}",
+                Retryability.NEVER,
+            )
+        try:
+            source = path.read_bytes()
+        except OSError as exc:
+            return _attestation_failure(
+                request,
+                started_at,
+                MetadataFailureKind.SOURCE_VALIDATION,
+                f"cannot read metadata source for attestation: {exc}",
+                Retryability.NEVER,
+            )
+        identity_error = _target_identity_error(source, request)
+        if identity_error is not None:
+            return _attestation_failure(
+                request,
+                started_at,
+                MetadataFailureKind.SOURCE_VALIDATION,
+                identity_error,
+                Retryability.NEVER,
+            )
+        semantic_error = _verify_requested_attribute(source, request)
+        if semantic_error is not None:
+            return _attestation_failure(
+                request,
+                started_at,
+                MetadataFailureKind.SOURCE_VALIDATION,
+                semantic_error,
+                Retryability.NEVER,
+            )
+        return MetadataAttestationResult(
+            MetadataOperationName.ADD_ATTRIBUTE,
+            OperationStatus.SUCCEEDED,
+            max(0.0, perf_counter() - started_at),
+            request,
+            attestation=MetadataAttributeAttestation(
+                request.target,
+                request.attribute,
+                relative,
+                hashlib.sha256(source).hexdigest(),
+                self._provenance.attestation_id,
+            ),
+        )
+
     def _safe_source_path(self, relative: WorkspacePath) -> Path | None:
         target = self._source_root.joinpath(*relative.parts)
         try:
@@ -319,34 +389,46 @@ class PinnedMetadataEditor:
         return target
 
 
+def _request_scope_error(request: AddAttributeRequest) -> str | None:
+    if request.target.object_type not in _SUPPORTED_OBJECT_DIRS:
+        return f"unsupported metadata object type: {request.target.object_type}"
+    if request.attribute.value_type.kind not in _SUPPORTED_SCALARS:
+        return f"unsupported metadata scalar type: {request.attribute.value_type.kind.value}"
+    return None
+
+
 def _inspect_source(
     source: bytes,
     request: AddAttributeRequest,
 ) -> tuple[MetadataFailureKind, str] | None:
-    try:
-        root = ET.fromstring(source)
-    except ET.ParseError as exc:
-        return MetadataFailureKind.SOURCE_VALIDATION, f"metadata source is not valid XML: {exc}"
+    identity_error = _target_identity_error(source, request)
+    if identity_error is not None:
+        return MetadataFailureKind.SOURCE_VALIDATION, identity_error
+    root = ET.fromstring(source)
     object_element = _find_object(root, request.target.object_type)
-    if object_element is None:
-        return (
-            MetadataFailureKind.SOURCE_VALIDATION,
-            f"metadata source does not contain {request.target.object_type}",
-        )
-    object_name = _child_text(_first_child(object_element, "Properties"), "Name")
-    if object_name != request.target.name:
-        return (
-            MetadataFailureKind.SOURCE_VALIDATION,
-            f"metadata source object name {object_name!r} does not match {request.target.name!r}",
-        )
+    assert object_element is not None
     wanted = request.attribute.name.casefold()
-    for attribute in _descendants(object_element, "Attribute"):
+    for attribute in _top_level_attributes(object_element):
         name = _child_text(_first_child(attribute, "Properties"), "Name")
         if name is not None and name.casefold() == wanted:
             return (
                 MetadataFailureKind.DUPLICATE_ATTRIBUTE,
                 f"metadata attribute already exists: {name}",
             )
+    return None
+
+
+def _target_identity_error(source: bytes, request: AddAttributeRequest) -> str | None:
+    try:
+        root = ET.fromstring(source)
+    except ET.ParseError as exc:
+        return f"metadata source is not valid XML: {exc}"
+    object_element = _find_object(root, request.target.object_type)
+    if object_element is None:
+        return f"metadata source does not contain {request.target.object_type}"
+    object_name = _child_text(_first_child(object_element, "Properties"), "Name")
+    if object_name != request.target.name:
+        return f"metadata source object name {object_name!r} does not match {request.target.name!r}"
     return None
 
 
@@ -358,17 +440,29 @@ def _verify_requested_attribute(source: bytes, request: AddAttributeRequest) -> 
     object_element = _find_object(root, request.target.object_type)
     if object_element is None:
         return "metadata editor removed the target object"
+    object_name = _child_text(_first_child(object_element, "Properties"), "Name")
+    if object_name != request.target.name:
+        return "metadata editor changed the target object identity"
     matches = []
-    for attribute in _descendants(object_element, "Attribute"):
+    for attribute in _top_level_attributes(object_element):
         properties = _first_child(attribute, "Properties")
         name = _child_text(properties, "Name")
         if name is not None and name.casefold() == request.attribute.name.casefold():
             matches.append(properties)
     if len(matches) != 1:
-        return "metadata editor did not produce exactly one requested attribute"
+        return "metadata editor did not produce exactly one requested top-level attribute"
     if not _type_matches(matches[0], request.attribute.value_type):
         return "metadata editor produced an attribute with a different semantic type"
     return None
+
+
+def _top_level_attributes(object_element: ET.Element) -> tuple[ET.Element, ...]:
+    child_objects = _first_child(object_element, "ChildObjects")
+    if child_objects is None:
+        return ()
+    return tuple(
+        item for item in child_objects if _local_name(item.tag) == "Attribute"
+    )
 
 
 def _type_matches(properties: ET.Element | None, expected: MetadataAttributeType) -> bool:
@@ -398,10 +492,6 @@ def _find_object(root: ET.Element, object_type: str) -> ET.Element | None:
     if _local_name(root.tag) == object_type:
         return root
     return next((item for item in root.iter() if _local_name(item.tag) == object_type), None)
-
-
-def _descendants(element: ET.Element, local_name: str) -> tuple[ET.Element, ...]:
-    return tuple(item for item in element.iter() if _local_name(item.tag) == local_name)
 
 
 def _first_child(element: ET.Element | None, local_name: str) -> ET.Element | None:
@@ -470,6 +560,26 @@ def _failure(
         request,
         diagnostics=diagnostics,
         failure=MetadataFailure(kind, message[:4096], retryability, mutation_state),
+    )
+
+
+def _attestation_failure(
+    request: AddAttributeRequest,
+    started_at: float,
+    kind: MetadataFailureKind,
+    message: str,
+    retryability: Retryability,
+    *,
+    status: OperationStatus = OperationStatus.FAILED,
+    diagnostics: tuple[Diagnostic, ...] = (),
+) -> MetadataAttestationResult:
+    return MetadataAttestationResult(
+        MetadataOperationName.ADD_ATTRIBUTE,
+        status,
+        max(0.0, perf_counter() - started_at),
+        request,
+        diagnostics=diagnostics,
+        failure=MetadataFailure(kind, message[:4096], retryability, MutationState.NOT_MUTATED),
     )
 
 
