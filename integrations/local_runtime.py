@@ -43,6 +43,7 @@ from tools.workspace import Workspace
 from .cc_1c_skills import PINNED_REVISION as SKILLS_REVISION
 from .cc_1c_skills import UPSTREAM_REPOSITORY as SKILLS_REPOSITORY
 from .cc_1c_skills import SkillCatalog
+from .cc_1c_skills.forms import PinnedFormEditor
 from .cc_1c_skills.metadata import PinnedMetadataEditor
 from .disposable_onec import DisposableOneCEnvironment, DisposableOneCSettings
 from .llm.openai import OpenAIResponsesModel, OpenAIResponsesSettings
@@ -211,6 +212,7 @@ class LocalRuntimeSession:
         return (
             ToolReportProvenance("source/read/dump/load", MCP_REPOSITORY, MCP_REVISION),
             ToolReportProvenance("metadata-authoring", SKILLS_REPOSITORY, SKILLS_REVISION),
+            ToolReportProvenance("form-authoring", SKILLS_REPOSITORY, SKILLS_REVISION),
             ToolReportProvenance("check/update", "official 1C CLI/Designer"),
             ToolReportProvenance("workspace-write", "repository workspace adapter"),
         )
@@ -415,6 +417,11 @@ def _build_session(
         config.skills_root,
         AsyncOwnedProcessRunner(),
     )
+    forms = PinnedFormEditor(
+        workspace.root,
+        config.skills_root,
+        AsyncOwnedProcessRunner(),
+    )
     environment = DisposableOneCEnvironment(
         DisposableOneCSettings(
             executable,
@@ -447,6 +454,7 @@ def _build_session(
             workspace,
             retry,
             metadata_tools=metadata,
+            form_tools=forms,
             disposable_fixture_reconciler=recovery,
         ),
         workspace,
