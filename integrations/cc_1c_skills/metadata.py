@@ -588,12 +588,7 @@ def _type_matches(properties: ET.Element | None, expected: MetadataAttributeType
             and digits == expected.number_digits
             and fraction == expected.number_fraction_digits
         )
-    return (
-        type_values == {"boolean"}
-        and length is None
-        and digits is None
-        and fraction is None
-    )
+    return type_values == {"boolean"} and length is None and digits is None and fraction is None
 
 
 def _find_object(root: ET.Element, object_type: str) -> ET.Element | None:
