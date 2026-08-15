@@ -10,7 +10,6 @@ from integrations.onec_mcp import OneCMcpSettings, OneCMcpTools
 from integrations.onec_mcp.transport import (
     McpServerSpec,
     NativeReply,
-    NativeServer,
     NativeTool,
 )
 from tools.onec import (

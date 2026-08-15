@@ -694,11 +694,7 @@ def _metadata_scope_objects(scope: OperationScope) -> list[str]:
 
 
 def _confirm_parent_object_load(paths: Sequence[SourcePath], objects: Sequence[str]) -> bool:
-    parent_names = [
-        parts[1].casefold()
-        for value in objects
-        if len(parts := value.split(".")) == 2
-    ]
+    parent_names = [parts[1].casefold() for value in objects if len(parts := value.split(".")) == 2]
     if not parent_names:
         return False
     root_source_names = [
@@ -707,8 +703,7 @@ def _confirm_parent_object_load(paths: Sequence[SourcePath], objects: Sequence[s
         if len(parts := path.value.split("/")) == 2 and parts[-1].casefold().endswith(".xml")
     ]
     return all(
-        root_source_names.count(name) >= parent_names.count(name)
-        for name in set(parent_names)
+        root_source_names.count(name) >= parent_names.count(name) for name in set(parent_names)
     )
 
 
