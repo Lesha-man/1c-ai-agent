@@ -19,7 +19,7 @@ from tools.model import (
     ModelGateway,
     ModelRequest,
 )
-from tools.onec import FailureKind, SourcePath
+from tools.onec import FailureKind, Retryability, SourcePath
 from tools.workspace import Workspace, WorkspaceError, WorkspacePath
 
 from ._executor_types import SourceEdit
@@ -121,6 +121,29 @@ class RetryController:
                 ),
                 signature,
             )
+        if _same_failure_seen(state, signature):
+            return _stop(
+                CorrectiveDecision.REPEATED_FAILURE,
+                "identical deterministic failure signature already occurred",
+                signature,
+            )
+        safe_runtime_retry = _safe_runtime_retry_outcome(state)
+        if safe_runtime_retry is not None:
+            kind = (
+                "unknown"
+                if safe_runtime_retry.failure_kind is None
+                else safe_runtime_retry.failure_kind.value
+            )
+            return CorrectiveAction(
+                CorrectiveDecision.RETRY,
+                f"safe non-mutating runtime failure: {kind}",
+                (
+                    "the latest execution operation is explicitly retryable=safe and its "
+                    "mutation state proves that blind replay cannot duplicate a mutation"
+                ),
+                safe_runtime_retry.evidence_ids,
+                failure_signature=signature,
+            )
         non_correctable = _non_correctable_verification_failure(state)
         if non_correctable is not None:
             kind = (
@@ -139,12 +162,6 @@ class RetryController:
                     f"verification failure {kind} is not source-correctable; "
                     f"retryability={retryability} requires external/runtime handling"
                 ),
-                signature,
-            )
-        if _same_failure_seen(state, signature):
-            return _stop(
-                CorrectiveDecision.REPEATED_FAILURE,
-                "identical deterministic failure signature already occurred",
                 signature,
             )
         if _has_cycle(state):
@@ -237,6 +254,25 @@ class RetryController:
         )
 
 
+def _safe_runtime_retry_outcome(state: TaskState) -> ToolOutcome | None:
+    if not state.attempts:
+        return None
+    latest = state.attempts[-1]
+    if latest.verification_results:
+        return None
+    for outcome in reversed(latest.tool_outcomes):
+        if ":verify:" in outcome.operation_id:
+            continue
+        if outcome.status is not ToolOutcomeStatus.FAILED:
+            continue
+        if outcome.retryability is not Retryability.SAFE:
+            continue
+        if outcome.mutation_state not in {MutationState.NOT_RUN, MutationState.KNOWN_FAILED}:
+            continue
+        return outcome
+    return None
+
+
 def _non_correctable_verification_failure(state: TaskState) -> ToolOutcome | None:
     if not state.attempts:
         return None
@@ -285,6 +321,10 @@ def build_corrective_context(
                         "failure_kind": None
                         if outcome.failure_kind is None
                         else outcome.failure_kind.value,
+                        "mutation_state": outcome.mutation_state.value,
+                        "retryability": None
+                        if outcome.retryability is None
+                        else outcome.retryability.value,
                         "diagnostic": (outcome.diagnostic or "")[:_MAX_DIAG],
                     }
                     for outcome in attempt.tool_outcomes

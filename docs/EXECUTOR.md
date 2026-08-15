@@ -1,84 +1,57 @@
-# First code-only executor
+# Executor boundary
 
-Issue #25 introduces the first bounded autonomous execution slice after discovery and planning.
-It is deliberately narrower than the later mutation classifier and repair loop.
+Execution is mechanical and repository-owned. The model never receives a generic `call_tool(name, json)` mutation seam. Product Alpha currently has two supported execution paths: bounded BSL source edits and one deliberately narrow typed metadata operation.
 
-## Boundary
+## Code execution
 
-`agent.executor.CodeExecutor` consumes the current validated planner `Plan`, a tuple of exact
-`SourceEdit` replacements, repository-owned `OneCTools`, and the `Workspace` contract. The core
-executor does not import a native 1C provider, MCP SDK, 1C installation path, or generic tool-name
-dispatch.
+`CodeExecutor` applies only plan-authorized existing BSL `SourceEdit` values whose expected SHA matches the attempt snapshot. It records before/after hashes and a bounded diff, loads the changed resources through `OneCTools`, and leaves acceptance verification to `AcceptanceVerifier`.
 
-The first slice accepts only main-configuration code-only BSL source edits. Extension source paths,
-metadata/form plans, retry attempts, unresolved discovery steps, `UpdateDBCfg`, Enterprise
-scenarios, unsupported semantic capabilities, and multi-object load scopes are rejected before
-source mutation. Issue #26 owns evidence-backed mutation classification and database-update
-routing; #27 owns acceptance verification and bounded failure-to-fix retries.
+A code edit cannot escape the plan resource set, silently mutate another workspace path, or claim platform completion from an editor/load return code.
 
-## Durable plan identity
+## Typed metadata execution
 
-Planning persists a SHA-256 digest over the complete canonical executable `Plan` as durable
-implementation evidence linked from the current `PlanRevision`. Before inspecting capability
-availability or creating a workspace snapshot, the executor recomputes that digest and requires an
-exact match. Matching task/plan IDs alone are therefore insufficient to substitute resources,
-steps, capabilities, verification, or other plan content.
+`MetadataPlanExecutor` accepts only a metadata plan containing exactly one typed repository-owned `add_attribute` request. `MetadataExecutor` then performs the following sequence on the existing resolved target:
 
-Old task states without the canonical digest fail closed rather than executing an unbound plan.
+1. Create the task/attempt baselines.
+2. Targeted `dump_objects` for the exact configuration target.
+3. Before accepting that dump as the editable baseline, prove that the returned paths and the actual workspace delta contain only the requested metadata root/subtree.
+4. Invoke the pinned metadata editor for the typed request. The integration re-attests the editor script identity/SHA immediately before use, rejects duplicates/unsupported types, requires one exact scalar type, and rejects collateral changes to existing metadata in the same XML.
+5. Re-read the edited source and bind the editor receipt to the snapshotted before SHA and actual after SHA.
+6. Require the workspace diff to contain only the exact requested object source.
+7. Partial `load_changes` for the plan-authorized target/path.
+8. Run the authoritative Designer/configuration check.
+9. Classify the structural diff through the existing mutation/update policy and require the database update decision for metadata.
+10. Run `UpdateDBCfg` only through that policy.
+11. Perform a fresh targeted re-dump from the disposable TEST infobase.
+12. Run typed semantic attestation on that fresh source and prove the requested target, attribute and exact scalar type exist.
+13. Re-read the final workspace root, bind it to the attested SHA, recompute the authoritative final diff after the re-dump, and persist final source/diff evidence.
+14. Only then finish the attempt and enter normal acceptance verification.
 
-## Attempt sequence
+`UpdateDBCfg`, a successful load, an editor exit code, or a stale pre-update diff is never completion evidence by itself.
 
-For one authorized attempt the executor:
+## Pinned editor integrity
 
-1. checks the durable TaskState/plan identity and digest before capability-derived blockers;
-2. checks semantic capability effects, required capability availability/reasons, partial-load
-   support, and exact source-resource scope;
-3. validates attempt metadata, then captures the immutable task baseline and attempt snapshot
-   before the first write;
-4. verifies the caller-provided pre-edit SHA-256, rejects byte no-ops, and invokes semantic
-   `write_text` only for plan-authorized BSL paths;
-5. records the normalized tool outcome in the in-progress `AttemptRecord` before any later semantic
-   operation, then reads the workspace back and requires the exact requested bytes;
-6. records pre/post SHA-256 evidence plus bounded workspace diff/stat evidence and rejects any
-   changed or tool-reported resource outside the plan scope;
-7. invokes one semantic partial `load_changes` for the single owning metadata object, requires the
-   returned operation/scope/affected resources to match that call, and records the outcome before
-   continuing;
-8. runs one required semantic `check_configuration`, again requiring the returned operation/scope;
-9. re-attests every authorized source file byte-for-byte after load/check, records the final diff,
-   finishes the attempt, and transitions the task to `verifying`, never `completed`.
+The `cc-1c-skills` integration owns provider-specific details. The editor script must remain a real regular file with the same materialized file identity and SHA-256. Capability probing, mutation launch, and semantic attestation fail closed if the pinned script changes after construction. Agent/planner layers receive only an opaque repository-owned tool attestation rather than provider repository/skill/script identity.
 
-`TaskState.record_attempt_progress()` makes in-progress tool outcomes/diff references serializable
-without finishing the attempt. The existing TaskState codec needs no schema-version change.
+## Metadata semantic safety
 
-## Evidence and failure policy
+The initial supported operation is adding one simple attribute/requisite to an existing supported object. String, Number and Boolean are exact scalar types: a composite type that merely contains the requested scalar is not accepted. Postflight structural comparison removes the one requested new top-level attribute from the result and requires the rest of the metadata tree to remain semantically unchanged, so unrelated property/reordering/content changes are rejected before load.
 
-Long normalized provider diagnostics are preserved completely as ordered, bounded durable evidence
-chunks before `ToolOutcome.bounded()` truncates its inline copy. The outcome references those
-chunks, so truncation never silently discards the remainder.
+## Failure and retry
 
-Failure diff evidence is captured before any source rollback. If the failed-state diff itself cannot
-be produced, the attempt is classified unknown and blocked at the safety boundary instead of
-pretending evidence is complete.
+Every tool/mutation step records durable structured evidence. Metadata authoring also records a normalized `ToolOutcome` with status, mutation state, failure class and retryability so the existing #27 repair policy can reason about it.
 
-Failures before a known infobase mutation restore the attempt workspace snapshot when restoration
-is safe. A load failure that explicitly reports `NOT_MUTATED` also permits source rollback. Once a
-load may have mutated the infobase, source is preserved so diagnostics and diff remain aligned with
-the attempted state.
+- Unknown mutation state is never blindly replayed. It requires the configured disposable-fixture reconciliation/recreation path before another attempt.
+- A deterministic semantic or scope failure is not retried as a transient runtime error.
+- A `Retryability.SAFE` metadata runtime failure is eligible for one bounded deterministic execution retry when its mutation state proves no duplicate mutation can occur. The retry reuses the same typed plan request and does not ask the model to invent XML or a generic source edit. An identical repeated failure signature stops rather than looping.
+- A failed post-update semantic attestation is blocking and cannot fall through into normal acceptance verification.
 
-A successful or known-mutated semantic operation must report the exact authorized affected
-resources. Wrong operation tags, broader scopes, missing known-mutated affected resources,
-unauthorized workspace mutations, or final source-byte drift all block at the safety boundary.
-Unknown mutating results are never replayed or rolled back as though the infobase state were known.
+`RepairOrchestrator` selects `CodeExecutor` for code plans and the injected `MetadataPlanExecutor` for typed metadata plans. Metadata plans cannot carry generic `SourceEdit` corrections. Existing attempt/time/model-turn bounds, cancellation handling and unknown-state reconciliation remain authoritative.
 
-Designer success is not task completion. Acceptance evidence and final completion remain the
-responsibility of the verifier in #27.
+## Final evidence
 
-## Real 1C gate
+Returned `ExecutionResult.diff`, source mutation hashes, attempt `changed_resources`, and persisted final diff/source evidence describe the post-update fresh re-dumped workspace state, not the pre-update authored copy. `AcceptanceVerifier` separately records criterion-bound acceptance evidence and is the only path to `COMPLETED`.
 
-The integration test uses a disposable fresh file infobase and the repository fixture. It creates the
-durable plan through the production planning-state seam, dumps one CommonModule, applies the
-executor edit through the workspace, performs the targeted MCP partial load, runs the official CLI
-Designer configuration check, and then re-dumps the same object from the infobase to prove the
-marker was actually loaded. The test asserts that `UpdateDBCfg` is never called for this code-only
-attempt.
+## Safety boundary
+
+Real metadata mutation is exercised only on disposable TEST fixture infobases. Production/customer bases, free-form model-authored 1C XML, arbitrary provider SDK calls, and unmanaged full-configuration mutation are outside this executor boundary.

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import stat
 import xml.etree.ElementTree as ET
 from pathlib import Path, PurePosixPath
 from time import perf_counter
@@ -74,6 +75,13 @@ class PinnedMetadataEditor:
         resource = loaded.resources[0]
         skill_dir = PurePosixPath(loaded.descriptor.source_path).parent
         self._script = catalog.root.joinpath(*skill_dir.parts, *PurePosixPath(resource.path).parts)
+        try:
+            script_info = self._script.lstat()
+        except OSError as exc:
+            raise ValueError(f"pinned metadata editor script cannot be inspected: {exc}") from exc
+        if stat.S_ISLNK(script_info.st_mode) or not stat.S_ISREG(script_info.st_mode):
+            raise ValueError("pinned metadata editor script must be a real regular file")
+        self._script_identity = (script_info.st_dev, script_info.st_ino, script_info.st_size)
         self._provenance = MetadataToolProvenance(
             repository=UPSTREAM_REPOSITORY,
             revision=PINNED_REVISION,
@@ -81,17 +89,22 @@ class PinnedMetadataEditor:
             script_path=(skill_dir / resource.path).as_posix(),
             script_sha256=resource.sha256,
         )
+        integrity_error = self._script_integrity_error()
+        if integrity_error is not None:
+            raise ValueError(integrity_error)
 
     def capabilities(self) -> MetadataCapabilityManifest:
+        integrity_error = self._script_integrity_error()
+        available = integrity_error is None
         return MetadataCapabilityManifest(
             (
                 MetadataCapability(
                     MetadataOperationName.ADD_ATTRIBUTE,
-                    True,
-                    tuple(_SUPPORTED_OBJECT_DIRS),
-                    _SUPPORTED_SCALARS,
-                    provenance=self._provenance,
-                    unavailable_reason=None,
+                    available,
+                    tuple(_SUPPORTED_OBJECT_DIRS) if available else (),
+                    _SUPPORTED_SCALARS if available else (),
+                    provenance=self._provenance if available else None,
+                    unavailable_reason=integrity_error,
                 ),
             )
         )
@@ -154,6 +167,15 @@ class PinnedMetadataEditor:
                 "metadata edit cancelled after source preflight",
                 Retryability.NEVER,
                 status=OperationStatus.CANCELLED,
+            )
+        integrity_error = self._script_integrity_error()
+        if integrity_error is not None:
+            return _failure(
+                request,
+                started_at,
+                MetadataFailureKind.SOURCE_VALIDATION,
+                integrity_error,
+                Retryability.NEVER,
             )
 
         process_request = ProcessRequest(
@@ -279,6 +301,17 @@ class PinnedMetadataEditor:
                 mutation_state=MutationState.MUTATED,
                 diagnostics=diagnostics,
             )
+        delta_error = _only_requested_attribute_added(before, after, request)
+        if delta_error is not None:
+            return _failure(
+                request,
+                started_at,
+                MetadataFailureKind.SOURCE_VALIDATION,
+                delta_error,
+                Retryability.NEVER,
+                mutation_state=MutationState.MUTATED,
+                diagnostics=diagnostics,
+            )
 
         return MetadataEditResult(
             MetadataOperationName.ADD_ATTRIBUTE,
@@ -319,6 +352,15 @@ class PinnedMetadataEditor:
                 "metadata attestation cancelled before source inspection",
                 Retryability.NEVER,
                 status=OperationStatus.CANCELLED,
+            )
+        integrity_error = self._script_integrity_error()
+        if integrity_error is not None:
+            return _attestation_failure(
+                request,
+                started_at,
+                MetadataFailureKind.SOURCE_VALIDATION,
+                integrity_error,
+                Retryability.NEVER,
             )
         relative = metadata_root_source_path(request.target)
         path = self._safe_source_path(relative)
@@ -371,6 +413,22 @@ class PinnedMetadataEditor:
                 self._provenance.attestation_id,
             ),
         )
+
+    def _script_integrity_error(self) -> str | None:
+        try:
+            info = self._script.lstat()
+            data = self._script.read_bytes()
+        except OSError as exc:
+            return f"pinned metadata editor script cannot be re-attested: {exc}"
+        if stat.S_ISLNK(info.st_mode) or not stat.S_ISREG(info.st_mode):
+            return "pinned metadata editor script is no longer a real regular file"
+        identity = (info.st_dev, info.st_ino, info.st_size)
+        if identity != self._script_identity:
+            return "pinned metadata editor script file identity changed after materialization"
+        digest = hashlib.sha256(data).hexdigest()
+        if digest != self._provenance.script_sha256:
+            return "pinned metadata editor script bytes no longer match the attested SHA-256"
+        return None
 
     def _safe_source_path(self, relative: WorkspacePath) -> Path | None:
         target = self._source_root.joinpath(*relative.parts)
@@ -456,6 +514,49 @@ def _verify_requested_attribute(source: bytes, request: AddAttributeRequest) -> 
     return None
 
 
+def _only_requested_attribute_added(
+    before: bytes,
+    after: bytes,
+    request: AddAttributeRequest,
+) -> str | None:
+    try:
+        before_root = ET.fromstring(before)
+        after_root = ET.fromstring(after)
+    except ET.ParseError as exc:
+        return f"metadata source cannot be compared structurally: {exc}"
+    before_object = _find_object(before_root, request.target.object_type)
+    after_object = _find_object(after_root, request.target.object_type)
+    if before_object is None or after_object is None:
+        return "metadata source lost the exact target object during structural comparison"
+    after_children = _first_child(after_object, "ChildObjects")
+    if after_children is None:
+        return "metadata editor removed ChildObjects while adding the requested attribute"
+    wanted = request.attribute.name.casefold()
+    matches = [
+        item
+        for item in after_children
+        if _local_name(item.tag) == "Attribute"
+        and (
+            _child_text(_first_child(item, "Properties"), "Name") or ""
+        ).casefold()
+        == wanted
+    ]
+    if len(matches) != 1:
+        return "metadata structural comparison cannot isolate exactly one requested attribute"
+    after_children.remove(matches[0])
+    if _semantic_tree(before_root) != _semantic_tree(after_root):
+        return "metadata editor changed existing metadata outside the requested attribute addition"
+    return None
+
+
+def _semantic_tree(element: ET.Element) -> tuple[object, ...]:
+    attributes = tuple(sorted((key, value) for key, value in element.attrib.items()))
+    text = (element.text or "").strip()
+    tail = (element.tail or "").strip()
+    children = tuple(_semantic_tree(child) for child in element)
+    return (element.tag, attributes, text, tail, children)
+
+
 def _top_level_attributes(object_element: ET.Element) -> tuple[ET.Element, ...]:
     child_objects = _first_child(object_element, "ChildObjects")
     if child_objects is None:
@@ -472,18 +573,25 @@ def _type_matches(properties: ET.Element | None, expected: MetadataAttributeType
         for element in type_element.iter()
         if _local_name(element.tag) == "Type" and (element.text or "").strip()
     }
+    length = _descendant_int(type_element, "Length")
+    digits = _descendant_int(type_element, "Digits")
+    fraction = _descendant_int(type_element, "FractionDigits")
     if expected.kind is MetadataScalarKind.STRING:
-        if "string" not in type_values or expected.string_length is None:
-            return False
-        return _descendant_int(type_element, "Length") == expected.string_length
-    if expected.kind is MetadataScalarKind.NUMBER:
-        if "decimal" not in type_values:
-            return False
         return (
-            _descendant_int(type_element, "Digits") == expected.number_digits
-            and _descendant_int(type_element, "FractionDigits") == expected.number_fraction_digits
+            type_values == {"string"}
+            and expected.string_length is not None
+            and length == expected.string_length
+            and digits is None
+            and fraction is None
         )
-    return "boolean" in type_values
+    if expected.kind is MetadataScalarKind.NUMBER:
+        return (
+            type_values == {"decimal"}
+            and length is None
+            and digits == expected.number_digits
+            and fraction == expected.number_fraction_digits
+        )
+    return type_values == {"boolean"} and length is None and digits is None and fraction is None
 
 
 def _find_object(root: ET.Element, object_type: str) -> ET.Element | None:

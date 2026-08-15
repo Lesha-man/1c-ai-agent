@@ -1,101 +1,56 @@
 # Planner boundary
 
-The planner converts a `TaskState` goal plus bounded discovery evidence into a small,
-validated change plan. Planning is intentionally separated from execution: it may
-perform bounded source search/read operations, but it never writes source, loads a
-configuration, updates a database configuration, or runs Enterprise acceptance.
+The planner turns bounded discovery evidence into a repository-owned executable `Plan`. It does not execute mutations and it does not expose provider-native tool names to the model.
 
-## Public seam
+## Inputs
 
-`agent.planner.Planner` depends only on repository-owned contracts:
+The planner receives:
 
-- `tools.model.ModelGateway`;
-- `tools.onec.OneCTools`;
-- `agent.state.TaskState`;
-- `agent.discovery.DiscoveryBundle`.
+- durable `TaskState` and user goal;
+- a bounded `DiscoveryBundle` with source/metadata provenance;
+- the repository-owned `OneCTools` capability manifest;
+- the repository-owned `MetadataCapabilityManifest` when typed metadata authoring is available;
+- bounded read-only follow-up evidence from `search_code` / `read_text`.
 
-Provider SDK responses, native MCP method names, executable paths, and
-`cc-1c-skills` command names do not enter the planner contract.
+Planning remains read-only. Model tool calls are restricted to semantic search/read operations; native MCP/provider SDK calls are never part of a plan.
 
-The model receives a strict JSON output schema. Schema validation is only the first
-gate. The repository then validates task identity, schema version, deterministic
-revision ID, exact resource provenance, semantic capability availability, ordered
-steps, minimal scope, mutation class, verification coverage, and acceptance
-criteria before a plan can enter task state.
+## General plan invariants
 
-Plan revision IDs are deterministic and unique:
-`plan-<task-hash>-r<N>`. The expected value is supplied in task-state context and
-independently recomputed before accepting model output.
+Every executable plan has a bounded resource set, implementation steps, exact required capabilities, required acceptance criteria and matching verification steps. Mutating resources must be backed by durable discovery evidence or an explicit read-only discovery step. Broad/full-configuration changes require an explicit evidence-backed justification.
 
-## Read-only follow-up discovery
+`change_class` is derived from the actual mutating resource classes. Code-only plans use `source-edit`; metadata/form plans cannot pretend to be source-only. Behavioral code changes require Enterprise acceptance unless the user intent is explicitly static/source-only.
 
-The runtime capability manifest can contain future execution capabilities such as
-`write_text` and `load_changes`, but the planner exposes only:
+## Typed metadata plans
 
-- `search_code`;
-- `read_text`.
+Product Alpha metadata planning is deliberately narrow. A metadata plan is executable only when all of the following are true:
 
-The dispatcher enforces the same allowlist again before calling `OneCTools`.
-Unknown/native/mutating model calls therefore fail before any mutation method can
-run.
+- `change_class=metadata` and `expected_mutation=configuration-change`;
+- there is exactly one repository-owned typed `metadata_requests` entry;
+- the request is an `add_attribute` operation supported by the current `MetadataCapabilityManifest`;
+- the typed request targets exactly one existing mutating `configuration-target`;
+- that target is fully resolved by durable discovery evidence before execution; a deferred discovery step cannot authorize mutation;
+- the implementation sequence contains one dump-backed authoring step for that target and a later explicit partial `load_changes` step for the same target;
+- `required_capabilities` exactly matches the semantic capabilities used by implementation and verification;
+- required Designer and database acceptance criteria are present for the structural change.
 
-Follow-up discovery is bounded by model-turn, tool-call, and evidence-character
-budgets. Duplicate calls are rejected. Search/read failures remain diagnostic
-context, but only successful reads and concrete search matches contribute resource
-references that can authorize a later plan.
+The model expresses semantic intent such as “add attribute `NewField` as `String(50)`”. It does not produce generic 1C XML. The typed request is bound to the plan so execution cannot substitute another object, attribute, or type.
 
-## Evidence and scope
+Detailed upstream editor identity is integration-owned. Planner context receives only the repository-owned opaque metadata tool attestation and supported semantic scope; it must not depend on `cc-1c-skills`, MCP server names, provider SDKs, absolute 1C paths, or native tool vocabulary.
 
-Every mutating resource must either cite discovery/follow-up evidence linked to
-that exact source path/configuration target or name an earlier explicit read-only
-discovery step that explicitly names that resource. A relevant snippet or unrelated
-discovery step is not automatically mutation authorization for another resource.
+## Unsupported breadth
 
-Whole-configuration or similarly broad changes require explicit justification.
-Unknown resource classes require explicit discovery. Step dependencies may refer
-only to earlier steps, preventing circular plans.
+A capability being present is not the same as an executor existing for a compound task. Unsupported mixed code+metadata and managed-form paths remain `not-supported-yet` until an actual repository-owned execution composition and real fixture evidence exist. The planner must return unsupported/blocked rather than inventing an API or falling back to free-form XML.
 
-The full `Plan` retains transient discovery provenance. A durable
-`TaskState.PlanRevision` references only evidence IDs already registered in
-`TaskState.evidence`; planning never invents durable evidence records merely to
-satisfy state serialization.
+## Verification contract
 
-## Acceptance and verification invariants
+Acceptance criteria describe observable outcomes, not tool return codes. Designer, database and Enterprise verification steps use only their repository-owned semantic capabilities. Planning never treats `load_changes`, `UpdateDBCfg`, an editor exit code, or any other mutating tool success as completion.
 
-Acceptance criteria describe observable outcomes and every planned verification
-step binds to criteria of the same verification kind. This prevents a decorative
-Enterprise or Designer step from satisfying a plan while durable completion relies
-on weaker source-only evidence.
+Metadata existence/type is additionally attested by the metadata execution path after the database update; normal acceptance verification still owns the required task criteria.
 
-Executable platform verification also names its repository-owned capability:
-Designer uses `check_configuration`, Enterprise uses `run_test`, and database
-verification uses `update_database`. If source is edited before a platform check,
-the plan must contain a later `load_changes` implementation step so verification
-cannot run against an unchanged infobase.
+## Ambiguity and bounded context
 
-The planner checks each implementation step's declared `mutates` flag against the
-runtime capability manifest instead of trusting the model's flag or duplicating a
-second mutation-effect mapping. Tautologies such as "file changed" or "load
-returned success" are rejected as acceptance criteria, and persisted criterion text
-is also scanned for native provider/MCP names.
+If discovery is ambiguous, truncated in a way that removes required evidence, or missing an authoritative target, the planner must request bounded read-only follow-up evidence or return `needs-human`/blocked. Omitted evidence cannot authorize a plan. Follow-up evidence must actually resolve the competing resources it claims to resolve.
 
-## Task-state outcomes
+## Failure handling
 
-A valid plan installs/revises acceptance criteria, appends one `PlanRevision`, and
-moves `PLANNING -> EXECUTING`. Ambiguous requests become `NEEDS_HUMAN`; plans that
-require unavailable semantic capabilities become `UNSUPPORTED`; malformed,
-over-broad, provenance-invalid, or otherwise unsafe output becomes `BLOCKED`.
-Normalized model failures remain attached to the planning result so their kind and
-retryability are not lost; model or follow-up cancellation transitions the task to
-`CANCELLED`.
-
-This Issue owns initial planning and clarification before execution. Once a task has
-an attempt record, the planner refuses to re-enter planning; failure diagnosis,
-unknown-mutation reconciliation, corrective context, and retry policy belong to
-#27. This fail-closed boundary prevents blind replay without partially implementing
-the downstream retry loop here.
-
-Pre-execution replanning preserves criterion IDs and required/optional status,
-increments criterion revisions, and uses the deterministic next plan revision ID.
-A `DiscoveryBundle` must also match the current task goal and schema before any
-model turn can consume it.
+Schema errors, unsupported capabilities, unsafe scope, native-tool leakage, missing metadata request binding, unresolved metadata targets, and missing structural load authorization are rejected before execution. Execution/retry semantics are owned by the executor and repair orchestrator; the planner does not replay mutations.

@@ -14,6 +14,7 @@ from tools.metadata import (
 from tools.onec import (
     DEFAULT_CONTROLS,
     CapabilityName,
+    FailureKind,
     OneCTools,
     OperationControls,
     OperationScope,
@@ -52,9 +53,12 @@ from .state import (
     BlockerKind,
     EvidenceKind,
     EvidenceRef,
+    MutationState,
     TaskState,
     TaskStateError,
     TaskStatus,
+    ToolOutcome,
+    ToolOutcomeStatus,
     VerificationKind,
 )
 
@@ -562,9 +566,85 @@ class MetadataExecutor:
                 mutations=(mutation,),
                 rollback=False,
                 cancelled=cancelled,
-                blocked=attestation_safety is not None,
+                blocked=True,
                 blocker_evidence=attestation_evidence,
             )
+
+        attested = attestation.attestation
+        assert attested is not None
+        try:
+            final_root_bytes = await workspace_read_bytes(self._workspace, receipt.source_path)
+            final_diff = await workspace_diff(
+                self._workspace,
+                attempt_snapshot,
+                max_patch_chars=MAX_DIFF_PATCH_CHARS,
+            )
+        except WorkspaceError as exc:
+            return await finish_failure(
+                self._workspace,
+                working,
+                attempt_id=attempt_id,
+                now=now,
+                reason=f"final metadata workspace attestation failed: {exc}",
+                task_baseline=task_baseline,
+                attempt_snapshot=attempt_snapshot,
+                mutations=(mutation,),
+                rollback=False,
+                blocked=True,
+                blocker_evidence=attestation_evidence,
+            )
+        final_sha = hashlib.sha256(final_root_bytes).hexdigest()
+        if final_sha != attested.source_sha256:
+            return await finish_failure(
+                self._workspace,
+                working,
+                attempt_id=attempt_id,
+                now=now,
+                reason="final workspace bytes changed after semantic metadata attestation",
+                task_baseline=task_baseline,
+                attempt_snapshot=attempt_snapshot,
+                mutations=(mutation,),
+                rollback=False,
+                blocked=True,
+                blocker_evidence=attestation_evidence,
+            )
+        final_paths = tuple(item.path for item in final_diff.stats)
+        if receipt.source_path not in final_paths or any(
+            not _is_target_metadata_path(path.value, receipt.source_path) for path in final_paths
+        ):
+            return await finish_failure(
+                self._workspace,
+                working,
+                attempt_id=attempt_id,
+                now=now,
+                reason="final re-dumped workspace diff is outside the requested metadata object",
+                task_baseline=task_baseline,
+                attempt_snapshot=attempt_snapshot,
+                mutations=(mutation,),
+                rollback=False,
+                blocked=True,
+                blocker_evidence=attestation_evidence,
+            )
+        final_mutation = SourceMutation(
+            SourcePath(receipt.source_path.value),
+            receipt.before_sha256,
+            final_sha,
+        )
+        working = record_source_mutation_evidence(
+            working,
+            attempt_id=attempt_id,
+            operation_id=f"{attempt_id}:7:final-source",
+            mutation=final_mutation,
+            diff=final_diff,
+            authorized_paths=tuple(SourcePath(path.value) for path in final_paths),
+            now=now,
+        )
+        working = record_diff_evidence(
+            working,
+            attempt_id=attempt_id,
+            diff=final_diff,
+            now=now,
+        )
 
         current_attempt = working.current_attempt
         assert current_attempt is not None
@@ -572,7 +652,7 @@ class MetadataExecutor:
             attempt_id=attempt_id,
             finished_at=now,
             status=AttemptStatus.SUCCEEDED,
-            changed_resources=(receipt.source_path.value,),
+            changed_resources=tuple(path.value for path in final_paths),
             tool_outcomes=current_attempt.tool_outcomes,
             diff_evidence_ids=current_attempt.diff_evidence_ids,
         )
@@ -587,8 +667,8 @@ class MetadataExecutor:
             ),
             task_baseline,
             attempt_snapshot,
-            post_check_diff,
-            (mutation,),
+            final_diff,
+            (final_mutation,),
             False,
         )
 
@@ -772,6 +852,22 @@ def _record_metadata_operation(
             updated_at=now,
         )
         evidence_ids.append(diagnostic_id)
+    outcome = ToolOutcome.bounded(
+        operation_id=operation_id,
+        capability=CapabilityName.WRITE_TEXT,
+        status=_metadata_outcome_status(result.status),
+        mutation_state=_metadata_mutation_state(result),
+        recorded_at=now,
+        evidence_ids=tuple(evidence_ids),
+        failure_kind=_metadata_failure_kind(result),
+        retryability=None if result.failure is None else result.failure.retryability,
+        diagnostic=None if result.failure is None else result.failure.message,
+    )
+    state = state.record_attempt_progress(
+        attempt_id=attempt_id,
+        updated_at=now,
+        tool_outcome=outcome,
+    )
     return state, tuple(evidence_ids)
 
 
@@ -840,6 +936,64 @@ def _record_metadata_attestation(
         )
         evidence_ids.append(diagnostic_id)
     return state, tuple(evidence_ids)
+
+
+def _metadata_outcome_status(status: OperationStatus) -> ToolOutcomeStatus:
+    return {
+        OperationStatus.SUCCEEDED: ToolOutcomeStatus.SUCCEEDED,
+        OperationStatus.FAILED: ToolOutcomeStatus.FAILED,
+        OperationStatus.UNAVAILABLE: ToolOutcomeStatus.UNAVAILABLE,
+        OperationStatus.CANCELLED: ToolOutcomeStatus.CANCELLED,
+        OperationStatus.UNKNOWN: ToolOutcomeStatus.UNKNOWN,
+    }[status]
+
+
+def _metadata_mutation_state(result: MetadataEditResult) -> MutationState:
+    if result.succeeded:
+        return MutationState.KNOWN_SUCCEEDED
+    failure = result.failure
+    assert failure is not None
+    if failure.mutation_state is ToolMutationState.UNKNOWN:
+        return MutationState.UNKNOWN
+    if failure.mutation_state is ToolMutationState.MUTATED:
+        return MutationState.KNOWN_SUCCEEDED
+    if failure.kind in {
+        MetadataFailureKind.INVALID_REQUEST,
+        MetadataFailureKind.TARGET_NOT_FOUND,
+        MetadataFailureKind.DUPLICATE_ATTRIBUTE,
+        MetadataFailureKind.SOURCE_VALIDATION,
+        MetadataFailureKind.EDITOR_STARTUP,
+        MetadataFailureKind.CANCELLED,
+    }:
+        return MutationState.NOT_RUN
+    return MutationState.KNOWN_FAILED
+
+
+def _metadata_failure_kind(result: MetadataEditResult) -> FailureKind | None:
+    failure = result.failure
+    if failure is None:
+        return None
+    if failure.kind in {
+        MetadataFailureKind.INVALID_REQUEST,
+        MetadataFailureKind.TARGET_NOT_FOUND,
+        MetadataFailureKind.DUPLICATE_ATTRIBUTE,
+    }:
+        return FailureKind.INVALID_INPUT
+    if failure.kind is MetadataFailureKind.SOURCE_VALIDATION:
+        return (
+            FailureKind.SOURCE_VALIDATION
+            if failure.mutation_state is ToolMutationState.NOT_MUTATED
+            else FailureKind.INTERNAL
+        )
+    if failure.kind is MetadataFailureKind.EDITOR_STARTUP:
+        return FailureKind.TOOL_STARTUP
+    if failure.kind is MetadataFailureKind.TIMEOUT:
+        return FailureKind.TIMEOUT
+    if failure.kind is MetadataFailureKind.CANCELLED:
+        return FailureKind.CANCELLED
+    if failure.kind is MetadataFailureKind.UNKNOWN_STATE:
+        return FailureKind.UNKNOWN_STATE
+    return FailureKind.INTERNAL
 
 
 def _metadata_attestation_safety(

@@ -5,6 +5,7 @@ import math
 import time
 from collections.abc import Callable, Mapping
 
+from tools.metadata import MetadataTools
 from tools.onec import DEFAULT_CONTROLS, CapabilityName, OneCTools, OperationControls
 from tools.workspace import Workspace
 
@@ -24,8 +25,9 @@ from ._orchestrator_types import (
     OrchestrationDecision,
     OrchestrationResult,
 )
-from ._planner_types import Plan
+from ._planner_types import Plan, PlanChangeClass
 from .executor import CodeExecutor
+from .metadata_plan_executor import MetadataPlanExecutor
 from .retry import (
     CorrectiveAction,
     CorrectiveDecision,
@@ -54,6 +56,7 @@ class RepairOrchestrator(_RepairStopMixin):
         workspace: Workspace,
         retry: RetryController,
         *,
+        metadata_tools: MetadataTools | None = None,
         max_repair_model_turns: int = _MAX_REPAIR_MODEL_TURNS,
         max_loop_seconds: float = _MAX_LOOP_SECONDS,
         disposable_fixture_reconciler: DisposableFixtureReconciler | None = None,
@@ -64,6 +67,11 @@ class RepairOrchestrator(_RepairStopMixin):
             raise ValueError("max_loop_seconds must be finite and positive")
         self._workspace = workspace
         self._executor = CodeExecutor(tools, workspace)
+        self._metadata_executor = (
+            None
+            if metadata_tools is None
+            else MetadataPlanExecutor(metadata_tools, tools, workspace)
+        )
         self._verifier = AcceptanceVerifier(tools)
         self._retry = retry
         self._max_repair_model_turns = max_repair_model_turns
@@ -90,6 +98,24 @@ class RepairOrchestrator(_RepairStopMixin):
             max_loop_seconds=self._max_loop_seconds,
             now=initial_now,
         )
+        metadata_plan = plan.change_class is PlanChangeClass.METADATA
+        if metadata_plan:
+            reason: str | None = None
+            if self._metadata_executor is None:
+                reason = "typed metadata repair loop requires an injected MetadataTools executor"
+            elif edits:
+                reason = "typed metadata repair loop cannot accept generic SourceEdit mutations"
+            if reason is not None:
+                blocked_state = working.transition(
+                    TaskStatus.BLOCKED,
+                    updated_at=initial_now,
+                    blocker=Blocker(BlockerKind.SAFETY_BOUNDARY, reason),
+                )
+                return OrchestrationResult(
+                    OrchestrationDecision.BLOCKED,
+                    blocked_state,
+                    reason,
+                )
         mutating_verifications = {
             step.verification_id
             for step in plan.verification_steps
@@ -124,14 +150,24 @@ class RepairOrchestrator(_RepairStopMixin):
 
                 attempt_id = f"{working.task_id}-attempt-{len(working.attempts) + 1}"
                 phase = "execution"
-                execution = await self._executor.execute(
-                    working,
-                    plan,
-                    next_edits,
-                    attempt_id=attempt_id,
-                    now=now(),
-                    controls=controls,
-                )
+                if metadata_plan:
+                    assert self._metadata_executor is not None
+                    execution = await self._metadata_executor.execute(
+                        working,
+                        plan,
+                        attempt_id=attempt_id,
+                        now=now(),
+                        controls=controls,
+                    )
+                else:
+                    execution = await self._executor.execute(
+                        working,
+                        plan,
+                        next_edits,
+                        attempt_id=attempt_id,
+                        now=now(),
+                        controls=controls,
+                    )
                 phase = "post-execution"
                 working = execution.state
                 if execution.decision is ExecutionDecision.CANCELLED:
@@ -449,7 +485,8 @@ class RepairOrchestrator(_RepairStopMixin):
                                     last_report,
                                 )
                             continue
-                        next_edits = action.edits
+                        if action.edits:
+                            next_edits = action.edits
                         working = working.transition(TaskStatus.RETRYING, updated_at=now())
                         working = working.transition(TaskStatus.EXECUTING, updated_at=now())
                         break
