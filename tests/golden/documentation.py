@@ -211,9 +211,7 @@ def grade_documentation_eval(
         documentation.get("requested_version")
     )
     request_version_valid = (
-        not request_version_error
-        and request_version is not None
-        and request_version == version
+        not request_version_error and request_version is not None and request_version == version
     )
     status_raw = documentation.get("status")
     if not isinstance(status_raw, str):
@@ -277,9 +275,7 @@ def grade_documentation_eval(
     )
     verified_pass = functional_pass and documentation_evidence_pass
     wrong_request_version = (
-        not request_version_error
-        and request_version is not None
-        and request_version != version
+        not request_version_error and request_version is not None and request_version != version
     )
     if verified_pass:
         category = "passed"
