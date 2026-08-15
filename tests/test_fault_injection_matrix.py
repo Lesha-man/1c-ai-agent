@@ -86,7 +86,7 @@ async def _designer_failure_stop_row() -> FaultMatrixRow:
         FaultExpectation(
             "failed",
             "failed",
-            ("succeeded",),
+            ("failed",),
             1,
             0,
             0,
@@ -139,7 +139,7 @@ async def _no_op_correction_row() -> FaultMatrixRow:
         FaultExpectation(
             "blocked",
             "blocked",
-            ("succeeded",),
+            ("failed",),
             1,
             0,
             0,
@@ -195,7 +195,7 @@ async def _repeated_failure_row() -> FaultMatrixRow:
         FaultExpectation(
             "failed",
             "failed",
-            ("succeeded", "succeeded"),
+            ("failed", "failed"),
             1,
             0,
             0,
@@ -316,7 +316,7 @@ async def _cleanup_failure_row() -> FaultMatrixRow:
         FaultExpectation(
             "blocked",
             "blocked",
-            ("succeeded",),
+            ("failed",),
             1,
             0,
             0,

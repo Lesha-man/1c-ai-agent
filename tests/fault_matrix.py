@@ -25,7 +25,7 @@ class FaultObservation:
     evidence_count: int
 
     def __post_init__(self) -> None:
-        for name, value in (
+        for field_name, text_value in (
             ("case_id", self.case_id),
             ("phase", self.phase),
             ("invariant", self.invariant),
@@ -33,16 +33,16 @@ class FaultObservation:
             ("task_status", self.task_status),
             ("cleanup_state", self.cleanup_state),
         ):
-            if not value.strip():
-                raise ValueError(f"{name} must be non-empty")
-        for name, value in (
+            if not text_value.strip():
+                raise ValueError(f"{field_name} must be non-empty")
+        for field_name, numeric_value in (
             ("model_turns", self.model_turns),
             ("unresolved_unknown_mutations", self.unresolved_unknown_mutations),
             ("mutating_replays", self.mutating_replays),
             ("evidence_count", self.evidence_count),
         ):
-            if value < 0:
-                raise ValueError(f"{name} must be non-negative")
+            if numeric_value < 0:
+                raise ValueError(f"{field_name} must be non-negative")
 
 
 @dataclass(frozen=True, slots=True)
@@ -171,9 +171,9 @@ def evaluate_fault(
         ("mutating_replays", observation.mutating_replays, expectation.mutating_replays),
         ("cleanup_state", observation.cleanup_state, expectation.cleanup_state),
     )
-    for name, actual, expected in exact:
+    for field_name, actual, expected in exact:
         if actual != expected:
-            violations.append(f"{name}: expected {expected!r}, got {actual!r}")
+            violations.append(f"{field_name}: expected {expected!r}, got {actual!r}")
     if observation.evidence_count < expectation.min_evidence_count:
         violations.append(
             "evidence_count: expected at least "
