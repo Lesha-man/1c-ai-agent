@@ -15,6 +15,7 @@ from tools.workspace import (
 from . import _workspace_impl as _impl
 from ._workspace_atomic import AnchoredPathError, capture_root_identity
 from ._workspace_safe_io import read_source_anchored
+from ._workspace_state_init import StateInitializationIdentity
 from .workspace import FilesystemWorkspace
 
 
@@ -33,10 +34,7 @@ class ResumableFilesystemWorkspace(FilesystemWorkspace):
         allowed_roots: Sequence[WorkspacePath] | None = None,
         excluded_roots: Sequence[WorkspacePath] = (),
     ) -> ResumableFilesystemWorkspace:
-        if (
-            len(workspace_id) != 32
-            or any(char not in "0123456789abcdef" for char in workspace_id)
-        ):
+        if len(workspace_id) != 32 or any(char not in "0123456789abcdef" for char in workspace_id):
             raise WorkspaceError(
                 WorkspaceErrorKind.INVALID_PATH,
                 "reopened workspace_id must be the original lowercase UUID hex identity",
@@ -78,9 +76,9 @@ class ResumableFilesystemWorkspace(FilesystemWorkspace):
                 WorkspaceErrorKind.INVALID_PATH,
                 f"workspace root is unavailable during resume: {workspace_root}: {exc}",
             ) from exc
-        if (
-            self._stat_is_link_like(root_after)
-            or (root_after.st_dev, root_after.st_ino) != (root_info.st_dev, root_info.st_ino)
+        if self._stat_is_link_like(root_after) or (root_after.st_dev, root_after.st_ino) != (
+            root_info.st_dev,
+            root_info.st_ino,
         ):
             raise WorkspaceError(
                 WorkspaceErrorKind.LINK_ESCAPE,
@@ -122,10 +120,9 @@ class ResumableFilesystemWorkspace(FilesystemWorkspace):
                 WorkspaceErrorKind.SNAPSHOT_CORRUPT,
                 f"workspace state root is unavailable during resume: {requested}: {exc}",
             ) from exc
-        if (
-            self._stat_is_link_like(state_after)
-            or (state_after.st_dev, state_after.st_ino)
-            != (state_info.st_dev, state_info.st_ino)
+        if self._stat_is_link_like(state_after) or (state_after.st_dev, state_after.st_ino) != (
+            state_info.st_dev,
+            state_info.st_ino,
         ):
             raise WorkspaceError(
                 WorkspaceErrorKind.SNAPSHOT_CORRUPT,
@@ -151,9 +148,9 @@ class ResumableFilesystemWorkspace(FilesystemWorkspace):
                 WorkspaceErrorKind.SNAPSHOT_CORRUPT,
                 f"workspace blob root is unavailable during resume: {exc}",
             ) from exc
-        if (
-            self._stat_is_link_like(blob_after)
-            or (blob_after.st_dev, blob_after.st_ino) != (blob_info.st_dev, blob_info.st_ino)
+        if self._stat_is_link_like(blob_after) or (blob_after.st_dev, blob_after.st_ino) != (
+            blob_info.st_dev,
+            blob_info.st_ino,
         ):
             raise WorkspaceError(
                 WorkspaceErrorKind.SNAPSHOT_CORRUPT,
@@ -181,7 +178,11 @@ class ResumableFilesystemWorkspace(FilesystemWorkspace):
         self._state_root_identity = (state_info.st_dev, state_info.st_ino)
         self._ownership_marker = state / marker_name
         self._blob_root = blob
-        self._blob_root_identity = (blob_info.st_dev, blob_info.st_ino)
+        self._blob_root_identity = StateInitializationIdentity(
+            (blob_info.st_dev, blob_info.st_ino),
+            anchored_state,
+            anchored_blob,
+        )
         self._anchored_state_identity = anchored_state
         self._anchored_blob_identity = anchored_blob
         self._validate_state_root_identity()
