@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import Any
 
+from tools.metadata import MetadataOperationName
 from tools.model import (
     DEFAULT_MODEL_CONTROLS,
     ContextBudget,
@@ -127,7 +128,7 @@ class RetryController:
                 "identical deterministic failure signature already occurred",
                 signature,
             )
-        safe_runtime_retry = _safe_runtime_retry_outcome(state)
+        safe_runtime_retry = _safe_metadata_runtime_retry_outcome(state)
         if safe_runtime_retry is not None:
             kind = (
                 "unknown"
@@ -136,13 +137,33 @@ class RetryController:
             )
             return CorrectiveAction(
                 CorrectiveDecision.RETRY,
-                f"safe non-mutating runtime failure: {kind}",
+                f"safe non-mutating metadata runtime failure: {kind}",
                 (
-                    "the latest execution operation is explicitly retryable=safe and its "
-                    "mutation state proves that blind replay cannot duplicate a mutation"
+                    "the latest metadata authoring operation is explicitly retryable=safe and "
+                    "its mutation state proves that replay cannot duplicate a mutation"
                 ),
                 safe_runtime_retry.evidence_ids,
                 failure_signature=signature,
+            )
+        metadata_runtime_failure = _metadata_runtime_failure_outcome(state)
+        if metadata_runtime_failure is not None:
+            kind = (
+                "unknown"
+                if metadata_runtime_failure.failure_kind is None
+                else metadata_runtime_failure.failure_kind.value
+            )
+            retryability = (
+                "unknown"
+                if metadata_runtime_failure.retryability is None
+                else metadata_runtime_failure.retryability.value
+            )
+            return _stop(
+                CorrectiveDecision.BLOCKED,
+                (
+                    f"metadata execution failure {kind} is not safe for blind replay; "
+                    f"retryability={retryability} requires explicit reconciliation or a new plan"
+                ),
+                signature,
             )
         non_correctable = _non_correctable_verification_failure(state)
         if non_correctable is not None:
@@ -254,14 +275,18 @@ class RetryController:
         )
 
 
-def _safe_runtime_retry_outcome(state: TaskState) -> ToolOutcome | None:
+def _is_metadata_authoring_outcome(outcome: ToolOutcome) -> bool:
+    return outcome.operation_id.endswith(f":{MetadataOperationName.ADD_ATTRIBUTE.value}")
+
+
+def _safe_metadata_runtime_retry_outcome(state: TaskState) -> ToolOutcome | None:
     if not state.attempts:
         return None
     latest = state.attempts[-1]
     if latest.verification_results:
         return None
     for outcome in reversed(latest.tool_outcomes):
-        if ":verify:" in outcome.operation_id:
+        if not _is_metadata_authoring_outcome(outcome):
             continue
         if outcome.status is not ToolOutcomeStatus.FAILED:
             continue
@@ -270,6 +295,18 @@ def _safe_runtime_retry_outcome(state: TaskState) -> ToolOutcome | None:
         if outcome.mutation_state not in {MutationState.NOT_RUN, MutationState.KNOWN_FAILED}:
             continue
         return outcome
+    return None
+
+
+def _metadata_runtime_failure_outcome(state: TaskState) -> ToolOutcome | None:
+    if not state.attempts:
+        return None
+    latest = state.attempts[-1]
+    if latest.verification_results:
+        return None
+    for outcome in reversed(latest.tool_outcomes):
+        if _is_metadata_authoring_outcome(outcome) and outcome.status is not ToolOutcomeStatus.SUCCEEDED:
+            return outcome
     return None
 
 

@@ -109,9 +109,11 @@ async def test_editor_rejects_same_file_collateral_metadata_churn(tmp_path: Path
 @pytest.mark.asyncio
 async def test_editor_fails_closed_if_pinned_script_changes_after_construction(tmp_path: Path) -> None:
     source = _source_root(tmp_path)
+    skills = _skills_root(tmp_path)
     runner = ScriptedRunner(ProcessOutcome(True, 0, 0.01))
-    editor = PinnedMetadataEditor(source, _skills_root(tmp_path), runner)
-    editor._script.write_text("# tampered after attestation\n", encoding="utf-8")
+    editor = PinnedMetadataEditor(source, skills, runner)
+    script = skills / ".claude" / "skills" / "meta-edit" / "scripts" / "meta-edit.ps1"
+    script.write_text("# tampered after attestation\n", encoding="utf-8")
 
     capability = editor.capabilities().get(MetadataOperationName.ADD_ATTRIBUTE)
     result = await editor.add_attribute(editor_request())
@@ -232,7 +234,8 @@ async def test_metadata_safe_startup_failure_routes_through_bounded_repair_retry
 
     result = await orchestrator.run(state, plan, (), now=lambda: NOW)
 
-    assert result.decision is not OrchestrationDecision.COMPLETED
+    assert result.decision is OrchestrationDecision.FAILED
+    assert "identical deterministic failure signature" in result.reason
     assert metadata.calls == 2
     assert len(result.state.attempts) == 2
     assert model.received_requests == []
