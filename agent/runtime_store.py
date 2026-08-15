@@ -113,6 +113,7 @@ class RuntimeManifest:
 class MutationWindow:
     task_id: str
     pre_state_sha256: str
+    pre_state: TaskState
     pre_checkpoint_id: str
     opened_at: str
     schema_version: int = MUTATION_WINDOW_SCHEMA_VERSION
@@ -123,6 +124,10 @@ class MutationWindow:
         if not self.task_id.strip() or not self.opened_at.strip():
             raise ValueError("mutation window requires task_id and opened_at")
         _require_sha256(self.pre_state_sha256, "pre_state_sha256")
+        if self.pre_state.task_id != self.task_id:
+            raise ValueError("mutation window pre-state belongs to a different task")
+        if state_sha256(self.pre_state) != self.pre_state_sha256:
+            raise ValueError("mutation window pre-state hash does not match its state")
         _require_sha256(self.pre_checkpoint_id, "pre_checkpoint_id")
 
 
@@ -233,6 +238,7 @@ class TaskRunStore:
         marker = MutationWindow(
             task_id=state.task_id,
             pre_state_sha256=persisted_sha,
+            pre_state=state,
             pre_checkpoint_id=manifest.checkpoint.snapshot_id.value,
             opened_at=opened_at,
         )
@@ -261,7 +267,7 @@ class TaskRunStore:
         payload = self._read_json(_MUTATION_WINDOW_FILE)
         try:
             return _mutation_window_from_dict(payload)
-        except (KeyError, TypeError, ValueError) as exc:
+        except (KeyError, TaskStateError, TypeError, ValueError) as exc:
             raise RuntimeStoreError(f"persisted mutation window is invalid: {exc}") from exc
 
     def close_mutation_window(self) -> None:
@@ -396,6 +402,7 @@ def _mutation_window_to_dict(marker: MutationWindow) -> JsonObject:
         "schema_version": marker.schema_version,
         "task_id": marker.task_id,
         "pre_state_sha256": marker.pre_state_sha256,
+        "pre_state": marker.pre_state.to_dict(),
         "pre_checkpoint_id": marker.pre_checkpoint_id,
         "opened_at": marker.opened_at,
     }
@@ -409,6 +416,7 @@ def _mutation_window_from_dict(value: object) -> MutationWindow:
             "schema_version",
             "task_id",
             "pre_state_sha256",
+            "pre_state",
             "pre_checkpoint_id",
             "opened_at",
         },
@@ -417,6 +425,7 @@ def _mutation_window_from_dict(value: object) -> MutationWindow:
     return MutationWindow(
         task_id=_string(payload, "task_id"),
         pre_state_sha256=_string(payload, "pre_state_sha256"),
+        pre_state=TaskState.from_dict(payload["pre_state"]),
         pre_checkpoint_id=_string(payload, "pre_checkpoint_id"),
         opened_at=_string(payload, "opened_at"),
         schema_version=_integer(payload, "schema_version"),

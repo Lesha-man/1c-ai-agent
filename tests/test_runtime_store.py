@@ -82,6 +82,9 @@ def test_open_mutation_window_is_ambiguous_until_post_state_checkpoint(tmp_path:
     updated = state.add_evidence(evidence, updated_at="2026-08-15T11:02:00+00:00")
     store.save_state(updated)
 
+    marker = store.load_mutation_window()
+    assert marker is not None
+    assert marker.pre_state == state
     assert store.mutation_window_status() is MutationWindowStatus.AMBIGUOUS
 
     store.save_checkpoint(
