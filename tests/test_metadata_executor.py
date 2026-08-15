@@ -500,7 +500,7 @@ async def test_metadata_executor_runs_exact_structural_pipeline() -> None:
 
 
 @pytest.mark.asyncio
-async def test_linked_configuration_index_is_allowed_only_as_dump_materialization() -> None:
+async def test_configuration_index_dump_is_rejected_as_unrelated_materialization() -> None:
     workspace = MetadataWorkspace()
     metadata = FakeMetadataTools(workspace)
     platform = FakePlatformTools(workspace)
@@ -508,10 +508,10 @@ async def test_linked_configuration_index_is_allowed_only_as_dump_materializatio
 
     result = await _execute(metadata, platform, workspace)
 
-    assert result.decision is ExecutionDecision.SUCCEEDED
-    assert platform.loaded_paths == (SOURCE,)
-    assert CONFIGURATION_SOURCE not in platform.loaded_paths
-    assert metadata.attest_calls == 1
+    assert result.decision is ExecutionDecision.BLOCKED
+    assert "outside the requested metadata object" in result.reason
+    assert metadata.calls == 0
+    assert platform.calls == ["dump_objects"]
 
 
 @pytest.mark.asyncio

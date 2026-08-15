@@ -66,7 +66,6 @@ _REQUIRED_RUNTIME_CAPABILITIES = frozenset(
         CapabilityName.UPDATE_DATABASE,
     }
 )
-_LINKED_DUMP_INDEX_PATH = "Configuration.xml"
 
 
 class MetadataExecutor:
@@ -604,9 +603,7 @@ async def _target_dump_error(
     if SourcePath(expected_root.value) not in returned_paths:
         return "dump did not return the exact requested metadata root source"
     invalid_returned = tuple(
-        path
-        for path in returned_paths
-        if not _is_target_dump_materialization_path(path.value, expected_root)
+        path for path in returned_paths if not _is_target_metadata_path(path.value, expected_root)
     )
     if invalid_returned:
         return "dump returned sources outside the requested metadata object: " + ", ".join(
@@ -624,19 +621,13 @@ async def _target_dump_error(
     invalid_delta = tuple(
         item.path
         for item in materialization_diff.stats
-        if not _is_target_dump_materialization_path(item.path.value, expected_root)
+        if not _is_target_metadata_path(item.path.value, expected_root)
     )
     if invalid_delta:
         return "dump changed workspace paths outside the requested metadata object: " + ", ".join(
             path.value for path in invalid_delta
         )
     return None
-
-
-def _is_target_dump_materialization_path(value: str, expected_root: WorkspacePath) -> bool:
-    if value == _LINKED_DUMP_INDEX_PATH:
-        return True
-    return _is_target_metadata_path(value, expected_root)
 
 
 def _is_target_metadata_path(value: str, expected_root: WorkspacePath) -> bool:
@@ -692,7 +683,9 @@ def _validate_preflight(
         return "metadata plan must authorize exactly the requested existing configuration target"
     target_resource = mutating_resources[0]
     if not target_resource.evidence_ids or target_resource.discovery_step_id is not None:
-        return "metadata target must be fully resolved by durable discovery evidence before execution"
+        return (
+            "metadata target must be fully resolved by durable discovery evidence before execution"
+        )
     if CapabilityName.LOAD_CHANGES not in plan.required_capabilities:
         return "metadata plan does not durably authorize the required partial load"
     required_kinds = {item.verification_kind for item in plan.acceptance_criteria if item.required}
