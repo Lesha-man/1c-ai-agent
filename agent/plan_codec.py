@@ -97,9 +97,7 @@ def plan_to_dict(plan: Plan) -> JsonObject:
         ],
         "provenance_ids": list(plan.provenance_ids),
         "broad_change_justification": plan.broad_change_justification,
-        "metadata_requests": [
-            _metadata_request_to_dict(item) for item in plan.metadata_requests
-        ],
+        "metadata_requests": [_metadata_request_to_dict(item) for item in plan.metadata_requests],
     }
 
 
@@ -136,9 +134,7 @@ def plan_from_dict(value: object) -> Plan:
             raise PlanCodecError(f"unsupported persisted plan schema version: {schema_version}")
         resources = tuple(_resource(item) for item in _array(payload, "resources"))
         steps = tuple(_step(item) for item in _array(payload, "implementation_steps"))
-        verification = tuple(
-            _verification(item) for item in _array(payload, "verification_steps")
-        )
+        verification = tuple(_verification(item) for item in _array(payload, "verification_steps"))
         criteria = tuple(_criterion(item) for item in _array(payload, "acceptance_criteria"))
         metadata_requests = tuple(
             _metadata_request(item) for item in _array(payload, "metadata_requests")
@@ -157,8 +153,7 @@ def plan_from_dict(value: object) -> Plan:
             resources=resources,
             implementation_steps=steps,
             required_capabilities=tuple(
-                CapabilityName(item)
-                for item in _string_array(payload, "required_capabilities")
+                CapabilityName(item) for item in _string_array(payload, "required_capabilities")
             ),
             preconditions=_string_array(payload, "preconditions"),
             risks=_string_array(payload, "risks"),
@@ -261,9 +256,7 @@ def _step(value: object) -> PlanStep:
         kind=PlanStepKind(_string(item, "kind")),
         summary=_string(item, "summary"),
         resource_ids=_string_array(item, "resource_ids"),
-        capabilities=tuple(
-            CapabilityName(value) for value in _string_array(item, "capabilities")
-        ),
+        capabilities=tuple(CapabilityName(value) for value in _string_array(item, "capabilities")),
         depends_on=_string_array(item, "depends_on"),
         mutates=_boolean(item, "mutates"),
     )

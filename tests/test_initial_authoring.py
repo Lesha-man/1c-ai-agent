@@ -9,11 +9,11 @@ import pytest
 from agent.authoring import InitialAuthoringDecision, InitialEditAuthor
 from integrations.llm.scripted import ScriptedModel, ScriptedStep
 from tests.executor_test_support import (
-    FakeWorkspace,
     ORIGINAL,
     OTHER,
     PATH,
     UPDATED,
+    FakeWorkspace,
     _state_and_plan,
 )
 from tools.model import ModelFinishReason, RawModelResponse
@@ -51,8 +51,14 @@ async def test_initial_authoring_returns_hash_bound_authorized_edit() -> None:
     state_segment = next(
         item for item in request.segments if item.segment_id == "initial-edit-state"
     )
-    assert PATH.value in state_segment.content
-    assert ORIGINAL.decode("utf-8") in state_segment.content
+    payload = json.loads(state_segment.content)
+    assert payload["authorized_sources"] == [
+        {
+            "path": PATH.value,
+            "sha256": hashlib.sha256(ORIGINAL).hexdigest(),
+            "content": ORIGINAL.decode("utf-8"),
+        }
+    ]
     assert OTHER.value not in state_segment.content
 
 
@@ -81,9 +87,7 @@ async def test_initial_authoring_rejects_edit_outside_plan_authorized_paths() ->
 @pytest.mark.asyncio
 async def test_initial_authoring_rejects_noop_edit() -> None:
     state, plan = _state_and_plan()
-    model = ScriptedModel(
-        (ScriptedStep(response=_response(content=ORIGINAL.decode("utf-8"))),)
-    )
+    model = ScriptedModel((ScriptedStep(response=_response(content=ORIGINAL.decode("utf-8"))),))
 
     result = await InitialEditAuthor(model, cast(Workspace, FakeWorkspace())).author(state, plan)
 
