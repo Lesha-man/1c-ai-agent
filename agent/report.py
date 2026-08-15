@@ -33,6 +33,19 @@ class ModelReportProvenance:
 
 
 @dataclass(frozen=True, slots=True)
+class ToolReportProvenance:
+    capability: str
+    provider: str
+    revision: str | None = None
+
+    def __post_init__(self) -> None:
+        if not self.capability.strip() or not self.provider.strip():
+            raise ValueError("tool report provenance requires capability and provider")
+        if self.revision is not None and not self.revision.strip():
+            raise ValueError("tool revision must be non-empty when provided")
+
+
+@dataclass(frozen=True, slots=True)
 class FinalReport:
     payload: dict[str, object]
 
@@ -53,6 +66,20 @@ class FinalReport:
         evidence = self.payload["evidence_refs"]
         blocker = self.payload["blocker"]
         manual_action = self.payload["manual_action"]
+        model = self.payload["model_provenance"]
+        tools = self.payload["tool_provenance"]
+        model_text = "unknown"
+        if isinstance(model, dict):
+            model_text = f"{model.get('provider', 'unknown')}/{model.get('model', 'unknown')}"
+        tool_text = "none"
+        if isinstance(tools, list):
+            rendered = [
+                f"{item.get('capability', 'unknown')}={item.get('provider', 'unknown')}"
+                for item in tools
+                if isinstance(item, dict)
+            ]
+            if rendered:
+                tool_text = ", ".join(rendered)
         lines = [
             f"Task {self.payload['task_id']}: {self.payload['outcome']}",
             f"Goal: {self.payload['goal']}",
@@ -61,6 +88,8 @@ class FinalReport:
             f"Attempts: {len(attempts) if isinstance(attempts, list) else 0}",
             f"Criteria: {_criterion_summary(self.payload['criteria'])}",
             f"Evidence refs: {len(evidence) if isinstance(evidence, list) else 0}",
+            f"Model: {model_text}",
+            f"Tools: {tool_text}",
         ]
         if isinstance(blocker, dict):
             lines.append(f"Blocker: {blocker.get('kind', 'unknown')}")
@@ -74,6 +103,7 @@ def build_final_report(
     diff: WorkspaceDiff,
     model: ModelReportProvenance,
     *,
+    tool_provenance: tuple[ToolReportProvenance, ...] = (),
     runtime_blocked: bool = False,
     ambiguous_mutation: bool = False,
 ) -> FinalReport:
@@ -156,6 +186,14 @@ def build_final_report(
             "model": model.model,
             "sdk_version": model.sdk_version,
         },
+        "tool_provenance": [
+            {
+                "capability": item.capability,
+                "provider": item.provider,
+                "revision": item.revision,
+            }
+            for item in tool_provenance
+        ],
         "blocker": _blocker_payload(state),
         "failure": _failure_payload(state),
         "mutation_resolutions": [
@@ -309,6 +347,7 @@ __all__ = [
     "FinalReport",
     "FinalReportError",
     "ModelReportProvenance",
+    "ToolReportProvenance",
     "build_final_report",
     "persist_final_report",
 ]

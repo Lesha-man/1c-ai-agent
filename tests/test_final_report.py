@@ -4,7 +4,12 @@ import json
 from collections.abc import Iterator
 from pathlib import Path
 
-from agent.report import ModelReportProvenance, build_final_report, persist_final_report
+from agent.report import (
+    ModelReportProvenance,
+    ToolReportProvenance,
+    build_final_report,
+    persist_final_report,
+)
 from agent.state import Blocker, BlockerKind, EvidenceKind, EvidenceRef, TaskStatus
 from tests.executor_test_support import NOW, PATH, _state_and_plan
 from tools.workspace import ChangeKind, DiffStat, SnapshotId, WorkspaceDiff, WorkspacePath
@@ -30,6 +35,13 @@ def _diff(*, patch: str = "secret raw patch") -> WorkspaceDiff:
 
 def _model() -> ModelReportProvenance:
     return ModelReportProvenance("openai-responses", "gpt-example", "2.48.0")
+
+
+def _tools() -> tuple[ToolReportProvenance, ...]:
+    return (
+        ToolReportProvenance("source/read/dump/load", "Adam-Rubinstein/1C_mcp", "a" * 40),
+        ToolReportProvenance("check/update", "official 1C CLI/Designer"),
+    )
 
 
 def _mapping_keys(value: object) -> Iterator[str]:
@@ -60,7 +72,7 @@ def test_final_report_omits_raw_patch_diagnostics_and_summaries() -> None:
         blocker=Blocker(BlockerKind.SAFETY_BOUNDARY, secret, (evidence.evidence_id,)),
     )
 
-    report = build_final_report(state, _diff(patch=secret), _model())
+    report = build_final_report(state, _diff(patch=secret), _model(), tool_provenance=_tools())
     machine = report.to_json()
     human = report.render_text()
     payload = json.loads(machine)
@@ -79,6 +91,9 @@ def test_final_report_omits_raw_patch_diagnostics_and_summaries() -> None:
     }
     assert payload["changed_resources"] == [PATH.value]
     assert payload["model_provenance"]["model"] == "gpt-example"
+    assert payload["tool_provenance"][0]["provider"] == "Adam-Rubinstein/1C_mcp"
+    assert "Model: openai-responses/gpt-example" in human
+    assert "source/read/dump/load=Adam-Rubinstein/1C_mcp" in human
 
 
 def test_ambiguous_report_requires_disposable_test_recovery() -> None:
@@ -102,7 +117,7 @@ def test_final_report_persists_machine_readable_json_atomically(tmp_path: Path) 
     state, _ = _state_and_plan()
     task_dir = tmp_path / "task"
     task_dir.mkdir()
-    report = build_final_report(state, _diff(), _model())
+    report = build_final_report(state, _diff(), _model(), tool_provenance=_tools())
 
     path = persist_final_report(task_dir, report)
 

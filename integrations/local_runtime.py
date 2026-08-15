@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import os
 import re
 import stat
@@ -21,24 +22,41 @@ from agent.planner import Planner
 from agent.report import (
     FinalReport,
     ModelReportProvenance,
+    ToolReportProvenance,
     build_final_report,
     persist_final_report,
 )
 from agent.retry import RetryController
 from agent.runtime import InterruptedRunRecovery, RuntimeIdentity, RuntimeRunResult, TaskRunner
 from agent.runtime_store import MutationWindowStatus, TaskRunStore, config_fingerprint
-from agent.state import TaskState
+from agent.state import (
+    EvidenceKind,
+    EvidenceRef,
+    MutationResolution,
+    MutationState,
+    TaskState,
+    TaskStatus,
+)
 from tools.onec import OperationControls
 from tools.workspace import Workspace
 
-from .cc_1c_skills import SkillCatalog
+from .cc_1c_skills import (
+    PINNED_REVISION as SKILLS_REVISION,
+    UPSTREAM_REPOSITORY as SKILLS_REPOSITORY,
+    SkillCatalog,
+)
 from .cc_1c_skills.metadata import PinnedMetadataEditor
 from .disposable_onec import DisposableOneCEnvironment, DisposableOneCSettings
 from .llm.openai import OpenAIResponsesModel, OpenAIResponsesSettings
 from .local_runtime_config import LocalRuntimeConfig, LocalTaskPaths
 from .onec_cli import OneCCliAdapter, OneCCliSettings, resolve_onec_executable
 from .onec_cli.process import AsyncOwnedProcessRunner
-from .onec_mcp import OneCMcpSettings, OneCMcpTools
+from .onec_mcp import (
+    UPSTREAM_REPOSITORY as MCP_REPOSITORY,
+    UPSTREAM_REVISION as MCP_REVISION,
+    OneCMcpSettings,
+    OneCMcpTools,
+)
 from .resumable_workspace import ResumableFilesystemWorkspace
 from .runtime_tools import ProductOneCTools
 
@@ -59,6 +77,8 @@ class _EnvironmentBindings:
 
 
 class _LocalRecovery(InterruptedRunRecovery):
+    """TEST-only crash and semantic-UNKNOWN reconciliation policy."""
+
     def __init__(
         self,
         environment: DisposableOneCEnvironment,
@@ -88,6 +108,70 @@ class _LocalRecovery(InterruptedRunRecovery):
         controls: OperationControls,
     ) -> str:
         del state, plan, now
+        await self._recreate_test_environment(controls)
+        return "fresh-disposable-test"
+
+    async def reconcile(self, state: TaskState, plan: Plan, *, now: str) -> TaskState:
+        """Resolve known abandoned UNKNOWN operations only after fresh TEST reconstruction."""
+
+        del plan
+        unresolved = _unresolved_unknown_mutations(state)
+        if not unresolved:
+            raise LocalRuntimeError("TEST reconciliation requires an unresolved unknown mutation")
+        if state.status not in {TaskStatus.BLOCKED, TaskStatus.VERIFYING}:
+            raise LocalRuntimeError(
+                "TEST reconciliation requires blocked execution or active verification state"
+            )
+
+        # An execution-time UNKNOWN may have left both source and infobase partially changed.
+        # Re-author from the task baseline on the next attempt. A verification-time UNKNOWN
+        # belongs to the acceptance operation; preserve the already-authored source while the
+        # disposable external TEST state is recreated from those exact source bytes.
+        if state.status is TaskStatus.BLOCKED:
+            await asyncio.to_thread(self._workspace.rollback_task)
+
+        await self._recreate_test_environment(self._config.runtime_controls.operation)
+
+        working = state
+        for attempt_id, operation_id in unresolved:
+            ordinal = 1 + sum(
+                item.source == "integrations.local_runtime.reconcile"
+                and item.attempt_id == attempt_id
+                and item.operation_id == operation_id
+                for item in working.evidence
+            )
+            evidence_id = f"local-runtime-reconcile:{attempt_id}:{operation_id}:{ordinal}"
+            evidence = EvidenceRef(
+                evidence_id=evidence_id,
+                kind=EvidenceKind.IMPLEMENTATION,
+                source="integrations.local_runtime.reconcile",
+                recorded_at=now,
+                summary=(
+                    "fresh disposable TEST environment proves the abandoned unknown operation "
+                    "is absent from the reconstructed authoritative state"
+                ),
+                artifact_ref=f"disposable-test-recreated:{state.task_id}",
+                attempt_id=attempt_id,
+                operation_id=operation_id,
+            )
+            working = working.add_evidence(evidence, updated_at=now)
+            working = working.add_mutation_resolution(
+                MutationResolution(
+                    resolution_id=f"local-runtime-resolution:{attempt_id}:{operation_id}:{ordinal}",
+                    attempt_id=attempt_id,
+                    operation_id=operation_id,
+                    resolved_state=MutationState.KNOWN_FAILED,
+                    recorded_at=now,
+                    evidence_ids=(evidence_id,),
+                ),
+                updated_at=now,
+            )
+
+        if state.status is TaskStatus.BLOCKED:
+            return working.transition(TaskStatus.EXECUTING, updated_at=now)
+        return working
+
+    async def _recreate_test_environment(self, controls: OperationControls) -> None:
         await self._bindings.mcp.close()
         await self._environment.recreate(controls)
         bindings = _build_onec_bindings(
@@ -98,7 +182,6 @@ class _LocalRecovery(InterruptedRunRecovery):
         )
         self._tools.replace_test_environment(mcp=bindings.mcp, cli=bindings.cli)
         self._bindings = bindings
-        return "fresh-disposable-test"
 
 
 @dataclass(frozen=True, slots=True)
@@ -131,6 +214,15 @@ class LocalRuntimeSession:
             provenance.sdk_version,
         )
 
+    @property
+    def tool_provenance(self) -> tuple[ToolReportProvenance, ...]:
+        return (
+            ToolReportProvenance("source/read/dump/load", MCP_REPOSITORY, MCP_REVISION),
+            ToolReportProvenance("metadata-authoring", SKILLS_REPOSITORY, SKILLS_REVISION),
+            ToolReportProvenance("check/update", "official 1C CLI/Designer"),
+            ToolReportProvenance("workspace-write", "repository workspace adapter"),
+        )
+
     async def ensure_environment(self) -> None:
         marker = self.store.mutation_window_status()
         if marker is MutationWindowStatus.AMBIGUOUS:
@@ -161,6 +253,7 @@ class LocalRuntimeSession:
             result.state,
             diff,
             self.model_provenance,
+            tool_provenance=self.tool_provenance,
             runtime_blocked=result.runtime_blocked,
             ambiguous_mutation=result.ambiguous_mutation,
         )
@@ -297,7 +390,13 @@ def _build_session(
         ),
         Planner(model, tools, metadata_tools=metadata),
         InitialEditAuthor(model, workspace),
-        RepairOrchestrator(tools, workspace, retry, metadata_tools=metadata),
+        RepairOrchestrator(
+            tools,
+            workspace,
+            retry,
+            metadata_tools=metadata,
+            disposable_fixture_reconciler=recovery,
+        ),
         workspace,
         _effective_runtime_identity(config, executable),
         interrupted_recovery=recovery,
@@ -361,6 +460,17 @@ def _build_onec_bindings(
         )
     )
     return _EnvironmentBindings(mcp, cli)
+
+
+def _unresolved_unknown_mutations(state: TaskState) -> tuple[tuple[str, str], ...]:
+    resolved = {(item.attempt_id, item.operation_id) for item in state.mutation_resolutions}
+    return tuple(
+        (attempt.attempt_id, outcome.operation_id)
+        for attempt in state.attempts
+        for outcome in attempt.tool_outcomes
+        if outcome.mutation_state is MutationState.UNKNOWN
+        and (attempt.attempt_id, outcome.operation_id) not in resolved
+    )
 
 
 def _selected_skill_context(
