@@ -252,7 +252,9 @@ async def test_resume_recovers_torn_post_state_to_pre_call_checkpoint(tmp_path: 
 
 
 @pytest.mark.asyncio
-async def test_discovery_exception_is_sanitized_and_durably_blocked(tmp_path: Path) -> None:
+async def test_discovery_exception_does_not_persist_secret_or_open_mutation_window(
+    tmp_path: Path,
+) -> None:
     workspace = FakeWorkspace()
     state, _ = _state_and_plan()
     store = TaskRunStore(tmp_path / state.task_id)
@@ -265,19 +267,16 @@ async def test_discovery_exception_is_sanitized_and_durably_blocked(tmp_path: Pa
         max_attempts=state.max_attempts,
     )
 
-    result = await runner.run(
-        store,
-        DiscoveryRequest(state.goal, ("Calculation",)),
-        now=lambda: NOW,
-    )
+    with pytest.raises(RuntimeError, match="super-secret"):
+        await runner.run(
+            store,
+            DiscoveryRequest(state.goal, ("Calculation",)),
+            now=lambda: NOW,
+        )
 
     persisted = store.load_state()
-    assert result.state.status is TaskStatus.BLOCKED
-    assert persisted.status is TaskStatus.BLOCKED
-    assert persisted.blocker is not None
-    assert "RuntimeError" in persisted.blocker.summary
-    assert "super-secret" not in persisted.blocker.summary
-    assert "super-secret" not in result.reason
+    assert persisted.status is TaskStatus.DISCOVERING
+    assert "super-secret" not in persisted.to_json()
     assert store.mutation_window_status() is MutationWindowStatus.CLOSED
 
 

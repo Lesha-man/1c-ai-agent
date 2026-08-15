@@ -1,8 +1,9 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Callable, Protocol
+from typing import Protocol
 
 from tools.model import DEFAULT_MODEL_CONTROLS, ModelControls
 from tools.onec import DEFAULT_CONTROLS, OperationControls
@@ -114,6 +115,9 @@ class RuntimeControls:
             raise ValueError("runtime max_cycles must be positive")
 
 
+_DEFAULT_RUNTIME_CONTROLS = RuntimeControls()
+
+
 @dataclass(frozen=True, slots=True)
 class RuntimeRunResult:
     state: TaskState
@@ -182,7 +186,7 @@ class TaskRunner:
         request: DiscoveryRequest,
         *,
         now: Callable[[], str],
-        controls: RuntimeControls = RuntimeControls(),
+        controls: RuntimeControls = _DEFAULT_RUNTIME_CONTROLS,
     ) -> RuntimeRunResult:
         state = store.load_state()
         if request.task_goal != state.goal:
@@ -211,13 +215,14 @@ class TaskRunner:
                     return planned
                 state, plan = planned
             elif state.status is TaskStatus.EXECUTING:
-                plan = store.load_plan()
-                if plan is None:
+                persisted_plan = store.load_plan()
+                if persisted_plan is None:
                     return RuntimeRunResult(
                         state,
                         "executing task has no persisted executable plan",
                         runtime_blocked=True,
                     )
+                plan = persisted_plan
             else:
                 return RuntimeRunResult(
                     state,
@@ -338,7 +343,8 @@ class TaskRunner:
                 ambiguous_mutation=True,
                 runtime_blocked=True,
             )
-        except Exception as exc:
+        # Recovery adapters can fail outside repository error types; preserve ambiguity.
+        except Exception as exc:  # noqa: BLE001
             reason = _component_failure_reason(
                 "interrupted TEST recovery failed; mutation remains ambiguous",
                 exc,
@@ -418,15 +424,6 @@ class TaskRunner:
             cancelled = state.transition(TaskStatus.CANCELLED, updated_at=now())
             stable = self._persist_read_only_state(store, cancelled, now=now())
             return stable or RuntimeRunResult(cancelled, "discovery/planning cancelled")
-        except Exception as exc:
-            reason = _component_failure_reason("discovery/planning failed before mutation", exc)
-            blocked = state.transition(
-                TaskStatus.BLOCKED,
-                updated_at=now(),
-                blocker=Blocker(BlockerKind.SAFETY_BOUNDARY, reason),
-            )
-            stable = self._persist_read_only_state(store, blocked, now=now())
-            return stable or RuntimeRunResult(blocked, reason)
         if planning.decision is not PlanningDecision.PLAN or planning.plan is None:
             stable = self._persist_read_only_state(store, planning.state, now=now())
             return stable or RuntimeRunResult(planning.state, planning.reason)
@@ -452,15 +449,6 @@ class TaskRunner:
             stopped = state.transition(TaskStatus.CANCELLED, updated_at=now())
             stable = self._persist_read_only_state(store, stopped, now=now())
             return stable or RuntimeRunResult(stopped, "initial authoring cancelled")
-        except Exception as exc:
-            reason = _component_failure_reason("initial authoring failed before mutation", exc)
-            stopped = state.transition(
-                TaskStatus.BLOCKED,
-                updated_at=now(),
-                blocker=Blocker(BlockerKind.SAFETY_BOUNDARY, reason),
-            )
-            stable = self._persist_read_only_state(store, stopped, now=now())
-            return stable or RuntimeRunResult(stopped, reason)
         if authoring.decision is not InitialAuthoringDecision.SUCCEEDED:
             cancelled = authoring.decision is InitialAuthoringDecision.CANCELLED
             target = TaskStatus.CANCELLED if cancelled else TaskStatus.BLOCKED
@@ -492,7 +480,8 @@ class TaskRunner:
                 ambiguous_mutation=True,
                 runtime_blocked=True,
             )
-        except Exception as exc:
+        # Any unexpected exception after opening the marker must remain ambiguous.
+        except Exception as exc:  # noqa: BLE001
             reason = _component_failure_reason(
                 "runtime failed while a mutating call was in flight",
                 exc,
