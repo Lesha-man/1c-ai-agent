@@ -813,7 +813,7 @@ def _record_metadata_attestation(
     state = state.add_evidence(
         EvidenceRef(
             evidence_id=evidence_id,
-            kind=EvidenceKind.ACCEPTANCE,
+            kind=EvidenceKind.IMPLEMENTATION,
             source="MetadataTools.attest_attribute",
             recorded_at=now,
             summary="; ".join(summary)[:1800],
@@ -829,7 +829,7 @@ def _record_metadata_attestation(
         state = state.add_evidence(
             EvidenceRef(
                 evidence_id=diagnostic_id,
-                kind=EvidenceKind.ACCEPTANCE,
+                kind=EvidenceKind.IMPLEMENTATION,
                 source="MetadataTools.attest_attribute.diagnostic",
                 recorded_at=now,
                 summary=f"{diagnostic.code}: {diagnostic.message}"[:1800],
