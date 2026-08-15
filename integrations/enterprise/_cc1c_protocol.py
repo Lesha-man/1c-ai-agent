@@ -35,8 +35,7 @@ def _compile_scenario(scenario: AcceptanceScenario) -> str:
             )
         elif step.kind is AcceptanceStepKind.NAVIGATE_SECTION:
             body = (
-                f"await navigateSection({target}); "
-                f"emit({sid},true,'section navigation completed');"
+                f"await navigateSection({target}); emit({sid},true,'section navigation completed');"
             )
         elif step.kind is AcceptanceStepKind.ASSERT_COMMAND_PRESENT:
             body = (

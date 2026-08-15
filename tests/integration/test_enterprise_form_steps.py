@@ -37,16 +37,14 @@ def test_compiler_uses_semantic_web_test_helpers_for_form_field() -> None:
     assert ".fields.find(v=>v.name===t)" in code
     assert "x.disabled===true" in code
     assert json.dumps('Field "quoted"\\name', ensure_ascii=False) in code
-    assert "querySelector" in code
+    assert "querySelector" in code  # fixed shell readiness probe only
     assert "eval(" not in code
     assert "require(" not in code
 
 
 def test_field_assertion_reports_presence_and_disabled_state_separately() -> None:
     code = _compile_scenario(
-        _scenario(
-            AcceptanceStep("field", AcceptanceStepKind.ASSERT_FIELD_USABLE, "Комментарий")
-        )
+        _scenario(AcceptanceStep("field", AcceptanceStepKind.ASSERT_FIELD_USABLE, "Комментарий"))
     )
 
     assert "required field not present" in code

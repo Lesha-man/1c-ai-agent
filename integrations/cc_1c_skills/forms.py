@@ -51,16 +51,36 @@ _SUPPORTED_OBJECT_TYPES = ("Catalog", "Document")
 _INFO = "form-info"
 _EDIT = "form-edit"
 _VALIDATE = "form-validate"
-_SCRIPT = {
+_RESOURCES = {
     _INFO: "scripts/form-info.ps1",
     _EDIT: "scripts/form-edit.ps1",
     _VALIDATE: "scripts/form-validate.ps1",
 }
+_STANDARD_BINDINGS = {
+    "Catalog": frozenset({"Code", "Description"}),
+    "Document": frozenset({"Number", "Date"}),
+}
+_UI_CONTROL_KINDS = frozenset(
+    {
+        "InputField",
+        "CheckBoxField",
+        "LabelDecoration",
+        "LabelField",
+        "PictureDecoration",
+        "PictureField",
+        "Table",
+        "UsualGroup",
+        "Button",
+        "ButtonGroup",
+        "Pages",
+        "Page",
+    }
+)
 _ProcessFailure = tuple[FormFailureKind, str, OperationStatus, Retryability]
 
 
 class PinnedFormEditor:
-    """Typed root-level InputField editing through the pinned form skill workflow."""
+    """Narrow managed-form editor backed by pinned cc-1c-skills form operations."""
 
     def __init__(
         self,
@@ -78,8 +98,8 @@ class PinnedFormEditor:
         catalog = SkillCatalog(materialized_skills)
         self._scripts: dict[str, Path] = {}
         self._identities: dict[str, tuple[int, int, int]] = {}
-        scripts: list[FormToolScript] = []
-        for skill_id, resource_path in _SCRIPT.items():
+        provenance: list[FormToolScript] = []
+        for skill_id, resource_path in _RESOURCES.items():
             loaded = catalog.load(
                 skill_id,
                 resources=(resource_path,),
@@ -87,13 +107,16 @@ class PinnedFormEditor:
             )
             resource = loaded.resources[0]
             skill_dir = PurePosixPath(loaded.descriptor.source_path).parent
-            script = catalog.root.joinpath(*skill_dir.parts, *PurePosixPath(resource.path).parts)
+            script = catalog.root.joinpath(
+                *skill_dir.parts,
+                *PurePosixPath(resource.path).parts,
+            )
             info = script.lstat()
             if stat.S_ISLNK(info.st_mode) or not stat.S_ISREG(info.st_mode):
                 raise ValueError(f"pinned {skill_id} script must be a real regular file")
             self._scripts[skill_id] = script
             self._identities[skill_id] = (info.st_dev, info.st_ino, info.st_size)
-            scripts.append(
+            provenance.append(
                 FormToolScript(
                     skill_id,
                     (skill_dir / resource.path).as_posix(),
@@ -103,14 +126,15 @@ class PinnedFormEditor:
         self._provenance = FormToolProvenance(
             UPSTREAM_REPOSITORY,
             PINNED_REVISION,
-            tuple(scripts),
+            tuple(provenance),
         )
-        if (error := self._integrity_error()) is not None:
-            raise ValueError(error)
+        integrity_error = self._integrity_error()
+        if integrity_error is not None:
+            raise ValueError(integrity_error)
 
     def capabilities(self) -> FormCapabilityManifest:
-        error = self._integrity_error()
-        available = error is None
+        integrity_error = self._integrity_error()
+        available = integrity_error is None
         return FormCapabilityManifest(
             tuple(
                 FormCapability(
@@ -118,7 +142,7 @@ class PinnedFormEditor:
                     available,
                     _SUPPORTED_OBJECT_TYPES if available else (),
                     provenance=self._provenance if available else None,
-                    unavailable_reason=error,
+                    unavailable_reason=integrity_error,
                 )
                 for operation in FormOperationName
             )
@@ -130,8 +154,9 @@ class PinnedFormEditor:
         controls: OperationControls = DEFAULT_CONTROLS,
     ) -> FormAnalysisResult:
         started = perf_counter()
-        if (error := self._preflight(request, require_root=False)) is not None:
-            return _analysis_failure(request, started, *error)
+        preflight = self._request_error(request, require_root=False)
+        if preflight is not None:
+            return _analysis_failure(request, started, *preflight)
         if controls.cancellation is not None and controls.cancellation.is_cancelled:
             return _analysis_failure(
                 request,
@@ -140,19 +165,27 @@ class PinnedFormEditor:
                 "form analysis cancelled before source inspection",
                 status=OperationStatus.CANCELLED,
             )
-        loaded = self._load_sources(request)
+        loaded = self._read_sources(request)
         if isinstance(loaded, FormFailure):
-            return _analysis_failure(request, started, loaded.kind, loaded.message)
-        form_bytes, object_bytes = loaded
-        if (error := _binding_error(object_bytes, request)) is not None:
-            return _analysis_failure(request, started, *error)
-        controls_found = _controls(form_bytes)
-        if isinstance(controls_found, FormFailure):
             return _analysis_failure(
                 request,
                 started,
-                controls_found.kind,
-                controls_found.message,
+                loaded.kind,
+                loaded.message,
+                retryability=loaded.retryability,
+            )
+        form_bytes, object_bytes = loaded
+        binding_error = _binding_error(object_bytes, request)
+        if binding_error is not None:
+            return _analysis_failure(request, started, *binding_error)
+        parsed = _controls(form_bytes)
+        if isinstance(parsed, FormFailure):
+            return _analysis_failure(
+                request,
+                started,
+                parsed.kind,
+                parsed.message,
+                retryability=parsed.retryability,
             )
         outcome = await self._invoke(_INFO, request, controls)
         if isinstance(outcome, ProcessStartupError):
@@ -164,14 +197,15 @@ class PinnedFormEditor:
                 retryability=Retryability.SAFE,
             )
         diagnostics = _diagnostics(_INFO, outcome)
-        if (error := _readonly_error(outcome, _INFO)) is not None:
+        process_error = _readonly_error(outcome, _INFO)
+        if process_error is not None:
             return _analysis_failure(
                 request,
                 started,
-                error[0],
-                error[1],
-                status=error[2],
-                retryability=error[3],
+                process_error[0],
+                process_error[1],
+                status=process_error[2],
+                retryability=process_error[3],
                 diagnostics=diagnostics,
             )
         return FormAnalysisResult(
@@ -184,7 +218,7 @@ class PinnedFormEditor:
                 request.form_name,
                 form_source_path(request.target, request.form_name),
                 hashlib.sha256(form_bytes).hexdigest(),
-                controls_found,
+                parsed,
             ),
             diagnostics=diagnostics,
         )
@@ -195,18 +229,33 @@ class PinnedFormEditor:
         controls: OperationControls = DEFAULT_CONTROLS,
     ) -> FormEditResult:
         started = perf_counter()
-        if (error := self._preflight(request, require_root=True)) is not None:
-            return _edit_failure(request, started, *error)
-        loaded = self._load_sources(request)
+        preflight = self._request_error(request, require_root=True)
+        if preflight is not None:
+            return _edit_failure(request, started, *preflight)
+        loaded = self._read_sources(request)
         if isinstance(loaded, FormFailure):
-            return _edit_failure(request, started, loaded.kind, loaded.message)
+            return _edit_failure(
+                request,
+                started,
+                loaded.kind,
+                loaded.message,
+                retryability=loaded.retryability,
+            )
         before, object_bytes = loaded
-        if (error := _binding_error(object_bytes, request)) is not None:
-            return _edit_failure(request, started, *error)
-        existing = _controls(before)
-        if isinstance(existing, FormFailure):
-            return _edit_failure(request, started, existing.kind, existing.message)
-        if any(item.name.casefold() == request.control_name.casefold() for item in existing):
+        binding_error = _binding_error(object_bytes, request)
+        if binding_error is not None:
+            return _edit_failure(request, started, *binding_error)
+        parsed = _controls(before)
+        if isinstance(parsed, FormFailure):
+            return _edit_failure(
+                request,
+                started,
+                parsed.kind,
+                parsed.message,
+                retryability=parsed.retryability,
+            )
+        wanted = request.control_name.casefold()
+        if any(item.name.casefold() == wanted for item in parsed):
             return _edit_failure(
                 request,
                 started,
@@ -221,33 +270,27 @@ class PinnedFormEditor:
                 "form edit cancelled before upstream mutation",
                 status=OperationStatus.CANCELLED,
             )
-        if (error := self._integrity_error()) is not None:
-            return _edit_failure(
-                request,
-                started,
-                FormFailureKind.SOURCE_VALIDATION,
-                error,
-            )
 
         diagnostics: list[Diagnostic] = []
-        info = await self._invoke(_INFO, request, controls)
-        if isinstance(info, ProcessStartupError):
+        pre_info = await self._invoke(_INFO, request, controls)
+        if isinstance(pre_info, ProcessStartupError):
             return _edit_failure(
                 request,
                 started,
                 FormFailureKind.EDITOR_STARTUP,
-                f"pinned form-info could not start: {info}",
+                f"pinned form-info could not start: {pre_info}",
                 retryability=Retryability.SAFE,
             )
-        diagnostics.extend(_diagnostics(_INFO, info))
-        if (error := _readonly_error(info, _INFO)) is not None:
+        diagnostics.extend(_diagnostics(_INFO, pre_info))
+        process_error = _readonly_error(pre_info, _INFO)
+        if process_error is not None:
             return _edit_failure(
                 request,
                 started,
-                error[0],
-                error[1],
-                status=error[2],
-                retryability=error[3],
+                process_error[0],
+                process_error[1],
+                status=process_error[2],
+                retryability=process_error[3],
                 diagnostics=tuple(diagnostics),
             )
 
@@ -256,7 +299,14 @@ class PinnedFormEditor:
             change_path = Path(temporary) / "change.json"
             change_path.write_text(
                 json.dumps(
-                    {"elements": [{"input": request.control_name, "path": request.data_path}]},
+                    {
+                        "elements": [
+                            {
+                                "input": request.control_name,
+                                "path": request.data_path,
+                            }
+                        ]
+                    },
                     ensure_ascii=False,
                     separators=(",", ":"),
                 ),
@@ -303,17 +353,16 @@ class PinnedFormEditor:
             )
         before_sha = hashlib.sha256(before).hexdigest()
         after_sha = hashlib.sha256(after).hexdigest()
-        mutation = (
-            MutationState.MUTATED if before_sha != after_sha else MutationState.NOT_MUTATED
-        )
-        if (error := _mutating_error(edit, _EDIT, mutation)) is not None:
+        mutation = MutationState.MUTATED if before_sha != after_sha else MutationState.NOT_MUTATED
+        process_error = _mutating_error(edit, _EDIT, mutation)
+        if process_error is not None:
             return _edit_failure(
                 request,
                 started,
-                error[0],
-                error[1],
-                status=error[2],
-                retryability=error[3],
+                process_error[0],
+                process_error[1],
+                status=process_error[2],
+                retryability=process_error[3],
                 mutation_state=mutation,
                 diagnostics=tuple(diagnostics),
             )
@@ -325,68 +374,72 @@ class PinnedFormEditor:
                 "form-edit reported success without a material Form.xml change",
                 diagnostics=tuple(diagnostics),
             )
-        if (error := _post_edit_error(before, after, request)) is not None:
+        semantic_error = _post_edit_error(before, after, request)
+        if semantic_error is not None:
             return _edit_failure(
                 request,
                 started,
                 FormFailureKind.SOURCE_VALIDATION,
-                error,
+                semantic_error,
                 mutation_state=MutationState.MUTATED,
                 diagnostics=tuple(diagnostics),
             )
 
-        validate = await self._invoke(_VALIDATE, request, controls)
-        if isinstance(validate, ProcessStartupError):
+        validation = await self._invoke(_VALIDATE, request, controls)
+        if isinstance(validation, ProcessStartupError):
             return _edit_failure(
                 request,
                 started,
                 FormFailureKind.EDITOR_STARTUP,
-                f"pinned form-validate could not start after mutation: {validate}",
+                f"pinned form-validate could not start after mutation: {validation}",
                 retryability=Retryability.AFTER_RECONCILIATION,
                 mutation_state=MutationState.MUTATED,
                 diagnostics=tuple(diagnostics),
             )
-        diagnostics.extend(_diagnostics(_VALIDATE, validate))
-        if (error := _validation_error(validate)) is not None:
+        diagnostics.extend(_diagnostics(_VALIDATE, validation))
+        validation_error = _validation_error(validation)
+        if validation_error is not None:
             return _edit_failure(
                 request,
                 started,
-                error[0],
-                error[1],
-                status=error[2],
-                retryability=error[3],
+                validation_error[0],
+                validation_error[1],
+                status=validation_error[2],
+                retryability=validation_error[3],
                 mutation_state=MutationState.MUTATED,
                 diagnostics=tuple(diagnostics),
             )
 
-        final_info = await self._invoke(_INFO, request, controls)
-        if isinstance(final_info, ProcessStartupError):
+        post_info = await self._invoke(_INFO, request, controls)
+        if isinstance(post_info, ProcessStartupError):
             return _edit_failure(
                 request,
                 started,
                 FormFailureKind.EDITOR_STARTUP,
-                f"pinned form-info could not start after validation: {final_info}",
+                f"pinned form-info could not start after validation: {post_info}",
                 retryability=Retryability.AFTER_RECONCILIATION,
                 mutation_state=MutationState.MUTATED,
                 diagnostics=tuple(diagnostics),
             )
-        diagnostics.extend(_diagnostics(_INFO, final_info))
-        if (error := _readonly_error(final_info, _INFO)) is not None:
+        diagnostics.extend(_diagnostics(_INFO, post_info))
+        process_error = _readonly_error(post_info, _INFO)
+        if process_error is not None:
             return _edit_failure(
                 request,
                 started,
-                error[0],
-                error[1],
+                process_error[0],
+                process_error[1],
                 retryability=Retryability.AFTER_RECONCILIATION,
                 mutation_state=MutationState.MUTATED,
                 diagnostics=tuple(diagnostics),
             )
-        if (error := _verify_control(after, request)) is not None:
+        semantic_error = _verify_control(after, request)
+        if semantic_error is not None:
             return _edit_failure(
                 request,
                 started,
                 FormFailureKind.SOURCE_VALIDATION,
-                error,
+                semantic_error,
                 mutation_state=MutationState.MUTATED,
                 diagnostics=tuple(diagnostics),
             )
@@ -414,20 +467,29 @@ class PinnedFormEditor:
         controls: OperationControls = DEFAULT_CONTROLS,
     ) -> FormAttestationResult:
         started = perf_counter()
-        if (error := self._preflight(request, require_root=True)) is not None:
-            return _attestation_failure(request, started, *error)
-        loaded = self._load_sources(request)
+        preflight = self._request_error(request, require_root=True)
+        if preflight is not None:
+            return _attestation_failure(request, started, *preflight)
+        loaded = self._read_sources(request)
         if isinstance(loaded, FormFailure):
-            return _attestation_failure(request, started, loaded.kind, loaded.message)
+            return _attestation_failure(
+                request,
+                started,
+                loaded.kind,
+                loaded.message,
+                retryability=loaded.retryability,
+            )
         form_bytes, object_bytes = loaded
-        if (error := _binding_error(object_bytes, request)) is not None:
-            return _attestation_failure(request, started, *error)
-        if (error := _verify_control(form_bytes, request)) is not None:
+        binding_error = _binding_error(object_bytes, request)
+        if binding_error is not None:
+            return _attestation_failure(request, started, *binding_error)
+        semantic_error = _verify_control(form_bytes, request)
+        if semantic_error is not None:
             return _attestation_failure(
                 request,
                 started,
                 FormFailureKind.SOURCE_VALIDATION,
-                error,
+                semantic_error,
             )
         diagnostics: list[Diagnostic] = []
         for skill_id in (_VALIDATE, _INFO):
@@ -442,23 +504,25 @@ class PinnedFormEditor:
                     diagnostics=tuple(diagnostics),
                 )
             diagnostics.extend(_diagnostics(skill_id, outcome))
-            if (error := _readonly_error(outcome, skill_id)) is not None:
+            process_error = _readonly_error(outcome, skill_id)
+            if process_error is not None:
                 kind = (
                     FormFailureKind.VALIDATION_FAILED
                     if skill_id == _VALIDATE
-                    else error[0]
+                    else process_error[0]
                 )
                 return _attestation_failure(
                     request,
                     started,
                     kind,
-                    error[1],
-                    status=error[2],
-                    retryability=error[3],
+                    process_error[1],
+                    status=process_error[2],
+                    retryability=process_error[3],
                     diagnostics=tuple(diagnostics),
                 )
-        form_path = self._path(form_source_path(request.target, request.form_name))
-        final_bytes = form_path.read_bytes()
+        final_bytes = self._path(
+            form_source_path(request.target, request.form_name)
+        ).read_bytes()
         if final_bytes != form_bytes:
             return _attestation_failure(
                 request,
@@ -484,7 +548,7 @@ class PinnedFormEditor:
             diagnostics=tuple(diagnostics),
         )
 
-    def _preflight(
+    def _request_error(
         self,
         request: AddBoundInputFieldRequest,
         *,
@@ -500,17 +564,18 @@ class PinnedFormEditor:
                 FormFailureKind.UNSUPPORTED_LAYOUT,
                 "Product Alpha supports only root-level append placement for bound input fields",
             )
-        if (error := self._integrity_error()) is not None:
-            return FormFailureKind.SOURCE_VALIDATION, error
+        integrity_error = self._integrity_error()
+        if integrity_error is not None:
+            return FormFailureKind.SOURCE_VALIDATION, integrity_error
         return None
 
-    def _load_sources(
+    def _read_sources(
         self,
         request: AddBoundInputFieldRequest,
     ) -> tuple[bytes, bytes] | FormFailure:
+        form_relative = form_source_path(request.target, request.form_name)
+        object_relative = object_source_path(request.target)
         try:
-            form_relative = form_source_path(request.target, request.form_name)
-            object_relative = object_source_path(request.target)
             form_path = self._path(form_relative)
             object_path = self._path(object_relative)
             if not form_path.is_file():
@@ -533,16 +598,18 @@ class PinnedFormEditor:
                 f"managed-form source cannot be read safely: {exc}",
                 Retryability.NEVER,
             )
-        if (error := _object_identity_error(object_bytes, request)) is not None:
+        identity_error = _object_identity_error(object_bytes, request)
+        if identity_error is not None:
             return FormFailure(
                 FormFailureKind.SOURCE_VALIDATION,
-                error,
+                identity_error,
                 Retryability.NEVER,
             )
-        if (error := _form_identity_error(form_bytes)) is not None:
+        form_error = _form_identity_error(form_bytes)
+        if form_error is not None:
             return FormFailure(
                 FormFailureKind.SOURCE_VALIDATION,
-                error,
+                form_error,
                 Retryability.NEVER,
             )
         return form_bytes, object_bytes
@@ -583,7 +650,11 @@ class PinnedFormEditor:
         controls: OperationControls,
     ) -> ProcessOutcome | ProcessStartupError:
         form_path = self._path(form_source_path(request.target, request.form_name))
-        return await self._run(skill_id, ("-FormPath", str(form_path)), controls)
+        return await self._run(
+            skill_id,
+            ("-FormPath", str(form_path)),
+            controls,
+        )
 
     async def _run(
         self,
@@ -615,8 +686,14 @@ def _binding_error(
     object_bytes: bytes,
     request: AddBoundInputFieldRequest,
 ) -> tuple[FormFailureKind, str] | None:
-    root = ET.fromstring(object_bytes)
+    try:
+        root = ET.fromstring(object_bytes)
+    except ET.ParseError as exc:
+        return FormFailureKind.SOURCE_VALIDATION, f"metadata object is not valid XML: {exc}"
     wanted = request.attribute_name.casefold()
+    standard = _STANDARD_BINDINGS.get(request.target.object_type, frozenset())
+    if any(item.casefold() == wanted for item in standard):
+        return None
     matches: list[str] = []
     for element in root.iter():
         if _local(element.tag) != "Attribute":
@@ -645,9 +722,7 @@ def _object_identity_error(
         root = ET.fromstring(object_bytes)
     except ET.ParseError as exc:
         return f"metadata object is not valid XML: {exc}"
-    candidates = [
-        item for item in root.iter() if _local(item.tag) == request.target.object_type
-    ]
+    candidates = [item for item in root.iter() if _local(item.tag) == request.target.object_type]
     if len(candidates) != 1:
         return f"metadata source must contain exactly one {request.target.object_type}"
     if _descendant_text(candidates[0], "Name") != request.target.name:
@@ -660,18 +735,19 @@ def _form_identity_error(form_bytes: bytes) -> str | None:
         root = ET.fromstring(form_bytes)
     except ET.ParseError as exc:
         return f"managed-form source is not valid XML: {exc}"
-    return None if _local(root.tag) == "Form" else "managed-form source root must be Form"
+    if _local(root.tag) != "Form":
+        return "managed-form source root must be Form"
+    return None
 
 
 def _controls(form_bytes: bytes) -> tuple[FormControl, ...] | FormFailure:
     root = ET.fromstring(form_bytes)
-    ignored = {"Form", "ChildItems", "ContextMenu", "ExtendedTooltip", "AutoCommandBar"}
     result: list[FormControl] = []
     seen: set[str] = set()
     for element in root.iter():
         name = _element_name(element)
         kind = _local(element.tag)
-        if name is None or kind in ignored:
+        if name is None or kind not in _UI_CONTROL_KINDS:
             continue
         key = name.casefold()
         if key in seen:
@@ -694,10 +770,10 @@ def _verify_control(
     except ET.ParseError as exc:
         return f"managed-form source is not valid XML: {exc}"
     matches = [
-        item
-        for item in root.iter()
-        if _local(item.tag) == "InputField"
-        and (_element_name(item) or "").casefold() == request.control_name.casefold()
+        element
+        for element in root.iter()
+        if _local(element.tag) == "InputField"
+        and (_element_name(element) or "").casefold() == request.control_name.casefold()
     ]
     if len(matches) != 1:
         return f"managed-form edit must produce exactly one InputField named {request.control_name}"
@@ -712,15 +788,18 @@ def _post_edit_error(
     after: bytes,
     request: AddBoundInputFieldRequest,
 ) -> str | None:
-    if (error := _verify_control(after, request)) is not None:
-        return error
+    semantic_error = _verify_control(after, request)
+    if semantic_error is not None:
+        return semantic_error
     before_named = _named_bytes(ET.fromstring(before))
     after_named = _named_bytes(ET.fromstring(after))
     missing = sorted(set(before_named) - set(after_named))
     if missing:
         return "form-edit removed existing named elements: " + ", ".join(missing)
     changed = sorted(
-        name for name, old in before_named.items() if after_named.get(name) != old
+        name
+        for name, old in before_named.items()
+        if after_named.get(name) != old
     )
     if changed:
         return "form-edit rewrote existing named elements: " + ", ".join(changed)
@@ -729,9 +808,9 @@ def _post_edit_error(
     unrelated = [name for name in added if not name.casefold().startswith(wanted)]
     if unrelated:
         return "form-edit added unrelated named elements: " + ", ".join(unrelated)
-    if any(name.casefold() == wanted for name in added):
-        return None
-    return "requested field not added"
+    if not any(name.casefold() == wanted for name in added):
+        return "requested field not added"
+    return None
 
 
 def _named_bytes(root: ET.Element) -> dict[str, bytes]:
@@ -748,22 +827,26 @@ def _named_bytes(root: ET.Element) -> dict[str, bytes]:
 
 def _element_name(element: ET.Element) -> str | None:
     attribute = element.attrib.get("name") or element.attrib.get("Name")
-    if attribute and attribute.strip():
+    if attribute is not None and attribute.strip():
         return attribute.strip()
     return _child_text(element, "Name")
 
 
 def _child_text(element: ET.Element, name: str) -> str | None:
     for child in element:
-        if _local(child.tag) == name and child.text and child.text.strip():
-            return child.text.strip()
+        if _local(child.tag) == name and child.text is not None:
+            value = child.text.strip()
+            if value:
+                return value
     return None
 
 
 def _descendant_text(element: ET.Element, name: str) -> str | None:
     for child in element.iter():
-        if _local(child.tag) == name and child.text and child.text.strip():
-            return child.text.strip()
+        if _local(child.tag) == name and child.text is not None:
+            value = child.text.strip()
+            if value:
+                return value
     return None
 
 
@@ -816,7 +899,7 @@ def _mutating_error(
             Retryability.NEVER,
         )
     if outcome.timed_out:
-        retry = (
+        retryability = (
             Retryability.AFTER_RECONCILIATION
             if mutation is MutationState.MUTATED
             else Retryability.SAFE
@@ -825,7 +908,7 @@ def _mutating_error(
             FormFailureKind.TIMEOUT,
             f"{label} exceeded its operation time bound",
             OperationStatus.FAILED,
-            retry,
+            retryability,
         )
     if not outcome.started or outcome.exit_code != 0:
         return (
@@ -841,21 +924,21 @@ def _validation_error(outcome: ProcessOutcome) -> _ProcessFailure | None:
     if not outcome.termination_confirmed:
         return (
             FormFailureKind.VALIDATION_FAILED,
-            "form-validate termination is unconfirmed",
+            "form-validate termination is unconfirmed after managed-form mutation",
             OperationStatus.FAILED,
             Retryability.AFTER_RECONCILIATION,
         )
     if outcome.cancelled:
         return (
             FormFailureKind.CANCELLED,
-            "form-validate was cancelled",
+            "form-validate was cancelled after managed-form mutation",
             OperationStatus.CANCELLED,
             Retryability.NEVER,
         )
     if outcome.timed_out:
         return (
             FormFailureKind.TIMEOUT,
-            "form-validate timed out",
+            "form-validate exceeded its operation time bound after managed-form mutation",
             OperationStatus.FAILED,
             Retryability.AFTER_RECONCILIATION,
         )
@@ -870,9 +953,9 @@ def _validation_error(outcome: ProcessOutcome) -> _ProcessFailure | None:
 
 
 def _diagnostics(label: str, outcome: ProcessOutcome) -> tuple[Diagnostic, ...]:
-    values: list[Diagnostic] = []
+    diagnostics: list[Diagnostic] = []
     if outcome.stdout.strip():
-        values.append(
+        diagnostics.append(
             Diagnostic.bounded(
                 f"{label}-stdout",
                 outcome.stdout.strip(),
@@ -880,14 +963,14 @@ def _diagnostics(label: str, outcome: ProcessOutcome) -> tuple[Diagnostic, ...]:
             )
         )
     if outcome.stderr.strip():
-        values.append(
+        diagnostics.append(
             Diagnostic.bounded(
                 f"{label}-stderr",
                 outcome.stderr.strip(),
                 outcome.stderr,
             )
         )
-    return tuple(values)
+    return tuple(diagnostics)
 
 
 def _analysis_failure(

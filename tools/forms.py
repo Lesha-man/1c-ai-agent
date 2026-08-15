@@ -69,7 +69,7 @@ class AddBoundInputFieldRequest:
 
     @property
     def data_path(self) -> str:
-        return f"Object.{self.attribute_name}"
+        return f"Объект.{self.attribute_name}"
 
 
 @dataclass(frozen=True, slots=True)
@@ -177,8 +177,8 @@ class FormEditReceipt:
         _validate_sha256(self.after_sha256, "after_sha256")
         if self.before_sha256 == self.after_sha256:
             raise ValueError("successful form edit receipt must describe a material change")
-        if not self.data_path.startswith("Object.") or not self.data_path.removeprefix("Object."):
-            raise ValueError("form edit receipt data_path must be a non-empty Object binding")
+        if not self.data_path.startswith("Объект.") or not self.data_path.removeprefix("Объект."):
+            raise ValueError("form edit receipt data_path must be a non-empty Объект binding")
 
 
 @dataclass(frozen=True, slots=True)

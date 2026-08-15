@@ -4,23 +4,30 @@ from dataclasses import dataclass
 from enum import StrEnum
 from math import isfinite
 
-from tools.onec import TestScenarioId as ScenarioId
+from tools.onec import TestScenarioId
 
 ACCEPTANCE_SCENARIO_SCHEMA_VERSION = 1
-_MAX_SCENARIO_STEPS = 32
-_MAX_TEXT_CHARS = 512
-_MAX_SCENARIO_SECONDS = 600.0
+_MAX_NAME_CHARS = 256
+_MAX_STEP_ID_CHARS = 128
+_MAX_STEP_TEXT_CHARS = 4096
+_MAX_PRECONDITIONS = 16
+_MAX_PRECONDITION_CHARS = 1024
+_MAX_STEPS = 32
+_MAX_TIMEOUT_SECONDS = 600.0
 
 
 class AcceptanceCapability(StrEnum):
     WEB_CLIENT = "web-client"
-    STRUCTURED_STATE = "structured-state"
 
 
 class AcceptanceEvidence(StrEnum):
     STRUCTURED_STEPS = "structured-steps"
     SCREENSHOT_ON_FAILURE = "screenshot-on-failure"
-    BOUNDED_RUNTIME_LOG = "bounded-runtime-log"
+
+
+class AcceptanceMutationMode(StrEnum):
+    READ_ONLY = "read-only"
+    MAY_COMMIT = "may-commit"
 
 
 class AcceptanceStepKind(StrEnum):
@@ -33,18 +40,6 @@ class AcceptanceStepKind(StrEnum):
     ASSERT_FIELD_USABLE = "assert-field-usable"
 
 
-_TARGET_REQUIRED = frozenset(
-    {
-        AcceptanceStepKind.ASSERT_SECTION_PRESENT,
-        AcceptanceStepKind.NAVIGATE_SECTION,
-        AcceptanceStepKind.ASSERT_COMMAND_PRESENT,
-        AcceptanceStepKind.OPEN_COMMAND,
-        AcceptanceStepKind.CLICK_ELEMENT,
-        AcceptanceStepKind.ASSERT_FIELD_USABLE,
-    }
-)
-
-
 @dataclass(frozen=True, slots=True)
 class AcceptanceStep:
     step_id: str
@@ -52,80 +47,117 @@ class AcceptanceStep:
     target: str | None = None
 
     def __post_init__(self) -> None:
-        step_id = _bounded_text(self.step_id, "step_id")
-        target = None if self.target is None else _bounded_text(self.target, "step target")
-        if self.kind in _TARGET_REQUIRED and target is None:
-            raise ValueError(f"{self.kind.value} step requires target")
-        if self.kind not in _TARGET_REQUIRED and target is not None:
-            raise ValueError(f"{self.kind.value} step does not accept target")
+        step_id = _text(self.step_id, "step_id", _MAX_STEP_ID_CHARS, allow_space=False)
+        if not isinstance(self.kind, AcceptanceStepKind):
+            raise TypeError("acceptance step kind must be AcceptanceStepKind")
+        target = _optional_text(self.target, "target", _MAX_STEP_TEXT_CHARS)
+        needs_target = self.kind is not AcceptanceStepKind.WEB_CLIENT_READY
+        if needs_target != (target is not None):
+            state = "requires" if needs_target else "does not accept"
+            raise ValueError(f"{self.kind.value} {state} target")
         object.__setattr__(self, "step_id", step_id)
         object.__setattr__(self, "target", target)
 
 
 @dataclass(frozen=True, slots=True)
 class AcceptanceScenario:
-    scenario_id: ScenarioId
+    scenario_id: TestScenarioId
     name: str
     steps: tuple[AcceptanceStep, ...]
     timeout_seconds: float = 120.0
     preconditions: tuple[str, ...] = ()
     required_capabilities: tuple[AcceptanceCapability, ...] = (AcceptanceCapability.WEB_CLIENT,)
     expected_evidence: tuple[AcceptanceEvidence, ...] = (AcceptanceEvidence.STRUCTURED_STEPS,)
+    mutation_mode: AcceptanceMutationMode = AcceptanceMutationMode.READ_ONLY
     schema_version: int = ACCEPTANCE_SCENARIO_SCHEMA_VERSION
 
     def __post_init__(self) -> None:
+        if not isinstance(self.scenario_id, TestScenarioId):
+            raise TypeError("scenario_id must be TestScenarioId")
+        if isinstance(self.schema_version, bool) or not isinstance(self.schema_version, int):
+            raise TypeError("scenario schema_version must be an integer")
         if self.schema_version != ACCEPTANCE_SCENARIO_SCHEMA_VERSION:
-            raise ValueError("unsupported acceptance scenario schema version")
-        name = _bounded_text(self.name, "scenario name")
-        if not self.steps or len(self.steps) > _MAX_SCENARIO_STEPS:
-            raise ValueError("acceptance scenario steps must be within the bounded size")
-        step_ids = tuple(item.step_id for item in self.steps)
+            raise ValueError(
+                f"unsupported acceptance scenario schema version: {self.schema_version}"
+            )
+        name = _text(self.name, "scenario name", _MAX_NAME_CHARS)
+        if not isinstance(self.steps, tuple) or any(
+            not isinstance(step, AcceptanceStep) for step in self.steps
+        ):
+            raise TypeError("scenario steps must be a tuple of AcceptanceStep values")
+        if not self.steps or len(self.steps) > _MAX_STEPS:
+            raise ValueError(f"scenario requires 1..{_MAX_STEPS} ordered steps")
+        step_ids = tuple(step.step_id for step in self.steps)
         if len(step_ids) != len(set(step_ids)):
-            raise ValueError("acceptance scenario step IDs must be unique")
-        timeout = float(self.timeout_seconds)
-        if not isfinite(timeout) or timeout <= 0 or timeout > _MAX_SCENARIO_SECONDS:
-            raise ValueError("acceptance scenario timeout_seconds is outside the supported bound")
+            raise ValueError("scenario step IDs must be unique")
+        if isinstance(self.timeout_seconds, bool) or not isinstance(
+            self.timeout_seconds, (int, float)
+        ):
+            raise TypeError("scenario timeout_seconds must be a number")
+        if (
+            not isfinite(float(self.timeout_seconds))
+            or self.timeout_seconds <= 0
+            or self.timeout_seconds > _MAX_TIMEOUT_SECONDS
+        ):
+            raise ValueError("scenario timeout_seconds is outside the supported bound")
+        if not isinstance(self.preconditions, tuple) or any(
+            not isinstance(item, str) for item in self.preconditions
+        ):
+            raise TypeError("scenario preconditions must be a tuple of strings")
+        if len(self.preconditions) > _MAX_PRECONDITIONS:
+            raise ValueError("scenario has too many preconditions")
         preconditions = tuple(
-            _bounded_text(item, "scenario precondition") for item in self.preconditions
+            _text(item, "scenario precondition", _MAX_PRECONDITION_CHARS)
+            for item in self.preconditions
         )
-        _require_unique(preconditions, "scenario preconditions")
-        if not self.required_capabilities:
-            raise ValueError("required_capabilities must be a non-empty tuple")
-        _require_unique(
-            tuple(item.value for item in self.required_capabilities),
-            "required_capabilities",
-        )
-        if not self.expected_evidence:
-            raise ValueError("expected_evidence must be a non-empty tuple")
-        _require_unique(tuple(item.value for item in self.expected_evidence), "expected_evidence")
+        _enum_tuple(self.required_capabilities, AcceptanceCapability, "required_capabilities")
+        _enum_tuple(self.expected_evidence, AcceptanceEvidence, "expected_evidence")
+        if AcceptanceCapability.WEB_CLIENT not in self.required_capabilities:
+            raise ValueError("MVP acceptance scenarios require web-client capability")
         if AcceptanceEvidence.STRUCTURED_STEPS not in self.expected_evidence:
-            raise ValueError("acceptance scenario requires structured step evidence")
+            raise ValueError("acceptance scenarios require structured step evidence")
+        if not isinstance(self.mutation_mode, AcceptanceMutationMode):
+            raise TypeError("scenario mutation_mode must be AcceptanceMutationMode")
         object.__setattr__(self, "name", name)
-        object.__setattr__(self, "timeout_seconds", timeout)
         object.__setattr__(self, "preconditions", preconditions)
+        object.__setattr__(self, "timeout_seconds", float(self.timeout_seconds))
 
 
-def _bounded_text(value: str, label: str) -> str:
-    text = value.strip()
-    if not text:
-        raise ValueError(f"{label} must not be empty")
-    if len(text) > _MAX_TEXT_CHARS:
-        raise ValueError(f"{label} exceeds the contract bound")
-    if "\x00" in text:
-        raise ValueError(f"{label} contains NUL")
-    return text
+def scenario_registry(scenarios: tuple[AcceptanceScenario, ...]) -> dict[str, AcceptanceScenario]:
+    if not isinstance(scenarios, tuple) or any(
+        not isinstance(item, AcceptanceScenario) for item in scenarios
+    ):
+        raise TypeError("scenario registry requires a tuple of AcceptanceScenario values")
+    result: dict[str, AcceptanceScenario] = {}
+    for scenario in scenarios:
+        key = scenario.scenario_id.value
+        if key in result:
+            raise ValueError(f"duplicate acceptance scenario ID: {key}")
+        result[key] = scenario
+    return result
 
 
-def _require_unique(values: tuple[str, ...], label: str) -> None:
+def _text(value: str, field: str, max_chars: int, *, allow_space: bool = True) -> str:
+    if not isinstance(value, str):
+        raise TypeError(f"{field} must be a string")
+    normalized = value.strip()
+    if not normalized:
+        raise ValueError(f"{field} must not be empty")
+    if not allow_space and any(char.isspace() for char in normalized):
+        raise ValueError(f"{field} must not contain whitespace")
+    if "\x00" in normalized or len(normalized) > max_chars:
+        raise ValueError(f"{field} is outside its bound")
+    return normalized
+
+
+def _optional_text(value: str | None, field: str, max_chars: int) -> str | None:
+    return None if value is None else _text(value, field, max_chars)
+
+
+def _enum_tuple(values: tuple[object, ...], enum_type: type[StrEnum], field: str) -> None:
+    if not isinstance(values, tuple) or not values:
+        raise ValueError(f"{field} must be a non-empty tuple")
+    if any(not isinstance(value, enum_type) for value in values):
+        raise TypeError(f"{field} contains an invalid value")
     if len(values) != len(set(values)):
-        raise ValueError(f"{label} must not contain duplicates")
-
-
-__all__ = [
-    "ACCEPTANCE_SCENARIO_SCHEMA_VERSION",
-    "AcceptanceCapability",
-    "AcceptanceEvidence",
-    "AcceptanceScenario",
-    "AcceptanceStep",
-    "AcceptanceStepKind",
-]
+        raise ValueError(f"{field} must not contain duplicates")

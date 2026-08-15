@@ -24,15 +24,15 @@ _OBJECT_XML = """<?xml version="1.0" encoding="UTF-8"?>
 _FORM_XML = """<?xml version="1.0" encoding="UTF-8"?>
 <Form xmlns="http://v8.1c.ru/8.3/xcf/logform">
   <ChildItems>
-    <InputField name="Description" id="1"><DataPath>Object.Description</DataPath></InputField>
+    <InputField name="Description" id="1"><DataPath>Объект.Description</DataPath></InputField>
   </ChildItems>
 </Form>
 """
 _FORM_WITH_REQUEST = """<?xml version="1.0" encoding="UTF-8"?>
 <Form xmlns="http://v8.1c.ru/8.3/xcf/logform">
   <ChildItems>
-    <InputField name="Description" id="1"><DataPath>Object.Description</DataPath></InputField>
-    <InputField name="Комментарий" id="2"><DataPath>Object.Комментарий</DataPath></InputField>
+    <InputField name="Description" id="1"><DataPath>Объект.Description</DataPath></InputField>
+    <InputField name="Комментарий" id="2"><DataPath>Объект.Комментарий</DataPath></InputField>
     <ContextMenu name="КомментарийContextMenu" id="3" />
     <ExtendedTooltip name="КомментарийExtendedTooltip" id="4" />
   </ChildItems>
@@ -41,8 +41,8 @@ _FORM_WITH_REQUEST = """<?xml version="1.0" encoding="UTF-8"?>
 _FORM_WITH_UNRELATED = """<?xml version="1.0" encoding="UTF-8"?>
 <Form xmlns="http://v8.1c.ru/8.3/xcf/logform">
   <ChildItems>
-    <InputField name="Description" id="1"><DataPath>Object.Description</DataPath></InputField>
-    <InputField name="Комментарий" id="2"><DataPath>Object.Комментарий</DataPath></InputField>
+    <InputField name="Description" id="1"><DataPath>Объект.Description</DataPath></InputField>
+    <InputField name="Комментарий" id="2"><DataPath>Объект.Комментарий</DataPath></InputField>
     <Button name="UnrelatedButton" id="9" />
   </ChildItems>
 </Form>
@@ -77,15 +77,7 @@ def _source_root(
 ) -> Path:
     root = tmp_path / "source"
     object_path = root / "Catalogs" / "GoldenItem.xml"
-    form_path = (
-        root
-        / "Catalogs"
-        / "GoldenItem"
-        / "Forms"
-        / "ObjectForm"
-        / "Ext"
-        / "Form.xml"
-    )
+    form_path = root / "Catalogs" / "GoldenItem" / "Forms" / "ObjectForm" / "Ext" / "Form.xml"
     object_path.parent.mkdir(parents=True)
     form_path.parent.mkdir(parents=True)
     object_path.write_text(object_xml, encoding="utf-8")
@@ -153,11 +145,7 @@ def test_form_contract_rejects_nonportable_or_child_targets() -> None:
 
 
 def test_editor_declares_pinned_narrow_capabilities(tmp_path: Path) -> None:
-    editor = PinnedFormEditor(
-        _source_root(tmp_path),
-        _skills_root(tmp_path),
-        ScriptedRunner(),
-    )
+    editor = PinnedFormEditor(_source_root(tmp_path), _skills_root(tmp_path), ScriptedRunner())
 
     manifest = editor.capabilities()
     assert {item.operation for item in manifest.capabilities} == set(FormOperationName)
@@ -182,7 +170,7 @@ async def test_analysis_reports_existing_controls_through_form_info(tmp_path: Pa
 
     assert result.succeeded and result.analysis is not None
     assert [(item.name, item.kind, item.data_path) for item in result.analysis.controls] == [
-        ("Description", "InputField", "Object.Description")
+        ("Description", "InputField", "Объект.Description")
     ]
     assert [name for name, _ in runner.calls] == ["form-info"]
 
@@ -234,10 +222,8 @@ async def test_success_runs_info_edit_validate_info_and_attests_binding(tmp_path
     result = await editor.add_bound_input_field(_request())
 
     assert result.succeeded and result.receipt is not None
-    assert result.receipt.data_path == "Object.Комментарий"
-    assert result.receipt.source_path.value == (
-        "Catalogs/GoldenItem/Forms/ObjectForm/Ext/Form.xml"
-    )
+    assert result.receipt.data_path == "Объект.Комментарий"
+    assert result.receipt.source_path.value == "Catalogs/GoldenItem/Forms/ObjectForm/Ext/Form.xml"
     assert [name for name, _ in runner.calls] == [
         "form-info",
         "form-edit",
@@ -318,6 +304,42 @@ async def test_attestation_revalidates_existing_bound_control_read_only(tmp_path
     result = await editor.attest_bound_input_field(_request())
 
     assert result.succeeded and result.attestation is not None
-    assert result.attestation.data_path == "Object.Комментарий"
+    assert result.attestation.data_path == "Объект.Комментарий"
     assert result.attestation.tool_attestation.startswith("form-tool:sha256:")
     assert [name for name, _ in runner.calls] == ["form-validate", "form-info"]
+
+
+@pytest.mark.asyncio
+async def test_standard_catalog_description_binding_is_supported(tmp_path: Path) -> None:
+    custom_child = (
+        "<ChildObjects>\n"
+        "      <Attribute><Properties><Name>Комментарий</Name></Properties></Attribute>\n"
+        "    </ChildObjects>"
+    )
+    object_without_custom = _OBJECT_XML.replace(custom_child, "<ChildObjects/>")
+    runner = ScriptedRunner(
+        mutate=lambda script, request: _replace_form(
+            script,
+            request,
+            _FORM_XML.replace(
+                "</ChildItems>",
+                (
+                    '<InputField name="НовоеНаименование" id="7">'
+                    "<DataPath>Объект.Description</DataPath></InputField></ChildItems>"
+                ),
+            ),
+        )
+    )
+    editor = PinnedFormEditor(
+        _source_root(tmp_path, object_xml=object_without_custom),
+        _skills_root(tmp_path),
+        runner,
+    )
+
+    result = await editor.add_bound_input_field(
+        _request(control_name="НовоеНаименование", attribute_name="Description")
+    )
+
+    assert result.succeeded
+    assert result.receipt is not None
+    assert result.receipt.data_path == "Объект.Description"
