@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass
 
+from tools.metadata import MetadataCapabilityManifest
 from tools.model import (
     ContextSegment,
     ContextSegmentKind,
@@ -22,7 +23,9 @@ _SYSTEM_POLICY = """You are the planning stage of a 1C development agent.
 Produce the smallest evidence-backed executable plan for the user goal.
 Planning is strictly read-only. You may request only the declared semantic search_code/read_text tools.
 Never invent objects, paths, native provider/MCP names, or unsupported capabilities.
-Every mutating resource needs matching discovery provenance or an explicit read-only discovery step.
+Every mutating resource needs matching durable discovery provenance; do not defer metadata target discovery to execution.
+Metadata authoring may use only operations declared in the metadata-capabilities context and must encode a typed metadata_requests entry in the plan.
+A metadata plan must explicitly authorize a partial load_changes implementation step after its dump-backed authoring step.
 Acceptance criteria must describe observable user/business outcomes and executable verification.
 Discovery context may be bounded or truncated; treat discovery-bounds as authoritative and never cite omitted evidence.
 Return exactly the requested structured output. If evidence is ambiguous or missing, use needs-human; if a required capability is unavailable, use unsupported.
@@ -45,6 +48,7 @@ def build_planner_request(
     follow_up: tuple[FollowUpEvidence, ...],
     turn: int,
     budget: PlannerBudget,
+    metadata_manifest: MetadataCapabilityManifest | None = None,
 ) -> ModelRequest:
     next_revision = len(state.plan_revisions) + 1
     segments: list[ContextSegment] = [
@@ -79,6 +83,15 @@ def build_planner_request(
                     separators=(",", ":"),
                 ),
                 "DiscoveryBundle.selected_skill_ids",
+            )
+        )
+    if metadata_manifest is not None:
+        segments.append(
+            ContextSegment(
+                "metadata-capabilities",
+                ContextSegmentKind.TOOL_EVIDENCE,
+                _metadata_capability_context(metadata_manifest),
+                "repository MetadataTools capability manifest",
             )
         )
 
@@ -175,6 +188,30 @@ def visible_initial_evidence_ids(
 ) -> frozenset[str]:
     return frozenset(
         item.snippet_id for item in discovery.snippets[: budget.max_initial_evidence_segments]
+    )
+
+
+def _metadata_capability_context(manifest: MetadataCapabilityManifest) -> str:
+    payload = {
+        "capabilities": [
+            {
+                "operation": item.operation.value,
+                "available": item.available,
+                "supported_object_types": item.supported_object_types,
+                "supported_scalar_types": tuple(kind.value for kind in item.supported_scalar_types),
+                "unavailable_reason": item.unavailable_reason,
+                "tool_attestation": (
+                    None if item.provenance is None else item.provenance.attestation_id
+                ),
+            }
+            for item in manifest.capabilities
+        ]
+    }
+    return json.dumps(
+        payload,
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
     )
 
 

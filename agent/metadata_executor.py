@@ -1,0 +1,1060 @@
+from __future__ import annotations
+
+import hashlib
+
+from tools.metadata import (
+    AddAttributeRequest,
+    MetadataAttestationResult,
+    MetadataEditResult,
+    MetadataFailureKind,
+    MetadataOperationName,
+    MetadataTools,
+    metadata_root_source_path,
+)
+from tools.onec import (
+    DEFAULT_CONTROLS,
+    CapabilityName,
+    FailureKind,
+    OneCTools,
+    OperationControls,
+    OperationScope,
+    OperationStatus,
+    ResourceRef,
+    SourcePath,
+)
+from tools.onec import MutationState as ToolMutationState
+from tools.workspace import Workspace, WorkspaceError, WorkspacePath, WorkspaceSnapshot
+
+from ._executor_ops import execute_load
+from ._executor_record import (
+    MAX_DIFF_PATCH_CHARS,
+    add_snapshot_evidence,
+    finish_failure,
+    finish_tool_failure,
+    record_diff_evidence,
+    record_operation,
+    record_source_mutation_evidence,
+)
+from ._executor_types import (
+    ExecutionDecision,
+    ExecutionResult,
+    ExecutorValidationError,
+    SourceMutation,
+)
+from ._executor_validate import result_scope_safety, validate_plan_identity
+from ._executor_workspace import create_attempt_snapshot, create_task_baseline
+from ._executor_workspace import diff as workspace_diff
+from ._executor_workspace import read_bytes as workspace_read_bytes
+from ._planner_types import ExpectedMutationClass, Plan, PlanChangeClass, PlannedResourceKind
+from .mutation import MutationUpdateDecision, enforce_database_update_policy
+from .state import (
+    AttemptStatus,
+    Blocker,
+    BlockerKind,
+    EvidenceKind,
+    EvidenceRef,
+    MutationState,
+    TaskState,
+    TaskStateError,
+    TaskStatus,
+    ToolOutcome,
+    ToolOutcomeStatus,
+    VerificationKind,
+)
+
+_REQUIRED_RUNTIME_CAPABILITIES = frozenset(
+    {
+        CapabilityName.DUMP_OBJECTS,
+        CapabilityName.LOAD_CHANGES,
+        CapabilityName.CHECK_CONFIGURATION,
+        CapabilityName.UPDATE_DATABASE,
+    }
+)
+
+
+class MetadataExecutor:
+    """Mechanical executor for one typed structural metadata edit on an existing object."""
+
+    def __init__(
+        self,
+        metadata_tools: MetadataTools,
+        tools: OneCTools,
+        workspace: Workspace,
+    ) -> None:
+        self._metadata_tools = metadata_tools
+        self._tools = tools
+        self._workspace = workspace
+
+    async def execute(
+        self,
+        state: TaskState,
+        plan: Plan,
+        request: AddAttributeRequest,
+        *,
+        attempt_id: str,
+        now: str,
+        controls: OperationControls = DEFAULT_CONTROLS,
+    ) -> ExecutionResult:
+        preflight_error = _validate_preflight(
+            state,
+            plan,
+            request,
+            self._metadata_tools,
+            self._tools,
+        )
+        if preflight_error is not None:
+            return _blocked_before_attempt(state, preflight_error, now=now)
+
+        try:
+            task_baseline = await create_task_baseline(self._workspace)
+            pre_dump_snapshot = await create_attempt_snapshot(self._workspace)
+        except WorkspaceError as exc:
+            return _blocked_before_attempt(
+                state,
+                f"workspace baseline failed before metadata attempt: {exc}",
+                now=now,
+            )
+
+        scope = OperationScope.partial((ResourceRef.from_target(request.target),))
+        try:
+            working = state.start_attempt(
+                attempt_id=attempt_id,
+                plan_revision=plan.revision,
+                started_at=now,
+                intended_scope=(request.target.reference,),
+            )
+        except TaskStateError as exc:
+            return _blocked_before_attempt(state, f"attempt metadata is invalid: {exc}", now=now)
+
+        dump_operation_id = f"{attempt_id}:1:dump_objects"
+        dump = await self._tools.dump_objects((request.target,), scope, controls)
+        working, dump_evidence = record_operation(
+            working,
+            attempt_id=attempt_id,
+            operation_id=dump_operation_id,
+            now=now,
+            result=dump,
+        )
+        dump_safety = result_scope_safety(
+            dump,
+            scope,
+            expected_operation=CapabilityName.DUMP_OBJECTS,
+        )
+        if not dump.succeeded or dump_safety is not None:
+            if dump_safety is not None:
+                return await finish_failure(
+                    self._workspace,
+                    working,
+                    attempt_id=attempt_id,
+                    now=now,
+                    reason=dump_safety,
+                    task_baseline=task_baseline,
+                    attempt_snapshot=pre_dump_snapshot,
+                    mutations=(),
+                    rollback=True,
+                    blocked=True,
+                    blocker_evidence=dump_evidence,
+                )
+            return await finish_tool_failure(
+                self._workspace,
+                working,
+                attempt_id=attempt_id,
+                now=now,
+                result=dump,
+                task_baseline=task_baseline,
+                attempt_snapshot=pre_dump_snapshot,
+                mutations=(),
+                rollback=True,
+                evidence_ids=dump_evidence,
+            )
+        dump_paths = tuple(dump.value or ())
+        dump_materialization_error = await _target_dump_error(
+            self._workspace,
+            pre_dump_snapshot,
+            dump_paths,
+            request,
+        )
+        if dump_materialization_error is not None:
+            return await finish_failure(
+                self._workspace,
+                working,
+                attempt_id=attempt_id,
+                now=now,
+                reason=dump_materialization_error,
+                task_baseline=task_baseline,
+                attempt_snapshot=pre_dump_snapshot,
+                mutations=(),
+                rollback=True,
+                blocked=True,
+                blocker_evidence=dump_evidence,
+            )
+
+        try:
+            attempt_snapshot = await create_attempt_snapshot(self._workspace)
+        except WorkspaceError as exc:
+            return await finish_failure(
+                self._workspace,
+                working,
+                attempt_id=attempt_id,
+                now=now,
+                reason=f"post-dump workspace snapshot failed: {exc}",
+                task_baseline=task_baseline,
+                attempt_snapshot=pre_dump_snapshot,
+                mutations=(),
+                rollback=True,
+                blocked=True,
+                blocker_evidence=dump_evidence,
+            )
+        working = add_snapshot_evidence(
+            working,
+            attempt_id=attempt_id,
+            task_baseline=task_baseline,
+            attempt_snapshot=attempt_snapshot,
+            now=now,
+        )
+
+        metadata_result = await self._metadata_tools.add_attribute(request, controls)
+        working, metadata_evidence = _record_metadata_operation(
+            working,
+            attempt_id=attempt_id,
+            operation_id=f"{attempt_id}:2:{MetadataOperationName.ADD_ATTRIBUTE.value}",
+            result=metadata_result,
+            now=now,
+        )
+        if not metadata_result.succeeded:
+            unknown = metadata_result.status is OperationStatus.UNKNOWN or (
+                metadata_result.failure is not None
+                and metadata_result.failure.mutation_state is ToolMutationState.UNKNOWN
+            )
+            cancelled = metadata_result.status is OperationStatus.CANCELLED
+            return await finish_failure(
+                self._workspace,
+                working,
+                attempt_id=attempt_id,
+                now=now,
+                reason=_metadata_failure_reason(metadata_result),
+                task_baseline=task_baseline,
+                attempt_snapshot=attempt_snapshot,
+                mutations=(),
+                rollback=not unknown,
+                unknown=unknown,
+                cancelled=cancelled,
+                blocked=unknown,
+                blocker_evidence=metadata_evidence,
+            )
+
+        receipt = metadata_result.receipt
+        assert receipt is not None
+        expected_root = metadata_root_source_path(request.target)
+        if receipt.source_path != expected_root:
+            return await finish_failure(
+                self._workspace,
+                working,
+                attempt_id=attempt_id,
+                now=now,
+                reason="metadata editor receipt does not reference the exact requested root source",
+                task_baseline=task_baseline,
+                attempt_snapshot=attempt_snapshot,
+                mutations=(),
+                rollback=True,
+                blocked=True,
+                blocker_evidence=metadata_evidence,
+            )
+        try:
+            current = await workspace_read_bytes(self._workspace, receipt.source_path)
+            diff = await workspace_diff(
+                self._workspace,
+                attempt_snapshot,
+                max_patch_chars=MAX_DIFF_PATCH_CHARS,
+            )
+        except WorkspaceError as exc:
+            return await finish_failure(
+                self._workspace,
+                working,
+                attempt_id=attempt_id,
+                now=now,
+                reason=f"metadata source attestation failed: {exc}",
+                task_baseline=task_baseline,
+                attempt_snapshot=attempt_snapshot,
+                mutations=(),
+                rollback=True,
+                blocked=True,
+                blocker_evidence=metadata_evidence,
+            )
+
+        snapshot_file = attempt_snapshot.by_path().get(receipt.source_path)
+        current_sha = hashlib.sha256(current).hexdigest()
+        if (
+            snapshot_file is None
+            or snapshot_file.sha256 != receipt.before_sha256
+            or current_sha != receipt.after_sha256
+        ):
+            return await finish_failure(
+                self._workspace,
+                working,
+                attempt_id=attempt_id,
+                now=now,
+                reason="metadata editor receipt does not attest the exact snapshotted source bytes",
+                task_baseline=task_baseline,
+                attempt_snapshot=attempt_snapshot,
+                mutations=(),
+                rollback=True,
+                blocked=True,
+                blocker_evidence=metadata_evidence,
+            )
+        changed_paths = tuple(item.path for item in diff.stats)
+        if changed_paths != (receipt.source_path,):
+            return await finish_failure(
+                self._workspace,
+                working,
+                attempt_id=attempt_id,
+                now=now,
+                reason=(
+                    "metadata editor changed paths outside the exact requested object source: "
+                    + ", ".join(path.value for path in changed_paths)
+                ),
+                task_baseline=task_baseline,
+                attempt_snapshot=attempt_snapshot,
+                mutations=(),
+                rollback=True,
+                blocked=True,
+                blocker_evidence=metadata_evidence,
+            )
+
+        mutation = SourceMutation(
+            SourcePath(receipt.source_path.value),
+            receipt.before_sha256,
+            receipt.after_sha256,
+        )
+        working = record_source_mutation_evidence(
+            working,
+            attempt_id=attempt_id,
+            operation_id=f"{attempt_id}:2:{MetadataOperationName.ADD_ATTRIBUTE.value}",
+            mutation=mutation,
+            diff=diff,
+            authorized_paths=(mutation.path,),
+            now=now,
+        )
+        working = record_diff_evidence(working, attempt_id=attempt_id, diff=diff, now=now)
+
+        load = await execute_load(
+            self._tools,
+            self._workspace,
+            working,
+            paths=(mutation.path,),
+            scope=scope,
+            attempt_id=attempt_id,
+            operation_id=f"{attempt_id}:3:load_changes",
+            now=now,
+            controls=controls,
+            task_baseline=task_baseline,
+            attempt_snapshot=attempt_snapshot,
+            mutations=(mutation,),
+        )
+        if isinstance(load, ExecutionResult):
+            return load
+        working = load
+
+        check = await self._tools.check_configuration(controls)
+        working, check_evidence = record_operation(
+            working,
+            attempt_id=attempt_id,
+            operation_id=f"{attempt_id}:4:check_configuration",
+            now=now,
+            result=check,
+        )
+        check_safety = result_scope_safety(
+            check,
+            OperationScope.full(),
+            expected_operation=CapabilityName.CHECK_CONFIGURATION,
+        )
+        if not check.succeeded or check_safety is not None:
+            if check_safety is not None:
+                return await finish_failure(
+                    self._workspace,
+                    working,
+                    attempt_id=attempt_id,
+                    now=now,
+                    reason=check_safety,
+                    task_baseline=task_baseline,
+                    attempt_snapshot=attempt_snapshot,
+                    mutations=(mutation,),
+                    rollback=False,
+                    blocked=True,
+                    blocker_evidence=check_evidence,
+                )
+            return await finish_tool_failure(
+                self._workspace,
+                working,
+                attempt_id=attempt_id,
+                now=now,
+                result=check,
+                task_baseline=task_baseline,
+                attempt_snapshot=attempt_snapshot,
+                mutations=(mutation,),
+                rollback=False,
+                evidence_ids=check_evidence,
+            )
+
+        try:
+            post_check_diff = await workspace_diff(
+                self._workspace,
+                attempt_snapshot,
+                max_patch_chars=MAX_DIFF_PATCH_CHARS,
+            )
+        except WorkspaceError as exc:
+            return await finish_failure(
+                self._workspace,
+                working,
+                attempt_id=attempt_id,
+                now=now,
+                reason=f"post-check metadata diff failed: {exc}",
+                task_baseline=task_baseline,
+                attempt_snapshot=attempt_snapshot,
+                mutations=(mutation,),
+                rollback=False,
+                blocked=True,
+            )
+        if tuple(item.path for item in post_check_diff.stats) != (receipt.source_path,):
+            return await finish_failure(
+                self._workspace,
+                working,
+                attempt_id=attempt_id,
+                now=now,
+                reason="load/check introduced workspace mutations outside the requested metadata XML",
+                task_baseline=task_baseline,
+                attempt_snapshot=attempt_snapshot,
+                mutations=(mutation,),
+                rollback=False,
+                blocked=True,
+            )
+
+        policy = await enforce_database_update_policy(
+            self._tools,
+            working,
+            post_check_diff,
+            attempt_id=attempt_id,
+            operation_id=f"{attempt_id}:5:update_database",
+            planned_change_class=PlanChangeClass.METADATA,
+            now=now,
+            controls=controls,
+        )
+        working = policy.state
+        if policy.decision is not MutationUpdateDecision.UPDATED:
+            blocked = policy.decision in {
+                MutationUpdateDecision.BLOCKED,
+                MutationUpdateDecision.UNKNOWN,
+                MutationUpdateDecision.SKIPPED,
+            }
+            return await finish_failure(
+                self._workspace,
+                working,
+                attempt_id=attempt_id,
+                now=now,
+                reason=(
+                    "metadata database-update policy did not prove completion: "
+                    f"{policy.decision.value}: {policy.reason}"
+                ),
+                task_baseline=task_baseline,
+                attempt_snapshot=attempt_snapshot,
+                mutations=(mutation,),
+                rollback=False,
+                unknown=policy.decision is MutationUpdateDecision.UNKNOWN,
+                blocked=blocked,
+            )
+
+        try:
+            pre_verify_dump_snapshot = await create_attempt_snapshot(self._workspace)
+        except WorkspaceError as exc:
+            return await finish_failure(
+                self._workspace,
+                working,
+                attempt_id=attempt_id,
+                now=now,
+                reason=f"pre-verification workspace snapshot failed: {exc}",
+                task_baseline=task_baseline,
+                attempt_snapshot=attempt_snapshot,
+                mutations=(mutation,),
+                rollback=False,
+                blocked=True,
+            )
+        verify_dump = await self._tools.dump_objects((request.target,), scope, controls)
+        working, verify_dump_evidence = record_operation(
+            working,
+            attempt_id=attempt_id,
+            operation_id=f"{attempt_id}:6:dump_objects",
+            now=now,
+            result=verify_dump,
+        )
+        verify_dump_safety = result_scope_safety(
+            verify_dump,
+            scope,
+            expected_operation=CapabilityName.DUMP_OBJECTS,
+        )
+        if not verify_dump.succeeded or verify_dump_safety is not None:
+            if verify_dump_safety is not None:
+                return await finish_failure(
+                    self._workspace,
+                    working,
+                    attempt_id=attempt_id,
+                    now=now,
+                    reason=verify_dump_safety,
+                    task_baseline=task_baseline,
+                    attempt_snapshot=attempt_snapshot,
+                    mutations=(mutation,),
+                    rollback=False,
+                    blocked=True,
+                    blocker_evidence=verify_dump_evidence,
+                )
+            return await finish_tool_failure(
+                self._workspace,
+                working,
+                attempt_id=attempt_id,
+                now=now,
+                result=verify_dump,
+                task_baseline=task_baseline,
+                attempt_snapshot=attempt_snapshot,
+                mutations=(mutation,),
+                rollback=False,
+                evidence_ids=verify_dump_evidence,
+            )
+        verify_materialization_error = await _target_dump_error(
+            self._workspace,
+            pre_verify_dump_snapshot,
+            tuple(verify_dump.value or ()),
+            request,
+        )
+        if verify_materialization_error is not None:
+            return await finish_failure(
+                self._workspace,
+                working,
+                attempt_id=attempt_id,
+                now=now,
+                reason=f"post-update verification {verify_materialization_error}",
+                task_baseline=task_baseline,
+                attempt_snapshot=attempt_snapshot,
+                mutations=(mutation,),
+                rollback=False,
+                blocked=True,
+                blocker_evidence=verify_dump_evidence,
+            )
+
+        attestation = await self._metadata_tools.attest_attribute(request, controls)
+        working, attestation_evidence = _record_metadata_attestation(
+            working,
+            attempt_id=attempt_id,
+            operation_id=f"{attempt_id}:7:attest_attribute",
+            result=attestation,
+            now=now,
+        )
+        attestation_safety = _metadata_attestation_safety(
+            attestation,
+            request,
+            self._metadata_tools,
+        )
+        if not attestation.succeeded or attestation_safety is not None:
+            cancelled = attestation.status is OperationStatus.CANCELLED
+            reason = attestation_safety or _metadata_attestation_failure_reason(attestation)
+            return await finish_failure(
+                self._workspace,
+                working,
+                attempt_id=attempt_id,
+                now=now,
+                reason=reason,
+                task_baseline=task_baseline,
+                attempt_snapshot=attempt_snapshot,
+                mutations=(mutation,),
+                rollback=False,
+                cancelled=cancelled,
+                blocked=True,
+                blocker_evidence=attestation_evidence,
+            )
+
+        attested = attestation.attestation
+        assert attested is not None
+        try:
+            final_root_bytes = await workspace_read_bytes(self._workspace, receipt.source_path)
+            final_diff = await workspace_diff(
+                self._workspace,
+                attempt_snapshot,
+                max_patch_chars=MAX_DIFF_PATCH_CHARS,
+            )
+        except WorkspaceError as exc:
+            return await finish_failure(
+                self._workspace,
+                working,
+                attempt_id=attempt_id,
+                now=now,
+                reason=f"final metadata workspace attestation failed: {exc}",
+                task_baseline=task_baseline,
+                attempt_snapshot=attempt_snapshot,
+                mutations=(mutation,),
+                rollback=False,
+                blocked=True,
+                blocker_evidence=attestation_evidence,
+            )
+        final_sha = hashlib.sha256(final_root_bytes).hexdigest()
+        if final_sha != attested.source_sha256:
+            return await finish_failure(
+                self._workspace,
+                working,
+                attempt_id=attempt_id,
+                now=now,
+                reason="final workspace bytes changed after semantic metadata attestation",
+                task_baseline=task_baseline,
+                attempt_snapshot=attempt_snapshot,
+                mutations=(mutation,),
+                rollback=False,
+                blocked=True,
+                blocker_evidence=attestation_evidence,
+            )
+        final_paths = tuple(item.path for item in final_diff.stats)
+        if receipt.source_path not in final_paths or any(
+            not _is_target_metadata_path(path.value, receipt.source_path) for path in final_paths
+        ):
+            return await finish_failure(
+                self._workspace,
+                working,
+                attempt_id=attempt_id,
+                now=now,
+                reason="final re-dumped workspace diff is outside the requested metadata object",
+                task_baseline=task_baseline,
+                attempt_snapshot=attempt_snapshot,
+                mutations=(mutation,),
+                rollback=False,
+                blocked=True,
+                blocker_evidence=attestation_evidence,
+            )
+        final_mutation = SourceMutation(
+            SourcePath(receipt.source_path.value),
+            receipt.before_sha256,
+            final_sha,
+        )
+        working = record_source_mutation_evidence(
+            working,
+            attempt_id=attempt_id,
+            operation_id=f"{attempt_id}:7:final-source",
+            mutation=final_mutation,
+            diff=final_diff,
+            authorized_paths=tuple(SourcePath(path.value) for path in final_paths),
+            now=now,
+        )
+        working = record_diff_evidence(
+            working,
+            attempt_id=attempt_id,
+            diff=final_diff,
+            now=now,
+        )
+
+        current_attempt = working.current_attempt
+        assert current_attempt is not None
+        working = working.finish_attempt(
+            attempt_id=attempt_id,
+            finished_at=now,
+            status=AttemptStatus.SUCCEEDED,
+            changed_resources=tuple(path.value for path in final_paths),
+            tool_outcomes=current_attempt.tool_outcomes,
+            diff_evidence_ids=current_attempt.diff_evidence_ids,
+        )
+        working = working.transition(TaskStatus.VERIFYING, updated_at=now)
+        return ExecutionResult(
+            ExecutionDecision.SUCCEEDED,
+            working,
+            attempt_id,
+            (
+                "typed metadata edit passed structural validation, partial load, Designer check, "
+                "database update, fresh targeted re-dump and semantic attribute attestation"
+            ),
+            task_baseline,
+            attempt_snapshot,
+            final_diff,
+            (final_mutation,),
+            False,
+        )
+
+
+async def _target_dump_error(
+    workspace: Workspace,
+    before: WorkspaceSnapshot,
+    returned_paths: tuple[SourcePath, ...],
+    request: AddAttributeRequest,
+) -> str | None:
+    expected_root = metadata_root_source_path(request.target)
+    if SourcePath(expected_root.value) not in returned_paths:
+        return "dump did not return the exact requested metadata root source"
+    invalid_returned = tuple(
+        path for path in returned_paths if not _is_target_metadata_path(path.value, expected_root)
+    )
+    if invalid_returned:
+        return "dump returned sources outside the requested metadata object: " + ", ".join(
+            path.value for path in invalid_returned
+        )
+    try:
+        await workspace_read_bytes(workspace, expected_root)
+        materialization_diff = await workspace_diff(
+            workspace,
+            before,
+            max_patch_chars=MAX_DIFF_PATCH_CHARS,
+        )
+    except WorkspaceError as exc:
+        return f"dumped metadata root could not be attested: {exc}"
+    invalid_delta = tuple(
+        item.path
+        for item in materialization_diff.stats
+        if not _is_target_metadata_path(item.path.value, expected_root)
+    )
+    if invalid_delta:
+        return "dump changed workspace paths outside the requested metadata object: " + ", ".join(
+            path.value for path in invalid_delta
+        )
+    return None
+
+
+def _is_target_metadata_path(value: str, expected_root: WorkspacePath) -> bool:
+    if value == expected_root.value:
+        return True
+    subtree = expected_root.value.removesuffix(".xml") + "/"
+    return value.startswith(subtree)
+
+
+def _validate_preflight(
+    state: TaskState,
+    plan: Plan,
+    request: AddAttributeRequest,
+    metadata_tools: MetadataTools,
+    tools: OneCTools,
+) -> str | None:
+    if state.status is not TaskStatus.EXECUTING:
+        return "metadata attempt requires executing TaskState"
+    try:
+        validate_plan_identity(state, plan)
+    except (ExecutorValidationError, ValueError, TypeError) as exc:
+        return str(exc)
+    if plan.change_class is not PlanChangeClass.METADATA:
+        return "metadata executor requires a metadata plan"
+    if plan.expected_mutation is not ExpectedMutationClass.CONFIGURATION_CHANGE:
+        return "metadata executor requires configuration-change mutation intent"
+    if len(plan.metadata_requests) != 1 or plan.metadata_requests[0].request != request:
+        return "metadata executor requires the exact digest-bound typed metadata request"
+
+    manifest = tools.capabilities()
+    unavailable_runtime: list[str] = []
+    for name in _REQUIRED_RUNTIME_CAPABILITIES:
+        runtime_capability = manifest.get(name)
+        if runtime_capability is None:
+            unavailable_runtime.append(f"{name.value}: not declared")
+        elif not runtime_capability.available:
+            unavailable_runtime.append(
+                f"{name.value}: {runtime_capability.unavailable_reason or 'unavailable'}"
+            )
+        elif name is CapabilityName.LOAD_CHANGES and not runtime_capability.supports_partial:
+            unavailable_runtime.append(f"{name.value}(partial): partial scope unsupported")
+    if unavailable_runtime:
+        return "required metadata runtime capabilities are unavailable: " + "; ".join(
+            sorted(unavailable_runtime)
+        )
+
+    mutating_resources = tuple(item for item in plan.resources if item.mutating)
+    if (
+        len(mutating_resources) != 1
+        or mutating_resources[0].kind is not PlannedResourceKind.CONFIGURATION_TARGET
+        or mutating_resources[0].reference != request.target.reference
+    ):
+        return "metadata plan must authorize exactly the requested existing configuration target"
+    target_resource = mutating_resources[0]
+    if not target_resource.evidence_ids or target_resource.discovery_step_id is not None:
+        return (
+            "metadata target must be fully resolved by durable discovery evidence before execution"
+        )
+    if CapabilityName.LOAD_CHANGES not in plan.required_capabilities:
+        return "metadata plan does not durably authorize the required partial load"
+    required_kinds = {item.verification_kind for item in plan.acceptance_criteria if item.required}
+    if (
+        VerificationKind.DESIGNER not in required_kinds
+        or VerificationKind.DATABASE not in required_kinds
+    ):
+        return "metadata plan requires authoritative Designer and database acceptance criteria"
+    metadata_capability = metadata_tools.capabilities().get(MetadataOperationName.ADD_ATTRIBUTE)
+    if metadata_capability is None or not metadata_capability.available:
+        return "typed add-attribute metadata capability is unavailable"
+    if request.target.object_type not in metadata_capability.supported_object_types:
+        return f"metadata object type is unsupported: {request.target.object_type}"
+    if request.attribute.value_type.kind not in metadata_capability.supported_scalar_types:
+        return f"metadata attribute type is unsupported: {request.attribute.value_type.kind.value}"
+    if metadata_capability.provenance is None:
+        return "typed metadata capability is missing its tool attestation"
+    return None
+
+
+def _record_metadata_operation(
+    state: TaskState,
+    *,
+    attempt_id: str,
+    operation_id: str,
+    result: MetadataEditResult,
+    now: str,
+) -> tuple[TaskState, tuple[str, ...]]:
+    evidence_ids: list[str] = []
+    summary = [
+        f"operation={result.operation.value}",
+        f"status={result.status.value}",
+        f"target={result.request.target.reference}",
+        f"attribute={result.request.attribute.name}",
+        f"type={result.request.attribute.value_type.upstream_spec}",
+    ]
+    artifact_ref = None
+    if result.receipt is not None:
+        receipt = result.receipt
+        summary.extend(
+            (
+                f"source={receipt.source_path.value}",
+                f"before_sha256={receipt.before_sha256}",
+                f"after_sha256={receipt.after_sha256}",
+                f"tool_attestation={receipt.provenance.attestation_id}",
+            )
+        )
+        artifact_ref = f"workspace:{receipt.source_path.value}"
+    if result.failure is not None:
+        summary.extend(
+            (
+                f"failure={result.failure.kind.value}",
+                f"mutation_state={result.failure.mutation_state.value}",
+                f"retryability={result.failure.retryability.value}",
+            )
+        )
+    evidence_id = f"{operation_id}:metadata"
+    state = state.add_evidence(
+        EvidenceRef(
+            evidence_id=evidence_id,
+            kind=EvidenceKind.IMPLEMENTATION,
+            source="MetadataTools.add_attribute",
+            recorded_at=now,
+            summary="; ".join(summary)[:1800],
+            artifact_ref=artifact_ref,
+            attempt_id=attempt_id,
+            operation_id=operation_id,
+        ),
+        updated_at=now,
+    )
+    evidence_ids.append(evidence_id)
+    for index, diagnostic in enumerate(result.diagnostics, start=1):
+        diagnostic_id = f"{operation_id}:diagnostic:{index}"
+        state = state.add_evidence(
+            EvidenceRef(
+                evidence_id=diagnostic_id,
+                kind=EvidenceKind.IMPLEMENTATION,
+                source="MetadataTools.add_attribute.diagnostic",
+                recorded_at=now,
+                summary=f"{diagnostic.code}: {diagnostic.message}"[:1800],
+                attempt_id=attempt_id,
+                operation_id=operation_id,
+            ),
+            updated_at=now,
+        )
+        evidence_ids.append(diagnostic_id)
+    outcome = ToolOutcome.bounded(
+        operation_id=operation_id,
+        capability=CapabilityName.WRITE_TEXT,
+        status=_metadata_outcome_status(result.status),
+        mutation_state=_metadata_mutation_state(result),
+        recorded_at=now,
+        evidence_ids=tuple(evidence_ids),
+        failure_kind=_metadata_failure_kind(result),
+        retryability=None if result.failure is None else result.failure.retryability,
+        diagnostic=None if result.failure is None else result.failure.message,
+    )
+    state = state.record_attempt_progress(
+        attempt_id=attempt_id,
+        updated_at=now,
+        tool_outcome=outcome,
+    )
+    return state, tuple(evidence_ids)
+
+
+def _record_metadata_attestation(
+    state: TaskState,
+    *,
+    attempt_id: str,
+    operation_id: str,
+    result: MetadataAttestationResult,
+    now: str,
+) -> tuple[TaskState, tuple[str, ...]]:
+    evidence_ids: list[str] = []
+    summary = [
+        f"operation={result.operation.value}",
+        f"status={result.status.value}",
+        f"target={result.request.target.reference}",
+        f"attribute={result.request.attribute.name}",
+        f"type={result.request.attribute.value_type.upstream_spec}",
+    ]
+    artifact_ref = None
+    if result.attestation is not None:
+        item = result.attestation
+        summary.extend(
+            (
+                f"source={item.source_path.value}",
+                f"source_sha256={item.source_sha256}",
+                f"tool_attestation={item.tool_attestation}",
+            )
+        )
+        artifact_ref = f"workspace:{item.source_path.value}"
+    if result.failure is not None:
+        summary.extend(
+            (
+                f"failure={result.failure.kind.value}",
+                f"retryability={result.failure.retryability.value}",
+            )
+        )
+    evidence_id = f"{operation_id}:metadata-attestation"
+    state = state.add_evidence(
+        EvidenceRef(
+            evidence_id=evidence_id,
+            kind=EvidenceKind.IMPLEMENTATION,
+            source="MetadataTools.attest_attribute",
+            recorded_at=now,
+            summary="; ".join(summary)[:1800],
+            artifact_ref=artifact_ref,
+            attempt_id=attempt_id,
+            operation_id=operation_id,
+        ),
+        updated_at=now,
+    )
+    evidence_ids.append(evidence_id)
+    for index, diagnostic in enumerate(result.diagnostics, start=1):
+        diagnostic_id = f"{operation_id}:diagnostic:{index}"
+        state = state.add_evidence(
+            EvidenceRef(
+                evidence_id=diagnostic_id,
+                kind=EvidenceKind.IMPLEMENTATION,
+                source="MetadataTools.attest_attribute.diagnostic",
+                recorded_at=now,
+                summary=f"{diagnostic.code}: {diagnostic.message}"[:1800],
+                attempt_id=attempt_id,
+                operation_id=operation_id,
+            ),
+            updated_at=now,
+        )
+        evidence_ids.append(diagnostic_id)
+    return state, tuple(evidence_ids)
+
+
+def _metadata_outcome_status(status: OperationStatus) -> ToolOutcomeStatus:
+    return {
+        OperationStatus.SUCCEEDED: ToolOutcomeStatus.SUCCEEDED,
+        OperationStatus.FAILED: ToolOutcomeStatus.FAILED,
+        OperationStatus.UNAVAILABLE: ToolOutcomeStatus.UNAVAILABLE,
+        OperationStatus.CANCELLED: ToolOutcomeStatus.CANCELLED,
+        OperationStatus.UNKNOWN: ToolOutcomeStatus.UNKNOWN,
+    }[status]
+
+
+def _metadata_mutation_state(result: MetadataEditResult) -> MutationState:
+    if result.succeeded:
+        return MutationState.KNOWN_SUCCEEDED
+    failure = result.failure
+    assert failure is not None
+    if failure.mutation_state is ToolMutationState.UNKNOWN:
+        return MutationState.UNKNOWN
+    if failure.mutation_state is ToolMutationState.MUTATED:
+        return MutationState.KNOWN_SUCCEEDED
+    if failure.kind in {
+        MetadataFailureKind.INVALID_REQUEST,
+        MetadataFailureKind.TARGET_NOT_FOUND,
+        MetadataFailureKind.DUPLICATE_ATTRIBUTE,
+        MetadataFailureKind.SOURCE_VALIDATION,
+        MetadataFailureKind.EDITOR_STARTUP,
+        MetadataFailureKind.CANCELLED,
+    }:
+        return MutationState.NOT_RUN
+    return MutationState.KNOWN_FAILED
+
+
+def _metadata_failure_kind(result: MetadataEditResult) -> FailureKind | None:
+    failure = result.failure
+    if failure is None:
+        return None
+    if failure.kind in {
+        MetadataFailureKind.INVALID_REQUEST,
+        MetadataFailureKind.TARGET_NOT_FOUND,
+        MetadataFailureKind.DUPLICATE_ATTRIBUTE,
+    }:
+        return FailureKind.INVALID_INPUT
+    if failure.kind is MetadataFailureKind.SOURCE_VALIDATION:
+        return (
+            FailureKind.SOURCE_VALIDATION
+            if failure.mutation_state is ToolMutationState.NOT_MUTATED
+            else FailureKind.INTERNAL
+        )
+    if failure.kind is MetadataFailureKind.EDITOR_STARTUP:
+        return FailureKind.TOOL_STARTUP
+    if failure.kind is MetadataFailureKind.TIMEOUT:
+        return FailureKind.TIMEOUT
+    if failure.kind is MetadataFailureKind.CANCELLED:
+        return FailureKind.CANCELLED
+    if failure.kind is MetadataFailureKind.UNKNOWN_STATE:
+        return FailureKind.UNKNOWN_STATE
+    return FailureKind.INTERNAL
+
+
+def _metadata_attestation_safety(
+    result: MetadataAttestationResult,
+    request: AddAttributeRequest,
+    metadata_tools: MetadataTools,
+) -> str | None:
+    if result.operation is not MetadataOperationName.ADD_ATTRIBUTE or result.request != request:
+        return "metadata attestation returned a mismatched semantic request"
+    if not result.succeeded:
+        return None
+    item = result.attestation
+    assert item is not None
+    expected_root = metadata_root_source_path(request.target)
+    if (
+        item.target != request.target
+        or item.attribute != request.attribute
+        or item.source_path != expected_root
+    ):
+        return "metadata attestation does not describe the exact requested target/source"
+    capability = metadata_tools.capabilities().get(MetadataOperationName.ADD_ATTRIBUTE)
+    expected_attestation = (
+        None
+        if capability is None or capability.provenance is None
+        else capability.provenance.attestation_id
+    )
+    if expected_attestation is None or item.tool_attestation != expected_attestation:
+        return "metadata attestation does not match the declared repository tool attestation"
+    return None
+
+
+def _metadata_failure_reason(result: MetadataEditResult) -> str:
+    if result.failure is None:
+        return f"metadata operation ended as {result.status.value} without structured failure"
+    prefix = "typed metadata edit failed"
+    if result.failure.kind is MetadataFailureKind.UNKNOWN_STATE:
+        prefix = "typed metadata edit mutation state is unknown"
+    return f"{prefix}: {result.failure.kind.value}: {result.failure.message}"
+
+
+def _metadata_attestation_failure_reason(result: MetadataAttestationResult) -> str:
+    if result.failure is None:
+        return f"metadata attestation ended as {result.status.value} without structured failure"
+    return (
+        "post-update typed metadata attestation failed: "
+        f"{result.failure.kind.value}: {result.failure.message}"
+    )
+
+
+def _blocked_before_attempt(state: TaskState, reason: str, *, now: str) -> ExecutionResult:
+    blocked = state
+    if state.status is TaskStatus.EXECUTING:
+        try:
+            blocked = state.transition(
+                TaskStatus.BLOCKED,
+                updated_at=now,
+                blocker=Blocker(BlockerKind.SAFETY_BOUNDARY, reason[:2048]),
+            )
+        except TaskStateError:
+            blocked = state
+    return ExecutionResult(ExecutionDecision.BLOCKED, blocked, None, reason)
+
+
+__all__ = ["MetadataExecutor"]

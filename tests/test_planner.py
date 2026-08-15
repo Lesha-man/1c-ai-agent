@@ -394,7 +394,7 @@ async def test_over_broad_and_unrelated_evidence_are_rejected() -> None:
         tools,
     ).plan(state, _bundle(state, path="Configuration.xml"), now=NOW)
     assert broad_result.state.status is TaskStatus.BLOCKED
-    assert "broad/full" in broad_result.reason
+    assert "typed metadata request" in broad_result.reason
 
     regular = _state()
     other = _plan(regular, path="CommonModules/Other/Ext/Module.bsl")

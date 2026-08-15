@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
+from tools.metadata import metadata_root_source_path
 from tools.onec import (
     DEFAULT_CONTROLS,
     Capability,
@@ -486,7 +487,7 @@ class OneCMcpTools:
                     "confirm": True,
                     "storage_captured": False,
                     "storage_aligned": False,
-                    "confirm_parent_object": False,
+                    "confirm_parent_object": _confirm_parent_object_load(paths, objects),
                     "target": "dev",
                     "manage_session": False,
                     "force_close": False,
@@ -691,6 +692,29 @@ def _metadata_scope_objects(scope: OperationScope) -> list[str]:
     if len(objects) != len(scope.resources):
         return []
     return objects
+
+
+def _confirm_parent_object_load(paths: Sequence[SourcePath], objects: Sequence[str]) -> bool:
+    expected_roots: list[str] = []
+    for value in objects:
+        parts = value.split(".")
+        if len(parts) != 2:
+            continue
+        try:
+            root = metadata_root_source_path(ConfigurationTarget(parts[0], parts[1]))
+        except ValueError:
+            return False
+        expected_roots.append(root.value.casefold())
+    if not expected_roots:
+        return False
+    root_source_paths = [
+        path.value.casefold()
+        for path in paths
+        if len(path.value.split("/")) == 2 and path.value.casefold().endswith(".xml")
+    ]
+    return all(
+        root_source_paths.count(root) >= expected_roots.count(root) for root in set(expected_roots)
+    )
 
 
 def _under_root(root: Path, path: SourcePath) -> Path:

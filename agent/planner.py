@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from tools.metadata import MetadataTools
 from tools.model import (
     DEFAULT_MODEL_CONTROLS,
     ModelContractError,
@@ -27,6 +28,7 @@ from ._planner_tools import execute_follow_up
 from ._planner_types import (
     PLAN_SCHEMA_VERSION,
     ExpectedMutationClass,
+    MetadataPlanRequest,
     Plan,
     PlanChangeClass,
     PlannedResource,
@@ -55,10 +57,12 @@ class Planner:
         model: ModelGateway,
         tools: OneCTools,
         *,
+        metadata_tools: MetadataTools | None = None,
         budget: PlannerBudget = _DEFAULT_PLANNER_BUDGET,
     ) -> None:
         self._model = model
         self._tools = tools
+        self._metadata_tools = metadata_tools
         self._budget = budget
 
     async def plan(
@@ -91,6 +95,9 @@ class Planner:
         seen_calls: set[tuple[object, ...]] = set()
         seen_call_ids: set[str] = set()
         manifest = self._tools.capabilities()
+        metadata_manifest = (
+            None if self._metadata_tools is None else self._metadata_tools.capabilities()
+        )
         available = frozenset(
             capability.name for capability in manifest.capabilities if capability.available
         )
@@ -107,6 +114,7 @@ class Planner:
                     follow_up=tuple(follow_up),
                     turn=turn,
                     budget=self._budget,
+                    metadata_manifest=metadata_manifest,
                 )
             except ModelContractError as exc:
                 return self._blocked_result(
@@ -224,6 +232,7 @@ class Planner:
                     capability_effects=capability_effects,
                     initial_evidence_ids=initial_evidence_ids,
                     follow_up_evidence=follow_up_evidence,
+                    metadata_manifest=metadata_manifest,
                 )
             except PlannerUnsupportedError as exc:
                 return self._non_plan_result(
@@ -374,6 +383,7 @@ def _validate_discovery_binding(
 __all__ = [
     "PLAN_SCHEMA_VERSION",
     "ExpectedMutationClass",
+    "MetadataPlanRequest",
     "Plan",
     "PlanChangeClass",
     "PlanStep",

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from tools.metadata import MetadataOperationName, MetadataScalarKind
 from tools.model import JsonProperty, JsonSchema, JsonType
 from tools.onec import CapabilityName
 
@@ -138,6 +139,59 @@ _CRITERION = JsonSchema(
     ),
     max_properties=3,
 )
+_METADATA_TARGET = JsonSchema(
+    JsonType.OBJECT,
+    properties=(
+        JsonProperty("object_type", _ID),
+        JsonProperty("name", _ID),
+    ),
+    max_properties=2,
+)
+_METADATA_TYPE = JsonSchema(
+    JsonType.OBJECT,
+    properties=(
+        JsonProperty(
+            "kind",
+            _enum_schema(tuple(item.value for item in MetadataScalarKind)),
+        ),
+        JsonProperty(
+            "string_length",
+            JsonSchema(JsonType.INTEGER, minimum=1, maximum=1024),
+            required=False,
+        ),
+        JsonProperty(
+            "number_digits",
+            JsonSchema(JsonType.INTEGER, minimum=1, maximum=31),
+            required=False,
+        ),
+        JsonProperty(
+            "number_fraction_digits",
+            JsonSchema(JsonType.INTEGER, minimum=0, maximum=31),
+            required=False,
+        ),
+    ),
+    max_properties=4,
+)
+_METADATA_ATTRIBUTE = JsonSchema(
+    JsonType.OBJECT,
+    properties=(
+        JsonProperty("name", _ID),
+        JsonProperty("value_type", _METADATA_TYPE),
+    ),
+    max_properties=2,
+)
+_METADATA_REQUEST = JsonSchema(
+    JsonType.OBJECT,
+    properties=(
+        JsonProperty(
+            "operation",
+            _enum_schema(tuple(item.value for item in MetadataOperationName)),
+        ),
+        JsonProperty("target", _METADATA_TARGET),
+        JsonProperty("attribute", _METADATA_ATTRIBUTE),
+    ),
+    max_properties=3,
+)
 _PLAN = JsonSchema(
     JsonType.OBJECT,
     properties=(
@@ -221,12 +275,21 @@ _PLAN = JsonSchema(
             ),
         ),
         JsonProperty(
+            "metadata_requests",
+            JsonSchema(
+                JsonType.ARRAY,
+                items=_METADATA_REQUEST,
+                max_items=1,
+            ),
+            required=False,
+        ),
+        JsonProperty(
             "broad_change_justification",
             _TEXT,
             required=False,
         ),
     ),
-    max_properties=18,
+    max_properties=19,
 )
 
 PLANNER_OUTPUT_SCHEMA = JsonSchema(

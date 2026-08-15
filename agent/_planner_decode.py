@@ -3,6 +3,14 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
+from tools.metadata import (
+    AddAttributeRequest,
+    MetadataAttributeDefinition,
+    MetadataAttributeType,
+    MetadataCapabilityManifest,
+    MetadataOperationName,
+    MetadataScalarKind,
+)
 from tools.onec import (
     CapabilityName,
     ConfigurationTarget,
@@ -19,6 +27,7 @@ from ._planner_identity import expected_plan_id
 from ._planner_types import (
     PLAN_SCHEMA_VERSION,
     ExpectedMutationClass,
+    MetadataPlanRequest,
     Plan,
     PlanChangeClass,
     PlannedResource,
@@ -40,6 +49,7 @@ def decode_plan(
     available_capabilities: frozenset[CapabilityName],
     follow_up_evidence: EvidenceRefs,
     initial_evidence_ids: frozenset[str] | None = None,
+    metadata_manifest: MetadataCapabilityManifest | None = None,
 ) -> Plan:
     revision = len(state.plan_revisions) + 1
     if value["schema_version"] != PLAN_SCHEMA_VERSION:
@@ -60,6 +70,11 @@ def decode_plan(
         raise PlannerUnsupportedError(
             f"plan requires unavailable semantic capabilities: {unavailable}"
         )
+
+    metadata_requests = tuple(
+        _decode_metadata_request(item) for item in value.get("metadata_requests", [])
+    )
+    _validate_metadata_capabilities(metadata_requests, metadata_manifest)
 
     evidence_refs = _discovery_evidence_refs(discovery, initial_evidence_ids)
     evidence_refs.update(follow_up_evidence)
@@ -91,8 +106,60 @@ def decode_plan(
             state,
         ),
         provenance_ids=provenance_ids,
+        metadata_requests=metadata_requests,
         broad_change_justification=value.get("broad_change_justification"),
     )
+
+
+def _decode_metadata_request(value: dict[str, Any]) -> MetadataPlanRequest:
+    target = value["target"]
+    attribute = value["attribute"]
+    value_type = attribute["value_type"]
+    request = AddAttributeRequest(
+        ConfigurationTarget(target["object_type"], target["name"]),
+        MetadataAttributeDefinition(
+            attribute["name"],
+            MetadataAttributeType(
+                MetadataScalarKind(value_type["kind"]),
+                string_length=value_type.get("string_length"),
+                number_digits=value_type.get("number_digits"),
+                number_fraction_digits=value_type.get("number_fraction_digits"),
+            ),
+        ),
+    )
+    return MetadataPlanRequest(MetadataOperationName(value["operation"]), request)
+
+
+def _validate_metadata_capabilities(
+    requests: tuple[MetadataPlanRequest, ...],
+    manifest: MetadataCapabilityManifest | None,
+) -> None:
+    if not requests:
+        return
+    if manifest is None:
+        raise PlannerUnsupportedError(
+            "plan requires metadata authoring but no metadata tools are configured"
+        )
+    for planned in requests:
+        capability = manifest.get(planned.operation)
+        if capability is None or not capability.available:
+            reason = (
+                "not declared"
+                if capability is None
+                else capability.unavailable_reason or "unavailable"
+            )
+            raise PlannerUnsupportedError(
+                f"metadata operation {planned.operation.value!r} is unavailable: {reason}"
+            )
+        request = planned.request
+        if request.target.object_type not in capability.supported_object_types:
+            raise PlannerUnsupportedError(
+                f"metadata object type {request.target.object_type!r} is unsupported"
+            )
+        if request.attribute.value_type.kind not in capability.supported_scalar_types:
+            raise PlannerUnsupportedError(
+                f"metadata scalar type {request.attribute.value_type.kind.value!r} is unsupported"
+            )
 
 
 def _discovery_evidence_refs(

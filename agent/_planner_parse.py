@@ -4,6 +4,7 @@ import json
 from collections.abc import Mapping
 from typing import Any, cast
 
+from tools.metadata import MetadataCapabilityManifest
 from tools.onec import CapabilityName, MutationEffect
 
 from ._planner_decode import EvidenceRefs, decode_plan
@@ -37,6 +38,7 @@ def parse_planning_output(
     capability_effects: Mapping[CapabilityName, MutationEffect],
     follow_up_evidence: EvidenceRefs,
     initial_evidence_ids: frozenset[str] | None = None,
+    metadata_manifest: MetadataCapabilityManifest | None = None,
 ) -> tuple[PlanningDecision, str, Plan | None]:
     canonical = planner_output_schema().validate_json(
         payload,
@@ -70,6 +72,7 @@ def parse_planning_output(
         available_capabilities=available_capabilities,
         initial_evidence_ids=initial_evidence_ids,
         follow_up_evidence=follow_up_evidence,
+        metadata_manifest=metadata_manifest,
     )
     validate_plan_semantics(plan, capability_effects)
 
