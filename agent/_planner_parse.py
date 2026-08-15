@@ -17,6 +17,7 @@ from ._planner_types import (
 )
 from ._planner_validate import validate_plan_semantics
 from .discovery import DiscoveryBundle
+from .form_intent import validate_form_plan
 from .state import TaskState
 
 _AMBIGUITY_MARKERS = (
@@ -75,6 +76,7 @@ def parse_planning_output(
         metadata_manifest=metadata_manifest,
     )
     validate_plan_semantics(plan, capability_effects)
+    validate_form_plan(plan)
 
     if ambiguous:
         _validate_ambiguity_resolution(plan, discovery, follow_up_evidence)

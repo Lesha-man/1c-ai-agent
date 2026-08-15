@@ -36,6 +36,7 @@ from ._planner_types import (
     PlannerValidationError,
 )
 from .discovery import DiscoveryBundle, resolve_source_resource
+from .form_intent import form_evidence_reference
 from .state import TaskState
 
 EvidenceRefs = Mapping[str, frozenset[str]]
@@ -228,7 +229,8 @@ def _validate_provenance(
         linked_refs = {
             ref for evidence_id in resource.evidence_ids for ref in evidence_refs[evidence_id]
         }
-        if resource.reference not in linked_refs:
+        form_parent = form_evidence_reference(resource)
+        if resource.reference not in linked_refs and form_parent not in linked_refs:
             raise PlannerValidationError(
                 f"mutating resource {resource.resource_id!r} is not "
                 "linked to its cited discovery evidence"
