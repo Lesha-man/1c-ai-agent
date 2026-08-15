@@ -169,9 +169,7 @@ async def test_fault_report_write_failure_does_not_corrupt_task_history(
     ) -> int:
         if self == injected_path:
             raise OSError("injected report write failure")
-        return original_write_text(
-            self, data, encoding=encoding, errors=errors, newline=newline
-        )
+        return original_write_text(self, data, encoding=encoding, errors=errors, newline=newline)
 
     monkeypatch.setattr(Path, "write_text", _fail_injected_report)
     with pytest.raises(OSError, match="injected report write failure"):
