@@ -397,7 +397,7 @@ def _manifest_from_dict(value: object) -> RuntimeManifest:
     )
 
 
-def _mutation_window_to_dict(marker: MutationWindow) -> JsonObject:
+def _mutation_window_to_dict(marker: MutationWindow) -> dict[str, object]:
     return {
         "schema_version": marker.schema_version,
         "task_id": marker.task_id,
