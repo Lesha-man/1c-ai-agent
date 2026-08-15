@@ -1,12 +1,13 @@
 from __future__ import annotations
 
 import json
+import shutil
 from pathlib import Path
 from typing import Any, cast
 
 import pytest
 
-import tests.golden.pack as pack
+from tests.golden import pack
 from tests.golden.pack import GoldenPackError
 
 
@@ -125,7 +126,7 @@ def test_failed_materialization_removes_only_new_owned_destination(
         (target / "partial.txt").write_text("partial", encoding="utf-8")
         raise OSError("simulated copy failure")
 
-    monkeypatch.setattr(pack.shutil, "copytree", broken_copytree)
+    monkeypatch.setattr(shutil, "copytree", broken_copytree)
 
     with pytest.raises(GoldenPackError, match="golden materialization failed"):
         pack.materialize_task("code-business-rule", destination)

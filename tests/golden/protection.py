@@ -35,7 +35,7 @@ def _protected_files(root: Path, paths: tuple[str, ...]) -> tuple[Path, ...]:
     root = root.resolve()
     files: set[Path] = set()
     for raw in paths:
-        core = raw[:-1] if raw.endswith("/") else raw
+        core = raw.removesuffix("/")
         safe = _safe_relative_path(core, "protected repository path")
         relative = Path(safe)
         target = (root / relative).resolve()

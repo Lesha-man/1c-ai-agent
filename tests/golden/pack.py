@@ -23,9 +23,7 @@ _REQUIRED_FAMILIES = frozenset(
         "cleanup-recovery",
     }
 )
-_POSITIVE_AUTHORITATIVE_KINDS = frozenset(
-    {"source-semantic", "designer", "enterprise", "metadata"}
-)
+_POSITIVE_AUTHORITATIVE_KINDS = frozenset({"source-semantic", "designer", "enterprise", "metadata"})
 _COVERAGE_STATUSES = frozenset({"active", "not-supported-yet"})
 _REQUIRED_TASK_KEYS = frozenset(
     {
@@ -232,8 +230,7 @@ def _validate_oracle(task_id: str, oracle: Mapping[str, Any]) -> None:
         raise GoldenPackError(f"oracle {task_id} assertions must be objects")
     assertion_objects = tuple(cast(dict[str, Any], item) for item in assertions)
     if not any(
-        item.get("kind") in _POSITIVE_AUTHORITATIVE_KINDS
-        and item.get("authoritative") is True
+        item.get("kind") in _POSITIVE_AUTHORITATIVE_KINDS and item.get("authoritative") is True
         for item in assertion_objects
     ):
         raise GoldenPackError(f"oracle {task_id} lacks positive authoritative acceptance")
