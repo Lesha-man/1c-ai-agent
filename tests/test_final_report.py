@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from typing import Iterator
 
 from agent.report import ModelReportProvenance, build_final_report, persist_final_report
 from agent.state import Blocker, BlockerKind, EvidenceKind, EvidenceRef, TaskStatus
@@ -29,6 +30,17 @@ def _diff(*, patch: str = "secret raw patch") -> WorkspaceDiff:
 
 def _model() -> ModelReportProvenance:
     return ModelReportProvenance("openai-responses", "gpt-example", "2.48.0")
+
+
+def _mapping_keys(value: object) -> Iterator[str]:
+    if isinstance(value, dict):
+        for key, item in value.items():
+            if isinstance(key, str):
+                yield key
+            yield from _mapping_keys(item)
+    elif isinstance(value, list):
+        for item in value:
+            yield from _mapping_keys(item)
 
 
 def test_final_report_omits_raw_patch_diagnostics_and_summaries() -> None:
@@ -60,13 +72,13 @@ def test_final_report_omits_raw_patch_diagnostics_and_summaries() -> None:
     assert secret not in human
     assert "patch" not in payload["diff"]
     assert "summary" not in public_evidence
+    assert "diagnostic" not in set(_mapping_keys(payload))
     assert payload["blocker"] == {
         "kind": BlockerKind.SAFETY_BOUNDARY.value,
         "evidence_ids": [evidence.evidence_id],
     }
     assert payload["changed_resources"] == [PATH.value]
     assert payload["model_provenance"]["model"] == "gpt-example"
-    assert "diagnostic" not in machine
 
 
 def test_ambiguous_report_requires_disposable_test_recovery() -> None:

@@ -179,7 +179,9 @@ def persist_final_report(task_dir: Path, report: FinalReport) -> Path:
     try:
         info = original.lstat()
     except OSError as exc:
-        raise FinalReportError("task directory is unavailable for final report persistence") from exc
+        raise FinalReportError(
+            "task directory is unavailable for final report persistence"
+        ) from exc
     if not stat.S_ISDIR(info.st_mode) or original.is_symlink():
         raise FinalReportError("task directory must be a real directory")
     directory = original.resolve(strict=True)
