@@ -5,6 +5,7 @@ import math
 import time
 from collections.abc import Callable, Mapping
 
+from tools.forms import FormTools
 from tools.metadata import MetadataTools
 from tools.onec import DEFAULT_CONTROLS, CapabilityName, OneCTools, OperationControls
 from tools.workspace import Workspace
@@ -27,6 +28,7 @@ from ._orchestrator_types import (
 )
 from ._planner_types import Plan, PlanChangeClass
 from .executor import CodeExecutor
+from .form_executor import FormExecutor
 from .metadata_plan_executor import MetadataPlanExecutor
 from .retry import (
     CorrectiveAction,
@@ -57,6 +59,7 @@ class RepairOrchestrator(_RepairStopMixin):
         retry: RetryController,
         *,
         metadata_tools: MetadataTools | None = None,
+        form_tools: FormTools | None = None,
         max_repair_model_turns: int = _MAX_REPAIR_MODEL_TURNS,
         max_loop_seconds: float = _MAX_LOOP_SECONDS,
         disposable_fixture_reconciler: DisposableFixtureReconciler | None = None,
@@ -71,6 +74,9 @@ class RepairOrchestrator(_RepairStopMixin):
             None
             if metadata_tools is None
             else MetadataPlanExecutor(metadata_tools, tools, workspace)
+        )
+        self._form_executor = (
+            None if form_tools is None else FormExecutor(form_tools, tools, workspace)
         )
         self._verifier = AcceptanceVerifier(tools)
         self._retry = retry
@@ -99,12 +105,30 @@ class RepairOrchestrator(_RepairStopMixin):
             now=initial_now,
         )
         metadata_plan = plan.change_class is PlanChangeClass.METADATA
+        form_plan = plan.change_class is PlanChangeClass.FORM
         if metadata_plan:
             reason: str | None = None
             if self._metadata_executor is None:
                 reason = "typed metadata repair loop requires an injected MetadataTools executor"
             elif edits:
                 reason = "typed metadata repair loop cannot accept generic SourceEdit mutations"
+            if reason is not None:
+                blocked_state = working.transition(
+                    TaskStatus.BLOCKED,
+                    updated_at=initial_now,
+                    blocker=Blocker(BlockerKind.SAFETY_BOUNDARY, reason),
+                )
+                return OrchestrationResult(
+                    OrchestrationDecision.BLOCKED,
+                    blocked_state,
+                    reason,
+                )
+        if form_plan:
+            reason = None
+            if self._form_executor is None:
+                reason = "semantic form repair loop requires an injected FormTools executor"
+            elif edits:
+                reason = "semantic form repair loop cannot accept generic SourceEdit mutations"
             if reason is not None:
                 blocked_state = working.transition(
                     TaskStatus.BLOCKED,
@@ -153,6 +177,15 @@ class RepairOrchestrator(_RepairStopMixin):
                 if metadata_plan:
                     assert self._metadata_executor is not None
                     execution = await self._metadata_executor.execute(
+                        working,
+                        plan,
+                        attempt_id=attempt_id,
+                        now=now(),
+                        controls=controls,
+                    )
+                elif form_plan:
+                    assert self._form_executor is not None
+                    execution = await self._form_executor.execute(
                         working,
                         plan,
                         attempt_id=attempt_id,
