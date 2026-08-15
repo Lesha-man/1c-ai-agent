@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from typing import cast
 
@@ -185,4 +186,9 @@ async def test_fault_report_write_failure_does_not_corrupt_task_history(
     if Path("ci-results").is_dir():
         assert artifact == Path("ci-results/fault-matrix-persistence.json")
         assert artifact is not None and artifact.is_file()
+        payload = json.loads(artifact.read_text(encoding="utf-8"))
+        assert {row["case_id"] for row in payload["rows"]} == {
+            "unknown-mutation-persistence-roundtrip",
+            "report-write-failure-history-preserved",
+        }
     assert persistence_report.passed, persistence_report.to_json()
