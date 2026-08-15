@@ -158,15 +158,17 @@ class FormExecutor:
                 rollback=True,
                 evidence_ids=dump_evidence,
             )
-        if form_path not in tuple(dump.value or ()):
+        try:
+            await workspace_read_bytes(self._workspace, form_workspace_path)
+        except WorkspaceError as exc:
             return await finish_failure(
                 self._workspace,
                 working,
                 attempt_id=attempt_id,
                 now=now,
                 reason=(
-                    "targeted dump did not materialize the discovered managed-form source: "
-                    f"{form_path.value}"
+                    "targeted dump did not materialize the discovered managed-form source "
+                    f"{form_path.value}: {exc}"
                 ),
                 task_baseline=task_baseline,
                 attempt_snapshot=pre_dump_snapshot,
@@ -555,20 +557,6 @@ class FormExecutor:
                 mutations=(mutation,),
                 rollback=False,
                 evidence_ids=verify_dump_evidence,
-            )
-        if form_path not in tuple(verify_dump.value or ()):
-            return await finish_failure(
-                self._workspace,
-                working,
-                attempt_id=attempt_id,
-                now=now,
-                reason="post-load dump omitted the managed Form.xml",
-                task_baseline=task_baseline,
-                attempt_snapshot=attempt_snapshot,
-                mutations=(mutation,),
-                rollback=False,
-                blocked=True,
-                blocker_evidence=verify_dump_evidence,
             )
         try:
             redumped = await workspace_read_bytes(self._workspace, form_workspace_path)
