@@ -134,3 +134,17 @@ def test_runtime_store_rejects_manifest_unknown_fields(tmp_path: Path) -> None:
 
     with pytest.raises(RuntimeStoreError, match="keys mismatch"):
         store.load_manifest()
+
+
+def test_runtime_store_rejects_plan_content_not_bound_to_state_digest(tmp_path: Path) -> None:
+    state, plan = _state_and_plan()
+    store = TaskRunStore(tmp_path / "task-1")
+    store.initialize(state, _manifest(state.task_id, state_sha256(state), tmp_path))
+    store.save_plan(plan)
+    plan_path = store.task_dir / "plan.json"
+    payload = json.loads(plan_path.read_text(encoding="utf-8"))
+    payload["rationale"] = "forged same-task executable plan"
+    plan_path.write_text(json.dumps(payload), encoding="utf-8")
+
+    with pytest.raises(RuntimeStoreError, match="digest does not match"):
+        store.load_plan()

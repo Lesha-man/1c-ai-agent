@@ -15,7 +15,7 @@ from tools.workspace import SnapshotFile, SnapshotId, WorkspacePath, WorkspaceSn
 from ._planner_identity import canonical_plan_digest
 from ._planner_types import Plan
 from .plan_codec import plan_from_dict, plan_to_dict
-from .state import TaskState, TaskStateError
+from .state import TaskState, TaskStateError, TaskStatus
 
 JsonScalar: TypeAlias = str | int | bool | None
 JsonValue: TypeAlias = JsonScalar | list["JsonValue"] | dict[str, "JsonValue"]
@@ -181,6 +181,7 @@ class TaskRunStore:
         state = self.load_state()
         if plan.task_id != state.task_id or plan.task_goal != state.goal:
             raise RuntimeStoreError("persisted plan is bound to a different task")
+        _assert_plan_state_binding(state, plan)
         return plan
 
     def save_plan(self, plan: Plan) -> str:
@@ -342,6 +343,23 @@ def config_fingerprint(payload: object) -> str:
         separators=(",", ":"),
     ).encode("utf-8")
     return hashlib.sha256(encoded).hexdigest()
+
+
+def _assert_plan_state_binding(state: TaskState, plan: Plan) -> None:
+    if not state.plan_revisions:
+        if state.status in {TaskStatus.CREATED, TaskStatus.DISCOVERING, TaskStatus.PLANNING}:
+            return
+        raise RuntimeStoreError("persisted executable phase has no durable plan revision")
+    revision = state.plan_revisions[-1]
+    if revision.plan_id != plan.plan_id or revision.revision != plan.revision:
+        raise RuntimeStoreError("persisted plan does not match the latest durable plan revision")
+    digest = canonical_plan_digest(plan)
+    evidence_id = f"{plan.plan_id}:canonical-digest"
+    if evidence_id not in revision.evidence_ids:
+        raise RuntimeStoreError("durable plan revision is missing canonical digest evidence")
+    evidence = next((item for item in state.evidence if item.evidence_id == evidence_id), None)
+    if evidence is None or evidence.artifact_ref != f"plan-digest:sha256:{digest}":
+        raise RuntimeStoreError("persisted plan digest does not match durable TaskState evidence")
 
 
 def _manifest_to_dict(manifest: RuntimeManifest) -> JsonObject:
