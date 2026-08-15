@@ -136,7 +136,9 @@ def validate_documentation_pack() -> dict[str, object]:
             wrong_version_traps += 1
 
     if len(documentation_tasks) < 3:
-        raise GoldenPackError("Golden pack requires at least three supported documentation eval tasks")
+        raise GoldenPackError(
+            "Golden pack requires at least three supported documentation eval tasks"
+        )
     if wrong_version_traps < 1:
         raise GoldenPackError("Golden documentation evals require at least one wrong-version trap")
 
@@ -156,7 +158,9 @@ def validate_documentation_pack() -> dict[str, object]:
         for item in documentation_tasks
     }
     if covered != expected:
-        raise GoldenPackError("documentation coverage must exactly enumerate documentation eval tasks")
+        raise GoldenPackError(
+            "documentation coverage must exactly enumerate documentation eval tasks"
+        )
     if coverage.get("status") != "active":
         raise GoldenPackError("documentation coverage must be active")
 
@@ -187,7 +191,9 @@ def grade_documentation_eval(
         raise GoldenPackError(f"documentation task {task_id} has no hidden oracle")
     oracle = _parse_documentation_oracle(oracle_raw, task_id)
     manifest_version = _platform_version(pack.load_manifest())
-    version = _normalize_version(configured_version or manifest_version, "benchmark platform version")
+    version = _normalize_version(
+        configured_version or manifest_version, "benchmark platform version"
+    )
     if version != manifest_version or version != oracle.requested_version:
         raise GoldenPackError("benchmark configured platform version disagrees with Golden oracle")
 
@@ -397,9 +403,7 @@ def _evaluate_evidence(
             evidence_id,
             "documentation consumption references are malformed",
         )
-    if not any(
-        cast(str, item).startswith(_ALLOWED_CONSUMPTION_PREFIXES) for item in consumed_by
-    ):
+    if not any(cast(str, item).startswith(_ALLOWED_CONSUMPTION_PREFIXES) for item in consumed_by):
         return _retrieved_not_consumed(
             evidence_id,
             "documentation evidence was not consumed by a plan or corrective context",
@@ -429,9 +433,7 @@ def _retrieved_not_consumed(evidence_id: str, reason: str) -> _EvidenceDecision:
     return _EvidenceDecision(evidence_id, True, False, False, reason)
 
 
-def _parse_documentation_oracle(
-    oracle: Mapping[str, object], task_id: str
-) -> DocumentationOracle:
+def _parse_documentation_oracle(oracle: Mapping[str, object], task_id: str) -> DocumentationOracle:
     value = _mapping(
         oracle.get("documentation_evidence"),
         f"oracle {task_id}.documentation_evidence",
@@ -446,7 +448,9 @@ def _parse_documentation_oracle(
     try:
         accepted_sources = tuple(DocumentationSource(item) for item in source_values)
     except ValueError as exc:
-        raise GoldenPackError(f"oracle {task_id} contains a non-official documentation source") from exc
+        raise GoldenPackError(
+            f"oracle {task_id} contains a non-official documentation source"
+        ) from exc
     if len(accepted_sources) != len(set(accepted_sources)):
         raise GoldenPackError(f"oracle {task_id} accepted_sources contains duplicates")
 
@@ -526,7 +530,7 @@ def _evidence_version(value: object) -> tuple[str | None, bool]:
 
 def _valid_timestamp(value: str) -> bool:
     try:
-        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        parsed = datetime.fromisoformat(value)
     except ValueError:
         return False
     return parsed.tzinfo is not None and parsed.utcoffset() is not None
