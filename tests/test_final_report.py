@@ -1,8 +1,8 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Iterator
 from pathlib import Path
-from typing import Iterator
 
 from agent.report import ModelReportProvenance, build_final_report, persist_final_report
 from agent.state import Blocker, BlockerKind, EvidenceKind, EvidenceRef, TaskStatus
