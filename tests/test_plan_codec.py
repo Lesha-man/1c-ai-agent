@@ -35,7 +35,7 @@ def test_plan_codec_rejects_unknown_fields() -> None:
         plan_from_dict(payload)
 
 
-def test_plan_codec_revalidates_tampered_execution_contract() -> None:
+def test_plan_codec_revalidates_tampered_source_path() -> None:
     _, plan = code_state_and_plan()
     payload = deepcopy(plan_to_dict(plan))
     resources = payload["resources"]
@@ -43,6 +43,19 @@ def test_plan_codec_revalidates_tampered_execution_contract() -> None:
     resource = resources[0]
     assert isinstance(resource, dict)
     resource["reference"] = "../outside.bsl"
+
+    with pytest.raises(PlanCodecError, match="invalid persisted plan"):
+        plan_from_dict(payload)
+
+
+def test_plan_codec_revalidates_tampered_configuration_target() -> None:
+    _, plan = metadata_state_and_plan()
+    payload = deepcopy(plan_to_dict(plan))
+    resources = payload["resources"]
+    assert isinstance(resources, list)
+    resource = resources[0]
+    assert isinstance(resource, dict)
+    resource["reference"] = "Catalogs/Unsafe"
 
     with pytest.raises(PlanCodecError, match="invalid persisted plan"):
         plan_from_dict(payload)

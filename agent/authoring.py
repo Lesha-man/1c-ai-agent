@@ -30,6 +30,7 @@ from .state import TaskState, TaskStatus
 _MAX_SOURCE_CHARS = 16_000
 _MAX_CONTEXT_CHARS = 48_000
 _MAX_EDITS = 12
+_EDIT_KEYS = frozenset({"path", "expected_sha256", "content"})
 
 
 class InitialAuthoringDecision(StrEnum):
@@ -186,6 +187,7 @@ def _authoring_context(
     plan: Plan,
     sources: tuple[_CurrentSource, ...],
 ) -> str:
+    provenance_ids = set(plan.provenance_ids)
     relevant_evidence = [
         {
             "evidence_id": item.evidence_id,
@@ -194,7 +196,7 @@ def _authoring_context(
             "artifact_ref": item.artifact_ref,
         }
         for item in state.evidence
-        if item.evidence_id in set(plan.provenance_ids)
+        if item.evidence_id in provenance_ids
         or "skill" in item.source.casefold()
         or "skill" in item.evidence_id.casefold()
     ][-16:]
@@ -238,6 +240,8 @@ def _authoring_context(
 def _parse_edits(payload: object) -> tuple[SourceEdit, ...]:
     if not isinstance(payload, dict):
         raise TypeError("initial implementation output must be an object")
+    if set(payload) != {"edits"}:
+        raise ValueError("initial implementation output contains unexpected fields")
     raw_edits = payload["edits"]
     if not isinstance(raw_edits, list):
         raise TypeError("edits must be an array")
@@ -247,13 +251,18 @@ def _parse_edits(payload: object) -> tuple[SourceEdit, ...]:
     for value in raw_edits:
         if not isinstance(value, dict):
             raise TypeError("edit must be an object")
-        edits.append(
-            SourceEdit(
-                SourcePath(str(value["path"])),
-                str(value["expected_sha256"]),
-                str(value["content"]),
-            )
-        )
+        if set(value) != _EDIT_KEYS:
+            raise ValueError("edit contains unexpected or missing fields")
+        path = value["path"]
+        expected_sha256 = value["expected_sha256"]
+        content = value["content"]
+        if not isinstance(path, str):
+            raise TypeError("edit path must be a string")
+        if not isinstance(expected_sha256, str):
+            raise TypeError("edit expected_sha256 must be a string")
+        if not isinstance(content, str):
+            raise TypeError("edit content must be a string")
+        edits.append(SourceEdit(SourcePath(path), expected_sha256, content))
     return tuple(edits)
 
 

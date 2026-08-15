@@ -9,7 +9,7 @@ from tools.metadata import (
     MetadataOperationName,
     MetadataScalarKind,
 )
-from tools.onec import CapabilityName, ConfigurationTarget
+from tools.onec import CapabilityName, ConfigurationTarget, SourcePath
 
 from ._planner_types import (
     PLAN_SCHEMA_VERSION,
@@ -97,7 +97,9 @@ def plan_to_dict(plan: Plan) -> JsonObject:
         ],
         "provenance_ids": list(plan.provenance_ids),
         "broad_change_justification": plan.broad_change_justification,
-        "metadata_requests": [_metadata_request_to_dict(item) for item in plan.metadata_requests],
+        "metadata_requests": [
+            _metadata_request_to_dict(item) for item in plan.metadata_requests
+        ],
     }
 
 
@@ -155,7 +157,8 @@ def plan_from_dict(value: object) -> Plan:
             resources=resources,
             implementation_steps=steps,
             required_capabilities=tuple(
-                CapabilityName(item) for item in _string_array(payload, "required_capabilities")
+                CapabilityName(item)
+                for item in _string_array(payload, "required_capabilities")
             ),
             preconditions=_string_array(payload, "preconditions"),
             risks=_string_array(payload, "risks"),
@@ -212,15 +215,30 @@ def _resource(value: object) -> PlannedResource:
     discovery = item.get("discovery_step_id")
     if discovery is not None and not isinstance(discovery, str):
         raise PlanCodecError("resource discovery_step_id must be a string or null")
+    kind = PlannedResourceKind(_string(item, "kind"))
+    reference = _validated_resource_reference(kind, _string(item, "reference"))
     return PlannedResource(
         resource_id=_string(item, "resource_id"),
-        kind=PlannedResourceKind(_string(item, "kind")),
-        reference=_string(item, "reference"),
+        kind=kind,
+        reference=reference,
         mutating=_boolean(item, "mutating"),
         justification=_string(item, "justification"),
         evidence_ids=_string_array(item, "evidence_ids"),
         discovery_step_id=discovery,
     )
+
+
+def _validated_resource_reference(kind: PlannedResourceKind, reference: str) -> str:
+    if kind is PlannedResourceKind.SOURCE_PATH:
+        return SourcePath(reference).value
+    segments = reference.split(".")
+    if len(segments) < 2:
+        raise ValueError("configuration target reference requires object type and name")
+    return ConfigurationTarget(
+        segments[0],
+        segments[1],
+        tuple(segments[2:]),
+    ).reference
 
 
 def _step(value: object) -> PlanStep:
@@ -243,7 +261,9 @@ def _step(value: object) -> PlanStep:
         kind=PlanStepKind(_string(item, "kind")),
         summary=_string(item, "summary"),
         resource_ids=_string_array(item, "resource_ids"),
-        capabilities=tuple(CapabilityName(value) for value in _string_array(item, "capabilities")),
+        capabilities=tuple(
+            CapabilityName(value) for value in _string_array(item, "capabilities")
+        ),
         depends_on=_string_array(item, "depends_on"),
         mutates=_boolean(item, "mutates"),
     )
@@ -340,7 +360,11 @@ def _object(value: object, label: str) -> dict[str, JsonValue]:
     return value
 
 
-def _exact_keys(payload: dict[str, JsonValue], expected: set[str], label: str) -> None:
+def _exact_keys(
+    payload: dict[str, JsonValue],
+    expected: set[str],
+    label: str,
+) -> None:
     actual = set(payload)
     if actual != expected:
         missing = sorted(expected - actual)
