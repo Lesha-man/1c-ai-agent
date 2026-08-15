@@ -6,7 +6,6 @@ from typing import cast
 
 import pytest
 
-import integrations.local_runtime as local_runtime
 from agent._planner_types import Plan
 from agent.retry import has_unresolved_unknown_mutation
 from agent.state import (
@@ -21,6 +20,7 @@ from agent.state import (
     ToolOutcome,
     ToolOutcomeStatus,
 )
+from integrations import local_runtime
 from integrations.disposable_onec import DisposableOneCEnvironment
 from integrations.local_runtime import _EnvironmentBindings, _LocalRecovery
 from integrations.local_runtime_config import LocalRuntimeConfig, LocalTaskPaths
@@ -180,7 +180,7 @@ async def test_local_reconciler_recreates_test_and_records_unknown_resolution(
     assert old_mcp.close_calls == 1
     assert environment.recreate_calls == 1
     assert tools.replacements == [(new_mcp, new_cli)]
-    assert recovery.mcp is new_mcp
+    assert cast(object, recovery.mcp) is new_mcp
     assert reconciled.status is expected_status
     assert reconciled.blocker is None
     assert not has_unresolved_unknown_mutation(reconciled)

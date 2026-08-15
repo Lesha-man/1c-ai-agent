@@ -42,7 +42,11 @@ from tools.workspace import Workspace
 
 from .cc_1c_skills import (
     PINNED_REVISION as SKILLS_REVISION,
+)
+from .cc_1c_skills import (
     UPSTREAM_REPOSITORY as SKILLS_REPOSITORY,
+)
+from .cc_1c_skills import (
     SkillCatalog,
 )
 from .cc_1c_skills.metadata import PinnedMetadataEditor
@@ -53,7 +57,11 @@ from .onec_cli import OneCCliAdapter, OneCCliSettings, resolve_onec_executable
 from .onec_cli.process import AsyncOwnedProcessRunner
 from .onec_mcp import (
     UPSTREAM_REPOSITORY as MCP_REPOSITORY,
+)
+from .onec_mcp import (
     UPSTREAM_REVISION as MCP_REVISION,
+)
+from .onec_mcp import (
     OneCMcpSettings,
     OneCMcpTools,
 )
