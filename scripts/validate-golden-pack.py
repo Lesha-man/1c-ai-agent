@@ -15,7 +15,9 @@ from tests.golden.pack import GoldenPackError, materialize_task, validate_pack
 def _report_is_within_destination(report: Path, destination: Path) -> bool:
     resolved_destination = destination.expanduser().resolve()
     resolved_report = report.expanduser().resolve()
-    return resolved_report == resolved_destination or resolved_destination in resolved_report.parents
+    return (
+        resolved_report == resolved_destination or resolved_destination in resolved_report.parents
+    )
 
 
 def main() -> int:

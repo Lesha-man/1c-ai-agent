@@ -287,7 +287,11 @@ def _validate_oracle(
         raise GoldenPackError(f"oracle {task_id} lacks an authoritative negative/control assertion")
 
     criteria = task.get("acceptance_criteria")
-    if not isinstance(criteria, list) or not criteria or any(not isinstance(item, dict) for item in criteria):
+    if (
+        not isinstance(criteria, list)
+        or not criteria
+        or any(not isinstance(item, dict) for item in criteria)
+    ):
         raise GoldenPackError(f"task {task_id} requires acceptance criteria objects")
     verification_methods = set(
         _strings(task.get("verification_methods"), f"task {task_id}.verification_methods")
@@ -308,19 +312,21 @@ def _validate_oracle(
                 f"task {task_id} criterion {criterion_id} uses undeclared verification {verification!r}"
             )
         if not isinstance(required, bool):
-            raise GoldenPackError(f"task {task_id} criterion {criterion_id} required must be boolean")
+            raise GoldenPackError(
+                f"task {task_id} criterion {criterion_id} required must be boolean"
+            )
         if not required:
             continue
-        assertion = assertions_by_id.get(criterion_id)
-        if assertion is None:
+        criterion_assertion = assertions_by_id.get(criterion_id)
+        if criterion_assertion is None:
             raise GoldenPackError(
                 f"oracle {task_id} lacks assertion for required criterion {criterion_id}"
             )
-        if assertion.get("authoritative") is not True:
+        if criterion_assertion.get("authoritative") is not True:
             raise GoldenPackError(
                 f"oracle {task_id} assertion {criterion_id} must be authoritative"
             )
-        if assertion.get("kind") != verification:
+        if criterion_assertion.get("kind") != verification:
             raise GoldenPackError(
                 f"oracle {task_id} assertion {criterion_id} kind must match {verification}"
             )

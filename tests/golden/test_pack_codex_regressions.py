@@ -130,9 +130,7 @@ def test_task_budget_requires_positive_bounded_values(budget: object) -> None:
 
 
 def test_coverage_must_reference_every_task(monkeypatch: pytest.MonkeyPatch) -> None:
-    coverage = [
-        {**item, "task_ids": list(item["task_ids"])} for item in pack.load_coverage()
-    ]
+    coverage = [{**item, "task_ids": list(item["task_ids"])} for item in pack.load_coverage()]
     for item in coverage:
         item["task_ids"] = [
             task_id for task_id in item["task_ids"] if task_id != "code-derived-value"
