@@ -170,9 +170,7 @@ class LocalRuntimeConfig:
                 if workspace_root is None
                 else Path(os.path.abspath(workspace_root))
             ),
-            task_root=(
-                self.task_root if task_root is None else Path(os.path.abspath(task_root))
-            ),
+            task_root=(self.task_root if task_root is None else Path(os.path.abspath(task_root))),
             provider=self.provider if provider is None else provider,
             model=self.model if model is None else model,
             api_key_env=self.api_key_env if api_key_env is None else api_key_env,

@@ -28,7 +28,7 @@ from agent.retry import RetryController
 from agent.runtime import InterruptedRunRecovery, RuntimeIdentity, RuntimeRunResult, TaskRunner
 from agent.runtime_store import MutationWindowStatus, TaskRunStore, config_fingerprint
 from agent.state import TaskState
-from tools.onec import OperationControls, OneCTools
+from tools.onec import OperationControls
 from tools.workspace import Workspace
 
 from .cc_1c_skills import SkillCatalog
@@ -191,8 +191,7 @@ def create_new_local_session(
     _ensure_task_root(config)
     paths = config.task_paths(task_id)
     if any(
-        path.exists()
-        for path in (paths.task_dir, paths.workspace_state_root, paths.onec_run_root)
+        path.exists() for path in (paths.task_dir, paths.workspace_state_root, paths.onec_run_root)
     ):
         raise LocalRuntimeError("new task paths already exist; refusing to overwrite runtime state")
     workspace = ResumableFilesystemWorkspace(
@@ -217,7 +216,7 @@ def create_new_local_session(
         )
         session.initialized = True
         return session
-    except BaseException as exc:  # noqa: BLE001
+    except BaseException as exc:
         try:
             workspace.cleanup()
         except Exception as cleanup_exc:  # noqa: BLE001
