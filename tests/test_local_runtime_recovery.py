@@ -133,7 +133,7 @@ def _unknown_state(status: TaskStatus) -> tuple[TaskState, Plan]:
 @pytest.mark.parametrize(
     ("status", "expected_status", "expect_rollback"),
     [
-        (TaskStatus.BLOCKED, TaskStatus.EXECUTING, True),
+        (TaskStatus.BLOCKED, TaskStatus.PLANNING, True),
         (TaskStatus.VERIFYING, TaskStatus.VERIFYING, False),
     ],
 )

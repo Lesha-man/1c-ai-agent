@@ -7,6 +7,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
+from uuid import uuid4
 
 from tools.onec import OperationControls, OperationResult, OperationStatus
 
@@ -15,6 +16,8 @@ from .onec_cli.process import AsyncOwnedProcessRunner, ProcessRequest, ProcessRu
 
 _MARKER = ".onec-ai-disposable-test"
 _MARKER_VALUE = "onec-ai-disposable-test-v1\n"
+_READY_MARKER = ".onec-ai-ready"
+_READY_VALUE = "onec-ai-disposable-test-ready-v1\n"
 _REPARSE_POINT = 0x400
 
 
@@ -81,8 +84,14 @@ class DisposableOneCEnvironment:
         if recreate and self.settings.run_root.exists():
             self.cleanup()
         if self.settings.run_root.exists():
-            self._validate_existing()
-            return
+            self._validate_owned_root()
+            try:
+                self._validate_ready_existing()
+                return
+            except DisposableOneCError:
+                # A safely owned run without the post-UpdateDBCfg readiness marker is a torn
+                # bootstrap, not a reusable TEST. Delete only the proven-owned tree and rebuild.
+                self.cleanup()
         await self._create(controls)
 
     async def recreate(self, controls: OperationControls) -> None:
@@ -131,6 +140,7 @@ class DisposableOneCEnvironment:
                 raise DisposableOneCError(
                     "fresh disposable 1C infobase failed authoritative initial UpdateDBCfg"
                 )
+            self._write_ready_marker()
         except BaseException as exc:
             if run.exists() and self._is_owned_existing():
                 try:
@@ -175,6 +185,23 @@ class DisposableOneCEnvironment:
                 f"1C bootstrap phase {phase} failed (process={outcome.exit_code}, native={native})"
             )
 
+    def _write_ready_marker(self) -> None:
+        destination = self.settings.run_root / _READY_MARKER
+        temp = self.settings.run_root / f".{_READY_MARKER}.{uuid4().hex}.tmp"
+        try:
+            with temp.open("xb") as stream:
+                stream.write(_READY_VALUE.encode("ascii"))
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.replace(temp, destination)
+        except OSError as exc:
+            raise DisposableOneCError("could not persist disposable TEST readiness marker") from exc
+        finally:
+            try:
+                temp.unlink(missing_ok=True)
+            except OSError:
+                pass
+
     def _is_owned_existing(self) -> bool:
         marker = self.settings.run_root / _MARKER
         try:
@@ -187,7 +214,7 @@ class DisposableOneCEnvironment:
         except (OSError, UnicodeError):
             return False
 
-    def _validate_existing(self) -> None:
+    def _validate_owned_root(self) -> None:
         run = self.settings.run_root
         try:
             info = run.lstat()
@@ -195,6 +222,21 @@ class DisposableOneCEnvironment:
             raise DisposableOneCError(f"disposable TEST root is unavailable: {exc}") from exc
         if _is_reparse(info) or not stat.S_ISDIR(info.st_mode) or not self._is_owned_existing():
             raise DisposableOneCError("disposable TEST ownership marker is missing or invalid")
+
+    def _validate_ready_existing(self) -> None:
+        self._validate_owned_root()
+        ready = self.settings.run_root / _READY_MARKER
+        try:
+            ready_info = ready.lstat()
+            ready_value = ready.read_text(encoding="ascii")
+        except (OSError, UnicodeError) as exc:
+            raise DisposableOneCError("owned disposable TEST bootstrap is incomplete") from exc
+        if (
+            _is_reparse(ready_info)
+            or not stat.S_ISREG(ready_info.st_mode)
+            or ready_value != _READY_VALUE
+        ):
+            raise DisposableOneCError("owned disposable TEST readiness marker is invalid")
         try:
             infobase = (self.infobase_path / "1Cv8.1CD").lstat()
         except OSError as exc:
@@ -206,7 +248,7 @@ class DisposableOneCEnvironment:
         run = self.settings.run_root
         if not run.exists():
             return
-        self._validate_existing()
+        self._validate_owned_root()
         _validate_tree_without_links(run)
         shutil.rmtree(run)
 

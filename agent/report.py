@@ -13,6 +13,7 @@ from .state import AttemptRecord, CriterionResult, EvidenceRef, TaskState, TaskS
 
 _FINAL_REPORT_FILE = "final-report.json"
 _MAX_REPORT_BYTES = 2 * 1024 * 1024
+_MAX_RUNTIME_REASON_CHARS = 512
 
 
 class FinalReportError(RuntimeError):
@@ -66,6 +67,7 @@ class FinalReport:
         evidence = self.payload["evidence_refs"]
         blocker = self.payload["blocker"]
         manual_action = self.payload["manual_action"]
+        runtime_reason = self.payload["runtime_reason"]
         model = self.payload["model_provenance"]
         tools = self.payload["tool_provenance"]
         model_text = "unknown"
@@ -91,6 +93,8 @@ class FinalReport:
             f"Model: {model_text}",
             f"Tools: {tool_text}",
         ]
+        if isinstance(runtime_reason, str) and runtime_reason:
+            lines.append(f"Runtime: {runtime_reason}")
         if isinstance(blocker, dict):
             lines.append(f"Blocker: {blocker.get('kind', 'unknown')}")
         if isinstance(manual_action, str) and manual_action:
@@ -106,6 +110,7 @@ def build_final_report(
     tool_provenance: tuple[ToolReportProvenance, ...] = (),
     runtime_blocked: bool = False,
     ambiguous_mutation: bool = False,
+    runtime_reason: str | None = None,
 ) -> FinalReport:
     changed_resources = sorted(
         {
@@ -132,6 +137,10 @@ def build_final_report(
         and not ambiguous_mutation
         and all(item.result is CriterionResult.PASSED for item in required)
     )
+    public_runtime_reason = _public_runtime_reason(
+        runtime_reason,
+        enabled=runtime_blocked or ambiguous_mutation,
+    )
     payload: dict[str, object] = {
         "schema_version": 1,
         "task_id": state.task_id,
@@ -140,6 +149,7 @@ def build_final_report(
         "verified": verified,
         "runtime_blocked": runtime_blocked,
         "ambiguous_mutation": ambiguous_mutation,
+        "runtime_reason": public_runtime_reason,
         "created_at": state.created_at,
         "updated_at": state.updated_at,
         "changed_resources": changed_resources,
@@ -207,7 +217,11 @@ def build_final_report(
             }
             for item in state.mutation_resolutions
         ],
-        "manual_action": _manual_action(state, ambiguous_mutation=ambiguous_mutation),
+        "manual_action": _manual_action(
+            state,
+            ambiguous_mutation=ambiguous_mutation,
+            runtime_reason=public_runtime_reason,
+        ),
     }
     return FinalReport(payload)
 
@@ -317,9 +331,25 @@ def _failure_payload(state: TaskState) -> dict[str, object] | None:
     }
 
 
-def _manual_action(state: TaskState, *, ambiguous_mutation: bool) -> str | None:
+def _public_runtime_reason(value: str | None, *, enabled: bool) -> str | None:
+    if not enabled or value is None:
+        return None
+    compact = " ".join(value.split())
+    if not compact:
+        return None
+    return compact[:_MAX_RUNTIME_REASON_CHARS]
+
+
+def _manual_action(
+    state: TaskState,
+    *,
+    ambiguous_mutation: bool,
+    runtime_reason: str | None,
+) -> str | None:
     if ambiguous_mutation:
         return "Recreate or reconcile the disposable TEST environment before resuming."
+    if runtime_reason is not None:
+        return "Review runtime_reason and retained task evidence before retrying the same durable task."
     if state.status is TaskStatus.NEEDS_HUMAN:
         return "Review referenced evidence and resolve the recorded human-decision blocker."
     if state.status is TaskStatus.BLOCKED:
@@ -329,7 +359,7 @@ def _manual_action(state: TaskState, *, ambiguous_mutation: bool) -> str | None:
     if state.status is TaskStatus.FAILED:
         return "Review failed checks and referenced evidence before starting another attempt."
     if state.status is TaskStatus.CANCELLED:
-        return "Resume only when the operator is ready to continue the same durable task."
+        return "Start a new task if the cancelled request should be attempted again."
     return None
 
 

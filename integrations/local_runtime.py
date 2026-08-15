@@ -40,31 +40,18 @@ from agent.state import (
 from tools.onec import OperationControls
 from tools.workspace import Workspace
 
-from .cc_1c_skills import (
-    PINNED_REVISION as SKILLS_REVISION,
-)
-from .cc_1c_skills import (
-    UPSTREAM_REPOSITORY as SKILLS_REPOSITORY,
-)
-from .cc_1c_skills import (
-    SkillCatalog,
-)
+from .cc_1c_skills import PINNED_REVISION as SKILLS_REVISION
+from .cc_1c_skills import UPSTREAM_REPOSITORY as SKILLS_REPOSITORY
+from .cc_1c_skills import SkillCatalog
 from .cc_1c_skills.metadata import PinnedMetadataEditor
 from .disposable_onec import DisposableOneCEnvironment, DisposableOneCSettings
 from .llm.openai import OpenAIResponsesModel, OpenAIResponsesSettings
 from .local_runtime_config import LocalRuntimeConfig, LocalTaskPaths
 from .onec_cli import OneCCliAdapter, OneCCliSettings, resolve_onec_executable
 from .onec_cli.process import AsyncOwnedProcessRunner
-from .onec_mcp import (
-    UPSTREAM_REPOSITORY as MCP_REPOSITORY,
-)
-from .onec_mcp import (
-    UPSTREAM_REVISION as MCP_REVISION,
-)
-from .onec_mcp import (
-    OneCMcpSettings,
-    OneCMcpTools,
-)
+from .onec_mcp import UPSTREAM_REPOSITORY as MCP_REPOSITORY
+from .onec_mcp import UPSTREAM_REVISION as MCP_REVISION
+from .onec_mcp import OneCMcpSettings, OneCMcpTools
 from .resumable_workspace import ResumableFilesystemWorkspace
 from .runtime_tools import ProductOneCTools
 
@@ -131,11 +118,13 @@ class _LocalRecovery(InterruptedRunRecovery):
                 "TEST reconciliation requires blocked execution or active verification state"
             )
 
-        # An execution-time UNKNOWN may have left both source and infobase partially changed.
-        # Re-author from the task baseline on the next attempt. A verification-time UNKNOWN
-        # belongs to the acceptance operation; preserve the already-authored source while the
-        # disposable external TEST state is recreated from those exact source bytes.
-        if state.status is TaskStatus.BLOCKED:
+        # An execution-time UNKNOWN can invalidate both the source bytes and every SHA-bound
+        # corrective edit derived from them. Restore the task baseline, recreate TEST state, then
+        # return PLANNING so TaskRunner performs fresh discovery/authoring rather than replaying
+        # stale edits. Verification-time UNKNOWN preserves the already-authored source and only
+        # recreates the external TEST state before re-verification.
+        execution_unknown = state.status is TaskStatus.BLOCKED
+        if execution_unknown:
             await asyncio.to_thread(self._workspace.rollback_task)
 
         await self._recreate_test_environment(self._config.runtime_controls.operation)
@@ -175,8 +164,8 @@ class _LocalRecovery(InterruptedRunRecovery):
                 updated_at=now,
             )
 
-        if state.status is TaskStatus.BLOCKED:
-            return working.transition(TaskStatus.EXECUTING, updated_at=now)
+        if execution_unknown:
+            return working.transition(TaskStatus.PLANNING, updated_at=now)
         return working
 
     async def _recreate_test_environment(self, controls: OperationControls) -> None:
@@ -239,20 +228,31 @@ class LocalRuntimeSession:
 
     async def run(self, *, now: Callable[[], str]) -> RuntimeRunResult:
         try:
-            await self.ensure_environment()
-        # Runtime adapters can fail outside repository error types; emit only a sanitized boundary.
+            preflight = self.runner.preflight_resume(self.store)
         except Exception:  # noqa: BLE001
-            return RuntimeRunResult(
-                self.store.load_state(),
+            return _sanitized_runtime_failure(self.store, "runtime preflight failed")
+        if preflight is not None:
+            return preflight
+
+        try:
+            await self.ensure_environment()
+        except Exception:  # noqa: BLE001
+            return _sanitized_runtime_failure(
+                self.store,
                 "disposable TEST environment setup failed",
-                runtime_blocked=True,
             )
-        return await self.runner.run(
-            self.store,
-            self.request,
-            now=now,
-            controls=self.config.runtime_controls,
-        )
+
+        try:
+            return await self.runner.run(
+                self.store,
+                self.request,
+                now=now,
+                controls=self.config.runtime_controls,
+            )
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001
+            return _sanitized_runtime_failure(self.store, "task runtime component failed")
 
     def finalize(self, result: RuntimeRunResult) -> LocalSessionFinalization:
         manifest = self.store.load_manifest()
@@ -264,6 +264,7 @@ class LocalRuntimeSession:
             tool_provenance=self.tool_provenance,
             runtime_blocked=result.runtime_blocked,
             ambiguous_mutation=result.ambiguous_mutation,
+            runtime_reason=result.reason,
         )
         path = persist_final_report(self.paths.task_dir, report)
         return LocalSessionFinalization(report, path)
@@ -468,6 +469,10 @@ def _build_onec_bindings(
         )
     )
     return _EnvironmentBindings(mcp, cli)
+
+
+def _sanitized_runtime_failure(store: TaskRunStore, reason: str) -> RuntimeRunResult:
+    return RuntimeRunResult(store.load_state(), reason, runtime_blocked=True)
 
 
 def _unresolved_unknown_mutations(state: TaskState) -> tuple[tuple[str, str], ...]:

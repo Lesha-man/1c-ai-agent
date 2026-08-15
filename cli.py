@@ -12,6 +12,7 @@ from uuid import uuid4
 
 from agent.report import FinalReport
 from agent.runtime import RuntimeRunResult
+from agent.runtime_store import RuntimeStoreError
 from agent.state import TaskStatus
 from integrations.local_runtime import (
     LocalRuntimeError,
@@ -100,7 +101,12 @@ async def run_cli_async(
     new_factory: NewSessionFactory = create_new_local_session,
     resume_factory: ResumeSessionFactory = resume_local_session,
 ) -> int:
-    args = _parser().parse_args(list(argv))
+    try:
+        args = _parser().parse_args(list(argv))
+    except SystemExit as exc:
+        # argparse uses status 2 for invalid invocations, but Product Alpha reserves 2 for a
+        # terminal task failure. Preserve --help=0 while mapping every parse error to config=5.
+        return EXIT_SUCCESS if exc.code == 0 else EXIT_CONFIGURATION
     if bool(args.task) == bool(args.resume):
         print("exactly one task or --resume target is required", file=sys.stderr)
         return EXIT_CONFIGURATION
@@ -128,6 +134,9 @@ async def run_cli_async(
             try:
                 task_dir = _resume_path(config, args.resume)
                 session = resume_factory(config, task_dir)
+            except RuntimeStoreError:
+                print("resume error: durable runtime state is unavailable or invalid", file=sys.stderr)
+                return EXIT_RUNTIME
             except (LocalRuntimeError, LocalRuntimeConfigError, OSError, ValueError) as exc:
                 print(f"resume error: {exc}", file=sys.stderr)
                 return EXIT_RUNTIME
@@ -142,13 +151,25 @@ async def run_cli_async(
                     goal=args.task,
                     now=_utc_now(),
                 )
+            except RuntimeStoreError:
+                print("runtime initialization error: durable state could not be initialized", file=sys.stderr)
+                return EXIT_RUNTIME
             except (LocalRuntimeError, LocalRuntimeConfigError, OSError, ValueError) as exc:
                 print(f"runtime initialization error: {exc}", file=sys.stderr)
                 return EXIT_RUNTIME
             print(f"task={session.task_id} phase=created", file=sys.stderr)
 
         print(f"task={session.task_id} phase=running", file=sys.stderr)
-        result = await session.run(now=_utc_now)
+        try:
+            result = await session.run(now=_utc_now)
+        except RuntimeStoreError:
+            print("runtime error: durable runtime state is unavailable or invalid", file=sys.stderr)
+            return EXIT_RUNTIME
+        except Exception as exc:  # noqa: BLE001
+            # Last-resort shell boundary: concrete LocalRuntimeSession already converts valid-state
+            # component failures into sanitized RuntimeRunResult values.
+            print(f"runtime error: {type(exc).__name__}", file=sys.stderr)
+            return EXIT_RUNTIME
         print(
             f"task={session.task_id} phase=finished status={result.state.status.value}",
             file=sys.stderr,
@@ -157,6 +178,13 @@ async def run_cli_async(
             finalized = session.finalize(result)
         except Exception as exc:  # noqa: BLE001
             print(f"final-report error: {type(exc).__name__}", file=sys.stderr)
+            try:
+                session.cleanup_terminal(result)
+            except Exception as cleanup_exc:  # noqa: BLE001
+                print(
+                    f"owned-resource cleanup error: {type(cleanup_exc).__name__}",
+                    file=sys.stderr,
+                )
             return EXIT_RUNTIME
 
         cleanup_failed = False

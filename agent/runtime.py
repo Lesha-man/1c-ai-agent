@@ -10,7 +10,7 @@ from tools.onec import DEFAULT_CONTROLS, OperationControls
 from tools.workspace import Workspace, WorkspaceError, WorkspaceSnapshot
 
 from ._executor_types import SourceEdit
-from ._orchestrator_types import OrchestrationDecision, OrchestrationResult
+from ._orchestrator_types import OrchestrationResult
 from ._planner_types import Plan, PlanningDecision, PlanningResult
 from .authoring import InitialAuthoringDecision, InitialAuthoringResult
 from .discovery import DiscoveryBundle, DiscoveryRequest
@@ -180,6 +180,38 @@ class TaskRunner:
         store.initialize(state, manifest)
         return state
 
+    def preflight_resume(self, store: TaskRunStore) -> RuntimeRunResult | None:
+        """Validate durable identity/workspace before any external TEST mutation is allowed."""
+
+        state = store.load_state()
+        manifest = store.load_manifest()
+        try:
+            manifest.assert_identity(
+                task_id=state.task_id,
+                workspace_id=self._workspace.workspace_id,
+                workspace_root=self._workspace.root,
+                config_fingerprint=self._identity.config_fingerprint,
+                source_origin=self._identity.source_origin,
+                source_revision=self._identity.source_revision,
+            )
+            self._workspace.diff(manifest.baseline, max_patch_chars=1)
+            marker_status = store.mutation_window_status()
+            if marker_status is not MutationWindowStatus.AMBIGUOUS:
+                current = self._workspace.create_attempt_snapshot()
+                mismatch = _snapshot_mismatch(current, manifest.checkpoint)
+                if mismatch is not None:
+                    return RuntimeRunResult(state, mismatch, runtime_blocked=True)
+        except (RuntimeStoreError, WorkspaceError) as exc:
+            return RuntimeRunResult(
+                state,
+                _component_failure_reason(
+                    "runtime resume identity/baseline validation failed",
+                    exc,
+                ),
+                runtime_blocked=True,
+            )
+        return None
+
     async def run(
         self,
         store: TaskRunStore,
@@ -255,24 +287,11 @@ class TaskRunner:
         now: Callable[[], str],
         controls: RuntimeControls,
     ) -> TaskState | RuntimeRunResult:
+        blocked = self.preflight_resume(store)
+        if blocked is not None:
+            return blocked
         state = store.load_state()
         manifest = store.load_manifest()
-        try:
-            manifest.assert_identity(
-                task_id=state.task_id,
-                workspace_id=self._workspace.workspace_id,
-                workspace_root=self._workspace.root,
-                config_fingerprint=self._identity.config_fingerprint,
-                source_origin=self._identity.source_origin,
-                source_revision=self._identity.source_revision,
-            )
-            self._workspace.diff(manifest.baseline, max_patch_chars=1)
-        except (RuntimeStoreError, WorkspaceError) as exc:
-            return RuntimeRunResult(
-                state,
-                f"runtime resume identity/baseline validation failed: {exc}",
-                runtime_blocked=True,
-            )
         marker_status = store.mutation_window_status()
         if marker_status is MutationWindowStatus.AMBIGUOUS:
             return await self._recover_ambiguous(
@@ -343,7 +362,6 @@ class TaskRunner:
                 ambiguous_mutation=True,
                 runtime_blocked=True,
             )
-        # Recovery adapters can fail outside repository error types; preserve ambiguity.
         except Exception as exc:  # noqa: BLE001
             reason = _component_failure_reason(
                 "interrupted TEST recovery failed; mutation remains ambiguous",
@@ -480,7 +498,6 @@ class TaskRunner:
                 ambiguous_mutation=True,
                 runtime_blocked=True,
             )
-        # Any unexpected exception after opening the marker must remain ambiguous.
         except Exception as exc:  # noqa: BLE001
             reason = _component_failure_reason(
                 "runtime failed while a mutating call was in flight",
@@ -516,8 +533,6 @@ class TaskRunner:
                 _component_failure_reason("recorded mutation marker cleanup failed", exc),
                 runtime_blocked=True,
             )
-        if result.decision is OrchestrationDecision.REPLAN_REQUIRED:
-            return RuntimeRunResult(result.state, result.reason)
         return RuntimeRunResult(result.state, result.reason)
 
     def _persist_read_only_state(
