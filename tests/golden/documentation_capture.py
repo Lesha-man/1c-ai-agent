@@ -1,14 +1,21 @@
 from __future__ import annotations
 
+import hashlib
 from collections.abc import Mapping, Sequence
 
 from tools.onec_docs import DocumentationResult, DocumentationSnippet
 
 
-def documentation_evidence_id(snippet: DocumentationSnippet) -> str:
-    """Use the same stable normalized identity as discovery.docs_context."""
+def _captured_sha256(snippet: DocumentationSnippet) -> str:
+    """Bind benchmark provenance to the exact captured text instead of a claimed digest."""
 
-    return f"onec-docs:{snippet.content_sha256[:24]}"
+    return hashlib.sha256(snippet.text.encode("utf-8")).hexdigest()
+
+
+def documentation_evidence_id(snippet: DocumentationSnippet) -> str:
+    """Use the same stable content identity while independently binding it to captured text."""
+
+    return f"onec-docs:{_captured_sha256(snippet)[:24]}"
 
 
 def capture_documentation_run(
@@ -23,7 +30,8 @@ def capture_documentation_run(
     consumption_map: Mapping[str, Sequence[str]] = {} if consumed_by is None else consumed_by
     evidence: list[dict[str, object]] = []
     for snippet in result.snippets:
-        evidence_id = documentation_evidence_id(snippet)
+        digest = _captured_sha256(snippet)
+        evidence_id = f"onec-docs:{digest[:24]}"
         consumption = tuple(consumption_map.get(evidence_id, ()))
         evidence.append(
             {
@@ -36,7 +44,7 @@ def capture_documentation_run(
                 "section": snippet.section,
                 "text": snippet.text,
                 "retrieved_at": snippet.retrieved_at,
-                "content_sha256": snippet.content_sha256,
+                "content_sha256": digest,
                 "consumed_by": list(consumption),
             }
         )
