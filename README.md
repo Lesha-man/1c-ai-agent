@@ -19,7 +19,7 @@ Turn a natural-language 1C development task into a verified change in a TEST inf
 
 **Coding agents** work on this GitHub repository through Issues/PRs.
 
-**The product agent** is what this repository is building. It will later perform autonomous 1C development for end users.
+**The product agent** is what this repository is building. It will later perform autonomous 1C development tasks for end users.
 
 The disposable 1C infobases used by CI are integration-test fixtures for the coding agents, not customer development databases.
 
@@ -71,6 +71,12 @@ C:\Program Files\1cv8\8.3.27.1644\bin
 ```
 
 This is a CI default only. Other machines can override it with `ONEC_BIN`; product code must not depend on this absolute path.
+
+## Local Product Alpha runner
+
+The durable Product Alpha shell accepts one natural-language task, creates its own disposable TEST infobase, preserves task state/evidence for safe resume, and emits human- or machine-readable final reports. Local secrets stay in environment variables; `runtime.local.json` is intentionally ignored and `runtime.local.example.json` contains only non-secret configuration.
+
+See [`docs/LOCAL_RUNTIME.md`](docs/LOCAL_RUNTIME.md) for the supported command, resume/cancellation semantics, task artifacts and stable exit codes.
 
 ## CI
 
