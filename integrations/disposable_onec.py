@@ -137,8 +137,7 @@ class DisposableOneCEnvironment:
                     self.cleanup()
                 except (DisposableOneCError, OSError) as cleanup_exc:
                     exc.add_note(
-                        "owned disposable TEST cleanup also failed: "
-                        f"{type(cleanup_exc).__name__}"
+                        f"owned disposable TEST cleanup also failed: {type(cleanup_exc).__name__}"
                     )
             raise
 
