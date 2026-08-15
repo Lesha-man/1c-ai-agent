@@ -490,9 +490,7 @@ def _validate_preflight(
         or mutating_resources[0].reference != request.target.reference
     ):
         return "metadata plan must authorize exactly the requested existing configuration target"
-    required_kinds = {
-        item.verification_kind for item in plan.acceptance_criteria if item.required
-    }
+    required_kinds = {item.verification_kind for item in plan.acceptance_criteria if item.required}
     if (
         VerificationKind.DESIGNER not in required_kinds
         or VerificationKind.DATABASE not in required_kinds
