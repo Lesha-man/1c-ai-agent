@@ -163,6 +163,16 @@ def test_mutation_scope_rejects_escaping_and_platform_specific_paths() -> None:
         pack.validate_mutation_paths(valid, ["../outside"])
 
 
+def test_metadata_and_mixed_scopes_include_root_metadata_source() -> None:
+    tasks = _task_index()
+
+    for task_id in ("metadata-simple-attribute", "mixed-code-metadata"):
+        task = tasks[task_id]
+        pack.validate_mutation_paths(task, ["Catalogs/GoldenItem.xml"])
+        with pytest.raises(GoldenPackError):
+            pack.validate_mutation_paths(task, ["Catalogs/Unrelated.xml"])
+
+
 def test_protection_manifest_must_cover_tasks_validator_and_fixture() -> None:
     fixture = cast(dict[str, Any], pack.load_manifest()["fixture"])
     fixture_root = pack._resolve_fixture_root(fixture["source_root"])
@@ -193,5 +203,9 @@ def test_current_pack_passes_hardened_contract_validation() -> None:
     report = pack.validate_pack()
 
     assert report["coverage"]["retry"] == "active"
-    assert report["coverage"]["metadata"] == "not-supported-yet"
+    assert report["coverage"]["metadata"] == "active"
+    assert report["coverage"]["mixed"] == "active"
+    assert report["coverage"]["forms"] == "not-supported-yet"
     assert "retry-enterprise-failure" in report["supported_task_ids"]
+    assert "metadata-simple-attribute" in report["supported_task_ids"]
+    assert "mixed-code-metadata" in report["supported_task_ids"]
