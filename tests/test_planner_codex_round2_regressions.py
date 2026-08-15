@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
+from types import SimpleNamespace
 from typing import cast
 
 import pytest
@@ -25,6 +26,7 @@ from agent._planner_types import (
 from agent._planner_validate import (
     _is_broad,
     _resource_class,
+    _validate_resource_capability_kinds,
     validate_plan_semantics,
 )
 from agent.discovery import (
@@ -316,40 +318,12 @@ def test_resource_capability_kind_rejects_write_text_on_configuration_target() -
         (),
         True,
     )
-    criterion = AcceptanceCriterion(
-        "designer",
-        1,
-        "The metadata remains valid.",
-        VerificationKind.DESIGNER,
-    )
-    verification = VerificationStep(
-        "designer",
-        VerificationKind.DESIGNER,
-        "Validate configuration.",
-        ("r1",),
-        ("designer",),
-        CapabilityName.CHECK_CONFIGURATION,
-    )
-    plan = Plan(
-        "plan-kind",
-        1,
-        "task-kind",
-        "Change catalog metadata",
-        "Use the discovered target.",
-        PlanChangeClass.METADATA,
-        ExpectedMutationClass.CONFIGURATION_CHANGE,
-        (resource,),
-        (step,),
-        (CapabilityName.WRITE_TEXT, CapabilityName.CHECK_CONFIGURATION),
-        (),
-        (),
-        (),
-        (verification,),
-        (criterion,),
-        ("evidence-1",),
+    plan = cast(
+        Plan,
+        SimpleNamespace(resources=(resource,), implementation_steps=(step,)),
     )
     with pytest.raises(PlannerValidationError, match="does not accept resource kind"):
-        validate_plan_semantics(plan, _effects())
+        _validate_resource_capability_kinds(plan)
 
 
 @pytest.mark.parametrize(

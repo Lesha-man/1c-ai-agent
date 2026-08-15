@@ -5,7 +5,6 @@ from typing import cast
 
 import pytest
 
-from agent._planner_state import apply_plan
 from agent.metadata_plan_executor import MetadataPlanExecutor
 from agent.planner import MetadataPlanRequest, Plan, PlannerValidationError
 from agent.retry import has_unresolved_unknown_mutation

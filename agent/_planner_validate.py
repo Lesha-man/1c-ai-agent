@@ -72,7 +72,12 @@ _STATIC_VERIFICATION_CAPABILITIES = frozenset(
 _RESOURCE_CAPABILITY_KINDS: dict[CapabilityName, frozenset[PlannedResourceKind]] = {
     CapabilityName.READ_TEXT: frozenset({PlannedResourceKind.SOURCE_PATH}),
     CapabilityName.WRITE_TEXT: frozenset({PlannedResourceKind.SOURCE_PATH}),
-    CapabilityName.LOAD_CHANGES: frozenset({PlannedResourceKind.SOURCE_PATH}),
+    CapabilityName.LOAD_CHANGES: frozenset(
+        {
+            PlannedResourceKind.SOURCE_PATH,
+            PlannedResourceKind.CONFIGURATION_TARGET,
+        }
+    ),
     CapabilityName.DUMP_OBJECTS: frozenset({PlannedResourceKind.CONFIGURATION_TARGET}),
 }
 

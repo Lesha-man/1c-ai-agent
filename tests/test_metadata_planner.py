@@ -21,9 +21,9 @@ from agent.state import TaskState, TaskStatus
 from integrations.llm import ScriptedModel, ScriptedStep
 from tools.metadata import (
     AddAttributeRequest,
+    MetadataAttestationResult,
     MetadataAttributeDefinition,
     MetadataAttributeType,
-    MetadataAttestationResult,
     MetadataCapability,
     MetadataCapabilityManifest,
     MetadataEditResult,

@@ -23,10 +23,10 @@ from agent.state import AcceptanceCriterion, TaskState, TaskStatus, Verification
 from tests.executor_test_support import NOW, FakeWorkspace
 from tools.metadata import (
     AddAttributeRequest,
+    MetadataAttestationResult,
     MetadataAttributeAttestation,
     MetadataAttributeDefinition,
     MetadataAttributeType,
-    MetadataAttestationResult,
     MetadataCapability,
     MetadataCapabilityManifest,
     MetadataEditReceipt,
@@ -66,6 +66,8 @@ SOURCE = SourcePath("Catalogs/GoldenItem.xml")
 SOURCE_WS = WorkspacePath(SOURCE.value)
 OTHER = SourcePath("Catalogs/Other.xml")
 OTHER_WS = WorkspacePath(OTHER.value)
+CONFIGURATION_SOURCE = SourcePath("Configuration.xml")
+CONFIGURATION_WS = WorkspacePath(CONFIGURATION_SOURCE.value)
 BASE_XML = b"<Catalog><Properties><Name>GoldenItem</Name></Properties><ChildObjects /></Catalog>\n"
 EDITED_XML = (
     b"<Catalog><Properties><Name>GoldenItem</Name></Properties><ChildObjects>"
@@ -233,6 +235,7 @@ class FakePlatformTools:
         self.calls.append("dump_objects")
         self.dump_count += 1
         assert targets == (TARGET,)
+        values: tuple[SourcePath, ...]
         if self.dump_count == 1 and self.initial_dump_mode == "wrong-target":
             self.workspace.write_bytes(OTHER_WS, BASE_XML)
             values = (OTHER,)
@@ -240,6 +243,10 @@ class FakePlatformTools:
             self.workspace.write_bytes(SOURCE_WS, self.database_source)
             self.workspace.write_bytes(OTHER_WS, BASE_XML)
             values = (SOURCE, OTHER)
+        elif self.initial_dump_mode == "root-index":
+            self.workspace.write_bytes(SOURCE_WS, self.database_source)
+            self.workspace.write_bytes(CONFIGURATION_WS, b"<Configuration />\n")
+            values = (SOURCE, CONFIGURATION_SOURCE)
         else:
             self.workspace.write_bytes(SOURCE_WS, self.database_source)
             values = (SOURCE,)
@@ -490,6 +497,21 @@ async def test_metadata_executor_runs_exact_structural_pipeline() -> None:
     assert PROVENANCE.revision not in metadata_evidence.summary
     assert PROVENANCE.skill_id not in metadata_evidence.summary
     assert any(item.source == "MetadataTools.attest_attribute" for item in result.state.evidence)
+
+
+@pytest.mark.asyncio
+async def test_linked_configuration_index_is_allowed_only_as_dump_materialization() -> None:
+    workspace = MetadataWorkspace()
+    metadata = FakeMetadataTools(workspace)
+    platform = FakePlatformTools(workspace)
+    platform.initial_dump_mode = "root-index"
+
+    result = await _execute(metadata, platform, workspace)
+
+    assert result.decision is ExecutionDecision.SUCCEEDED
+    assert platform.loaded_paths == (SOURCE,)
+    assert CONFIGURATION_SOURCE not in platform.loaded_paths
+    assert metadata.attest_calls == 1
 
 
 @pytest.mark.asyncio

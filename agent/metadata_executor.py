@@ -66,6 +66,7 @@ _REQUIRED_RUNTIME_CAPABILITIES = frozenset(
         CapabilityName.UPDATE_DATABASE,
     }
 )
+_LINKED_DUMP_INDEX_PATH = "Configuration.xml"
 
 
 class MetadataExecutor:
@@ -603,12 +604,13 @@ async def _target_dump_error(
     if SourcePath(expected_root.value) not in returned_paths:
         return "dump did not return the exact requested metadata root source"
     invalid_returned = tuple(
-        path for path in returned_paths if not _is_target_metadata_path(path.value, expected_root)
+        path
+        for path in returned_paths
+        if not _is_target_dump_materialization_path(path.value, expected_root)
     )
     if invalid_returned:
-        return (
-            "dump returned sources outside the requested metadata object: "
-            + ", ".join(path.value for path in invalid_returned)
+        return "dump returned sources outside the requested metadata object: " + ", ".join(
+            path.value for path in invalid_returned
         )
     try:
         await workspace_read_bytes(workspace, expected_root)
@@ -622,14 +624,19 @@ async def _target_dump_error(
     invalid_delta = tuple(
         item.path
         for item in materialization_diff.stats
-        if not _is_target_metadata_path(item.path.value, expected_root)
+        if not _is_target_dump_materialization_path(item.path.value, expected_root)
     )
     if invalid_delta:
-        return (
-            "dump changed workspace paths outside the requested metadata object: "
-            + ", ".join(path.value for path in invalid_delta)
+        return "dump changed workspace paths outside the requested metadata object: " + ", ".join(
+            path.value for path in invalid_delta
         )
     return None
+
+
+def _is_target_dump_materialization_path(value: str, expected_root: WorkspacePath) -> bool:
+    if value == _LINKED_DUMP_INDEX_PATH:
+        return True
+    return _is_target_metadata_path(value, expected_root)
 
 
 def _is_target_metadata_path(value: str, expected_root: WorkspacePath) -> bool:
@@ -813,7 +820,7 @@ def _record_metadata_attestation(
     state = state.add_evidence(
         EvidenceRef(
             evidence_id=evidence_id,
-            kind=EvidenceKind.VERIFICATION,
+            kind=EvidenceKind.ACCEPTANCE,
             source="MetadataTools.attest_attribute",
             recorded_at=now,
             summary="; ".join(summary)[:1800],
@@ -829,7 +836,7 @@ def _record_metadata_attestation(
         state = state.add_evidence(
             EvidenceRef(
                 evidence_id=diagnostic_id,
-                kind=EvidenceKind.VERIFICATION,
+                kind=EvidenceKind.ACCEPTANCE,
                 source="MetadataTools.attest_attribute.diagnostic",
                 recorded_at=now,
                 summary=f"{diagnostic.code}: {diagnostic.message}"[:1800],
@@ -862,7 +869,9 @@ def _metadata_attestation_safety(
         return "metadata attestation does not describe the exact requested target/source"
     capability = metadata_tools.capabilities().get(MetadataOperationName.ADD_ATTRIBUTE)
     expected_attestation = (
-        None if capability is None or capability.provenance is None else capability.provenance.attestation_id
+        None
+        if capability is None or capability.provenance is None
+        else capability.provenance.attestation_id
     )
     if expected_attestation is None or item.tool_attestation != expected_attestation:
         return "metadata attestation does not match the declared repository tool attestation"

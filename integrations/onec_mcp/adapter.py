@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
+from tools.metadata import metadata_root_source_path
 from tools.onec import (
     DEFAULT_CONTROLS,
     Capability,
@@ -694,16 +695,25 @@ def _metadata_scope_objects(scope: OperationScope) -> list[str]:
 
 
 def _confirm_parent_object_load(paths: Sequence[SourcePath], objects: Sequence[str]) -> bool:
-    parent_names = [parts[1].casefold() for value in objects if len(parts := value.split(".")) == 2]
-    if not parent_names:
+    expected_roots: list[str] = []
+    for value in objects:
+        parts = value.split(".")
+        if len(parts) != 2:
+            continue
+        try:
+            root = metadata_root_source_path(ConfigurationTarget(parts[0], parts[1]))
+        except ValueError:
+            return False
+        expected_roots.append(root.value.casefold())
+    if not expected_roots:
         return False
-    root_source_names = [
-        parts[-1][:-4].casefold()
+    root_source_paths = [
+        path.value.casefold()
         for path in paths
-        if len(parts := path.value.split("/")) == 2 and parts[-1].casefold().endswith(".xml")
+        if len(path.value.split("/")) == 2 and path.value.casefold().endswith(".xml")
     ]
     return all(
-        root_source_names.count(name) >= parent_names.count(name) for name in set(parent_names)
+        root_source_paths.count(root) >= expected_roots.count(root) for root in set(expected_roots)
     )
 
 

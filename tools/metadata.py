@@ -158,14 +158,9 @@ class MetadataToolProvenance:
 
     @property
     def attestation_id(self) -> str:
-        material = "\x00".join(
-            (
-                self.repository,
-                self.revision,
-                self.skill_id,
-                self.script_path,
-                self.script_sha256,
-            )
+        material = (
+            f"{self.repository}\x00{self.revision}\x00{self.skill_id}\x00"
+            f"{self.script_path}\x00{self.script_sha256}"
         ).encode("utf-8")
         return f"metadata-tool:sha256:{hashlib.sha256(material).hexdigest()}"
 
@@ -348,10 +343,10 @@ def _is_metadata_identifier(value: str) -> bool:
 
 __all__ = [
     "AddAttributeRequest",
+    "MetadataAttestationResult",
     "MetadataAttributeAttestation",
     "MetadataAttributeDefinition",
     "MetadataAttributeType",
-    "MetadataAttestationResult",
     "MetadataCapability",
     "MetadataCapabilityManifest",
     "MetadataEditReceipt",

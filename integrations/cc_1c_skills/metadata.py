@@ -9,9 +9,9 @@ from time import perf_counter
 from integrations.onec_cli.process import ProcessRequest, ProcessRunner, ProcessStartupError
 from tools.metadata import (
     AddAttributeRequest,
+    MetadataAttestationResult,
     MetadataAttributeAttestation,
     MetadataAttributeType,
-    MetadataAttestationResult,
     MetadataCapability,
     MetadataCapabilityManifest,
     MetadataEditReceipt,
@@ -460,9 +460,7 @@ def _top_level_attributes(object_element: ET.Element) -> tuple[ET.Element, ...]:
     child_objects = _first_child(object_element, "ChildObjects")
     if child_objects is None:
         return ()
-    return tuple(
-        item for item in child_objects if _local_name(item.tag) == "Attribute"
-    )
+    return tuple(item for item in child_objects if _local_name(item.tag) == "Attribute")
 
 
 def _type_matches(properties: ET.Element | None, expected: MetadataAttributeType) -> bool:
