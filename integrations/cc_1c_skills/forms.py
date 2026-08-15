@@ -506,7 +506,9 @@ class PinnedFormEditor:
             diagnostics.extend(_diagnostics(skill_id, outcome))
             process_error = _readonly_error(outcome, skill_id)
             if process_error is not None:
-                kind = FormFailureKind.VALIDATION_FAILED if skill_id == _VALIDATE else process_error[0]
+                kind = (
+                    FormFailureKind.VALIDATION_FAILED if skill_id == _VALIDATE else process_error[0]
+                )
                 return _attestation_failure(
                     request,
                     started,

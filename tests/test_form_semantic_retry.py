@@ -53,9 +53,7 @@ class AcceptancePlatformTools(FakePlatformTools):
     ) -> OperationResult[TestObservation]:
         del controls
         self.calls.append("run_test")
-        scope = OperationScope.partial(
-            (ResourceRef(ResourceKind.TEST_SCENARIO, scenario.value),)
-        )
+        scope = OperationScope.partial((ResourceRef(ResourceKind.TEST_SCENARIO, scenario.value),))
         return OperationResult(
             CapabilityName.RUN_TEST,
             OperationStatus.SUCCEEDED,
@@ -91,7 +89,6 @@ async def test_controlled_form_failure_retries_semantically_once_and_then_passes
     assert platform.calls.count("load_changes") == 1
     assert platform.calls[-1] == "run_test"
     assert any(
-        item.source == "agent.orchestrator.form-semantic-retry"
-        for item in result.state.evidence
+        item.source == "agent.orchestrator.form-semantic-retry" for item in result.state.evidence
     )
-    assert model.received_requests == []
+    assert model.received_requests == ()

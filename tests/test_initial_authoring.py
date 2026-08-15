@@ -78,7 +78,7 @@ async def test_initial_authoring_routes_form_plan_without_model_authored_source_
     assert result.decision is InitialAuthoringDecision.SUCCEEDED
     assert result.edits == ()
     assert "FormTools" in result.reason
-    assert model.received_requests == []
+    assert model.received_requests == ()
 
 
 @pytest.mark.asyncio
