@@ -47,13 +47,13 @@ from tools.onec import (
     OperationScope,
     ResourceRef,
     SourcePath,
-    TestObservation,
-    TestScenarioId,
+    TestObservation as OneCTestObservation,
+    TestScenarioId as OneCTestScenarioId,
 )
 from tools.workspace import Workspace
 
-_RUN_ID = "form-real"
-_SCENARIO_ID = TestScenarioId("enterprise")
+_RUN_ID = "enterprise-real"
+_SCENARIO_ID = OneCTestScenarioId("enterprise")
 
 
 class _FormExecutorTools:
@@ -112,9 +112,9 @@ class _FormExecutorTools:
 
     async def run_test(
         self,
-        scenario: TestScenarioId,
+        scenario: OneCTestScenarioId,
         controls: OperationControls,
-    ) -> OperationResult[TestObservation]:
+    ) -> OperationResult[OneCTestObservation]:
         return await self._enterprise.run_test(scenario, controls)
 
 
