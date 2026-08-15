@@ -1,0 +1,477 @@
+from __future__ import annotations
+
+import hashlib
+import os
+import xml.etree.ElementTree as ET
+from pathlib import Path, PurePosixPath
+from time import perf_counter
+
+from integrations.onec_cli.process import ProcessRequest, ProcessRunner, ProcessStartupError
+from tools.metadata import (
+    AddAttributeRequest,
+    MetadataAttributeType,
+    MetadataCapability,
+    MetadataCapabilityManifest,
+    MetadataEditReceipt,
+    MetadataEditResult,
+    MetadataFailure,
+    MetadataFailureKind,
+    MetadataOperationName,
+    MetadataScalarKind,
+    MetadataToolProvenance,
+)
+from tools.onec import (
+    DEFAULT_CONTROLS,
+    Diagnostic,
+    MutationState,
+    OperationControls,
+    OperationStatus,
+    Retryability,
+)
+from tools.workspace import WorkspacePath
+
+from .catalog import PINNED_REVISION, UPSTREAM_REPOSITORY, SkillCatalog
+
+_SUPPORTED_OBJECT_DIRS = {
+    "Catalog": "Catalogs",
+    "Document": "Documents",
+}
+_SUPPORTED_SCALARS = (
+    MetadataScalarKind.STRING,
+    MetadataScalarKind.NUMBER,
+    MetadataScalarKind.BOOLEAN,
+)
+_META_EDIT_SKILL = "meta-edit"
+_META_EDIT_SCRIPT = "scripts/meta-edit.ps1"
+
+
+class PinnedMetadataEditor:
+    """Typed metadata editor backed only by the pinned cc-1c-skills meta-edit operation."""
+
+    def __init__(
+        self,
+        source_root: Path,
+        materialized_skills: Path,
+        runner: ProcessRunner,
+        *,
+        powershell_executable: Path = Path("powershell.exe"),
+    ) -> None:
+        self._source_root = Path(os.path.abspath(os.fspath(source_root)))
+        if not self._source_root.is_dir():
+            raise ValueError("metadata source_root must be an existing directory")
+        self._runner = runner
+        self._powershell_executable = powershell_executable
+
+        catalog = SkillCatalog(materialized_skills)
+        loaded = catalog.load(
+            _META_EDIT_SKILL,
+            resources=(_META_EDIT_SCRIPT,),
+            max_context_bytes=512 * 1024,
+        )
+        resource = loaded.resources[0]
+        skill_dir = PurePosixPath(loaded.descriptor.source_path).parent
+        self._script = catalog.root.joinpath(*skill_dir.parts, *PurePosixPath(resource.path).parts)
+        self._provenance = MetadataToolProvenance(
+            repository=UPSTREAM_REPOSITORY,
+            revision=PINNED_REVISION,
+            skill_id=_META_EDIT_SKILL,
+            script_path=(skill_dir / resource.path).as_posix(),
+            script_sha256=resource.sha256,
+        )
+
+    def capabilities(self) -> MetadataCapabilityManifest:
+        return MetadataCapabilityManifest(
+            (
+                MetadataCapability(
+                    MetadataOperationName.ADD_ATTRIBUTE,
+                    True,
+                    tuple(_SUPPORTED_OBJECT_DIRS),
+                    _SUPPORTED_SCALARS,
+                    provenance=self._provenance,
+                    unavailable_reason=None,
+                ),
+            )
+        )
+
+    async def add_attribute(
+        self,
+        request: AddAttributeRequest,
+        controls: OperationControls = DEFAULT_CONTROLS,
+    ) -> MetadataEditResult:
+        started_at = perf_counter()
+        if request.target.object_type not in _SUPPORTED_OBJECT_DIRS:
+            return _failure(
+                request,
+                started_at,
+                MetadataFailureKind.INVALID_REQUEST,
+                f"unsupported metadata object type: {request.target.object_type}",
+                Retryability.NEVER,
+            )
+        if request.attribute.value_type.kind not in _SUPPORTED_SCALARS:
+            return _failure(
+                request,
+                started_at,
+                MetadataFailureKind.INVALID_REQUEST,
+                f"unsupported metadata scalar type: {request.attribute.value_type.kind.value}",
+                Retryability.NEVER,
+            )
+        if controls.cancellation is not None and controls.cancellation.is_cancelled:
+            return _failure(
+                request,
+                started_at,
+                MetadataFailureKind.CANCELLED,
+                "metadata edit cancelled before source inspection",
+                Retryability.NEVER,
+                status=OperationStatus.CANCELLED,
+            )
+
+        relative = WorkspacePath(
+            f"{_SUPPORTED_OBJECT_DIRS[request.target.object_type]}/{request.target.name}.xml"
+        )
+        path = self._safe_source_path(relative)
+        if path is None or not path.is_file():
+            return _failure(
+                request,
+                started_at,
+                MetadataFailureKind.TARGET_NOT_FOUND,
+                f"metadata source object not found: {relative.value}",
+                Retryability.NEVER,
+            )
+        try:
+            before = path.read_bytes()
+        except OSError as exc:
+            return _failure(
+                request,
+                started_at,
+                MetadataFailureKind.SOURCE_VALIDATION,
+                f"cannot read metadata source before edit: {exc}",
+                Retryability.NEVER,
+            )
+
+        preflight = _inspect_source(before, request)
+        if preflight is not None:
+            kind, message = preflight
+            return _failure(request, started_at, kind, message, Retryability.NEVER)
+        if controls.cancellation is not None and controls.cancellation.is_cancelled:
+            return _failure(
+                request,
+                started_at,
+                MetadataFailureKind.CANCELLED,
+                "metadata edit cancelled after source preflight",
+                Retryability.NEVER,
+                status=OperationStatus.CANCELLED,
+            )
+
+        process_request = ProcessRequest(
+            executable=self._powershell_executable,
+            arguments=(
+                "-NoProfile",
+                "-NonInteractive",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-File",
+                str(self._script),
+                "-ObjectPath",
+                str(path),
+                "-Operation",
+                "add-attribute",
+                "-Value",
+                request.attribute.upstream_value,
+            ),
+            cwd=self._script.parent,
+        )
+        try:
+            outcome = await self._runner.run(process_request, controls)
+        except ProcessStartupError as exc:
+            return _failure(
+                request,
+                started_at,
+                MetadataFailureKind.EDITOR_STARTUP,
+                f"pinned metadata editor could not start: {exc}",
+                Retryability.SAFE,
+            )
+
+        diagnostics = _process_diagnostics(outcome.stdout, outcome.stderr)
+        if not outcome.termination_confirmed:
+            return _failure(
+                request,
+                started_at,
+                MetadataFailureKind.UNKNOWN_STATE,
+                "metadata editor termination is unconfirmed; source mutation state is unknown",
+                Retryability.AFTER_RECONCILIATION,
+                status=OperationStatus.UNKNOWN,
+                mutation_state=MutationState.UNKNOWN,
+                diagnostics=diagnostics,
+            )
+
+        try:
+            after = path.read_bytes()
+        except OSError as exc:
+            return _failure(
+                request,
+                started_at,
+                MetadataFailureKind.UNKNOWN_STATE,
+                f"cannot attest metadata source after editor execution: {exc}",
+                Retryability.AFTER_RECONCILIATION,
+                status=OperationStatus.UNKNOWN,
+                mutation_state=MutationState.UNKNOWN,
+                diagnostics=diagnostics,
+            )
+        before_sha = hashlib.sha256(before).hexdigest()
+        after_sha = hashlib.sha256(after).hexdigest()
+        mutation_state = (
+            MutationState.MUTATED if before_sha != after_sha else MutationState.NOT_MUTATED
+        )
+
+        if outcome.cancelled:
+            return _failure(
+                request,
+                started_at,
+                MetadataFailureKind.CANCELLED,
+                "metadata editor was cancelled",
+                Retryability.NEVER,
+                status=OperationStatus.CANCELLED,
+                mutation_state=mutation_state,
+                diagnostics=diagnostics,
+            )
+        if outcome.timed_out:
+            return _failure(
+                request,
+                started_at,
+                MetadataFailureKind.TIMEOUT,
+                "metadata editor exceeded its operation time bound",
+                (
+                    Retryability.AFTER_RECONCILIATION
+                    if mutation_state is MutationState.MUTATED
+                    else Retryability.SAFE
+                ),
+                mutation_state=mutation_state,
+                diagnostics=diagnostics,
+            )
+        if not outcome.started or outcome.exit_code != 0:
+            process_kind = _failed_process_kind(outcome.stdout, outcome.stderr)
+            message = (
+                "pinned metadata editor structural validation failed"
+                if process_kind is MetadataFailureKind.SOURCE_VALIDATION
+                else f"pinned metadata editor failed with exit code {outcome.exit_code}"
+            )
+            return _failure(
+                request,
+                started_at,
+                process_kind,
+                message,
+                Retryability.NEVER,
+                mutation_state=mutation_state,
+                diagnostics=diagnostics,
+            )
+        if mutation_state is not MutationState.MUTATED:
+            return _failure(
+                request,
+                started_at,
+                MetadataFailureKind.EDITOR_FAILED,
+                "pinned metadata editor reported success without a material source change",
+                Retryability.NEVER,
+                diagnostics=diagnostics,
+            )
+
+        postflight = _verify_requested_attribute(after, request)
+        if postflight is not None:
+            return _failure(
+                request,
+                started_at,
+                MetadataFailureKind.SOURCE_VALIDATION,
+                postflight,
+                Retryability.NEVER,
+                mutation_state=MutationState.MUTATED,
+                diagnostics=diagnostics,
+            )
+
+        return MetadataEditResult(
+            MetadataOperationName.ADD_ATTRIBUTE,
+            OperationStatus.SUCCEEDED,
+            max(0.0, perf_counter() - started_at),
+            request,
+            receipt=MetadataEditReceipt(
+                request.target,
+                request.attribute,
+                relative,
+                before_sha,
+                after_sha,
+                self._provenance,
+            ),
+            diagnostics=diagnostics,
+        )
+
+    def _safe_source_path(self, relative: WorkspacePath) -> Path | None:
+        target = self._source_root.joinpath(*relative.parts)
+        try:
+            resolved = target.resolve(strict=False)
+            root = self._source_root.resolve(strict=True)
+        except OSError:
+            return None
+        if resolved != root and root not in resolved.parents:
+            return None
+        current = root
+        for part in relative.parts:
+            current = current / part
+            if current.exists() and current.is_symlink():
+                return None
+        return target
+
+
+def _inspect_source(
+    source: bytes,
+    request: AddAttributeRequest,
+) -> tuple[MetadataFailureKind, str] | None:
+    try:
+        root = ET.fromstring(source)
+    except ET.ParseError as exc:
+        return MetadataFailureKind.SOURCE_VALIDATION, f"metadata source is not valid XML: {exc}"
+    object_element = _find_object(root, request.target.object_type)
+    if object_element is None:
+        return (
+            MetadataFailureKind.SOURCE_VALIDATION,
+            f"metadata source does not contain {request.target.object_type}",
+        )
+    object_name = _child_text(_first_child(object_element, "Properties"), "Name")
+    if object_name != request.target.name:
+        return (
+            MetadataFailureKind.SOURCE_VALIDATION,
+            f"metadata source object name {object_name!r} does not match {request.target.name!r}",
+        )
+    wanted = request.attribute.name.casefold()
+    for attribute in _descendants(object_element, "Attribute"):
+        name = _child_text(_first_child(attribute, "Properties"), "Name")
+        if name is not None and name.casefold() == wanted:
+            return (
+                MetadataFailureKind.DUPLICATE_ATTRIBUTE,
+                f"metadata attribute already exists: {name}",
+            )
+    return None
+
+
+def _verify_requested_attribute(source: bytes, request: AddAttributeRequest) -> str | None:
+    try:
+        root = ET.fromstring(source)
+    except ET.ParseError as exc:
+        return f"metadata editor produced invalid XML: {exc}"
+    object_element = _find_object(root, request.target.object_type)
+    if object_element is None:
+        return "metadata editor removed the target object"
+    matches = []
+    for attribute in _descendants(object_element, "Attribute"):
+        properties = _first_child(attribute, "Properties")
+        name = _child_text(properties, "Name")
+        if name is not None and name.casefold() == request.attribute.name.casefold():
+            matches.append(properties)
+    if len(matches) != 1:
+        return "metadata editor did not produce exactly one requested attribute"
+    if not _type_matches(matches[0], request.attribute.value_type):
+        return "metadata editor produced an attribute with a different semantic type"
+    return None
+
+
+def _type_matches(properties: ET.Element | None, expected: MetadataAttributeType) -> bool:
+    type_element = _first_child(properties, "Type")
+    if type_element is None:
+        return False
+    type_values = {
+        (element.text or "").strip().casefold().split(":")[-1]
+        for element in type_element.iter()
+        if _local_name(element.tag) == "Type" and (element.text or "").strip()
+    }
+    if expected.kind is MetadataScalarKind.STRING:
+        if "string" not in type_values or expected.string_length is None:
+            return False
+        return _descendant_int(type_element, "Length") == expected.string_length
+    if expected.kind is MetadataScalarKind.NUMBER:
+        if "decimal" not in type_values:
+            return False
+        return (
+            _descendant_int(type_element, "Digits") == expected.number_digits
+            and _descendant_int(type_element, "FractionDigits")
+            == expected.number_fraction_digits
+        )
+    return "boolean" in type_values
+
+
+def _find_object(root: ET.Element, object_type: str) -> ET.Element | None:
+    if _local_name(root.tag) == object_type:
+        return root
+    return next((item for item in root.iter() if _local_name(item.tag) == object_type), None)
+
+
+def _descendants(element: ET.Element, local_name: str) -> tuple[ET.Element, ...]:
+    return tuple(item for item in element.iter() if _local_name(item.tag) == local_name)
+
+
+def _first_child(element: ET.Element | None, local_name: str) -> ET.Element | None:
+    if element is None:
+        return None
+    return next((item for item in element if _local_name(item.tag) == local_name), None)
+
+
+def _child_text(element: ET.Element | None, local_name: str) -> str | None:
+    child = _first_child(element, local_name)
+    if child is None:
+        return None
+    value = (child.text or "").strip()
+    return value or None
+
+
+def _descendant_int(element: ET.Element, local_name: str) -> int | None:
+    child = next((item for item in element.iter() if _local_name(item.tag) == local_name), None)
+    if child is None:
+        return None
+    try:
+        return int((child.text or "").strip())
+    except ValueError:
+        return None
+
+
+def _local_name(tag: str) -> str:
+    return tag.rsplit("}", 1)[-1]
+
+
+def _process_diagnostics(stdout: str, stderr: str) -> tuple[Diagnostic, ...]:
+    raw = "\n".join(value for value in (stdout.strip(), stderr.strip()) if value)
+    if not raw:
+        return ()
+    return (
+        Diagnostic.bounded(
+            "CC1C_META_EDIT",
+            "pinned cc-1c-skills meta-edit process output",
+            raw,
+        ),
+    )
+
+
+def _failed_process_kind(stdout: str, stderr: str) -> MetadataFailureKind:
+    combined = f"{stdout}\n{stderr}".casefold()
+    if "validat" in combined or "проверк" in combined:
+        return MetadataFailureKind.SOURCE_VALIDATION
+    return MetadataFailureKind.EDITOR_FAILED
+
+
+def _failure(
+    request: AddAttributeRequest,
+    started_at: float,
+    kind: MetadataFailureKind,
+    message: str,
+    retryability: Retryability,
+    *,
+    status: OperationStatus = OperationStatus.FAILED,
+    mutation_state: MutationState = MutationState.NOT_MUTATED,
+    diagnostics: tuple[Diagnostic, ...] = (),
+) -> MetadataEditResult:
+    return MetadataEditResult(
+        MetadataOperationName.ADD_ATTRIBUTE,
+        status,
+        max(0.0, perf_counter() - started_at),
+        request,
+        diagnostics=diagnostics,
+        failure=MetadataFailure(kind, message[:4096], retryability, mutation_state),
+    )
+
+
+__all__ = ["PinnedMetadataEditor"]
