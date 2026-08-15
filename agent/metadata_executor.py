@@ -290,7 +290,7 @@ class MetadataExecutor:
             operation_id=f"{attempt_id}:2:{MetadataOperationName.ADD_ATTRIBUTE.value}",
             mutation=mutation,
             diff=diff,
-            authorized_paths=(receipt.source_path,),
+            authorized_paths=(mutation.path,),
             now=now,
         )
         working = record_diff_evidence(working, attempt_id=attempt_id, diff=diff, now=now)
@@ -469,14 +469,14 @@ def _validate_preflight(
     manifest = tools.capabilities()
     unavailable_runtime: list[str] = []
     for name in _REQUIRED_RUNTIME_CAPABILITIES:
-        capability = manifest.get(name)
-        if capability is None:
+        runtime_capability = manifest.get(name)
+        if runtime_capability is None:
             unavailable_runtime.append(f"{name.value}: not declared")
-        elif not capability.available:
+        elif not runtime_capability.available:
             unavailable_runtime.append(
-                f"{name.value}: {capability.unavailable_reason or 'unavailable'}"
+                f"{name.value}: {runtime_capability.unavailable_reason or 'unavailable'}"
             )
-        elif name is CapabilityName.LOAD_CHANGES and not capability.supports_partial:
+        elif name is CapabilityName.LOAD_CHANGES and not runtime_capability.supports_partial:
             unavailable_runtime.append(f"{name.value}(partial): partial scope unsupported")
     if unavailable_runtime:
         return "required metadata runtime capabilities are unavailable: " + "; ".join(
@@ -498,12 +498,12 @@ def _validate_preflight(
         or VerificationKind.DATABASE not in required_kinds
     ):
         return "metadata plan requires authoritative Designer and database acceptance criteria"
-    capability = metadata_tools.capabilities().get(MetadataOperationName.ADD_ATTRIBUTE)
-    if capability is None or not capability.available:
+    metadata_capability = metadata_tools.capabilities().get(MetadataOperationName.ADD_ATTRIBUTE)
+    if metadata_capability is None or not metadata_capability.available:
         return "typed add-attribute metadata capability is unavailable"
-    if request.target.object_type not in capability.supported_object_types:
+    if request.target.object_type not in metadata_capability.supported_object_types:
         return f"metadata object type is unsupported: {request.target.object_type}"
-    if request.attribute.value_type.kind not in capability.supported_scalar_types:
+    if request.attribute.value_type.kind not in metadata_capability.supported_scalar_types:
         return f"metadata attribute type is unsupported: {request.attribute.value_type.kind.value}"
     return None
 
