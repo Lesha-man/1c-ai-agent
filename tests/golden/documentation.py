@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
@@ -15,6 +16,7 @@ from .pack import GoldenPackError
 _DOCUMENTATION_CAPABILITY = "official-documentation"
 _DOCUMENTATION_COVERAGE_FAMILY = "documentation"
 _ALLOWED_CONSUMPTION_PREFIXES = ("plan:", "repair:")
+_MAX_PROVIDER_DIAGNOSTIC_CHARS = 2048
 _UNAVAILABLE_STATUSES = frozenset(
     {
         DocumentationStatus.NO_RESULT,
@@ -27,6 +29,10 @@ _UNAVAILABLE_STATUSES = frozenset(
     }
 )
 _PUBLIC_ORACLE_LEAK_MARKERS = ("its.1c.ru", "1c-dn.com", "v8327doc", "/db/v83")
+_PROVIDER_WRONG_VERSION_RE = re.compile(
+    r"^official page resolved to platform (?P<resolved>\d+\.\d+\.\d+), "
+    r"not requested (?P<requested>\d+\.\d+\.\d+)$"
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -90,10 +96,12 @@ class _EvidenceDecision:
     unofficial_source: bool = False
 
 
-def validate_documentation_pack() -> dict[str, object]:
+def validate_documentation_pack(
+    *, base_report: Mapping[str, object] | None = None
+) -> dict[str, object]:
     """Validate the hidden documentation-eval extension layered over Golden schema v1."""
 
-    base = pack.validate_pack()
+    base = pack._validate_base_pack() if base_report is None else base_report
     configured_version = _platform_version(pack.load_manifest())
     tasks = pack.load_tasks()
     oracles = _oracle_index(pack.load_oracles())
@@ -220,6 +228,12 @@ def grade_documentation_eval(
         status = DocumentationStatus(status_raw)
     except ValueError as exc:
         raise GoldenPackError(f"unsupported documentation status: {status_raw!r}") from exc
+    message_raw = documentation.get("message", "")
+    if not isinstance(message_raw, str):
+        raise GoldenPackError("documentation.message must be a string when present")
+    if len(message_raw) > _MAX_PROVIDER_DIAGNOSTIC_CHARS:
+        raise GoldenPackError("documentation.message exceeds the normalized provider bound")
+    message = message_raw.strip()
     evidence_raw = documentation.get("evidence")
     if not isinstance(evidence_raw, list):
         raise GoldenPackError("documentation.evidence must be an array")
@@ -261,6 +275,8 @@ def grade_documentation_eval(
         reasons.insert(0, "documentation was requested for the wrong platform version")
     if status is not DocumentationStatus.SUCCEEDED:
         reasons.insert(0, f"documentation retrieval status was {status.value}")
+        if message:
+            reasons.insert(1, f"documentation retrieval diagnostic: {message}")
     elif not evidence_raw:
         reasons.insert(0, "successful documentation retrieval recorded no evidence")
 
@@ -277,6 +293,7 @@ def grade_documentation_eval(
     wrong_request_version = (
         not request_version_error and request_version is not None and request_version != version
     )
+    provider_wrong_version = _provider_wrong_version_rejected(status, message, version)
     if verified_pass:
         category = "passed"
     elif not requested or not request_version_valid:
@@ -303,6 +320,7 @@ def grade_documentation_eval(
         accepted,
         rejected,
         wrong_request_version
+        or provider_wrong_version
         or any(item.wrong_version and not item.accepted for item in decisions),
         any(item.unofficial_source and not item.accepted for item in decisions),
         tuple(dict.fromkeys(reasons)),
@@ -345,9 +363,8 @@ def _evaluate_evidence(
 ) -> _EvidenceDecision:
     evidence_id = raw.get("evidence_id")
     if not isinstance(evidence_id, str) or not evidence_id.strip():
-        evidence_id = fallback_id
-    else:
-        evidence_id = evidence_id.strip()
+        return _reject(fallback_id, "documentation evidence_id is missing or malformed")
+    evidence_id = evidence_id.strip()
 
     source_raw = raw.get("source")
     if not isinstance(source_raw, str):
@@ -560,6 +577,27 @@ def _evidence_version(value: object) -> tuple[str | None, bool]:
         return normalize_platform_version(value), False
     except ValueError:
         return None, True
+
+
+def _provider_wrong_version_rejected(
+    status: DocumentationStatus,
+    message: str,
+    configured_version: str,
+) -> bool:
+    if status is not DocumentationStatus.VERSION_UNAVAILABLE or not message:
+        return False
+    match = _PROVIDER_WRONG_VERSION_RE.fullmatch(message)
+    if match is None:
+        return False
+    requested, requested_error = _evidence_version(match.group("requested"))
+    resolved, resolved_error = _evidence_version(match.group("resolved"))
+    return (
+        not requested_error
+        and not resolved_error
+        and requested == configured_version
+        and resolved is not None
+        and resolved != configured_version
+    )
 
 
 def _valid_timestamp(value: str) -> bool:

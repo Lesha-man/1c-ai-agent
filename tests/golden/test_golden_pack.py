@@ -1,10 +1,13 @@
 from __future__ import annotations
 
 import json
+from copy import deepcopy
 from pathlib import Path
+from typing import Any, cast
 
 import pytest
 
+from tests.golden import pack as golden_pack
 from tests.golden.pack import (
     GoldenPackError,
     load_tasks,
@@ -92,6 +95,25 @@ def test_documentation_tasks_materialize_without_exposing_hidden_oracle(tmp_path
         assert result["task_id"] == task_id
         assert "documentation_evidence" not in run_manifest
         assert "oracles" not in run_manifest
+
+
+def test_standard_validator_and_materializer_enforce_documentation_extension(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    oracles: list[dict[str, Any]] = [deepcopy(item) for item in golden_pack.load_oracles()]
+    target = next(item for item in oracles if item["task_id"] == "docs-string-prefix-api")
+    documentation = cast(dict[str, Any], target["documentation_evidence"])
+    documentation["requested_version"] = "8.3.26"
+    monkeypatch.setattr(golden_pack, "load_oracles", lambda: tuple(oracles))
+
+    with pytest.raises(GoldenPackError, match="disagrees with configured platform"):
+        validate_pack()
+
+    destination = tmp_path / "invalid-doc-pack"
+    with pytest.raises(GoldenPackError, match="disagrees with configured platform"):
+        materialize_task("docs-string-prefix-api", destination)
+    assert not destination.exists()
 
 
 def test_mutation_guard_rejects_oracle_and_unrelated_paths() -> None:

@@ -380,7 +380,7 @@ def _validate_protection_coverage(protected: Sequence[str], fixture_root: Path) 
             )
 
 
-def validate_pack() -> dict[str, Any]:
+def _validate_base_pack() -> dict[str, Any]:
     manifest = load_manifest()
     if manifest.get("schema_version") != _SCHEMA_VERSION:
         raise GoldenPackError("unsupported golden manifest schema_version")
@@ -508,6 +508,16 @@ def validate_pack() -> dict[str, Any]:
         "coverage": dict(sorted(derived_coverage.items())),
         "protected_repository_paths": list(protected),
     }
+
+
+def validate_pack() -> dict[str, Any]:
+    """Validate the base pack and every active schema extension used by public entry points."""
+
+    report = _validate_base_pack()
+    from .documentation import validate_documentation_pack
+
+    validate_documentation_pack(base_report=report)
+    return report
 
 
 def materialize_task(task_id: str, destination: Path) -> dict[str, Any]:

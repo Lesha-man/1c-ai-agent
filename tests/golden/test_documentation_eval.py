@@ -59,6 +59,7 @@ def _run(
     requested: bool = True,
     requested_version: str = VERSION,
     status: str = "succeeded",
+    message: str = "",
     evidence: list[dict[str, object]] | None = None,
 ) -> dict[str, object]:
     return {
@@ -68,6 +69,7 @@ def _run(
             "requested": requested,
             "requested_version": requested_version,
             "status": status,
+            "message": message,
             "evidence": [_evidence()] if evidence is None else evidence,
         },
     }
@@ -178,6 +180,28 @@ def test_failed_retrieval_preserves_wrong_requested_version_and_is_not_unavailab
     assert metrics["unsupported_or_unavailable_count"] == 0
 
 
+def test_provider_wrong_version_failure_preserves_diagnostic_and_counts_rejection() -> None:
+    diagnostic = "official page resolved to platform 8.3.13, not requested 8.3.27"
+    result = DocumentationResult(
+        DocumentationStatus.VERSION_UNAVAILABLE,
+        VERSION,
+        message=diagnostic,
+    )
+    run = capture_documentation_run(TASK, functional_pass=True, result=result)
+    documentation = cast(dict[str, object], run["documentation"])
+
+    grade = grade_documentation_eval(TASK, run)
+    metrics = aggregate_documentation_metrics((grade,))
+
+    assert documentation["message"] == diagnostic
+    assert grade.category == "documentation-unavailable"
+    assert grade.wrong_version_rejected
+    assert not grade.documentation_evidence_pass
+    assert any(diagnostic in reason for reason in grade.reasons)
+    assert metrics["wrong_version_rejection_count"] == 1
+    assert metrics["unsupported_or_unavailable_count"] == 1
+
+
 def test_unofficial_skill_or_model_memory_cannot_satisfy_documentation_oracle() -> None:
     unofficial = _evidence(
         source="cc-1c-skills",
@@ -208,6 +232,23 @@ def test_missing_provenance_or_consumption_is_rejected(missing: str) -> None:
     assert not grade.documentation_evidence_pass
     assert not grade.verified_pass
     assert grade.rejected_evidence_ids == ("docs-1",)
+
+
+@pytest.mark.parametrize("invalid_id", (None, "", "   ", 123))
+def test_missing_or_malformed_evidence_id_is_rejected(invalid_id: object) -> None:
+    evidence = _evidence()
+    if invalid_id is None:
+        evidence.pop("evidence_id")
+    else:
+        evidence["evidence_id"] = invalid_id
+
+    grade = grade_documentation_eval(TASK, _run(evidence=[evidence]))
+
+    assert not grade.documentation_evidence_pass
+    assert not grade.verified_pass
+    assert grade.accepted_evidence_ids == ()
+    assert grade.rejected_evidence_ids == ("invalid-entry-1",)
+    assert any("evidence_id" in reason for reason in grade.reasons)
 
 
 def test_submitted_digest_must_match_exact_evidence_text() -> None:
