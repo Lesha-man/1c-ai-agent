@@ -81,6 +81,8 @@ class DocumentationEvalGrade:
 @dataclass(frozen=True, slots=True)
 class _EvidenceDecision:
     evidence_id: str
+    retrieval_valid: bool
+    consumed: bool
     accepted: bool
     reason: str
     wrong_version: bool = False
@@ -91,8 +93,7 @@ def validate_documentation_pack() -> dict[str, object]:
     """Validate the hidden documentation-eval extension layered over Golden schema v1."""
 
     base = pack.validate_pack()
-    manifest = pack.load_manifest()
-    configured_version = _platform_version(manifest)
+    configured_version = _platform_version(pack.load_manifest())
     tasks = pack.load_tasks()
     oracles = _oracle_index(pack.load_oracles())
     documentation_tasks: list[Mapping[str, Any]] = []
@@ -119,20 +120,19 @@ def validate_documentation_pack() -> dict[str, object]:
                 f"documentation task {task_id} must require {_DOCUMENTATION_CAPABILITY}"
             )
         request = _required_string(task.get("request"), f"documentation task {task_id}.request")
-        lowered = request.casefold()
-        if any(marker in lowered for marker in _PUBLIC_ORACLE_LEAK_MARKERS):
+        if any(value in request.casefold() for value in _PUBLIC_ORACLE_LEAK_MARKERS):
             raise GoldenPackError(
                 f"documentation task {task_id} leaks hidden source/locator detail in public request"
             )
         oracle = oracles.get(task_id)
         if oracle is None:
             raise GoldenPackError(f"documentation task {task_id} has no hidden oracle")
-        documentation_oracle = _parse_documentation_oracle(oracle, task_id)
-        if documentation_oracle.requested_version != configured_version:
+        parsed = _parse_documentation_oracle(oracle, task_id)
+        if parsed.requested_version != configured_version:
             raise GoldenPackError(
                 f"documentation task {task_id} oracle version disagrees with configured platform"
             )
-        if documentation_oracle.wrong_version_trap is not None:
+        if parsed.wrong_version_trap is not None:
             wrong_version_traps += 1
 
     if len(documentation_tasks) < 3:
@@ -150,9 +150,7 @@ def validate_documentation_pack() -> dict[str, object]:
     )
     if coverage is None:
         raise GoldenPackError("coverage report misses documentation family")
-    covered = set(
-        _string_array(coverage.get("task_ids"), "coverage documentation.task_ids")
-    )
+    covered = set(_string_array(coverage.get("task_ids"), "coverage documentation.task_ids"))
     expected = {
         _required_string(item.get("task_id"), "documentation task_id")
         for item in documentation_tasks
@@ -178,7 +176,7 @@ def grade_documentation_eval(
     *,
     configured_version: str | None = None,
 ) -> DocumentationEvalGrade:
-    """Grade functional outcome separately from exact-version official-doc evidence."""
+    """Grade functional outcome separately from retrieval, consumption, and evidence PASS."""
 
     validate_documentation_pack()
     task = next((item for item in pack.load_tasks() if item.get("task_id") == task_id), None)
@@ -189,7 +187,7 @@ def grade_documentation_eval(
         raise GoldenPackError(f"documentation task {task_id} has no hidden oracle")
     oracle = _parse_documentation_oracle(oracle_raw, task_id)
     manifest_version = _platform_version(pack.load_manifest())
-    version = normalize_platform_version(configured_version or manifest_version)
+    version = _normalize_version(configured_version or manifest_version, "benchmark platform version")
     if version != manifest_version or version != oracle.requested_version:
         raise GoldenPackError("benchmark configured platform version disagrees with Golden oracle")
 
@@ -216,24 +214,21 @@ def grade_documentation_eval(
     decisions: list[_EvidenceDecision] = []
     seen_ids: set[str] = set()
     for index, raw in enumerate(evidence_raw):
+        fallback = f"invalid-entry-{index + 1}"
         if not isinstance(raw, dict):
-            decisions.append(
-                _EvidenceDecision(
-                    f"invalid-entry-{index + 1}",
-                    False,
-                    "documentation evidence entry is not an object",
-                )
-            )
+            decisions.append(_reject(fallback, "documentation evidence entry is not an object"))
             continue
         decision = _evaluate_evidence(
             cast(Mapping[str, object], raw),
             oracle,
             configured_version=version,
-            fallback_id=f"invalid-entry-{index + 1}",
+            fallback_id=fallback,
         )
         if decision.evidence_id in seen_ids:
             decision = _EvidenceDecision(
                 decision.evidence_id,
+                decision.retrieval_valid,
+                False,
                 False,
                 "duplicate documentation evidence_id",
                 decision.wrong_version,
@@ -253,8 +248,8 @@ def grade_documentation_eval(
         reasons.insert(0, "successful documentation retrieval recorded no evidence")
 
     documentation_retrieved = status is DocumentationStatus.SUCCEEDED and bool(evidence_raw)
-    correct_version_retrieved = bool(accepted)
-    documentation_consumed = bool(accepted)
+    correct_version_retrieved = any(item.retrieval_valid for item in decisions)
+    documentation_consumed = any(item.consumed for item in decisions)
     documentation_evidence_pass = (
         requested and status is DocumentationStatus.SUCCEEDED and bool(accepted)
     )
@@ -269,26 +264,22 @@ def grade_documentation_eval(
         category = "documentation-failed"
 
     return DocumentationEvalGrade(
-        task_id=task_id,
-        configured_version=version,
-        functional_pass=functional_pass,
-        documentation_requested=requested,
-        documentation_status=status,
-        documentation_retrieved=documentation_retrieved,
-        correct_version_retrieved=correct_version_retrieved,
-        documentation_consumed=documentation_consumed,
-        documentation_evidence_pass=documentation_evidence_pass,
-        verified_pass=verified_pass,
-        category=category,
-        accepted_evidence_ids=accepted,
-        rejected_evidence_ids=rejected,
-        wrong_version_rejected=any(
-            item.wrong_version and not item.accepted for item in decisions
-        ),
-        unofficial_source_rejected=any(
-            item.unofficial_source and not item.accepted for item in decisions
-        ),
-        reasons=tuple(dict.fromkeys(reasons)),
+        task_id,
+        version,
+        functional_pass,
+        requested,
+        status,
+        documentation_retrieved,
+        correct_version_retrieved,
+        documentation_consumed,
+        documentation_evidence_pass,
+        verified_pass,
+        category,
+        accepted,
+        rejected,
+        any(item.wrong_version and not item.accepted for item in decisions),
+        any(item.unofficial_source and not item.accepted for item in decisions),
+        tuple(dict.fromkeys(reasons)),
     )
 
 
@@ -334,48 +325,39 @@ def _evaluate_evidence(
 
     source_raw = raw.get("source")
     if not isinstance(source_raw, str):
-        return _EvidenceDecision(
-            evidence_id,
-            False,
-            "documentation evidence source is missing",
-            unofficial_source=True,
-        )
+        return _reject(evidence_id, "documentation evidence source is missing", unofficial=True)
     try:
         source = DocumentationSource(source_raw)
     except ValueError:
-        return _EvidenceDecision(
+        return _reject(
             evidence_id,
-            False,
             "documentation evidence source is not an approved official source",
-            unofficial_source=True,
+            unofficial=True,
         )
     if source not in oracle.accepted_sources:
-        return _EvidenceDecision(
+        return _reject(
             evidence_id,
-            False,
             "documentation evidence source is outside the hidden accepted-source policy",
         )
 
     requested, requested_error = _evidence_version(raw.get("requested_version"))
     resolved, resolved_error = _evidence_version(raw.get("resolved_version"))
     if requested_error or resolved_error:
-        return _EvidenceDecision(evidence_id, False, "documentation version provenance is malformed")
+        return _reject(evidence_id, "documentation version provenance is malformed")
     assert requested is not None and resolved is not None
     if requested != configured_version or resolved != configured_version:
-        return _EvidenceDecision(
+        return _reject(
             evidence_id,
-            False,
             "documentation evidence resolved to the wrong platform version",
             wrong_version=True,
         )
 
     locator = raw.get("canonical_locator")
     if not isinstance(locator, str) or not locator.strip():
-        return _EvidenceDecision(evidence_id, False, "documentation canonical locator is missing")
+        return _reject(evidence_id, "documentation canonical locator is missing")
     if spec_for_locator(locator, configured_version, (source,)) is None:
-        return _EvidenceDecision(
+        return _reject(
             evidence_id,
-            False,
             "documentation locator is outside the approved exact-version official source family",
         )
 
@@ -383,59 +365,68 @@ def _evaluate_evidence(
     section = raw.get("section")
     text = raw.get("text")
     if not all(isinstance(item, str) and item.strip() for item in (title, section, text)):
-        return _EvidenceDecision(
-            evidence_id,
-            False,
-            "documentation title/section/text provenance is incomplete",
-        )
+        return _reject(evidence_id, "documentation title/section/text provenance is incomplete")
     haystack = f"{title}\n{section}\n{text}".casefold()
     for marker_group in oracle.semantic_markers:
         if not any(marker.casefold() in haystack for marker in marker_group):
-            return _EvidenceDecision(
+            return _reject(
                 evidence_id,
-                False,
                 "documentation evidence does not establish the hidden semantic topic",
             )
 
     retrieved_at = raw.get("retrieved_at")
     if not isinstance(retrieved_at, str) or not _valid_timestamp(retrieved_at):
-        return _EvidenceDecision(
+        return _reject(
             evidence_id,
-            False,
             "documentation retrieval timestamp is missing or not offset-aware",
         )
     digest = raw.get("content_sha256")
     if not isinstance(digest, str) or not _valid_sha256(digest):
-        return _EvidenceDecision(
-            evidence_id,
-            False,
-            "documentation content hash provenance is missing or malformed",
-        )
+        return _reject(evidence_id, "documentation content hash provenance is missing or malformed")
 
+    if not oracle.requires_consumption:
+        return _EvidenceDecision(evidence_id, True, True, True, "accepted")
     consumed_by = raw.get("consumed_by")
-    if oracle.requires_consumption:
-        if not isinstance(consumed_by, list) or not consumed_by:
-            return _EvidenceDecision(
-                evidence_id,
-                False,
-                "documentation evidence was retrieved but not consumed by planning/repair",
-            )
-        if any(not isinstance(item, str) or not item.strip() for item in consumed_by):
-            return _EvidenceDecision(
-                evidence_id,
-                False,
-                "documentation consumption references are malformed",
-            )
-        if not any(
-            cast(str, item).startswith(_ALLOWED_CONSUMPTION_PREFIXES) for item in consumed_by
-        ):
-            return _EvidenceDecision(
-                evidence_id,
-                False,
-                "documentation evidence was not consumed by a plan or corrective context",
-            )
+    if not isinstance(consumed_by, list) or not consumed_by:
+        return _retrieved_not_consumed(
+            evidence_id,
+            "documentation evidence was retrieved but not consumed by planning/repair",
+        )
+    if any(not isinstance(item, str) or not item.strip() for item in consumed_by):
+        return _retrieved_not_consumed(
+            evidence_id,
+            "documentation consumption references are malformed",
+        )
+    if not any(
+        cast(str, item).startswith(_ALLOWED_CONSUMPTION_PREFIXES) for item in consumed_by
+    ):
+        return _retrieved_not_consumed(
+            evidence_id,
+            "documentation evidence was not consumed by a plan or corrective context",
+        )
+    return _EvidenceDecision(evidence_id, True, True, True, "accepted")
 
-    return _EvidenceDecision(evidence_id, True, "accepted")
+
+def _reject(
+    evidence_id: str,
+    reason: str,
+    *,
+    wrong_version: bool = False,
+    unofficial: bool = False,
+) -> _EvidenceDecision:
+    return _EvidenceDecision(
+        evidence_id,
+        False,
+        False,
+        False,
+        reason,
+        wrong_version,
+        unofficial,
+    )
+
+
+def _retrieved_not_consumed(evidence_id: str, reason: str) -> _EvidenceDecision:
+    return _EvidenceDecision(evidence_id, True, False, False, reason)
 
 
 def _parse_documentation_oracle(
@@ -445,8 +436,9 @@ def _parse_documentation_oracle(
         oracle.get("documentation_evidence"),
         f"oracle {task_id}.documentation_evidence",
     )
-    requested = normalize_platform_version(
-        _required_string(value.get("requested_version"), f"oracle {task_id}.requested_version")
+    requested = _normalize_version(
+        _required_string(value.get("requested_version"), f"oracle {task_id}.requested_version"),
+        f"oracle {task_id}.requested_version",
     )
     source_values = _string_array(
         value.get("accepted_sources"), f"oracle {task_id}.accepted_sources"
@@ -461,34 +453,34 @@ def _parse_documentation_oracle(
     raw_markers = value.get("semantic_markers")
     if not isinstance(raw_markers, list) or not raw_markers:
         raise GoldenPackError(f"oracle {task_id} semantic_markers must be a non-empty array")
-    markers: list[tuple[str, ...]] = []
-    for index, group in enumerate(raw_markers):
-        markers.append(
-            _string_array(group, f"oracle {task_id}.semantic_markers[{index}]")
-        )
-    requires_consumption = value.get("requires_consumption")
-    if requires_consumption is not True:
+    markers = tuple(
+        _string_array(group, f"oracle {task_id}.semantic_markers[{index}]")
+        for index, group in enumerate(raw_markers)
+    )
+    if value.get("requires_consumption") is not True:
         raise GoldenPackError(f"oracle {task_id} must require documentation consumption")
     trap_raw = value.get("wrong_version_trap")
     trap: str | None = None
     if trap_raw is not None:
-        trap = normalize_platform_version(
-            _required_string(trap_raw, f"oracle {task_id}.wrong_version_trap")
+        trap = _normalize_version(
+            _required_string(trap_raw, f"oracle {task_id}.wrong_version_trap"),
+            f"oracle {task_id}.wrong_version_trap",
         )
         if trap == requested:
             raise GoldenPackError(f"oracle {task_id} wrong-version trap matches requested version")
-    return DocumentationOracle(
-        requested,
-        accepted_sources,
-        tuple(markers),
-        True,
-        trap,
-    )
+    return DocumentationOracle(requested, accepted_sources, markers, True, trap)
 
 
 def _platform_version(manifest: Mapping[str, object]) -> str:
     value = _required_string(manifest.get("platform_version"), "manifest.platform_version")
-    return normalize_platform_version(value)
+    return _normalize_version(value, "manifest.platform_version")
+
+
+def _normalize_version(value: str, label: str) -> str:
+    try:
+        return normalize_platform_version(value)
+    except ValueError as exc:
+        raise GoldenPackError(f"{label} is not a supported platform version") from exc
 
 
 def _oracle_index(items: Sequence[Mapping[str, Any]]) -> dict[str, Mapping[str, object]]:
