@@ -100,8 +100,9 @@ class OneCMcpTools(_SafeOneCMcpTools):
                     continue
             try:
                 tools = await self._transport.list_tools(self._server_spec(server), shared_controls)
-            except McpTransportError:
-                self._probed[server] = frozenset()
+            except McpTransportError as exc:
+                if exc.kind is TransportFailureKind.STARTUP:
+                    self._probed[server] = frozenset()
                 continue
             self._probed[server] = tools
 
