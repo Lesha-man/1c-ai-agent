@@ -41,10 +41,7 @@ class FormFailureKind(StrEnum):
     UNKNOWN_STATE = "unknown_state"
 
 
-_OBJECT_SOURCE_DIRECTORIES = {
-    "Catalog": "Catalogs",
-    "Document": "Documents",
-}
+_OBJECT_SOURCE_DIRECTORIES = {"Catalog": "Catalogs", "Document": "Documents"}
 
 
 @dataclass(frozen=True, slots=True)
@@ -59,15 +56,15 @@ class AddBoundInputFieldRequest:
     def __post_init__(self) -> None:
         if self.target.child_path:
             raise ValueError("form edit target must be a top-level metadata object")
-        for label, value in (
+        for label, text in (
             ("form_name", self.form_name),
             ("control_name", self.control_name),
             ("attribute_name", self.attribute_name),
         ):
-            if not _is_identifier(value):
+            if not _is_identifier(text):
                 raise ValueError(f"{label} must be a portable 1C identifier")
-        for label, value in (("parent", self.parent), ("after", self.after)):
-            if value is not None and not _is_identifier(value):
+        for label, optional_text in (("parent", self.parent), ("after", self.after)):
+            if optional_text is not None and not _is_identifier(optional_text):
                 raise ValueError(f"{label} must be a portable 1C identifier when present")
 
     @property
@@ -99,10 +96,7 @@ class FormAnalysis:
     controls: tuple[FormControl, ...]
 
     def __post_init__(self) -> None:
-        if len(self.source_sha256) != 64 or any(
-            char not in "0123456789abcdef" for char in self.source_sha256
-        ):
-            raise ValueError("form analysis source_sha256 must be SHA-256")
+        _validate_sha256(self.source_sha256, "form analysis source_sha256")
         names = tuple(item.name.casefold() for item in self.controls)
         if len(names) != len(set(names)):
             raise ValueError("form analysis controls must have unique case-insensitive names")
@@ -117,10 +111,7 @@ class FormToolScript:
     def __post_init__(self) -> None:
         if not self.skill_id.strip() or not self.script_path.strip():
             raise ValueError("form tool script identity fields must not be empty")
-        if len(self.script_sha256) != 64 or any(
-            char not in "0123456789abcdef" for char in self.script_sha256
-        ):
-            raise ValueError("form tool script digest must be SHA-256")
+        _validate_sha256(self.script_sha256, "form tool script digest")
 
 
 @dataclass(frozen=True, slots=True)
@@ -147,7 +138,8 @@ class FormToolProvenance:
         material = [self.repository, self.revision]
         for item in self.scripts:
             material.extend((item.skill_id, item.script_path, item.script_sha256))
-        return "form-tool:sha256:" + hashlib.sha256("\x00".join(material).encode()).hexdigest()
+        digest = hashlib.sha256("\x00".join(material).encode()).hexdigest()
+        return f"form-tool:sha256:{digest}"
 
 
 @dataclass(frozen=True, slots=True)
@@ -170,27 +162,6 @@ class FormFailure:
 
 
 @dataclass(frozen=True, slots=True)
-class FormAnalysisResult:
-    operation: FormOperationName
-    status: OperationStatus
-    duration_seconds: float
-    request: AddBoundInputFieldRequest
-    analysis: FormAnalysis | None = None
-    diagnostics: tuple[Diagnostic, ...] = ()
-    failure: FormFailure | None = None
-
-    def __post_init__(self) -> None:
-        _validate_duration(self.duration_seconds)
-        if self.operation is not FormOperationName.ANALYZE_FORM:
-            raise ValueError("form analysis result requires analyze_form operation")
-        _validate_result_state(self.status, self.analysis, self.failure, read_only=True)
-
-    @property
-    def succeeded(self) -> bool:
-        return self.status is OperationStatus.SUCCEEDED
-
-
-@dataclass(frozen=True, slots=True)
 class FormEditReceipt:
     target: ConfigurationTarget
     form_name: str
@@ -202,34 +173,12 @@ class FormEditReceipt:
     provenance: FormToolProvenance
 
     def __post_init__(self) -> None:
-        for label, value in (("before_sha256", self.before_sha256), ("after_sha256", self.after_sha256)):
-            if len(value) != 64 or any(char not in "0123456789abcdef" for char in value):
-                raise ValueError(f"{label} must be SHA-256")
+        _validate_sha256(self.before_sha256, "before_sha256")
+        _validate_sha256(self.after_sha256, "after_sha256")
         if self.before_sha256 == self.after_sha256:
             raise ValueError("successful form edit receipt must describe a material change")
         if not self.data_path.startswith("Object.") or not self.data_path.removeprefix("Object."):
             raise ValueError("form edit receipt data_path must be a non-empty Object binding")
-
-
-@dataclass(frozen=True, slots=True)
-class FormEditResult:
-    operation: FormOperationName
-    status: OperationStatus
-    duration_seconds: float
-    request: AddBoundInputFieldRequest
-    receipt: FormEditReceipt | None = None
-    diagnostics: tuple[Diagnostic, ...] = ()
-    failure: FormFailure | None = None
-
-    def __post_init__(self) -> None:
-        _validate_duration(self.duration_seconds)
-        if self.operation is not FormOperationName.ADD_BOUND_INPUT_FIELD:
-            raise ValueError("form edit result requires add_bound_input_field operation")
-        _validate_result_state(self.status, self.receipt, self.failure)
-
-    @property
-    def succeeded(self) -> bool:
-        return self.status is OperationStatus.SUCCEEDED
 
 
 @dataclass(frozen=True, slots=True)
@@ -243,12 +192,60 @@ class FormAttestation:
     tool_attestation: str
 
     def __post_init__(self) -> None:
-        if len(self.source_sha256) != 64 or any(
-            char not in "0123456789abcdef" for char in self.source_sha256
-        ):
-            raise ValueError("form attestation source_sha256 must be SHA-256")
+        _validate_sha256(self.source_sha256, "form attestation source_sha256")
         if not self.tool_attestation.startswith("form-tool:sha256:"):
             raise ValueError("form attestation requires an opaque tool attestation")
+
+
+@dataclass(frozen=True, slots=True)
+class FormAnalysisResult:
+    operation: FormOperationName
+    status: OperationStatus
+    duration_seconds: float
+    request: AddBoundInputFieldRequest
+    analysis: FormAnalysis | None = None
+    diagnostics: tuple[Diagnostic, ...] = ()
+    failure: FormFailure | None = None
+
+    def __post_init__(self) -> None:
+        _validate_result(
+            self.operation,
+            FormOperationName.ANALYZE_FORM,
+            self.status,
+            self.duration_seconds,
+            self.analysis,
+            self.failure,
+            read_only=True,
+        )
+
+    @property
+    def succeeded(self) -> bool:
+        return self.status is OperationStatus.SUCCEEDED
+
+
+@dataclass(frozen=True, slots=True)
+class FormEditResult:
+    operation: FormOperationName
+    status: OperationStatus
+    duration_seconds: float
+    request: AddBoundInputFieldRequest
+    receipt: FormEditReceipt | None = None
+    diagnostics: tuple[Diagnostic, ...] = ()
+    failure: FormFailure | None = None
+
+    def __post_init__(self) -> None:
+        _validate_result(
+            self.operation,
+            FormOperationName.ADD_BOUND_INPUT_FIELD,
+            self.status,
+            self.duration_seconds,
+            self.receipt,
+            self.failure,
+        )
+
+    @property
+    def succeeded(self) -> bool:
+        return self.status is OperationStatus.SUCCEEDED
 
 
 @dataclass(frozen=True, slots=True)
@@ -262,10 +259,15 @@ class FormAttestationResult:
     failure: FormFailure | None = None
 
     def __post_init__(self) -> None:
-        _validate_duration(self.duration_seconds)
-        if self.operation is not FormOperationName.ATTEST_BOUND_INPUT_FIELD:
-            raise ValueError("form attestation result requires attest_bound_input_field operation")
-        _validate_result_state(self.status, self.attestation, self.failure, read_only=True)
+        _validate_result(
+            self.operation,
+            FormOperationName.ATTEST_BOUND_INPUT_FIELD,
+            self.status,
+            self.duration_seconds,
+            self.attestation,
+            self.failure,
+            read_only=True,
+        )
 
     @property
     def succeeded(self) -> bool:
@@ -354,18 +356,25 @@ def _is_identifier(value: str) -> bool:
     return all(char == "_" or char.isalpha() or char.isdigit() for char in value[1:])
 
 
-def _validate_duration(value: float) -> None:
-    if not isfinite(value) or value < 0:
-        raise ValueError("form operation duration must be finite and non-negative")
+def _validate_sha256(value: str, label: str) -> None:
+    if len(value) != 64 or any(char not in "0123456789abcdef" for char in value):
+        raise ValueError(f"{label} must be SHA-256")
 
 
-def _validate_result_state(
+def _validate_result(
+    operation: FormOperationName,
+    expected_operation: FormOperationName,
     status: OperationStatus,
+    duration_seconds: float,
     value: object | None,
     failure: FormFailure | None,
     *,
     read_only: bool = False,
 ) -> None:
+    if operation is not expected_operation:
+        raise ValueError(f"form result requires {expected_operation.value} operation")
+    if not isfinite(duration_seconds) or duration_seconds < 0:
+        raise ValueError("form operation duration must be finite and non-negative")
     if status is OperationStatus.SUCCEEDED:
         if value is None or failure is not None:
             raise ValueError("successful form operation requires evidence and no failure")

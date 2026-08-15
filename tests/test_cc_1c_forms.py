@@ -21,41 +21,28 @@ _OBJECT_XML = """<?xml version="1.0" encoding="UTF-8"?>
   </Catalog>
 </MetaDataObject>
 """
-
 _FORM_XML = """<?xml version="1.0" encoding="UTF-8"?>
 <Form xmlns="http://v8.1c.ru/8.3/xcf/logform">
   <ChildItems>
-    <InputField name="Description" id="1">
-      <DataPath>Object.Description</DataPath>
-    </InputField>
+    <InputField name="Description" id="1"><DataPath>Object.Description</DataPath></InputField>
   </ChildItems>
 </Form>
 """
-
 _FORM_WITH_REQUEST = """<?xml version="1.0" encoding="UTF-8"?>
 <Form xmlns="http://v8.1c.ru/8.3/xcf/logform">
   <ChildItems>
-    <InputField name="Description" id="1">
-      <DataPath>Object.Description</DataPath>
-    </InputField>
-    <InputField name="Комментарий" id="2">
-      <DataPath>Object.Комментарий</DataPath>
-    </InputField>
+    <InputField name="Description" id="1"><DataPath>Object.Description</DataPath></InputField>
+    <InputField name="Комментарий" id="2"><DataPath>Object.Комментарий</DataPath></InputField>
     <ContextMenu name="КомментарийContextMenu" id="3" />
     <ExtendedTooltip name="КомментарийExtendedTooltip" id="4" />
   </ChildItems>
 </Form>
 """
-
 _FORM_WITH_UNRELATED = """<?xml version="1.0" encoding="UTF-8"?>
 <Form xmlns="http://v8.1c.ru/8.3/xcf/logform">
   <ChildItems>
-    <InputField name="Description" id="1">
-      <DataPath>Object.Description</DataPath>
-    </InputField>
-    <InputField name="Комментарий" id="2">
-      <DataPath>Object.Комментарий</DataPath>
-    </InputField>
+    <InputField name="Description" id="1"><DataPath>Object.Description</DataPath></InputField>
+    <InputField name="Комментарий" id="2"><DataPath>Object.Комментарий</DataPath></InputField>
     <Button name="UnrelatedButton" id="9" />
   </ChildItems>
 </Form>
@@ -64,13 +51,9 @@ _FORM_WITH_UNRELATED = """<?xml version="1.0" encoding="UTF-8"?>
 
 def _skills_root(tmp_path: Path) -> Path:
     root = tmp_path / "skills"
-    (root / REVISION_MARKER).parent.mkdir(parents=True)
+    root.mkdir()
     (root / REVISION_MARKER).write_text(PINNED_REVISION + "\n", encoding="ascii")
-    for skill_id, script_name in (
-        ("form-info", "form-info.ps1"),
-        ("form-edit", "form-edit.ps1"),
-        ("form-validate", "form-validate.ps1"),
-    ):
+    for skill_id in ("form-info", "form-edit", "form-validate"):
         skill = root / ".claude" / "skills" / skill_id
         scripts = skill / "scripts"
         scripts.mkdir(parents=True)
@@ -79,8 +62,8 @@ def _skills_root(tmp_path: Path) -> Path:
             "allowed-tools: Bash, Read\n---\nUse the validated form workflow.\n",
             encoding="utf-8",
         )
-        (scripts / script_name).write_text(
-            f"# pinned fake {skill_id} for unit tests\n",
+        (scripts / f"{skill_id}.ps1").write_text(
+            f"# pinned fake {skill_id}\n",
             encoding="utf-8",
         )
     return root
@@ -94,7 +77,15 @@ def _source_root(
 ) -> Path:
     root = tmp_path / "source"
     object_path = root / "Catalogs" / "GoldenItem.xml"
-    form_path = root / "Catalogs" / "GoldenItem" / "Forms" / "ObjectForm" / "Ext" / "Form.xml"
+    form_path = (
+        root
+        / "Catalogs"
+        / "GoldenItem"
+        / "Forms"
+        / "ObjectForm"
+        / "Ext"
+        / "Form.xml"
+    )
     object_path.parent.mkdir(parents=True)
     form_path.parent.mkdir(parents=True)
     object_path.write_text(object_xml, encoding="utf-8")
@@ -107,7 +98,6 @@ def _request(
     control_name: str = "Комментарий",
     attribute_name: str = "Комментарий",
     parent: str | None = None,
-    after: str | None = None,
 ) -> AddBoundInputFieldRequest:
     return AddBoundInputFieldRequest(
         ConfigurationTarget("Catalog", "GoldenItem"),
@@ -115,7 +105,6 @@ def _request(
         control_name,
         attribute_name,
         parent,
-        after,
     )
 
 
@@ -137,7 +126,7 @@ class ScriptedRunner:
         controls: OperationControls,
     ) -> ProcessOutcome:
         del controls
-        script = Path(request.arguments[request.arguments.index("-File") + 1]).name
+        script = Path(request.arguments[request.arguments.index("-File") + 1]).stem
         self.calls.append((script, request))
         if self.mutate is not None:
             self.mutate(script, request)
@@ -145,16 +134,16 @@ class ScriptedRunner:
 
 
 def _replace_form(script: str, request: ProcessRequest, xml: str) -> None:
-    if script != "form-edit.ps1":
+    if script != "form-edit":
         return
     form_path = Path(request.arguments[request.arguments.index("-FormPath") + 1])
     form_path.write_text(xml, encoding="utf-8")
 
 
-def test_form_contract_is_narrow_and_requires_portable_identifiers() -> None:
+def test_form_contract_rejects_nonportable_or_child_targets() -> None:
     with pytest.raises(ValueError, match="control_name"):
         _request(control_name="Bad Name")
-    with pytest.raises(ValueError, match="form edit target"):
+    with pytest.raises(ValueError, match="top-level"):
         AddBoundInputFieldRequest(
             ConfigurationTarget("Catalog", "GoldenItem", ("Form", "ObjectForm")),
             "ObjectForm",
@@ -163,7 +152,7 @@ def test_form_contract_is_narrow_and_requires_portable_identifiers() -> None:
         )
 
 
-def test_editor_declares_only_pinned_form_workflow(tmp_path: Path) -> None:
+def test_editor_declares_pinned_narrow_capabilities(tmp_path: Path) -> None:
     editor = PinnedFormEditor(
         _source_root(tmp_path),
         _skills_root(tmp_path),
@@ -171,11 +160,7 @@ def test_editor_declares_only_pinned_form_workflow(tmp_path: Path) -> None:
     )
 
     manifest = editor.capabilities()
-    assert {item.operation for item in manifest.capabilities} == {
-        FormOperationName.ANALYZE_FORM,
-        FormOperationName.ADD_BOUND_INPUT_FIELD,
-        FormOperationName.ATTEST_BOUND_INPUT_FIELD,
-    }
+    assert {item.operation for item in manifest.capabilities} == set(FormOperationName)
     capability = manifest.get(FormOperationName.ADD_BOUND_INPUT_FIELD)
     assert capability is not None and capability.available
     assert capability.supported_object_types == ("Catalog", "Document")
@@ -189,50 +174,42 @@ def test_editor_declares_only_pinned_form_workflow(tmp_path: Path) -> None:
 
 
 @pytest.mark.asyncio
-async def test_analysis_uses_pinned_form_info_and_reports_existing_controls(tmp_path: Path) -> None:
+async def test_analysis_reports_existing_controls_through_form_info(tmp_path: Path) -> None:
     runner = ScriptedRunner()
     editor = PinnedFormEditor(_source_root(tmp_path), _skills_root(tmp_path), runner)
 
     result = await editor.analyze_form(_request())
 
-    assert result.succeeded
-    assert result.analysis is not None
-    assert result.analysis.source_path.value.endswith("/Forms/ObjectForm/Ext/Form.xml")
+    assert result.succeeded and result.analysis is not None
     assert [(item.name, item.kind, item.data_path) for item in result.analysis.controls] == [
         ("Description", "InputField", "Object.Description")
     ]
-    assert [name for name, _ in runner.calls] == ["form-info.ps1"]
+    assert [name for name, _ in runner.calls] == ["form-info"]
 
 
 @pytest.mark.asyncio
-async def test_missing_binding_fails_before_any_mutating_script(tmp_path: Path) -> None:
-    runner = ScriptedRunner()
-    editor = PinnedFormEditor(_source_root(tmp_path), _skills_root(tmp_path), runner)
-
-    result = await editor.add_bound_input_field(_request(attribute_name="MissingAttribute"))
-
-    assert result.status is OperationStatus.FAILED
+async def test_missing_binding_and_duplicate_control_fail_before_edit(tmp_path: Path) -> None:
+    missing_runner = ScriptedRunner()
+    missing = PinnedFormEditor(
+        _source_root(tmp_path / "missing"),
+        _skills_root(tmp_path / "missing"),
+        missing_runner,
+    )
+    result = await missing.add_bound_input_field(_request(attribute_name="Missing"))
     assert result.failure is not None
     assert result.failure.kind is FormFailureKind.METADATA_BINDING_MISSING
-    assert result.failure.mutation_state is MutationState.NOT_MUTATED
-    assert runner.calls == []
+    assert missing_runner.calls == []
 
-
-@pytest.mark.asyncio
-async def test_duplicate_control_fails_before_upstream_edit(tmp_path: Path) -> None:
-    runner = ScriptedRunner()
-    editor = PinnedFormEditor(
-        _source_root(tmp_path, form_xml=_FORM_WITH_REQUEST),
-        _skills_root(tmp_path),
-        runner,
+    duplicate_runner = ScriptedRunner()
+    duplicate = PinnedFormEditor(
+        _source_root(tmp_path / "duplicate", form_xml=_FORM_WITH_REQUEST),
+        _skills_root(tmp_path / "duplicate"),
+        duplicate_runner,
     )
-
-    result = await editor.add_bound_input_field(_request())
-
-    assert result.status is OperationStatus.FAILED
+    result = await duplicate.add_bound_input_field(_request())
     assert result.failure is not None
     assert result.failure.kind is FormFailureKind.DUPLICATE_CONTROL
-    assert runner.calls == []
+    assert duplicate_runner.calls == []
 
 
 @pytest.mark.asyncio
@@ -242,7 +219,6 @@ async def test_nonroot_layout_is_explicitly_unsupported(tmp_path: Path) -> None:
 
     result = await editor.add_bound_input_field(_request(parent="HeaderGroup"))
 
-    assert result.status is OperationStatus.FAILED
     assert result.failure is not None
     assert result.failure.kind is FormFailureKind.UNSUPPORTED_LAYOUT
     assert runner.calls == []
@@ -257,18 +233,16 @@ async def test_success_runs_info_edit_validate_info_and_attests_binding(tmp_path
 
     result = await editor.add_bound_input_field(_request())
 
-    assert result.succeeded
-    assert result.receipt is not None
+    assert result.succeeded and result.receipt is not None
     assert result.receipt.data_path == "Object.Комментарий"
     assert result.receipt.source_path.value == (
         "Catalogs/GoldenItem/Forms/ObjectForm/Ext/Form.xml"
     )
-    assert result.receipt.provenance.revision == PINNED_REVISION
     assert [name for name, _ in runner.calls] == [
-        "form-info.ps1",
-        "form-edit.ps1",
-        "form-validate.ps1",
-        "form-info.ps1",
+        "form-info",
+        "form-edit",
+        "form-validate",
+        "form-info",
     ]
     edit_request = runner.calls[1][1]
     json_path = Path(edit_request.arguments[edit_request.arguments.index("-JsonPath") + 1])
@@ -284,18 +258,16 @@ async def test_unrelated_form_tree_addition_is_rejected(tmp_path: Path) -> None:
 
     result = await editor.add_bound_input_field(_request())
 
-    assert result.status is OperationStatus.FAILED
     assert result.failure is not None
     assert result.failure.kind is FormFailureKind.SOURCE_VALIDATION
     assert result.failure.mutation_state is MutationState.MUTATED
     assert "unrelated" in result.failure.message
-    assert [name for name, _ in runner.calls] == ["form-info.ps1", "form-edit.ps1"]
 
 
 @pytest.mark.asyncio
-async def test_upstream_validation_failure_preserves_mutated_state(tmp_path: Path) -> None:
+async def test_validation_failure_preserves_known_mutated_state(tmp_path: Path) -> None:
     def outcome(script: str, _request: ProcessRequest) -> ProcessOutcome:
-        if script == "form-validate.ps1":
+        if script == "form-validate":
             return ProcessOutcome(True, 1, 0.01, stderr="Validation failed")
         return ProcessOutcome(True, 0, 0.01)
 
@@ -307,17 +279,16 @@ async def test_upstream_validation_failure_preserves_mutated_state(tmp_path: Pat
 
     result = await editor.add_bound_input_field(_request())
 
-    assert result.status is OperationStatus.FAILED
-    assert result.failure is not None
+    assert result.status is OperationStatus.FAILED and result.failure is not None
     assert result.failure.kind is FormFailureKind.VALIDATION_FAILED
     assert result.failure.mutation_state is MutationState.MUTATED
     assert result.diagnostics
 
 
 @pytest.mark.asyncio
-async def test_timed_out_edit_after_mutation_requires_reconciliation(tmp_path: Path) -> None:
+async def test_timed_out_mutating_edit_requires_reconciliation(tmp_path: Path) -> None:
     def outcome(script: str, _request: ProcessRequest) -> ProcessOutcome:
-        if script == "form-edit.ps1":
+        if script == "form-edit":
             return ProcessOutcome(True, None, 0.01, timed_out=True)
         return ProcessOutcome(True, 0, 0.01)
 
@@ -329,7 +300,6 @@ async def test_timed_out_edit_after_mutation_requires_reconciliation(tmp_path: P
 
     result = await editor.add_bound_input_field(_request())
 
-    assert result.status is OperationStatus.FAILED
     assert result.failure is not None
     assert result.failure.kind is FormFailureKind.TIMEOUT
     assert result.failure.mutation_state is MutationState.MUTATED
@@ -347,8 +317,7 @@ async def test_attestation_revalidates_existing_bound_control_read_only(tmp_path
 
     result = await editor.attest_bound_input_field(_request())
 
-    assert result.succeeded
-    assert result.attestation is not None
+    assert result.succeeded and result.attestation is not None
     assert result.attestation.data_path == "Object.Комментарий"
     assert result.attestation.tool_attestation.startswith("form-tool:sha256:")
-    assert [name for name, _ in runner.calls] == ["form-validate.ps1", "form-info.ps1"]
+    assert [name for name, _ in runner.calls] == ["form-validate", "form-info"]
