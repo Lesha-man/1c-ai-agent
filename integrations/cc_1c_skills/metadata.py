@@ -536,10 +536,7 @@ def _only_requested_attribute_added(
         item
         for item in after_children
         if _local_name(item.tag) == "Attribute"
-        and (
-            _child_text(_first_child(item, "Properties"), "Name") or ""
-        ).casefold()
-        == wanted
+        and (_child_text(_first_child(item, "Properties"), "Name") or "").casefold() == wanted
     ]
     if len(matches) != 1:
         return "metadata structural comparison cannot isolate exactly one requested attribute"
@@ -591,7 +588,12 @@ def _type_matches(properties: ET.Element | None, expected: MetadataAttributeType
             and digits == expected.number_digits
             and fraction == expected.number_fraction_digits
         )
-    return type_values == {"boolean"} and length is None and digits is None and fraction is None
+    return (
+        type_values == {"boolean"}
+        and length is None
+        and digits is None
+        and fraction is None
+    )
 
 
 def _find_object(root: ET.Element, object_type: str) -> ET.Element | None:

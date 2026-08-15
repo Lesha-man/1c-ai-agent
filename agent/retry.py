@@ -305,7 +305,10 @@ def _metadata_runtime_failure_outcome(state: TaskState) -> ToolOutcome | None:
     if latest.verification_results:
         return None
     for outcome in reversed(latest.tool_outcomes):
-        if _is_metadata_authoring_outcome(outcome) and outcome.status is not ToolOutcomeStatus.SUCCEEDED:
+        if (
+            _is_metadata_authoring_outcome(outcome)
+            and outcome.status is not ToolOutcomeStatus.SUCCEEDED
+        ):
             return outcome
     return None
 

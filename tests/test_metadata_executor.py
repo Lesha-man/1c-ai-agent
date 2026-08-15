@@ -629,7 +629,7 @@ async def test_update_failure_keeps_source_aligned_with_already_loaded_configura
 
 
 @pytest.mark.asyncio
-async def test_update_success_without_database_effect_fails_fresh_redump_attestation() -> None:
+async def test_update_success_without_database_effect_blocks_fresh_redump_attestation() -> None:
     workspace = MetadataWorkspace()
     metadata = FakeMetadataTools(workspace)
     platform = FakePlatformTools(workspace)
@@ -637,11 +637,11 @@ async def test_update_success_without_database_effect_fails_fresh_redump_attesta
 
     result = await _execute(metadata, platform, workspace)
 
-    assert result.decision is ExecutionDecision.FAILED
+    assert result.decision is ExecutionDecision.BLOCKED
     assert platform.calls[-1] == "dump_objects"
     assert metadata.attest_calls == 1
     assert "post-update typed metadata attestation failed" in result.reason
-    assert result.state.status is TaskStatus.VERIFYING
+    assert result.state.status is TaskStatus.BLOCKED
     assert not result.rolled_back
 
 

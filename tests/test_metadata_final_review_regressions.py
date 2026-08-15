@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 from pathlib import Path
+from typing import cast
 
 import pytest
 
@@ -14,11 +15,13 @@ from integrations.onec_cli.process import ProcessOutcome
 from tests.executor_test_support import NOW
 from tests.test_cc_1c_metadata import (
     ScriptedRunner,
-    _request as editor_request,
     _skills_root,
     _source_root,
     _with_string_attribute,
     _write_requested_xml,
+)
+from tests.test_cc_1c_metadata import (
+    _request as editor_request,
 )
 from tests.test_metadata_executor import (
     EDITED_XML,
@@ -39,16 +42,20 @@ from tools.metadata import (
     MetadataFailure,
     MetadataFailureKind,
     MetadataOperationName,
+    MetadataTools,
 )
 from tools.onec import (
     ConfigurationTarget,
-    MutationState as ToolMutationState,
+    OneCTools,
     OperationControls,
     OperationResult,
     OperationScope,
     OperationStatus,
     Retryability,
     SourcePath,
+)
+from tools.onec import (
+    MutationState as ToolMutationState,
 )
 
 
@@ -107,7 +114,9 @@ async def test_editor_rejects_same_file_collateral_metadata_churn(tmp_path: Path
 
 
 @pytest.mark.asyncio
-async def test_editor_fails_closed_if_pinned_script_changes_after_construction(tmp_path: Path) -> None:
+async def test_editor_fails_closed_if_pinned_script_changes_after_construction(
+    tmp_path: Path,
+) -> None:
     source = _source_root(tmp_path)
     skills = _skills_root(tmp_path)
     runner = ScriptedRunner(ProcessOutcome(True, 0, 0.01))
@@ -225,10 +234,10 @@ async def test_metadata_safe_startup_failure_routes_through_bounded_repair_retry
     state, plan = _state_and_plan()
     model = ScriptedModel(())
     orchestrator = RepairOrchestrator(
-        platform,
+        cast(OneCTools, platform),
         workspace,
         RetryController(model),
-        metadata_tools=metadata,
+        metadata_tools=cast(MetadataTools, metadata),
         max_repair_model_turns=2,
     )
 
@@ -238,7 +247,7 @@ async def test_metadata_safe_startup_failure_routes_through_bounded_repair_retry
     assert "identical deterministic failure signature" in result.reason
     assert metadata.calls == 2
     assert len(result.state.attempts) == 2
-    assert model.received_requests == []
+    assert model.received_requests == ()
     first = result.state.attempts[0].tool_outcomes[-1]
     assert first.retryability is Retryability.SAFE
     assert first.mutation_state.value in {"not-run", "known-failed"}
