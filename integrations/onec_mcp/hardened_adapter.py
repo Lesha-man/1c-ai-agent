@@ -45,6 +45,9 @@ from .transport import (
 
 _MUTATING_CAPABILITIES = frozenset({CapabilityName.DUMP_OBJECTS, CapabilityName.LOAD_CHANGES})
 _MUTATING_SERVERS = frozenset({NativeServer.DUMP, NativeServer.LOAD})
+_TRANSIENT_PROBE_FAILURES = frozenset(
+    {TransportFailureKind.TIMEOUT, TransportFailureKind.CANCELLED}
+)
 T = TypeVar("T")
 
 
@@ -100,7 +103,9 @@ class OneCMcpTools(_SafeOneCMcpTools):
                     continue
             try:
                 tools = await self._transport.list_tools(self._server_spec(server), shared_controls)
-            except McpTransportError:
+            except McpTransportError as exc:
+                if exc.kind not in _TRANSIENT_PROBE_FAILURES:
+                    self._probed[server] = frozenset()
                 continue
             self._probed[server] = tools
 
