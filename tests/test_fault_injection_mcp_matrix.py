@@ -18,7 +18,7 @@ from tests.fault_matrix import (
     FaultObservation,
     evaluate_fault,
 )
-from tests.test_onec_mcp import FakeTransport, _settings, _scope
+from tests.test_onec_mcp import FakeTransport, _scope, _settings
 from tools.onec import (
     CapabilityName,
     ConfigurationTarget,
@@ -42,7 +42,7 @@ class _StartupFailTransport(FakeTransport):
         controls: OperationControls,
     ) -> frozenset[NativeTool]:
         self.probe_calls.append(server.server)
-        if server.server is NativeServer.LOAD:
+        if server.server == NativeServer.LOAD:
             raise McpTransportError(
                 TransportFailureKind.STARTUP,
                 "injected MCP startup failure",
@@ -149,9 +149,7 @@ async def test_mcp_fault_matrix_emits_startup_and_unknown_mutation_outcomes(
             invariant="post-dispatch mutating timeout becomes UNKNOWN and is not blindly replayed",
             decision=timeout_result.status.value,
             unresolved_unknown_mutations=(
-                1
-                if timeout_result.failure.mutation_state is MutationState.UNKNOWN
-                else 0
+                1 if timeout_result.failure.mutation_state is MutationState.UNKNOWN else 0
             ),
             mutating_replays=max(0, load_calls - 1),
             cleanup_state="reconciliation-required",
