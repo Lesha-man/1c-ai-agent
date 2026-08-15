@@ -135,7 +135,9 @@ async def run_cli_async(
                 task_dir = _resume_path(config, args.resume)
                 session = resume_factory(config, task_dir)
             except RuntimeStoreError:
-                print("resume error: durable runtime state is unavailable or invalid", file=sys.stderr)
+                print(
+                    "resume error: durable runtime state is unavailable or invalid", file=sys.stderr
+                )
                 return EXIT_RUNTIME
             except (LocalRuntimeError, LocalRuntimeConfigError, OSError, ValueError) as exc:
                 print(f"resume error: {exc}", file=sys.stderr)
@@ -152,7 +154,10 @@ async def run_cli_async(
                     now=_utc_now(),
                 )
             except RuntimeStoreError:
-                print("runtime initialization error: durable state could not be initialized", file=sys.stderr)
+                print(
+                    "runtime initialization error: durable state could not be initialized",
+                    file=sys.stderr,
+                )
                 return EXIT_RUNTIME
             except (LocalRuntimeError, LocalRuntimeConfigError, OSError, ValueError) as exc:
                 print(f"runtime initialization error: {exc}", file=sys.stderr)

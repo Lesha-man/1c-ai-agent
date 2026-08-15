@@ -10,9 +10,9 @@ from agent.discovery import DiscoveryRequest
 from agent.runtime import RuntimeControls, RuntimeRunResult, TaskRunner
 from agent.runtime_store import MutationWindowStatus, TaskRunStore
 from integrations.disposable_onec import DisposableOneCEnvironment
+from integrations.llm.openai import OpenAIResponsesModel
 from integrations.local_runtime import LocalRuntimeSession, _LocalRecovery
 from integrations.local_runtime_config import LocalRuntimeConfig, LocalTaskPaths
-from integrations.llm.openai import OpenAIResponsesModel
 from integrations.resumable_workspace import ResumableFilesystemWorkspace
 from tests.executor_test_support import NOW, _state_and_plan
 

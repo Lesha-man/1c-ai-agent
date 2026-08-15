@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 
 from integrations.disposable_onec import DisposableOneCEnvironment
-from tests.test_disposable_onec import _Runner, _Updater, _settings
+from tests.test_disposable_onec import _Runner, _settings, _Updater
 from tools.onec import OperationControls
 
 

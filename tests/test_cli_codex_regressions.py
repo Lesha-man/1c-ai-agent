@@ -10,7 +10,7 @@ from agent.runtime_store import RuntimeStoreError
 from agent.state import TaskStatus
 from integrations.local_runtime import LocalSessionFinalization
 from integrations.local_runtime_config import LocalRuntimeConfig
-from tests.test_cli import _FakeSession, _config
+from tests.test_cli import _config, _FakeSession
 
 
 class _FinalizeFailureSession(_FakeSession):
