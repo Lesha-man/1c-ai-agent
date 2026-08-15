@@ -486,7 +486,7 @@ class OneCMcpTools:
                     "confirm": True,
                     "storage_captured": False,
                     "storage_aligned": False,
-                    "confirm_parent_object": False,
+                    "confirm_parent_object": _confirm_parent_object_load(paths, objects),
                     "target": "dev",
                     "manage_session": False,
                     "force_close": False,
@@ -691,6 +691,25 @@ def _metadata_scope_objects(scope: OperationScope) -> list[str]:
     if len(objects) != len(scope.resources):
         return []
     return objects
+
+
+def _confirm_parent_object_load(paths: Sequence[SourcePath], objects: Sequence[str]) -> bool:
+    parent_names = [
+        parts[1].casefold()
+        for value in objects
+        if len(parts := value.split(".")) == 2
+    ]
+    if not parent_names:
+        return False
+    root_source_names = [
+        parts[-1][:-4].casefold()
+        for path in paths
+        if len(parts := path.value.split("/")) == 2 and parts[-1].casefold().endswith(".xml")
+    ]
+    return all(
+        root_source_names.count(name) >= parent_names.count(name)
+        for name in set(parent_names)
+    )
 
 
 def _under_root(root: Path, path: SourcePath) -> Path:
