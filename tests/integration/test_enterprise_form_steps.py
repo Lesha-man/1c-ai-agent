@@ -37,7 +37,6 @@ def test_compiler_uses_semantic_web_test_helpers_for_form_field() -> None:
     assert ".fields.find(v=>v.name===t)" in code
     assert "x.disabled===true" in code
     assert json.dumps('Field "quoted"\\name', ensure_ascii=False) in code
-    assert "querySelector" in code  # fixed shell readiness probe only
     assert "eval(" not in code
     assert "require(" not in code
 

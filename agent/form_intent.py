@@ -119,16 +119,11 @@ def validate_form_plan(plan: Plan) -> FormPlanIntent | None:
         )
     mutating = tuple(item for item in plan.resources if item.mutating)
     if len(mutating) != 1:
-        raise PlannerValidationError(
-            "semantic form plan requires exactly one mutating form target"
-        )
+        raise PlannerValidationError("semantic form plan requires exactly one mutating form target")
     intent = parse_form_resource(mutating[0])
     resource_id = intent.resource_id
 
-    if any(
-        CapabilityName.WRITE_TEXT in step.capabilities
-        for step in plan.implementation_steps
-    ):
+    if any(CapabilityName.WRITE_TEXT in step.capabilities for step in plan.implementation_steps):
         raise PlannerValidationError(
             "semantic form plan cannot use generic write_text managed-form editing"
         )
@@ -158,9 +153,7 @@ def validate_form_plan(plan: Plan) -> FormPlanIntent | None:
         and CapabilityName.DUMP_OBJECTS not in step.capabilities
     )
     if len(loading) != 1:
-        raise PlannerValidationError(
-            "semantic form plan requires one exact partial-load step"
-        )
+        raise PlannerValidationError("semantic form plan requires one exact partial-load step")
     if authoring[0].step_id not in loading[0].depends_on:
         raise PlannerValidationError(
             "form partial-load step must depend on the dump-backed authoring step"

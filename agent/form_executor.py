@@ -323,10 +323,7 @@ class FormExecutor:
                 blocker_evidence=edit_evidence,
             )
         current_sha = hashlib.sha256(current).hexdigest()
-        if (
-            snapshot_file.sha256 != receipt.before_sha256
-            or current_sha != receipt.after_sha256
-        ):
+        if snapshot_file.sha256 != receipt.before_sha256 or current_sha != receipt.after_sha256:
             return await finish_failure(
                 self._workspace,
                 working,

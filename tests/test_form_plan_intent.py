@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 
@@ -54,7 +55,7 @@ def _plan(
     resource: PlannedResource | None = None,
     author_caps: tuple[CapabilityName, ...] = (CapabilityName.DUMP_OBJECTS,),
     required: tuple[CapabilityName, ...] | None = None,
-):
+) -> Any:
     target = resource or _resource(_valid_reference())
     author = PlanStep(
         "author",

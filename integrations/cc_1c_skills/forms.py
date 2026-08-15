@@ -506,11 +506,7 @@ class PinnedFormEditor:
             diagnostics.extend(_diagnostics(skill_id, outcome))
             process_error = _readonly_error(outcome, skill_id)
             if process_error is not None:
-                kind = (
-                    FormFailureKind.VALIDATION_FAILED
-                    if skill_id == _VALIDATE
-                    else process_error[0]
-                )
+                kind = FormFailureKind.VALIDATION_FAILED if skill_id == _VALIDATE else process_error[0]
                 return _attestation_failure(
                     request,
                     started,
@@ -520,9 +516,7 @@ class PinnedFormEditor:
                     retryability=process_error[3],
                     diagnostics=tuple(diagnostics),
                 )
-        final_bytes = self._path(
-            form_source_path(request.target, request.form_name)
-        ).read_bytes()
+        final_bytes = self._path(form_source_path(request.target, request.form_name)).read_bytes()
         if final_bytes != form_bytes:
             return _attestation_failure(
                 request,
@@ -796,11 +790,7 @@ def _post_edit_error(
     missing = sorted(set(before_named) - set(after_named))
     if missing:
         return "form-edit removed existing named elements: " + ", ".join(missing)
-    changed = sorted(
-        name
-        for name, old in before_named.items()
-        if after_named.get(name) != old
-    )
+    changed = sorted(name for name, old in before_named.items() if after_named.get(name) != old)
     if changed:
         return "form-edit rewrote existing named elements: " + ", ".join(changed)
     added = sorted(set(after_named) - set(before_named))
