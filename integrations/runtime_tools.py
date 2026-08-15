@@ -47,6 +47,23 @@ class ProductOneCTools:
         self._workspace = workspace
         self._enterprise = enterprise
 
+    def replace_test_environment(self, *, mcp: OneCTools, cli: OneCTools) -> None:
+        """Atomically rebind TEST-owned adapters after authoritative environment recreation."""
+
+        mcp_manifest = mcp.capabilities()
+        cli_manifest = cli.capabilities()
+        for name in (
+            CapabilityName.SEARCH_CODE,
+            CapabilityName.READ_TEXT,
+            CapabilityName.DUMP_OBJECTS,
+            CapabilityName.LOAD_CHANGES,
+        ):
+            _capability(mcp_manifest, name)
+        for name in (CapabilityName.CHECK_CONFIGURATION, CapabilityName.UPDATE_DATABASE):
+            _capability(cli_manifest, name)
+        self._mcp = mcp
+        self._cli = cli
+
     def capabilities(self) -> CapabilityManifest:
         mcp = self._mcp.capabilities()
         cli = self._cli.capabilities()
