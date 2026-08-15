@@ -1,0 +1,17 @@
+{
+  "schema_version": 1,
+  "workspace_root": "workspace",
+  "task_root": "onec-runs",
+  "mcp_root": "vendor/1C_mcp",
+  "skills_root": "vendor/cc-1c-skills",
+  "provider": "openai",
+  "model": "gpt-5.1",
+  "api_key_env": "OPENAI_API_KEY",
+  "reasoning_effort": "medium",
+  "source_origin": "local-workspace",
+  "source_revision": "working-copy",
+  "max_attempts": 3,
+  "model_timeout_seconds": 120,
+  "operation_timeout_seconds": 180,
+  "max_cycles": 4
+}

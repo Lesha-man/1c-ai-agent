@@ -1,0 +1,364 @@
+from __future__ import annotations
+
+import json
+import os
+import re
+import stat
+import sys
+from dataclasses import dataclass, replace
+from math import isfinite
+from pathlib import Path
+from typing import Any
+
+from agent.runtime import RuntimeControls, RuntimeIdentity
+from agent.runtime_store import config_fingerprint
+from tools.model import ModelControls
+from tools.onec import OperationControls
+
+_CONFIG_SCHEMA_VERSION = 1
+_TASK_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{7,127}$")
+_SECRET_KEYS = ("password", "secret", "token", "api_key")
+_REASONING_EFFORTS = frozenset({"none", "minimal", "low", "medium", "high", "xhigh", "max"})
+_REPARSE_POINT = 0x400
+_ALLOWED_KEYS = frozenset(
+    {
+        "schema_version",
+        "workspace_root",
+        "task_root",
+        "mcp_root",
+        "skills_root",
+        "python_executable",
+        "onec_executable",
+        "provider",
+        "model",
+        "api_key_env",
+        "reasoning_effort",
+        "source_origin",
+        "source_revision",
+        "max_attempts",
+        "model_timeout_seconds",
+        "operation_timeout_seconds",
+        "max_cycles",
+    }
+)
+
+
+class LocalRuntimeConfigError(ValueError):
+    pass
+
+
+@dataclass(frozen=True, slots=True)
+class LocalTaskPaths:
+    task_dir: Path
+    workspace_state_root: Path
+    onec_run_root: Path
+    evidence_root: Path
+
+
+@dataclass(frozen=True, slots=True)
+class LocalRuntimeConfig:
+    workspace_root: Path
+    task_root: Path
+    mcp_root: Path
+    skills_root: Path
+    python_executable: Path
+    onec_executable: Path | None
+    provider: str
+    model: str
+    api_key_env: str
+    reasoning_effort: str | None
+    source_origin: str
+    source_revision: str
+    max_attempts: int = 3
+    model_timeout_seconds: float = 120.0
+    operation_timeout_seconds: float = 180.0
+    max_cycles: int = 4
+    schema_version: int = _CONFIG_SCHEMA_VERSION
+
+    def __post_init__(self) -> None:
+        if self.schema_version != _CONFIG_SCHEMA_VERSION:
+            raise LocalRuntimeConfigError("unsupported local runtime config schema version")
+        for name in ("provider", "model", "api_key_env", "source_origin", "source_revision"):
+            value = getattr(self, name)
+            if not isinstance(value, str) or not value.strip():
+                raise LocalRuntimeConfigError(f"{name} must be a non-empty string")
+        object.__setattr__(self, "provider", self.provider.strip().casefold())
+        object.__setattr__(self, "model", self.model.strip())
+        object.__setattr__(self, "api_key_env", self.api_key_env.strip())
+        object.__setattr__(self, "source_origin", self.source_origin.strip())
+        object.__setattr__(self, "source_revision", self.source_revision.strip())
+        if self.provider != "openai":
+            raise LocalRuntimeConfigError("only the audited openai provider is supported")
+        if self.reasoning_effort is not None:
+            effort = self.reasoning_effort.strip().casefold()
+            if effort not in _REASONING_EFFORTS:
+                raise LocalRuntimeConfigError("unsupported OpenAI reasoning_effort")
+            object.__setattr__(self, "reasoning_effort", effort)
+        if any(char.isspace() for char in self.api_key_env) or "=" in self.api_key_env:
+            raise LocalRuntimeConfigError("api_key_env must be an environment variable name")
+        if self.max_attempts < 1 or self.max_attempts > 12:
+            raise LocalRuntimeConfigError("max_attempts must be between 1 and 12")
+        if self.max_cycles < 1 or self.max_cycles > 12:
+            raise LocalRuntimeConfigError("max_cycles must be between 1 and 12")
+        if (
+            not isfinite(self.model_timeout_seconds)
+            or not isfinite(self.operation_timeout_seconds)
+            or self.model_timeout_seconds <= 0
+            or self.operation_timeout_seconds <= 0
+        ):
+            raise LocalRuntimeConfigError("runtime timeouts must be finite and positive")
+        if self.workspace_root == self.task_root or self.workspace_root in self.task_root.parents:
+            raise LocalRuntimeConfigError("task_root must not be inside the mutable workspace")
+        if self.task_root in self.workspace_root.parents:
+            raise LocalRuntimeConfigError("task_root must not contain the mutable workspace")
+
+    @property
+    def runtime_identity(self) -> RuntimeIdentity:
+        return RuntimeIdentity(
+            config_fingerprint(self.identity_payload()),
+            self.source_origin,
+            self.source_revision,
+        )
+
+    @property
+    def runtime_controls(self) -> RuntimeControls:
+        return RuntimeControls(
+            model=ModelControls(timeout_seconds=self.model_timeout_seconds),
+            operation=OperationControls(timeout_seconds=self.operation_timeout_seconds),
+            max_cycles=self.max_cycles,
+        )
+
+    def identity_payload(self) -> dict[str, object]:
+        return {
+            "schema_version": self.schema_version,
+            "workspace_root": str(self.workspace_root),
+            "task_root": str(self.task_root),
+            "mcp_root": str(self.mcp_root),
+            "skills_root": str(self.skills_root),
+            "python_executable": str(self.python_executable),
+            "onec_executable": None if self.onec_executable is None else str(self.onec_executable),
+            "provider": self.provider,
+            "model": self.model,
+            "api_key_env": self.api_key_env,
+            "reasoning_effort": self.reasoning_effort,
+            "source_origin": self.source_origin,
+            "source_revision": self.source_revision,
+            "max_attempts": self.max_attempts,
+            "model_timeout_seconds": self.model_timeout_seconds,
+            "operation_timeout_seconds": self.operation_timeout_seconds,
+            "max_cycles": self.max_cycles,
+        }
+
+    def with_overrides(
+        self,
+        *,
+        workspace_root: Path | None = None,
+        task_root: Path | None = None,
+        provider: str | None = None,
+        model: str | None = None,
+        api_key_env: str | None = None,
+        reasoning_effort: str | None = None,
+        max_attempts: int | None = None,
+        model_timeout_seconds: float | None = None,
+        operation_timeout_seconds: float | None = None,
+        max_cycles: int | None = None,
+    ) -> LocalRuntimeConfig:
+        updated = replace(
+            self,
+            workspace_root=(
+                self.workspace_root
+                if workspace_root is None
+                else Path(os.path.abspath(workspace_root))
+            ),
+            task_root=(self.task_root if task_root is None else Path(os.path.abspath(task_root))),
+            provider=self.provider if provider is None else provider,
+            model=self.model if model is None else model,
+            api_key_env=self.api_key_env if api_key_env is None else api_key_env,
+            reasoning_effort=(
+                self.reasoning_effort if reasoning_effort is None else reasoning_effort
+            ),
+            max_attempts=self.max_attempts if max_attempts is None else max_attempts,
+            model_timeout_seconds=(
+                self.model_timeout_seconds
+                if model_timeout_seconds is None
+                else model_timeout_seconds
+            ),
+            operation_timeout_seconds=(
+                self.operation_timeout_seconds
+                if operation_timeout_seconds is None
+                else operation_timeout_seconds
+            ),
+            max_cycles=self.max_cycles if max_cycles is None else max_cycles,
+        )
+        _validate_input_paths(updated)
+        return updated
+
+    def task_paths(self, task_id: str) -> LocalTaskPaths:
+        if not _TASK_ID.fullmatch(task_id):
+            raise LocalRuntimeConfigError("task_id is not a safe local task identity")
+        root = self.task_root
+        task_dir = root / task_id
+        return LocalTaskPaths(
+            task_dir,
+            root / f".workspace-{task_id}",
+            root / f".onec-test-{task_id}",
+            task_dir / "evidence",
+        )
+
+
+def load_local_runtime_config(path: Path) -> LocalRuntimeConfig:
+    config_path = Path(path).resolve(strict=True)
+    try:
+        value: Any = json.loads(config_path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+        raise LocalRuntimeConfigError("local runtime config must be valid UTF-8 JSON") from exc
+    if not isinstance(value, dict) or any(not isinstance(key, str) for key in value):
+        raise LocalRuntimeConfigError("local runtime config must be a JSON object")
+    secret_fields = sorted(
+        key
+        for key in value
+        if key != "api_key_env" and any(marker in key.casefold() for marker in _SECRET_KEYS)
+    )
+    if secret_fields:
+        raise LocalRuntimeConfigError(
+            "secrets must come from environment variables, not runtime config fields"
+        )
+    unknown = sorted(set(value) - _ALLOWED_KEYS)
+    if unknown:
+        raise LocalRuntimeConfigError(f"unknown local runtime config fields: {unknown}")
+    schema = _integer(value, "schema_version", default=_CONFIG_SCHEMA_VERSION)
+    base = config_path.parent
+    workspace = _path(value, "workspace_root", base=base, required=True)
+    task_root = _path(value, "task_root", base=base, required=True)
+    mcp_root = _path(value, "mcp_root", base=base, required=True)
+    skills_root = _path(value, "skills_root", base=base, required=True)
+    python_executable = _path(
+        value,
+        "python_executable",
+        base=base,
+        default=Path(sys.executable),
+    )
+    onec_executable = _optional_path(value, "onec_executable", base=base)
+    provider = _string(value, "provider", default="openai")
+    model = _string(value, "model", default="gpt-5.1")
+    api_key_env = _string(value, "api_key_env", default="OPENAI_API_KEY")
+    reasoning = value.get("reasoning_effort")
+    if reasoning is not None and not isinstance(reasoning, str):
+        raise LocalRuntimeConfigError("reasoning_effort must be a string or null")
+    source_origin = _string(value, "source_origin", default="local-workspace")
+    source_revision = _string(value, "source_revision", default="local")
+    config = LocalRuntimeConfig(
+        workspace_root=workspace,
+        task_root=task_root,
+        mcp_root=mcp_root,
+        skills_root=skills_root,
+        python_executable=python_executable,
+        onec_executable=onec_executable,
+        provider=provider,
+        model=model,
+        api_key_env=api_key_env,
+        reasoning_effort=reasoning,
+        source_origin=source_origin,
+        source_revision=source_revision,
+        max_attempts=_integer(value, "max_attempts", default=3),
+        model_timeout_seconds=_number(value, "model_timeout_seconds", default=120.0),
+        operation_timeout_seconds=_number(value, "operation_timeout_seconds", default=180.0),
+        max_cycles=_integer(value, "max_cycles", default=4),
+        schema_version=schema,
+    )
+    _validate_input_paths(config)
+    return config
+
+
+def _validate_input_paths(config: LocalRuntimeConfig) -> None:
+    for label, path in (
+        ("workspace_root", config.workspace_root),
+        ("mcp_root", config.mcp_root),
+        ("skills_root", config.skills_root),
+    ):
+        if not _is_real_directory(path):
+            raise LocalRuntimeConfigError(f"{label} must be an existing real directory: {path}")
+    if not config.python_executable.is_file():
+        raise LocalRuntimeConfigError("python_executable is unavailable")
+    if config.onec_executable is not None and not config.onec_executable.is_file():
+        raise LocalRuntimeConfigError("onec_executable is unavailable")
+    parent = config.task_root.parent
+    if not parent.is_dir():
+        raise LocalRuntimeConfigError("task_root parent must already exist")
+    if config.task_root.exists() and not _is_real_directory(config.task_root):
+        raise LocalRuntimeConfigError("task_root must be a real directory when it already exists")
+
+
+def _is_real_directory(path: Path) -> bool:
+    try:
+        info = path.lstat()
+    except OSError:
+        return False
+    return (
+        stat.S_ISDIR(info.st_mode)
+        and not stat.S_ISLNK(info.st_mode)
+        and not bool(getattr(info, "st_file_attributes", 0) & _REPARSE_POINT)
+    )
+
+
+def _path(
+    payload: dict[str, object],
+    key: str,
+    *,
+    base: Path,
+    required: bool = False,
+    default: Path | None = None,
+) -> Path:
+    raw = payload.get(key)
+    if raw is None:
+        if required or default is None:
+            raise LocalRuntimeConfigError(f"missing local runtime config field: {key}")
+        path = default
+    elif isinstance(raw, str) and raw.strip():
+        path = Path(raw)
+    else:
+        raise LocalRuntimeConfigError(f"{key} must be a non-empty path string")
+    if not path.is_absolute():
+        path = base / path
+    return Path(os.path.abspath(path))
+
+
+def _optional_path(payload: dict[str, object], key: str, *, base: Path) -> Path | None:
+    raw = payload.get(key)
+    if raw is None:
+        return None
+    if not isinstance(raw, str) or not raw.strip():
+        raise LocalRuntimeConfigError(f"{key} must be a path string or null")
+    path = Path(raw)
+    if not path.is_absolute():
+        path = base / path
+    return Path(os.path.abspath(path))
+
+
+def _string(payload: dict[str, object], key: str, *, default: str) -> str:
+    value = payload.get(key, default)
+    if not isinstance(value, str) or not value.strip():
+        raise LocalRuntimeConfigError(f"{key} must be a non-empty string")
+    return value.strip()
+
+
+def _integer(payload: dict[str, object], key: str, *, default: int) -> int:
+    value = payload.get(key, default)
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise LocalRuntimeConfigError(f"{key} must be an integer")
+    return value
+
+
+def _number(payload: dict[str, object], key: str, *, default: float) -> float:
+    value = payload.get(key, default)
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise LocalRuntimeConfigError(f"{key} must be a number")
+    return float(value)
+
+
+__all__ = [
+    "LocalRuntimeConfig",
+    "LocalRuntimeConfigError",
+    "LocalTaskPaths",
+    "load_local_runtime_config",
+]

@@ -1,0 +1,136 @@
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+
+from integrations.local_runtime_config import (
+    LocalRuntimeConfigError,
+    load_local_runtime_config,
+)
+
+
+def _roots(tmp_path: Path) -> tuple[Path, Path, Path, Path, Path]:
+    workspace = tmp_path / "workspace"
+    mcp = tmp_path / "mcp"
+    skills = tmp_path / "skills"
+    task_root = tmp_path / "tasks"
+    executable = tmp_path / "1cv8.exe"
+    for path in (workspace, mcp, skills):
+        path.mkdir()
+    executable.write_bytes(b"stub")
+    return workspace, mcp, skills, task_root, executable
+
+
+def _config_payload(tmp_path: Path) -> dict[str, object]:
+    workspace, mcp, skills, task_root, executable = _roots(tmp_path)
+    return {
+        "schema_version": 1,
+        "workspace_root": str(workspace),
+        "task_root": str(task_root),
+        "mcp_root": str(mcp),
+        "skills_root": str(skills),
+        "python_executable": __import__("sys").executable,
+        "onec_executable": str(executable),
+        "provider": "openai",
+        "model": "gpt-test",
+        "api_key_env": "OPENAI_API_KEY",
+        "source_revision": "rev-1",
+    }
+
+
+def test_runtime_config_resolves_safe_paths_and_identity_without_secret_values(
+    tmp_path: Path,
+) -> None:
+    payload = _config_payload(tmp_path)
+    config_file = tmp_path / "runtime.json"
+    config_file.write_text(json.dumps(payload), encoding="utf-8")
+
+    config = load_local_runtime_config(config_file)
+
+    assert config.provider == "openai"
+    assert config.model == "gpt-test"
+    assert config.runtime_identity.config_fingerprint
+    assert config.runtime_identity.source_revision == "rev-1"
+    paths = config.task_paths("0123456789abcdef0123456789abcdef")
+    assert paths.task_dir.parent == config.task_root
+    assert paths.workspace_state_root.name.startswith(".workspace-")
+    assert paths.onec_run_root.name.startswith(".onec-test-")
+    assert paths.evidence_root == paths.task_dir / "evidence"
+
+
+def test_runtime_config_rejects_inline_secrets(tmp_path: Path) -> None:
+    payload = _config_payload(tmp_path)
+    payload["api_key"] = "should-never-be-here"
+    config_file = tmp_path / "runtime.json"
+    config_file.write_text(json.dumps(payload), encoding="utf-8")
+
+    with pytest.raises(LocalRuntimeConfigError, match="secrets must come from environment"):
+        load_local_runtime_config(config_file)
+
+
+def test_runtime_config_rejects_task_root_inside_mutable_workspace(tmp_path: Path) -> None:
+    workspace, mcp, skills, _, executable = _roots(tmp_path)
+    payload = {
+        "workspace_root": str(workspace),
+        "task_root": str(workspace / "tasks"),
+        "mcp_root": str(mcp),
+        "skills_root": str(skills),
+        "python_executable": __import__("sys").executable,
+        "onec_executable": str(executable),
+        "model": "gpt-test",
+    }
+    config_file = tmp_path / "runtime.json"
+    config_file.write_text(json.dumps(payload), encoding="utf-8")
+
+    with pytest.raises(LocalRuntimeConfigError, match="task_root"):
+        load_local_runtime_config(config_file)
+
+
+def test_runtime_config_rejects_unknown_fields_and_unsafe_task_ids(tmp_path: Path) -> None:
+    payload = _config_payload(tmp_path)
+    payload["provider_native_tool"] = "call_tool"
+    config_file = tmp_path / "runtime.json"
+    config_file.write_text(json.dumps(payload), encoding="utf-8")
+
+    with pytest.raises(LocalRuntimeConfigError, match="unknown local runtime config fields"):
+        load_local_runtime_config(config_file)
+
+    payload.pop("provider_native_tool")
+    config_file.write_text(json.dumps(payload), encoding="utf-8")
+    config = load_local_runtime_config(config_file)
+    with pytest.raises(LocalRuntimeConfigError, match="task_id"):
+        config.task_paths("../escape")
+
+
+def test_runtime_config_applies_validated_cli_overrides(tmp_path: Path) -> None:
+    payload = _config_payload(tmp_path)
+    config_file = tmp_path / "runtime.json"
+    config_file.write_text(json.dumps(payload), encoding="utf-8")
+    config = load_local_runtime_config(config_file)
+    alternate_workspace = tmp_path / "alternate-workspace"
+    alternate_workspace.mkdir()
+    alternate_tasks = tmp_path / "alternate-tasks"
+
+    updated = config.with_overrides(
+        workspace_root=alternate_workspace,
+        task_root=alternate_tasks,
+        provider="openai",
+        model="gpt-override",
+        max_attempts=5,
+        model_timeout_seconds=30,
+        operation_timeout_seconds=60,
+        max_cycles=6,
+    )
+
+    assert updated.workspace_root == alternate_workspace
+    assert updated.task_root == alternate_tasks
+    assert updated.model == "gpt-override"
+    assert updated.max_attempts == 5
+    assert updated.model_timeout_seconds == 30
+    assert updated.operation_timeout_seconds == 60
+    assert updated.max_cycles == 6
+
+    with pytest.raises(LocalRuntimeConfigError, match="provider"):
+        config.with_overrides(provider="custom-provider")
