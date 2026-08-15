@@ -6,7 +6,7 @@ from typing import cast
 import pytest
 
 from agent._planner_state import apply_plan
-from agent.executor import ExecutionDecision
+from agent.executor import ExecutionDecision, ExecutionResult
 from agent.metadata_executor import MetadataExecutor
 from agent.planner import (
     ExpectedMutationClass,
@@ -19,7 +19,7 @@ from agent.planner import (
     VerificationStep,
 )
 from agent.state import AcceptanceCriterion, TaskState, TaskStatus, VerificationKind
-from tests.executor_test_support import FakeWorkspace, NOW
+from tests.executor_test_support import NOW, FakeWorkspace
 from tools.metadata import (
     AddAttributeRequest,
     MetadataAttributeDefinition,
@@ -332,7 +332,6 @@ def _state_and_plan() -> tuple[TaskState, Plan]:
         ),
         required_capabilities=(
             CapabilityName.DUMP_OBJECTS,
-            CapabilityName.LOAD_CHANGES,
             CapabilityName.CHECK_CONFIGURATION,
             CapabilityName.UPDATE_DATABASE,
         ),
@@ -372,7 +371,7 @@ async def _execute(
     metadata: FakeMetadataTools,
     platform: FakePlatformTools,
     workspace: MetadataWorkspace,
-):
+) -> ExecutionResult:
     state, plan = _state_and_plan()
     return await MetadataExecutor(
         cast(MetadataTools, metadata),

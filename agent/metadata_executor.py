@@ -12,7 +12,6 @@ from tools.metadata import (
 from tools.onec import (
     DEFAULT_CONTROLS,
     CapabilityName,
-    MutationState as ToolMutationState,
     OneCTools,
     OperationControls,
     OperationScope,
@@ -20,6 +19,7 @@ from tools.onec import (
     ResourceRef,
     SourcePath,
 )
+from tools.onec import MutationState as ToolMutationState
 from tools.workspace import Workspace, WorkspaceError
 
 from ._executor_ops import execute_load
@@ -32,13 +32,13 @@ from ._executor_record import (
     record_operation,
     record_source_mutation_evidence,
 )
-from ._executor_types import ExecutionDecision, ExecutionResult, SourceMutation
-from ._executor_validate import (
+from ._executor_types import (
+    ExecutionDecision,
+    ExecutionResult,
     ExecutorValidationError,
-    missing_capabilities,
-    result_scope_safety,
-    validate_plan_identity,
+    SourceMutation,
 )
+from ._executor_validate import result_scope_safety, validate_plan_identity
 from ._executor_workspace import create_attempt_snapshot, create_task_baseline
 from ._executor_workspace import diff as workspace_diff
 from ._executor_workspace import read_bytes as workspace_read_bytes
@@ -283,8 +283,6 @@ class MetadataExecutor:
             SourcePath(receipt.source_path.value),
             receipt.before_sha256,
             receipt.after_sha256,
-            snapshot_file.size,
-            len(current),
         )
         working = record_source_mutation_evidence(
             working,
@@ -292,7 +290,7 @@ class MetadataExecutor:
             operation_id=f"{attempt_id}:2:{MetadataOperationName.ADD_ATTRIBUTE.value}",
             mutation=mutation,
             diff=diff,
-            authorized_paths=(mutation.path,),
+            authorized_paths=(receipt.source_path,),
             now=now,
         )
         working = record_diff_evidence(working, attempt_id=attempt_id, diff=diff, now=now)
@@ -467,14 +465,24 @@ def _validate_preflight(
         return "metadata executor requires a metadata plan"
     if plan.expected_mutation is not ExpectedMutationClass.CONFIGURATION_CHANGE:
         return "metadata executor requires configuration-change mutation intent"
-    missing_runtime = _REQUIRED_RUNTIME_CAPABILITIES - set(plan.required_capabilities)
-    if missing_runtime:
-        return "metadata plan must require runtime capabilities: " + ", ".join(
-            sorted(item.value for item in missing_runtime)
+
+    manifest = tools.capabilities()
+    unavailable_runtime: list[str] = []
+    for name in _REQUIRED_RUNTIME_CAPABILITIES:
+        capability = manifest.get(name)
+        if capability is None:
+            unavailable_runtime.append(f"{name.value}: not declared")
+        elif not capability.available:
+            unavailable_runtime.append(
+                f"{name.value}: {capability.unavailable_reason or 'unavailable'}"
+            )
+        elif name is CapabilityName.LOAD_CHANGES and not capability.supports_partial:
+            unavailable_runtime.append(f"{name.value}(partial): partial scope unsupported")
+    if unavailable_runtime:
+        return "required metadata runtime capabilities are unavailable: " + "; ".join(
+            sorted(unavailable_runtime)
         )
-    unavailable = missing_capabilities(plan, tools.capabilities())
-    if unavailable:
-        return "required semantic capabilities are unavailable: " + "; ".join(unavailable)
+
     mutating_resources = tuple(item for item in plan.resources if item.mutating)
     if (
         len(mutating_resources) != 1
@@ -485,7 +493,10 @@ def _validate_preflight(
     required_kinds = {
         item.verification_kind for item in plan.acceptance_criteria if item.required
     }
-    if VerificationKind.DESIGNER not in required_kinds or VerificationKind.DATABASE not in required_kinds:
+    if (
+        VerificationKind.DESIGNER not in required_kinds
+        or VerificationKind.DATABASE not in required_kinds
+    ):
         return "metadata plan requires authoritative Designer and database acceptance criteria"
     capability = metadata_tools.capabilities().get(MetadataOperationName.ADD_ATTRIBUTE)
     if capability is None or not capability.available:
