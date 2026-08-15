@@ -12,6 +12,8 @@ from integrations.disposable_onec import (
 from integrations.onec_cli.process import ProcessOutcome, ProcessRequest
 from tools.onec import (
     CapabilityName,
+    EvidenceKind,
+    EvidenceRef,
     OperationControls,
     OperationResult,
     OperationScope,
@@ -47,6 +49,13 @@ class _Updater:
             OperationStatus.SUCCEEDED,
             0.01,
             OperationScope.full(),
+            evidence=(
+                EvidenceRef(
+                    evidence_id="initial-update-native-result",
+                    kind=EvidenceKind.NATIVE_RESULT,
+                    location="artifacts/initial-update.result",
+                ),
+            ),
         )
 
 

@@ -131,12 +131,15 @@ class DisposableOneCEnvironment:
                 raise DisposableOneCError(
                     "fresh disposable 1C infobase failed authoritative initial UpdateDBCfg"
                 )
-        except BaseException:
-            try:
-                if run.exists() and self._is_owned_existing():
+        except BaseException as exc:
+            if run.exists() and self._is_owned_existing():
+                try:
                     self.cleanup()
-            except Exception:
-                pass
+                except (DisposableOneCError, OSError) as cleanup_exc:
+                    exc.add_note(
+                        "owned disposable TEST cleanup also failed: "
+                        f"{type(cleanup_exc).__name__}"
+                    )
             raise
 
     async def _run_phase(
