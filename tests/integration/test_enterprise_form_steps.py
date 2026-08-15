@@ -18,20 +18,25 @@ def _scenario(*steps: AcceptanceStep) -> AcceptanceScenario:
 
 
 def test_form_acceptance_steps_require_targets() -> None:
-    for kind in (AcceptanceStepKind.CLICK_ELEMENT, AcceptanceStepKind.ASSERT_FIELD_USABLE):
+    for kind in (
+        AcceptanceStepKind.NAVIGATE_LINK,
+        AcceptanceStepKind.CLICK_ELEMENT,
+        AcceptanceStepKind.ASSERT_FIELD_USABLE,
+    ):
         with pytest.raises(ValueError, match="requires target"):
             AcceptanceStep("missing", kind)
 
 
 def test_compiler_uses_semantic_web_test_helpers_for_form_field() -> None:
     scenario = _scenario(
-        AcceptanceStep("open", AcceptanceStepKind.OPEN_COMMAND, "Golden items"),
+        AcceptanceStep("navigate", AcceptanceStepKind.NAVIGATE_LINK, "Catalog.GoldenItem"),
         AcceptanceStep("create", AcceptanceStepKind.CLICK_ELEMENT, "Создать"),
         AcceptanceStep("field", AcceptanceStepKind.ASSERT_FIELD_USABLE, 'Field "quoted"\\name'),
     )
 
     code = _compile_scenario(scenario)
 
+    assert "navigateLink(\"Catalog.GoldenItem\")" in code
     assert "clickElement(" in code
     assert "getFormState()" in code
     assert ".fields.find(v=>v.name===t)" in code

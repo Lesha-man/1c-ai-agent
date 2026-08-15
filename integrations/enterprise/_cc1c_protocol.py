@@ -37,6 +37,8 @@ def _compile_scenario(scenario: AcceptanceScenario) -> str:
             body = (
                 f"await navigateSection({target}); emit({sid},true,'section navigation completed');"
             )
+        elif step.kind is AcceptanceStepKind.NAVIGATE_LINK:
+            body = f"await navigateLink({target}); emit({sid},true,'navigation link opened');"
         elif step.kind is AcceptanceStepKind.ASSERT_COMMAND_PRESENT:
             body = (
                 f"{{const c=await getCommands();const t={target};"
