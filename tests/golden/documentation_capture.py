@@ -53,6 +53,7 @@ def capture_documentation_run(
         "functional_pass": functional_pass,
         "documentation": {
             "requested": True,
+            "requested_version": result.requested_version,
             "status": result.status.value,
             "evidence": evidence,
         },

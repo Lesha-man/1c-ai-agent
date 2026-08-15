@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
@@ -206,6 +207,14 @@ def grade_documentation_eval(
     requested = documentation.get("requested")
     if not isinstance(requested, bool):
         raise GoldenPackError("documentation.requested must be boolean")
+    request_version, request_version_error = _evidence_version(
+        documentation.get("requested_version")
+    )
+    request_version_valid = (
+        not request_version_error
+        and request_version is not None
+        and request_version == version
+    )
     status_raw = documentation.get("status")
     if not isinstance(status_raw, str):
         raise GoldenPackError("documentation.status must be a string")
@@ -248,6 +257,10 @@ def grade_documentation_eval(
     reasons = [item.reason for item in decisions if not item.accepted]
     if not requested:
         reasons.insert(0, "documentation was not requested")
+    if request_version_error:
+        reasons.insert(0, "documentation requested-version provenance is missing or malformed")
+    elif request_version != version:
+        reasons.insert(0, "documentation was requested for the wrong platform version")
     if status is not DocumentationStatus.SUCCEEDED:
         reasons.insert(0, f"documentation retrieval status was {status.value}")
     elif not evidence_raw:
@@ -257,11 +270,21 @@ def grade_documentation_eval(
     correct_version_retrieved = any(item.retrieval_valid for item in decisions)
     documentation_consumed = any(item.consumed for item in decisions)
     documentation_evidence_pass = (
-        requested and status is DocumentationStatus.SUCCEEDED and bool(accepted)
+        requested
+        and request_version_valid
+        and status is DocumentationStatus.SUCCEEDED
+        and bool(accepted)
     )
     verified_pass = functional_pass and documentation_evidence_pass
+    wrong_request_version = (
+        not request_version_error
+        and request_version is not None
+        and request_version != version
+    )
     if verified_pass:
         category = "passed"
+    elif not requested or not request_version_valid:
+        category = "documentation-failed"
     elif status in _UNAVAILABLE_STATUSES:
         category = "documentation-unavailable"
     elif not functional_pass:
@@ -283,7 +306,8 @@ def grade_documentation_eval(
         category,
         accepted,
         rejected,
-        any(item.wrong_version and not item.accepted for item in decisions),
+        wrong_request_version
+        or any(item.wrong_version and not item.accepted for item in decisions),
         any(item.unofficial_source and not item.accepted for item in decisions),
         tuple(dict.fromkeys(reasons)),
     )
@@ -299,7 +323,7 @@ def aggregate_documentation_metrics(
     def count(attribute: str) -> int:
         return sum(bool(getattr(item, attribute)) for item in grades)
 
-    unavailable = sum(item.documentation_status in _UNAVAILABLE_STATUSES for item in grades)
+    unavailable = sum(item.category == "documentation-unavailable" for item in grades)
     return {
         "documentation_required_count": total,
         "verified_pass_count": count("verified_pass"),
@@ -370,7 +394,14 @@ def _evaluate_evidence(
     title = raw.get("title")
     section = raw.get("section")
     text = raw.get("text")
-    if not all(isinstance(item, str) and item.strip() for item in (title, section, text)):
+    if (
+        not isinstance(title, str)
+        or not title.strip()
+        or not isinstance(section, str)
+        or not section.strip()
+        or not isinstance(text, str)
+        or not text.strip()
+    ):
         return _reject(evidence_id, "documentation title/section/text provenance is incomplete")
     haystack = f"{title}\n{section}\n{text}".casefold()
     for marker_group in oracle.semantic_markers:
@@ -389,6 +420,12 @@ def _evaluate_evidence(
     digest = raw.get("content_sha256")
     if not isinstance(digest, str) or not _valid_sha256(digest):
         return _reject(evidence_id, "documentation content hash provenance is missing or malformed")
+    expected_digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
+    if digest.casefold() != expected_digest:
+        return _reject(
+            evidence_id,
+            "documentation content hash does not match the submitted evidence text",
+        )
 
     if not oracle.requires_consumption:
         return _EvidenceDecision(evidence_id, True, True, True, "accepted")
@@ -403,7 +440,8 @@ def _evaluate_evidence(
             evidence_id,
             "documentation consumption references are malformed",
         )
-    if not any(cast(str, item).startswith(_ALLOWED_CONSUMPTION_PREFIXES) for item in consumed_by):
+    consumption_refs = tuple(cast(str, item) for item in consumed_by)
+    if not any(_valid_consumption_reference(item) for item in consumption_refs):
         return _retrieved_not_consumed(
             evidence_id,
             "documentation evidence was not consumed by a plan or corrective context",
@@ -539,6 +577,13 @@ def _valid_timestamp(value: str) -> bool:
 def _valid_sha256(value: str) -> bool:
     digest = value.casefold()
     return len(digest) == 64 and all(char in "0123456789abcdef" for char in digest)
+
+
+def _valid_consumption_reference(value: str) -> bool:
+    return any(
+        value.startswith(prefix) and bool(value[len(prefix) :].strip())
+        for prefix in _ALLOWED_CONSUMPTION_PREFIXES
+    )
 
 
 __all__ = [

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 from copy import deepcopy
 from typing import Any, cast
 
@@ -34,7 +35,9 @@ def _evidence(
     version: str = VERSION,
     locator: str = ITS_LOCATOR,
     marker: str = "СтрНачинаетсяС",
+    consumed_by: list[str] | None = None,
 ) -> dict[str, object]:
+    text = f"Official platform reference for {marker} and prefix semantics."
     return {
         "evidence_id": "docs-1",
         "source": source,
@@ -43,10 +46,10 @@ def _evidence(
         "canonical_locator": locator,
         "title": "String functions",
         "section": marker,
-        "text": f"Official platform reference for {marker} and prefix semantics.",
+        "text": text,
         "retrieved_at": "2026-08-15T12:00:00+00:00",
-        "content_sha256": "a" * 64,
-        "consumed_by": ["plan:implementation-1"],
+        "content_sha256": hashlib.sha256(text.encode("utf-8")).hexdigest(),
+        "consumed_by": ["plan:implementation-1"] if consumed_by is None else consumed_by,
     }
 
 
@@ -54,6 +57,7 @@ def _run(
     *,
     functional_pass: bool = True,
     requested: bool = True,
+    requested_version: str = VERSION,
     status: str = "succeeded",
     evidence: list[dict[str, object]] | None = None,
 ) -> dict[str, object]:
@@ -62,6 +66,7 @@ def _run(
         "functional_pass": functional_pass,
         "documentation": {
             "requested": requested,
+            "requested_version": requested_version,
             "status": status,
             "evidence": [_evidence()] if evidence is None else evidence,
         },
@@ -103,16 +108,17 @@ def test_exact_version_official_evidence_consumed_by_plan_passes() -> None:
 
 
 def test_normalized_issue_51_result_capture_feeds_the_same_offline_grader() -> None:
+    text = "Official reference for СтрНачинаетсяС prefix semantics."
     snippet = DocumentationSnippet(
         title="String functions",
         section="СтрНачинаетсяС",
-        text="Official reference for СтрНачинаетсяС prefix semantics.",
+        text=text,
         canonical_locator=ITS_LOCATOR,
         source=DocumentationSource.ITS,
         requested_version=VERSION,
         resolved_version=VERSION,
         retrieved_at="2026-08-15T12:00:00+00:00",
-        content_sha256="b" * 64,
+        content_sha256=hashlib.sha256(text.encode("utf-8")).hexdigest(),
     )
     result = DocumentationResult(DocumentationStatus.SUCCEEDED, VERSION, (snippet,))
     evidence_id = documentation_evidence_id(snippet)
@@ -145,6 +151,33 @@ def test_wrong_version_trap_rejects_otherwise_relevant_official_evidence() -> No
     assert grade.category == "documentation-failed"
 
 
+def test_missing_run_requested_version_is_a_documentation_failure() -> None:
+    run = _run(status="source-unavailable", evidence=[])
+    documentation = cast(dict[str, object], run["documentation"])
+    documentation.pop("requested_version")
+
+    grade = grade_documentation_eval(TASK, run)
+
+    assert grade.category == "documentation-failed"
+    assert not grade.documentation_evidence_pass
+    assert any("requested-version provenance" in reason for reason in grade.reasons)
+
+
+def test_failed_retrieval_preserves_wrong_requested_version_and_is_not_unavailable() -> None:
+    result = DocumentationResult(DocumentationStatus.VERSION_UNAVAILABLE, "8.3.13")
+    run = capture_documentation_run(TASK, functional_pass=True, result=result)
+    documentation = cast(dict[str, object], run["documentation"])
+
+    grade = grade_documentation_eval(TASK, run)
+    metrics = aggregate_documentation_metrics((grade,))
+
+    assert documentation["requested_version"] == "8.3.13"
+    assert grade.wrong_version_rejected
+    assert grade.category == "documentation-failed"
+    assert not grade.documentation_evidence_pass
+    assert metrics["unsupported_or_unavailable_count"] == 0
+
+
 def test_unofficial_skill_or_model_memory_cannot_satisfy_documentation_oracle() -> None:
     unofficial = _evidence(
         source="cc-1c-skills",
@@ -161,6 +194,8 @@ def test_unofficial_skill_or_model_memory_cannot_satisfy_documentation_oracle() 
     assert not grade.documentation_evidence_pass
     assert not memory_only.documentation_evidence_pass
     assert not memory_only.verified_pass
+    assert memory_only.category == "documentation-failed"
+    assert aggregate_documentation_metrics((memory_only,))["unsupported_or_unavailable_count"] == 0
 
 
 @pytest.mark.parametrize("missing", ("retrieved_at", "content_sha256", "consumed_by"))
@@ -172,6 +207,37 @@ def test_missing_provenance_or_consumption_is_rejected(missing: str) -> None:
 
     assert not grade.documentation_evidence_pass
     assert not grade.verified_pass
+    assert grade.rejected_evidence_ids == ("docs-1",)
+
+
+def test_submitted_digest_must_match_exact_evidence_text() -> None:
+    evidence = _evidence()
+    evidence["content_sha256"] = "0" * 64
+
+    grade = grade_documentation_eval(TASK, _run(evidence=[evidence]))
+
+    assert not grade.documentation_evidence_pass
+    assert grade.rejected_evidence_ids == ("docs-1",)
+    assert any("does not match" in reason for reason in grade.reasons)
+
+
+def test_consumption_prefix_requires_nonempty_context_identifier() -> None:
+    evidence = _evidence(consumed_by=["plan:"])
+
+    grade = grade_documentation_eval(TASK, _run(evidence=[evidence]))
+
+    assert not grade.documentation_consumed
+    assert not grade.documentation_evidence_pass
+    assert grade.rejected_evidence_ids == ("docs-1",)
+
+
+def test_generic_semantic_word_without_api_identifier_is_rejected() -> None:
+    evidence = _evidence(marker="prefix")
+
+    grade = grade_documentation_eval(TASK, _run(evidence=[evidence]))
+
+    assert not grade.correct_version_retrieved
+    assert not grade.documentation_evidence_pass
     assert grade.rejected_evidence_ids == ("docs-1",)
 
 
@@ -193,7 +259,7 @@ def test_valid_alternate_official_locator_is_accepted_without_canonical_url_orac
     alternate = _evidence(
         source="1c-dn.com",
         locator=ONEC_DN_LOCATOR,
-        marker="prefix",
+        marker="StrStartsWith",
     )
 
     grade = grade_documentation_eval(TASK, _run(evidence=[alternate]))

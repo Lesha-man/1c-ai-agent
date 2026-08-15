@@ -10,7 +10,7 @@ The public request may naturally mention the configured platform version, but mu
 
 - exact `requested_version`;
 - accepted official source families (`its.1c.ru` and/or `1c-dn.com`);
-- semantic marker alternatives used to establish topic relevance without requiring one exact URL/title wording;
+- semantic marker groups: at least one marker from **every** group must be present, so one group can require the platform API identifier while another establishes the relevant behavior without requiring one canonical URL/title wording;
 - `requires_consumption: true`, so retrieval that was never supplied to planning/corrective context cannot pass;
 - optional `wrong_version_trap`, used to prove that plausible older-version documentation is rejected.
 
@@ -26,6 +26,7 @@ Issue #33's runner should pass a structured capture to `grade_documentation_eval
   "functional_pass": true,
   "documentation": {
     "requested": true,
+    "requested_version": "8.3.27",
     "status": "succeeded",
     "evidence": [
       {
@@ -38,32 +39,32 @@ Issue #33's runner should pass a structured capture to `grade_documentation_eval
         "section": "bounded normalized section",
         "text": "bounded normalized #51 snippet used only by the grader/context pipeline",
         "retrieved_at": "2026-08-15T12:00:00+00:00",
-        "content_sha256": "<sha256>",
-        "consumed_by": ["plan:<context-or-step-id>"]
+        "content_sha256": "<sha256-of-exact-text>",
+        "consumed_by": ["plan:<nonempty-context-or-step-id>"]
       }
     ]
   }
 }
 ```
 
-`source`, versions, locator, timestamp and hash come from the normalized #51 result. `consumed_by` is benchmark instrumentation: accepted entries start with `plan:` or `repair:` and link the documentation evidence to the actual planning/corrective context. A final-answer citation or model assertion alone is not consumption evidence. Benchmark reports should retain the provenance fields/evidence IDs and may omit snippet text after grading; chain-of-thought is never required or stored.
+The run-level `requested_version` is retained even when retrieval fails and no snippet exists, so a lookup made for the wrong platform release cannot masquerade as source unavailability. `source`, evidence versions, locator, timestamp and hash come from the normalized #51 result; the grader independently verifies that `content_sha256` equals SHA-256 of the exact submitted evidence text. `consumed_by` is benchmark instrumentation: accepted entries are `plan:<nonempty-id>` or `repair:<nonempty-id>` and link the documentation evidence to the actual planning/corrective context. A final-answer citation or model assertion alone is not consumption evidence. Benchmark reports should retain the provenance fields/evidence IDs and may omit snippet text after grading; chain-of-thought is never required or stored.
 
 ## Grading rules
 
 `tests/golden/documentation.py` is network-free and fail-closed. It independently checks that:
 
-1. the run requested documentation;
-2. retrieval status is successful;
+1. the run requested documentation and records the exact configured requested version;
+2. retrieval status is successful for a passing evidence gate;
 3. source is one of the approved #51 official families and allowed by the hidden oracle;
 4. the locator belongs to that source's exact configured-version path family;
-5. requested **and** resolved versions equal the Golden platform version;
-6. title/section/text establish the hidden semantic topic using alternative markers rather than one canonical URL;
-7. retrieval timestamp is offset-aware and the content hash is a valid SHA-256;
-8. accepted evidence was actually consumed by planning or repair.
+5. run-level requested version plus evidence requested/resolved versions equal the Golden platform version;
+6. title/section/text satisfy every hidden semantic marker group, including an API-specific identifier group and a behavioral-topic group;
+7. retrieval timestamp is offset-aware and the content hash is a valid SHA-256 **of the exact submitted evidence text**;
+8. accepted evidence was actually consumed by a concrete planning or repair context with a nonempty context identifier.
 
-Evidence from `cc-1c-skills`, GitHub, search results, model memory, unofficial mirrors, a different platform version, missing provenance, or retrieval that was not consumed cannot satisfy the documentation gate. An alternate approved official locator can pass when the same semantic/version provenance is established.
+Evidence from `cc-1c-skills`, GitHub, search results, model memory, unofficial mirrors, a different platform version, missing/mismatched provenance, or retrieval that was not concretely consumed cannot satisfy the documentation gate. An alternate approved official locator can pass when the same semantic/version provenance is established.
 
-If official documentation is unavailable (`no-result`, `version-unavailable`, `source-unavailable`, `access-required`, timeout/network, or unsupported source), the task is reported as documentation-unavailable/inconclusive for the documentation gate; functional results remain separately recorded and the task is not counted as verified.
+If official documentation was actually requested for the configured version but is unavailable (`no-result`, `version-unavailable`, `source-unavailable`, `access-required`, timeout/network, or unsupported source), the task is reported as `documentation-unavailable`; functional results remain separately recorded and the task is not counted as verified. If documentation was never requested, or was requested for the wrong/missing version, that is `documentation-failed` agent/provenance noncompliance rather than infrastructure unavailability.
 
 ## Metrics for Issue #33
 
@@ -80,10 +81,10 @@ If official documentation is unavailable (`no-result`, `version-unavailable`, `s
 - wrong-version rejection count;
 - unofficial-source rejection count.
 
-These metrics are separate from overall functional pass rate so a model/prompt change cannot hide a regression in version-correct documentation use.
+These metrics are separate from overall functional pass rate so a model/prompt change cannot hide a regression in version-correct documentation use. The unavailable count is category-based, so an unrequested or wrong-version attempt is not miscounted as provider/source downtime.
 
 ## Offline and live execution
 
-Ordinary PR CI runs only deterministic fake-record tests. They cover exact-version success, wrong-version trap rejection, unofficial source/model-memory rejection, missing provenance/consumption, unavailable source, functional-vs-documentation separation, and a valid alternate official locator.
+Ordinary PR CI runs only deterministic fake-record tests. They cover exact-version success, wrong-version trap rejection (including failed retrievals), unofficial source/model-memory rejection, missing or mismatched provenance, digest/text mismatch, malformed consumption references, generic-topic evidence without an API identifier, unavailable source, functional-vs-documentation separation, and a valid alternate official locator.
 
 The **live** path remains owned by Issue #33 as required by the dependency graph: its explicit/manual or scheduled benchmark run uses the real Product Alpha model configuration and real #51 provider, captures the normalized evidence in the shape above, then calls the same deterministic grader and aggregate metrics. This PR intentionally does not add paid/network calls to ordinary CI and does not expose the hidden oracle to the product agent.
