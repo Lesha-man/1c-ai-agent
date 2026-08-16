@@ -280,9 +280,9 @@ class DeepSeekChatModel:
             if self._closed:
                 return
             self._pending_continuation = None
-            self._closed = True
             if self._owns_client:
                 await self._client.close()
+            self._closed = True
 
 
 def _build_client(api_key: str) -> _AsyncDeepSeekClient:
