@@ -359,10 +359,15 @@ async def test_real_onec_managed_form_semantic_edit_and_enterprise_attestation(
             OperationControls(timeout_seconds=60)
         )
         verify_manifest.require(CapabilityName.DUMP_OBJECTS)
-        scope = OperationScope.partial((ResourceRef.from_target(TARGET),))
+        form_target = ConfigurationTarget(
+            TARGET.object_type,
+            TARGET.name,
+            ("Form", REQUEST.form_name),
+        )
+        form_scope = OperationScope.partial((ResourceRef.from_target(form_target),))
         redump = await verifier_mcp.dump_objects(
-            (TARGET,),
-            scope,
+            (form_target,),
+            form_scope,
             OperationControls(timeout_seconds=60),
         )
         assert redump.succeeded
