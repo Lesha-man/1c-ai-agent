@@ -37,9 +37,7 @@ def _result(
     usage = None
     if input_tokens is not None or output_tokens is not None:
         total = (
-            None
-            if input_tokens is None or output_tokens is None
-            else input_tokens + output_tokens
+            None if input_tokens is None or output_tokens is None else input_tokens + output_tokens
         )
         usage = ModelUsage(
             input_tokens=input_tokens,
@@ -56,6 +54,10 @@ def _result(
     )
 
 
+def _assign_attribute(target: object, name: str, value: object) -> None:
+    setattr(target, name, value)
+
+
 def test_budget_rejects_invalid_or_non_conservative_allowances() -> None:
     with pytest.raises(PaidBudgetConfigurationError, match="max_model_turns"):
         _budget(turns=0)
@@ -70,9 +72,9 @@ def test_active_budget_contract_is_not_normally_mutable() -> None:
     ledger = PaidBudgetLedger(budget)
 
     with pytest.raises(AttributeError):
-        setattr(ledger, "budget", _budget(turns=3))
+        _assign_attribute(ledger, "budget", _budget(turns=3))
     with pytest.raises(AttributeError):
-        setattr(budget, "max_model_turns", 99)
+        _assign_attribute(budget, "max_model_turns", 99)
 
     assert ledger.budget is budget
     assert ledger.budget.max_model_turns == 2

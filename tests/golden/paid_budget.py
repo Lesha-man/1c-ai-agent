@@ -1,9 +1,9 @@
 from __future__ import annotations
 
+from collections.abc import Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar, Token
 from dataclasses import dataclass
-from typing import Iterator
 
 from tools.model import ModelTurnResult
 
@@ -70,22 +70,22 @@ class PaidBudgetLedger:
 
     __slots__ = (
         "_budget",
-        "dispatched_calls",
-        "prevented_calls",
+        "_next_reservation_id",
+        "_open_reservations",
         "charged_input_tokens",
         "charged_output_tokens",
+        "dispatched_calls",
+        "exhausted",
+        "input_usage_observed",
         "observed_input_tokens",
         "observed_output_tokens",
         "observed_total_tokens",
-        "input_usage_observed",
         "output_usage_observed",
-        "total_usage_observed",
-        "exhausted",
+        "prevented_calls",
+        "provider_usage_exceeded_reservation",
         "stop_reason",
         "stop_task_id",
-        "provider_usage_exceeded_reservation",
-        "_next_reservation_id",
-        "_open_reservations",
+        "total_usage_observed",
     )
 
     def __init__(self, budget: PaidModelBudget) -> None:
@@ -176,22 +176,16 @@ class PaidBudgetLedger:
                 "output_tokens": self.charged_output_tokens,
             },
             "observed": {
-                "input_tokens": (
-                    self.observed_input_tokens if self.input_usage_observed else None
-                ),
+                "input_tokens": (self.observed_input_tokens if self.input_usage_observed else None),
                 "output_tokens": (
                     self.observed_output_tokens if self.output_usage_observed else None
                 ),
-                "total_tokens": (
-                    self.observed_total_tokens if self.total_usage_observed else None
-                ),
+                "total_tokens": (self.observed_total_tokens if self.total_usage_observed else None),
             },
             "exhausted": self.exhausted,
             "stop_reason": self.stop_reason,
             "stop_task_id": self.stop_task_id,
-            "provider_usage_exceeded_reservation": (
-                self.provider_usage_exceeded_reservation
-            ),
+            "provider_usage_exceeded_reservation": (self.provider_usage_exceeded_reservation),
             "open_reservations": len(self._open_reservations),
         }
 
@@ -273,12 +267,12 @@ def require_paid_budget_context() -> PaidBudgetContext:
 
 
 __all__ = [
+    "_BUDGET_DENIAL_MESSAGE",
     "PaidBudgetConfigurationError",
     "PaidBudgetContext",
     "PaidBudgetLedger",
     "PaidBudgetReservation",
     "PaidModelBudget",
-    "_BUDGET_DENIAL_MESSAGE",
     "activate_paid_budget",
     "current_paid_budget_context",
     "require_paid_budget_context",

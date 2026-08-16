@@ -53,9 +53,8 @@ class BenchmarkSelection:
     def __post_init__(self) -> None:
         if not isinstance(self.mode, BenchmarkRunMode):
             raise TypeError("benchmark selection mode must be a BenchmarkRunMode")
-        if (
-            not isinstance(self.task_ids, tuple)
-            or any(not isinstance(item, str) or not item.strip() for item in self.task_ids)
+        if not isinstance(self.task_ids, tuple) or any(
+            not isinstance(item, str) or not item.strip() for item in self.task_ids
         ):
             raise ValueError("benchmark task_ids must be a tuple of non-empty strings")
         normalized = tuple(item.strip() for item in self.task_ids)
@@ -68,9 +67,7 @@ class BenchmarkSelection:
         if self.mode is BenchmarkRunMode.REGRESSION_SUBSET and not (
             1 <= len(normalized) <= _MAX_REGRESSION_TASKS
         ):
-            raise ValueError(
-                f"regression-subset mode requires 1..{_MAX_REGRESSION_TASKS} task IDs"
-            )
+            raise ValueError(f"regression-subset mode requires 1..{_MAX_REGRESSION_TASKS} task IDs")
         object.__setattr__(self, "task_ids", normalized)
 
 
@@ -139,10 +136,7 @@ async def run_budgeted_product_alpha_benchmark(
                 provider,
                 manifest_version=_required_string(manifest, "platform_version"),
             )
-        if (
-            ledger.prevented_calls > prevented_before
-            or (ledger.exhausted and not exhausted_before)
-        ):
+        if ledger.prevented_calls > prevented_before or (ledger.exhausted and not exhausted_before):
             record = _budget_exhausted_record(record, ledger)
         records.append(record)
         if ledger.exhausted:
@@ -239,12 +233,12 @@ def _select_tasks(
 
     selected: list[Mapping[str, Any]] = []
     for task_id in selection.task_ids:
-        task = by_id.get(task_id)
-        if task is None:
+        candidate = by_id.get(task_id)
+        if candidate is None:
             raise BenchmarkError(f"unknown Golden task ID: {task_id}")
-        if task.get("eligibility") != "supported":
+        if candidate.get("eligibility") != "supported":
             raise BenchmarkError(f"Golden task is not eligible for paid execution: {task_id}")
-        selected.append(task)
+        selected.append(candidate)
     return tuple(selected)
 
 
@@ -283,9 +277,7 @@ def _persist_paid_predeclared(
     destination = output / _PAID_PREDECLARED_FILE
     _atomic_replace(
         destination,
-        (
-            json.dumps(payload, ensure_ascii=False, indent=2, sort_keys=True) + "\n"
-        ).encode("utf-8"),
+        (json.dumps(payload, ensure_ascii=False, indent=2, sort_keys=True) + "\n").encode("utf-8"),
         create_only=True,
     )
 
@@ -307,9 +299,7 @@ def _render_budgeted_text(
     if not isinstance(model_usage, dict):
         raise BenchmarkError("benchmark aggregate model_usage must be an object")
     cost = model_usage.get("cost_usd")
-    if cost is not None and (
-        isinstance(cost, bool) or not isinstance(cost, (int, float))
-    ):
+    if cost is not None and (isinstance(cost, bool) or not isinstance(cost, (int, float))):
         raise BenchmarkError("benchmark aggregate model cost must be numeric when present")
     cost_text = "unknown" if cost is None else f"{float(cost):.6f}"
     lines = [
@@ -345,9 +335,7 @@ def _render_budgeted_text(
         f"Budget exhausted: {'yes' if snapshot['exhausted'] else 'no'}",
     ]
     if snapshot["stop_reason"] is not None:
-        lines.append(
-            f"Budget stop: {snapshot['stop_reason']} at {snapshot['stop_task_id']}"
-        )
+        lines.append(f"Budget stop: {snapshot['stop_reason']} at {snapshot['stop_task_id']}")
     lines.extend(("", base))
     return "\n".join(lines)
 
