@@ -1,14 +1,36 @@
 from __future__ import annotations
 
+import importlib.util
 import json
+import sys
+from pathlib import Path
+from types import ModuleType
+from typing import Any
 
 import pytest
 
-from scripts.ci.paid_model_budget_proxy import (
-    BudgetAuthority,
-    BudgetDenied,
-    ProxyLimits,
-)
+ROOT = Path(__file__).resolve().parents[1]
+PROXY_PATH = ROOT / "scripts" / "ci" / "paid_model_budget_proxy.py"
+
+
+def _load_proxy_module() -> ModuleType:
+    spec = importlib.util.spec_from_file_location("paid_model_budget_proxy_test_target", PROXY_PATH)
+    if spec is None or spec.loader is None:
+        raise RuntimeError("cannot load paid model budget proxy test target")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+def _proxy_attribute(name: str) -> Any:
+    return getattr(_PROXY, name)
+
+
+_PROXY = _load_proxy_module()
+BudgetAuthority: Any = _proxy_attribute("BudgetAuthority")
+BudgetDenied: Any = _proxy_attribute("BudgetDenied")
+ProxyLimits: Any = _proxy_attribute("ProxyLimits")
 
 
 def _body(*, output_tokens: int = 20, padding: int = 0) -> bytes:
@@ -22,17 +44,13 @@ def _body(*, output_tokens: int = 20, padding: int = 0) -> bytes:
     ).encode("utf-8")
 
 
-def _limits(**overrides: int) -> ProxyLimits:
+def _limits(**overrides: int) -> Any:
     return ProxyLimits(
         max_model_turns=overrides.get("max_model_turns", 2),
         max_input_tokens=overrides.get("max_input_tokens", 30_000),
         max_output_tokens=overrides.get("max_output_tokens", 40),
-        input_token_allowance_per_call=overrides.get(
-            "input_token_allowance_per_call", 10_000
-        ),
-        output_token_allowance_per_call=overrides.get(
-            "output_token_allowance_per_call", 20
-        ),
+        input_token_allowance_per_call=overrides.get("input_token_allowance_per_call", 10_000),
+        output_token_allowance_per_call=overrides.get("output_token_allowance_per_call", 20),
     )
 
 

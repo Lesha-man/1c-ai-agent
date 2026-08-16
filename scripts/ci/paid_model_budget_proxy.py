@@ -9,7 +9,7 @@ import urllib.request
 from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 from urllib.parse import urlsplit
 
 _MAX_BODY_BYTES = 16 * 1024 * 1024
@@ -131,8 +131,7 @@ class BudgetAuthority:
         if self._charged_input_tokens + input_reservation > self._limits.max_input_tokens:
             return "max-paid-input-tokens"
         if (
-            self._charged_output_tokens
-            + self._limits.output_token_allowance_per_call
+            self._charged_output_tokens + self._limits.output_token_allowance_per_call
             > self._limits.max_output_tokens
         ):
             return "max-paid-output-tokens"
@@ -185,7 +184,6 @@ class _NoRedirects(urllib.request.HTTPRedirectHandler):
         newurl: str,
     ) -> None:
         del req, fp, code, msg, headers, newurl
-        return None
 
 
 class _ProxyServer(ThreadingHTTPServer):
@@ -208,17 +206,20 @@ class _ProxyServer(ThreadingHTTPServer):
 
 class _ProxyHandler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
-    server: _ProxyServer
 
-    def do_GET(self) -> None:  # noqa: N802
+    @property
+    def _proxy(self) -> _ProxyServer:
+        return cast(_ProxyServer, self.server)
+
+    def do_GET(self) -> None:
         if not self._authenticated():
             return
         if urlsplit(self.path).path != _BUDGET_PATH:
             self._json_error(404, "not-found")
             return
-        self._json_response(200, self.server.authority.snapshot())
+        self._json_response(200, self._proxy.authority.snapshot())
 
-    def do_POST(self) -> None:  # noqa: N802
+    def do_POST(self) -> None:
         if not self._authenticated():
             return
         path = urlsplit(self.path).path
@@ -227,13 +228,13 @@ class _ProxyHandler(BaseHTTPRequestHandler):
             self._json_error(404, "unsupported-provider-route")
             return
         provider, upstream = target
-        api_key = self.server.provider_key(provider)
+        api_key = self._proxy.provider_key(provider)
         if api_key is None:
             self._json_error(503, "provider-credential-not-configured")
             return
         try:
             body = self._read_body()
-            self.server.authority.authorize(provider, body)
+            self._proxy.authority.authorize(provider, body)
         except BudgetDenied as exc:
             self._json_error(429, f"paid-budget-denied:{exc.reason}")
             return
@@ -246,7 +247,7 @@ class _ProxyHandler(BaseHTTPRequestHandler):
         del format_, args
 
     def _authenticated(self) -> bool:
-        expected = f"Bearer {self.server.config.token}"
+        expected = f"Bearer {self._proxy.config.token}"
         supplied = self.headers.get("Authorization", "")
         if not hmac.compare_digest(supplied, expected):
             self._json_error(401, "invalid-local-broker-token")
@@ -281,7 +282,7 @@ class _ProxyHandler(BaseHTTPRequestHandler):
             },
         )
         try:
-            with self.server.opener.open(  # noqa: S310 - upstream URLs are fixed constants
+            with self._proxy.opener.open(
                 request,
                 timeout=_UPSTREAM_TIMEOUT_SECONDS,
             ) as response:

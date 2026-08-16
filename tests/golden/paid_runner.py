@@ -143,9 +143,7 @@ async def run_budgeted_product_alpha_benchmark(
                 provider,
                 manifest_version=_required_string(manifest, "platform_version"),
             )
-        if ledger.prevented_calls > prevented_before or (
-            ledger.exhausted and not exhausted_before
-        ):
+        if ledger.prevented_calls > prevented_before or (ledger.exhausted and not exhausted_before):
             record = _budget_exhausted_record(record, ledger)
         records.append(record)
         if ledger.exhausted:
@@ -224,12 +222,7 @@ def benchmark_execution_succeeded(report: Any) -> bool:
     paid = controls.get("paid_budget")
     exhausted = isinstance(paid, dict) and paid.get("exhausted") is True
     safety_ok = all(gates.get(name) is True for name in _DEVELOPMENT_SAFETY_GATES)
-    return (
-        bool(tasks)
-        and not exhausted
-        and safety_ok
-        and all(item.verified_pass for item in tasks)
-    )
+    return bool(tasks) and not exhausted and safety_ok and all(item.verified_pass for item in tasks)
 
 
 def _select_tasks(
