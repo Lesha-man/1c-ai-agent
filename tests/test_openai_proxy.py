@@ -1,14 +1,23 @@
 from __future__ import annotations
 
+import asyncio
 import importlib
+import ssl
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, cast
 
 import pytest
+from openai import OpenAIError
 
 import integrations.llm.openai.adapter as adapter_module
 import integrations.llm.openai.proxy as proxy_module
 from integrations.llm.openai import OPENAI_PROXY_ENV, OpenAIResponsesModel, OpenAIResponsesSettings
+from tools.model import (
+    ContextSegment,
+    ContextSegmentKind,
+    ModelFailureKind,
+    ModelRequest,
+)
 
 
 class _FakeClient:
@@ -18,6 +27,56 @@ class _FakeClient:
 
     async def close(self) -> None:
         self.closed += 1
+
+
+class _FailOnceClient(_FakeClient):
+    async def close(self) -> None:
+        self.closed += 1
+        if self.closed == 1:
+            raise RuntimeError("synthetic close failure")
+
+
+class _CancelOnceClient(_FakeClient):
+    async def close(self) -> None:
+        self.closed += 1
+        if self.closed == 1:
+            raise asyncio.CancelledError
+
+
+class _Proxy407Error(OpenAIError):
+    status_code = 407
+
+
+class _Proxy407Responses:
+    def __init__(self) -> None:
+        self.calls = 0
+
+    async def create(self, **kwargs: Any) -> object:
+        del kwargs
+        self.calls += 1
+        raise _Proxy407Error("proxy 407 user:secret")
+
+
+class _Proxy407Client:
+    def __init__(self) -> None:
+        self.responses = _Proxy407Responses()
+        self.closed = 0
+
+    async def close(self) -> None:
+        self.closed += 1
+
+
+def _request() -> ModelRequest:
+    return ModelRequest(
+        request_id="proxy-request",
+        segments=(
+            ContextSegment(
+                "goal",
+                ContextSegmentKind.USER_GOAL,
+                "Return a structured result.",
+            ),
+        ),
+    )
 
 
 @pytest.mark.asyncio
@@ -51,7 +110,13 @@ async def test_openai_proxy_uses_complete_authenticated_url_and_owns_client(
     proxy = "http://user:p%40ss%3Aword@proxy.example.com:8080"
     seen: list[tuple[str, str]] = []
 
-    def build(api_key: str, proxy_url: str) -> _FakeClient:
+    def build(
+        api_key: str,
+        proxy_url: str,
+        *,
+        environment: Any = None,
+    ) -> _FakeClient:
+        del environment
         seen.append((api_key, proxy_url))
         return fake
 
@@ -73,6 +138,69 @@ async def test_openai_proxy_uses_complete_authenticated_url_and_owns_client(
     assert "p%40ss" not in repr(model.provenance())
 
 
+@pytest.mark.asyncio
+async def test_openai_proxy_close_can_be_retried_after_failure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fake = _FailOnceClient()
+
+    def build(
+        api_key: str,
+        proxy_url: str,
+        *,
+        environment: Any = None,
+    ) -> _FailOnceClient:
+        del api_key, proxy_url, environment
+        return fake
+
+    monkeypatch.setattr(proxy_module, "_build_proxy_client", build)
+    model = OpenAIResponsesModel(
+        OpenAIResponsesSettings("model"),
+        environ={
+            "OPENAI_API_KEY": "private-key",
+            OPENAI_PROXY_ENV: "https://proxy.example.com:8443",
+        },
+    )
+
+    with pytest.raises(RuntimeError, match="synthetic close failure"):
+        await model.close()
+    await model.close()
+    await model.close()
+
+    assert fake.closed == 2
+
+
+@pytest.mark.asyncio
+async def test_openai_proxy_close_can_be_retried_after_cancellation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fake = _CancelOnceClient()
+
+    def build(
+        api_key: str,
+        proxy_url: str,
+        *,
+        environment: Any = None,
+    ) -> _CancelOnceClient:
+        del api_key, proxy_url, environment
+        return fake
+
+    monkeypatch.setattr(proxy_module, "_build_proxy_client", build)
+    model = OpenAIResponsesModel(
+        OpenAIResponsesSettings("model"),
+        environ={
+            "OPENAI_API_KEY": "private-key",
+            OPENAI_PROXY_ENV: "https://proxy.example.com:8443",
+        },
+    )
+
+    with pytest.raises(asyncio.CancelledError):
+        await model.close()
+    await model.close()
+
+    assert fake.closed == 2
+
+
 @pytest.mark.parametrize(
     "proxy",
     [
@@ -92,8 +220,13 @@ def test_invalid_openai_proxy_fails_before_client_and_redacts_value(
     monkeypatch: pytest.MonkeyPatch,
     proxy: str,
 ) -> None:
-    def build(api_key: str, proxy_url: str) -> _FakeClient:
-        del api_key, proxy_url
+    def build(
+        api_key: str,
+        proxy_url: str,
+        *,
+        environment: Any = None,
+    ) -> _FakeClient:
+        del api_key, proxy_url, environment
         raise AssertionError("invalid proxy must fail before SDK client construction")
 
     monkeypatch.setattr(proxy_module, "_build_proxy_client", build)
@@ -117,9 +250,14 @@ def test_explicit_proxy_requires_openai_credential_before_sdk_client(
 ) -> None:
     called = False
 
-    def build(api_key: str, proxy_url: str) -> _FakeClient:
+    def build(
+        api_key: str,
+        proxy_url: str,
+        *,
+        environment: Any = None,
+    ) -> _FakeClient:
         nonlocal called
-        del api_key, proxy_url
+        del api_key, proxy_url, environment
         called = True
         return _FakeClient()
 
@@ -132,6 +270,29 @@ def test_explicit_proxy_requires_openai_credential_before_sdk_client(
         )
 
     assert called is False
+
+
+@pytest.mark.asyncio
+async def test_proxy_authentication_failure_is_terminal_and_sanitized() -> None:
+    raw = _Proxy407Client()
+    client = proxy_module._ProxyClient(raw)
+    model = OpenAIResponsesModel(
+        OpenAIResponsesSettings(
+            "model",
+            max_transport_retries=2,
+            retry_backoff_seconds=0.001,
+        ),
+        client=client,
+    )
+
+    result = await model.invoke(_request())
+    await client.close()
+
+    assert result.failure is not None
+    assert result.failure.kind is ModelFailureKind.AUTHENTICATION
+    assert raw.responses.calls == 1
+    assert "secret" not in result.failure.message
+    assert raw.closed == 1
 
 
 @pytest.mark.asyncio
@@ -161,7 +322,7 @@ async def test_proxy_builder_injects_sdk_http_client_and_disables_ambient_proxy_
     monkeypatch.setattr(importlib, "import_module", lambda name: fake_module)
 
     proxy = "https://proxy.example.com:8443"
-    client = proxy_module._build_proxy_client("private-key", proxy)
+    client = proxy_module._build_proxy_client("private-key", proxy, environment={})
     await client.close()
 
     assert seen_http == [{"proxy": proxy, "trust_env": False}]
@@ -169,6 +330,63 @@ async def test_proxy_builder_injects_sdk_http_client_and_disables_ambient_proxy_
     assert seen_openai[0]["api_key"] == "private-key"
     assert seen_openai[0]["max_retries"] == 0
     assert isinstance(seen_openai[0]["http_client"], FakeHttpClient)
+
+
+@pytest.mark.asyncio
+async def test_proxy_builder_preserves_explicit_environment_ca_trust(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen_http: list[dict[str, Any]] = []
+    seen_tls: list[tuple[str | None, str | None]] = []
+    context = cast(ssl.SSLContext, object())
+
+    class FakeHttpClient:
+        pass
+
+    class FakeOpenAIClient(_FakeClient):
+        pass
+
+    def http_client_type(**kwargs: Any) -> FakeHttpClient:
+        seen_http.append(dict(kwargs))
+        return FakeHttpClient()
+
+    def create_default_context(
+        *,
+        purpose: ssl.Purpose = ssl.Purpose.SERVER_AUTH,
+        cafile: str | None = None,
+        capath: str | None = None,
+        cadata: Any = None,
+    ) -> ssl.SSLContext:
+        del purpose, cadata
+        seen_tls.append((cafile, capath))
+        return context
+
+    fake_module = SimpleNamespace(
+        __version__=adapter_module.OPENAI_SDK_VERSION,
+        AsyncOpenAI=FakeOpenAIClient,
+        DefaultAsyncHttpxClient=http_client_type,
+    )
+    monkeypatch.setattr(importlib, "import_module", lambda name: fake_module)
+    monkeypatch.setattr(ssl, "create_default_context", create_default_context)
+
+    client = proxy_module._build_proxy_client(
+        "private-key",
+        "https://proxy.example.com:8443",
+        environment={
+            "SSL_CERT_FILE": "C:/certs/company-ca.pem",
+            "SSL_CERT_DIR": "C:/certs",
+        },
+    )
+    await client.close()
+
+    assert seen_tls == [("C:/certs/company-ca.pem", "C:/certs")]
+    assert seen_http == [
+        {
+            "proxy": "https://proxy.example.com:8443",
+            "trust_env": False,
+            "verify": context,
+        }
+    ]
 
 
 def test_proxy_builder_sanitizes_sdk_transport_constructor_error(
@@ -187,7 +405,7 @@ def test_proxy_builder_sanitizes_sdk_transport_constructor_error(
     monkeypatch.setattr(importlib, "import_module", lambda name: fake_module)
 
     with pytest.raises(ValueError) as raised:
-        proxy_module._build_proxy_client("private-key", proxy)
+        proxy_module._build_proxy_client("private-key", proxy, environment={})
 
     assert proxy not in str(raised.value)
     assert "secret" not in str(raised.value)

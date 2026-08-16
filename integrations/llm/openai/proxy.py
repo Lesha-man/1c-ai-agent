@@ -2,9 +2,13 @@ from __future__ import annotations
 
 import importlib
 import os
+import re
+import ssl
 from collections.abc import Mapping
 from typing import Any, cast
 from urllib.parse import urlsplit
+
+from openai import OpenAIError
 
 from .adapter import (
     OPENAI_SDK_VERSION,
@@ -18,6 +22,33 @@ OPENAI_PROXY_ENV = "OPENAI_PROXY_URL"
 _MAX_PROXY_URL_CHARS = 4096
 _PROXY_SCHEMES = frozenset({"http", "https"})
 _HEX_DIGITS = frozenset("0123456789abcdefABCDEF")
+_PROXY_AUTH_STATUS = re.compile(r"(?<!\d)407(?!\d)")
+
+
+class _ProxyAuthenticationError(OpenAIError):
+    status_code = 401
+
+
+class _ProxyResponsesResource:
+    def __init__(self, resource: Any) -> None:
+        self._resource = resource
+
+    async def create(self, **kwargs: Any) -> object:
+        try:
+            return cast(object, await self._resource.create(**kwargs))
+        except OpenAIError as exc:
+            if _is_proxy_authentication_failure(exc):
+                raise _ProxyAuthenticationError("OpenAI proxy authentication failed") from None
+            raise
+
+
+class _ProxyClient:
+    def __init__(self, client: Any) -> None:
+        self._client = client
+        self.responses = _ProxyResponsesResource(client.responses)
+
+    async def close(self) -> None:
+        await self._client.close()
 
 
 class OpenAIResponsesModel(_BaseOpenAIResponsesModel):
@@ -44,7 +75,7 @@ class OpenAIResponsesModel(_BaseOpenAIResponsesModel):
         api_key = environment.get(settings.api_key_env, "").strip()
         if not api_key:
             raise ValueError(f"OpenAI credential is missing from {settings.api_key_env}")
-        proxy_client = _build_proxy_client(api_key, proxy_url)
+        proxy_client = _build_proxy_client(api_key, proxy_url, environment=environment)
         super().__init__(settings, client=proxy_client)
         self._explicit_proxy_client = proxy_client
 
@@ -53,9 +84,9 @@ class OpenAIResponsesModel(_BaseOpenAIResponsesModel):
         if proxy_client is None:
             await super().close()
             return
+        await proxy_client.close()
         self._explicit_proxy_client = None
         await super().close()
-        await proxy_client.close()
 
 
 def _proxy_url(environment: Mapping[str, str]) -> str | None:
@@ -111,7 +142,40 @@ def _invalid_proxy() -> ValueError:
     return ValueError(f"{OPENAI_PROXY_ENV} must be a valid non-empty HTTP/HTTPS proxy URL")
 
 
-def _build_proxy_client(api_key: str, proxy_url: str) -> Any:
+def _is_proxy_authentication_failure(exc: OpenAIError) -> bool:
+    pending: list[BaseException] = [exc]
+    seen: set[int] = set()
+    while pending and len(seen) < 8:
+        current = pending.pop()
+        if id(current) in seen:
+            continue
+        seen.add(id(current))
+        status_code = getattr(current, "status_code", None)
+        response = getattr(current, "response", None)
+        response_status = getattr(response, "status_code", None)
+        if status_code == 407 or response_status == 407:
+            return True
+        try:
+            text = str(current)
+        except Exception:  # noqa: BLE001 - only a bounded status marker is inspected
+            text = ""
+        if _PROXY_AUTH_STATUS.search(text):
+            return True
+        cause = current.__cause__
+        context = current.__context__
+        if cause is not None:
+            pending.append(cause)
+        if context is not None:
+            pending.append(context)
+    return False
+
+
+def _build_proxy_client(
+    api_key: str,
+    proxy_url: str,
+    *,
+    environment: Mapping[str, str] | None = None,
+) -> Any:
     openai = importlib.import_module("openai")
     version = getattr(openai, "__version__", None)
     if version != OPENAI_SDK_VERSION:
@@ -123,17 +187,27 @@ def _build_proxy_client(api_key: str, proxy_url: str) -> Any:
     if client_type is None or http_client_type is None:
         raise RuntimeError("pinned OpenAI SDK does not expose the required async HTTP client")
     try:
-        http_client = http_client_type(proxy=proxy_url, trust_env=False)
-        return cast(
-            Any,
-            client_type(
-                api_key=api_key,
-                max_retries=0,
-                http_client=http_client,
-            ),
+        http_options: dict[str, Any] = {"proxy": proxy_url, "trust_env": False}
+        tls_context = _proxy_tls_context(environment or {})
+        if tls_context is not None:
+            http_options["verify"] = tls_context
+        http_client = http_client_type(**http_options)
+        client = client_type(
+            api_key=api_key,
+            max_retries=0,
+            http_client=http_client,
         )
+        return _ProxyClient(client)
     except Exception:  # noqa: BLE001 - provider transport errors may contain proxy userinfo
         raise ValueError("OpenAI explicit proxy configuration could not be applied") from None
+
+
+def _proxy_tls_context(environment: Mapping[str, str]) -> ssl.SSLContext | None:
+    cert_file = environment.get("SSL_CERT_FILE", "").strip() or None
+    cert_dir = environment.get("SSL_CERT_DIR", "").strip() or None
+    if cert_file is None and cert_dir is None:
+        return None
+    return ssl.create_default_context(cafile=cert_file, capath=cert_dir)
 
 
 __all__ = ["OPENAI_PROXY_ENV", "OpenAIResponsesModel"]
