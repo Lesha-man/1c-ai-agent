@@ -132,9 +132,7 @@ class AcceptanceVerifier:
         assertions = assertions or {}
         form_intent = validate_form_plan(plan)
         enterprise_scenario = (
-            None
-            if form_intent is None
-            else managed_form_test_scenario_id(form_intent.request)
+            None if form_intent is None else managed_form_test_scenario_id(form_intent.request)
         )
 
         by_criterion: dict[str, list[VerificationStep]] = {}

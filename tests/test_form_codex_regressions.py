@@ -11,7 +11,11 @@ from integrations.enterprise._cc1c_protocol import _compile_scenario
 from integrations.enterprise.form_scenarios import resolve_managed_form_scenario
 from tests.test_cc_1c_forms import ScriptedRunner, _request, _skills_root, _source_root
 from tests.test_form_executor import FORM_WS, REQUEST, TARGET
-from tools.forms import FormFailureKind, managed_form_test_scenario_id, parse_managed_form_test_scenario
+from tools.forms import (
+    FormFailureKind,
+    managed_form_test_scenario_id,
+    parse_managed_form_test_scenario,
+)
 from tools.onec import (
     CapabilityManifest,
     CapabilityName,
@@ -69,7 +73,9 @@ class _UnsafeNativeScopeTools:
             OperationStatus.SUCCEEDED,
             0.01,
             OperationScope.full(),
-            evidence=(EvidenceRef("unsafe-load", EvidenceKind.NATIVE_RESULT, "memory://unsafe-load"),),
+            evidence=(
+                EvidenceRef("unsafe-load", EvidenceKind.NATIVE_RESULT, "memory://unsafe-load"),
+            ),
         )
 
 
@@ -103,8 +109,8 @@ def test_enterprise_field_usability_protocol_fails_closed_on_missing_flags() -> 
 
     assert "typeof x.disabled!=='boolean'" in javascript
     assert "typeof x.readonly!=='boolean'" in javascript
-    assert "x.disabled!==false" in javascript
-    assert "x.readonly!==false" in javascript
+    assert "x.disabled===true" in javascript
+    assert "x.readonly===true" in javascript
 
 
 @pytest.mark.asyncio
