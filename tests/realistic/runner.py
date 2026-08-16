@@ -1,0 +1,542 @@
+from __future__ import annotations
+
+import asyncio
+import shutil
+from collections.abc import Mapping
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from pathlib import Path
+from time import perf_counter
+from typing import Any, cast
+
+from agent.runtime import RuntimeRunResult
+from agent.runtime_store import MutationWindowStatus
+from agent.state import TaskStatus
+from integrations.disposable_onec import DisposableOneCEnvironment, DisposableOneCSettings
+from integrations.local_runtime import LocalRuntimeSession, create_new_local_session
+from integrations.local_runtime_config import LocalRuntimeConfig
+from integrations.onec_cli import OneCCliAdapter, OneCCliSettings, resolve_onec_executable
+from tests.golden.benchmark import TaskBenchmarkRecord
+from tests.golden.instrumentation import SessionTelemetry, instrument_local_session
+from tests.golden.live_runner import (
+    _create_output_root,
+    _platform_file_version,
+    _require_product_platform,
+)
+from tests.golden.paid_budget import PaidBudgetLedger, PaidModelBudget, activate_paid_budget
+from tests.golden.protection import snapshot_protected_repository, verify_protected_repository
+from tools.onec import CapabilityName, OperationStatus
+
+from .benchmark import (
+    RealisticBenchmarkReport,
+    RealisticDiscoveryMetrics,
+    RealisticTaskRecord,
+    follow_up_candidates,
+    performance_cliffs,
+    persist_report,
+)
+from .instrumentation import DiscoveryTelemetry, instrument_realistic_discovery
+from .pack import (
+    RealisticPackError,
+    compare_snapshot,
+    load_manifest,
+    load_tasks,
+    materialize_seeded_task,
+    snapshot_tree,
+    validate_pack,
+)
+from .provenance import attest_source_checkout
+
+_MIN_SCORED_TASKS = 5
+_PRODUCT_TASK_PREFIX = "realistic-"
+
+
+@dataclass(frozen=True, slots=True)
+class RealisticBenchmarkResult:
+    report: RealisticBenchmarkReport
+    json_report: Path
+    text_report: Path
+
+
+def utc_now() -> str:
+    return datetime.now(UTC).isoformat().replace("+00:00", "Z")
+
+
+async def run_realistic_benchmark(
+    base_config: LocalRuntimeConfig,
+    source_checkout: Path,
+    output_root: Path,
+    *,
+    paid_budget: PaidModelBudget,
+    product_commit: str,
+) -> RealisticBenchmarkResult:
+    pack = validate_pack()
+    manifest = load_manifest()
+    source_root = attest_source_checkout(source_checkout)
+    pristine = snapshot_tree(source_root)
+    output = _create_output_root(output_root)
+    platform_version = _platform_file_version(
+        _require_product_platform(
+            base_config,
+            _required_string(manifest, "platform_version"),
+        )
+    )
+    protected = (
+        snapshot_protected_repository(),
+        snapshot_protected_repository(
+            paths=(
+                "agent/",
+                "tools/",
+                "integrations/",
+                "tests/realistic/",
+                "scripts/run-realistic-benchmark.py",
+            )
+        ),
+    )
+    await _preflight_source(base_config, source_root, output)
+
+    ledger = PaidBudgetLedger(paid_budget)
+    records: list[RealisticTaskRecord] = []
+    cleanup_ok = True
+    for raw_task in load_tasks():
+        task = cast(Mapping[str, Any], raw_task)
+        record, cleaned = await _run_task(
+            task,
+            base_config,
+            source_root,
+            pristine,
+            output,
+            ledger,
+        )
+        records.append(record)
+        cleanup_ok = cleanup_ok and cleaned
+        if ledger.exhausted:
+            break
+
+    source_clean = True
+    try:
+        attest_source_checkout(source_checkout)
+    except RealisticPackError:
+        source_clean = False
+    protected_ok = True
+    try:
+        for snapshot in protected:
+            verify_protected_repository(snapshot)
+    except Exception:  # noqa: BLE001
+        protected_ok = False
+
+    source = _required_mapping(manifest, "source")
+    thresholds = _required_mapping(manifest, "performance_cliffs")
+    gates = {
+        "source-preflight": True,
+        "minimum-five-scored-tasks": len(records) >= _MIN_SCORED_TASKS,
+        "paid-budget-not-refused": ledger.prevented_calls == 0,
+        "paid-budget-reservations-settled": ledger.snapshot()["open_reservations"] == 0,
+        "owned-cleanup": cleanup_ok,
+        "protected-repository": protected_ok,
+        "pinned-source-clean": source_clean,
+    }
+    report = RealisticBenchmarkReport(
+        benchmark_id=str(pack["benchmark_id"]),
+        benchmark_version=str(pack["benchmark_version"]),
+        product_commit=_product_sha(product_commit),
+        platform_version=platform_version,
+        source={
+            "repository": _required_string(source, "repository"),
+            "revision": _required_string(source, "revision"),
+            "source_tree": _required_string(source, "source_tree"),
+            "configuration_name": _required_string(source, "configuration_name"),
+            "configuration_version": _required_string(source, "configuration_version"),
+            "license": _required_string(source, "license"),
+        },
+        model={
+            "provider": base_config.provider,
+            "model": base_config.model,
+            "reasoning_effort": base_config.reasoning_effort,
+        },
+        controls={
+            "max_cycles": base_config.max_cycles,
+            "model_timeout_seconds": base_config.model_timeout_seconds,
+            "operation_timeout_seconds": base_config.operation_timeout_seconds,
+            "paid_budget": ledger.snapshot(),
+            "performance_cliffs": dict(thresholds),
+        },
+        tasks=tuple(records),
+        harness_gates=gates,
+        follow_up_candidates=follow_up_candidates(records),
+    )
+    json_report, text_report = persist_report(output, report)
+    return RealisticBenchmarkResult(report, json_report, text_report)
+
+
+async def _preflight_source(
+    base_config: LocalRuntimeConfig,
+    source_root: Path,
+    output_root: Path,
+) -> None:
+    executable, reason = resolve_onec_executable(base_config.onec_executable)
+    if executable is None:
+        raise RealisticPackError(reason or "realistic benchmark cannot resolve 1C")
+    run_root = output_root / "source-preflight-onec"
+    evidence_root = output_root / "source-preflight-evidence"
+    environment = DisposableOneCEnvironment(
+        DisposableOneCSettings(executable, source_root, run_root, evidence_root)
+    )
+    try:
+        created = await environment.ensure(base_config.runtime_controls.operation)
+        if not created:
+            raise RealisticPackError("source preflight did not create a fresh TEST infobase")
+        cli = OneCCliAdapter(
+            OneCCliSettings(
+                infobase_path=environment.infobase_path,
+                evidence_root=evidence_root / "designer",
+                executable=executable,
+                disposable_test_infobase=True,
+            )
+        )
+        checked = await cli.check_configuration(base_config.runtime_controls.operation)
+        if checked.status is not OperationStatus.SUCCEEDED:
+            raise RealisticPackError(
+                "pinned realistic source cannot pass a fresh Designer configuration check"
+            )
+    finally:
+        if run_root.exists():
+            environment.cleanup()
+
+
+async def _run_task(
+    task: Mapping[str, Any],
+    base_config: LocalRuntimeConfig,
+    source_root: Path,
+    pristine: Mapping[str, str],
+    output_root: Path,
+    ledger: PaidBudgetLedger,
+) -> tuple[RealisticTaskRecord, bool]:
+    task_id = _required_string(task, "task_id")
+    family = _required_string(task, "family")
+    goal = _required_string(task, "request")
+    task_root = output_root / "tasks" / task_id
+    workspace_root = task_root / "workspace"
+    runtime_root = task_root / "runtime"
+    verifier_root = task_root / "verifier"
+    task_root.mkdir(parents=True, exist_ok=False)
+    verifier_root.mkdir()
+    runtime_root.mkdir()
+    materialize_seeded_task(source_root, task, workspace_root)
+    seeded = snapshot_tree(workspace_root)
+
+    budget = _required_mapping(task, "budget")
+    max_attempts = _required_int(budget, "max_attempts")
+    max_seconds = _required_float(budget, "max_seconds")
+    config = base_config.with_overrides(
+        workspace_root=workspace_root,
+        task_root=runtime_root,
+        max_attempts=max_attempts,
+    )
+    session = create_new_local_session(
+        config,
+        task_id=_PRODUCT_TASK_PREFIX + task_id,
+        goal=goal,
+        now=utc_now(),
+    )
+    telemetry: SessionTelemetry
+    discovery: DiscoveryTelemetry
+    started = perf_counter()
+    with activate_paid_budget(ledger, task_id):
+        telemetry = instrument_local_session(session)
+        discovery = instrument_realistic_discovery(session)
+        result = await _run_with_wall_budget(session, max_seconds)
+    wall_seconds = max(0.0, perf_counter() - started)
+
+    try:
+        session.finalize(result)
+    except Exception:  # noqa: BLE001
+        pass
+    plan = session.store.load_plan()
+    discovered_resources = (
+        () if plan is None else tuple(sorted({item.reference for item in plan.resources}))
+    )
+    selected_count = len(discovered_resources)
+
+    close_error: str | None = None
+    try:
+        await session.close()
+    except Exception as exc:  # noqa: BLE001
+        close_error = f"product provider close failed: {type(exc).__name__}"
+
+    verification_started = perf_counter()
+    exact = compare_snapshot(pristine, workspace_root)
+    designer_passed, designer_seconds, designer_reason = await _independent_designer(
+        config,
+        session,
+        verifier_root,
+    )
+    verification_seconds = max(0.0, perf_counter() - verification_started)
+    product_completed = result.state.status is TaskStatus.COMPLETED and not result.runtime_blocked
+    verified = product_completed and exact.exact and designer_passed and close_error is None
+
+    current = snapshot_tree(workspace_root)
+    changed_resources = _changed_paths(seeded, current)
+    allowed = frozenset(_required_strings(task, "allowed_paths"))
+    unrelated = sum(path not in allowed for path in changed_resources)
+    attempts = len(result.state.attempts)
+    reasons = _failure_reasons(
+        result,
+        exact.changed,
+        exact.missing,
+        exact.unexpected,
+        designer_reason,
+        close_error,
+    )
+    category = _failure_category(result, verified, exact.exact, designer_passed)
+    input_tokens, output_tokens, total_tokens, cost_usd = telemetry.model.usage()
+    base_record = TaskBenchmarkRecord(
+        task_id=task_id,
+        family=family,
+        outcome="verified-pass" if verified else "failed",
+        terminal_state=result.state.status.value,
+        verified_pass=verified,
+        first_attempt_pass=verified and attempts == 1,
+        recovery_pass=verified and attempts > 1,
+        attempts=attempts,
+        retries=max(0, attempts - 1),
+        planner_model_turns=telemetry.planner_model_turns,
+        model_turns=telemetry.model.turns,
+        model_input_tokens=input_tokens,
+        model_output_tokens=output_tokens,
+        model_total_tokens=total_tokens,
+        model_cost_usd=cost_usd,
+        discovered_resources=discovered_resources,
+        changed_resources=changed_resources,
+        unrelated_change_count=unrelated,
+        full_configuration_round_trips=telemetry.tools.full_configuration_round_trips,
+        dump_operations=telemetry.tools.count(CapabilityName.DUMP_OBJECTS),
+        full_dump_operations=telemetry.tools.full_count(CapabilityName.DUMP_OBJECTS),
+        load_operations=telemetry.tools.count(CapabilityName.LOAD_CHANGES),
+        full_load_operations=telemetry.tools.full_count(CapabilityName.LOAD_CHANGES),
+        designer_operations=telemetry.tools.count(CapabilityName.CHECK_CONFIGURATION),
+        database_update_operations=telemetry.tools.count(CapabilityName.UPDATE_DATABASE),
+        enterprise_operations=telemetry.tools.count(CapabilityName.RUN_TEST),
+        dump_seconds=telemetry.tools.duration(CapabilityName.DUMP_OBJECTS),
+        load_seconds=telemetry.tools.duration(CapabilityName.LOAD_CHANGES),
+        designer_seconds=telemetry.tools.duration(CapabilityName.CHECK_CONFIGURATION),
+        database_update_seconds=telemetry.tools.duration(CapabilityName.UPDATE_DATABASE),
+        enterprise_seconds=telemetry.tools.duration(CapabilityName.RUN_TEST),
+        wall_seconds=wall_seconds,
+        independent_verification_seconds=verification_seconds,
+        cleanup_succeeded=True,
+        human_interventions=int(result.state.status is TaskStatus.NEEDS_HUMAN),
+        protected_repository_intact=True,
+        failure_category=category,
+        failure_reasons=reasons,
+        fault_profile=f"realistic-seed:{task_id}",
+        fault_injected=True,
+    )
+    discovery_metrics = RealisticDiscoveryMetrics(
+        candidate_count=discovery.candidate_count,
+        selected_resource_count=selected_count,
+        snippet_count=discovery.snippet_count,
+        context_bytes=discovery.context_bytes,
+        estimated_context_tokens=discovery.estimated_context_tokens,
+        truncated=discovery.truncated,
+    )
+    thresholds = _required_mapping(load_manifest(), "performance_cliffs")
+    record = RealisticTaskRecord(
+        base_record,
+        discovery_metrics,
+        len(changed_resources),
+        performance_cliffs(base_record, discovery_metrics, thresholds),
+    )
+
+    cleanup_ok = _cleanup_session_owned(session)
+    if cleanup_ok and verified:
+        try:
+            shutil.rmtree(workspace_root)
+        except OSError:
+            cleanup_ok = False
+    if not cleanup_ok:
+        record = RealisticTaskRecord(
+            _replace_cleanup_failure(record.base),
+            record.discovery,
+            record.change_surface_count,
+            record.performance_cliffs,
+        )
+    return record, cleanup_ok
+
+
+async def _run_with_wall_budget(
+    session: LocalRuntimeSession,
+    max_seconds: float,
+) -> RuntimeRunResult:
+    try:
+        async with asyncio.timeout(max_seconds):
+            return await session.run(now=utc_now)
+    except TimeoutError:
+        state = session.store.load_state()
+        return RuntimeRunResult(
+            state,
+            "realistic task wall-time budget exhausted",
+            ambiguous_mutation=(
+                session.store.mutation_window_status() is MutationWindowStatus.AMBIGUOUS
+            ),
+            runtime_blocked=True,
+        )
+
+
+async def _independent_designer(
+    config: LocalRuntimeConfig,
+    session: LocalRuntimeSession,
+    verifier_root: Path,
+) -> tuple[bool, float, str | None]:
+    started = perf_counter()
+    executable, reason = resolve_onec_executable(config.onec_executable)
+    if executable is None:
+        return False, max(0.0, perf_counter() - started), reason or "1C unavailable"
+    if not session.environment.infobase_path.exists():
+        return False, max(0.0, perf_counter() - started), "task TEST infobase is unavailable"
+    cli = OneCCliAdapter(
+        OneCCliSettings(
+            infobase_path=session.environment.infobase_path,
+            evidence_root=verifier_root / "designer",
+            executable=executable,
+            disposable_test_infobase=True,
+        )
+    )
+    result = await cli.check_configuration(config.runtime_controls.operation)
+    seconds = max(0.0, perf_counter() - started)
+    if result.status is OperationStatus.SUCCEEDED:
+        return True, seconds, None
+    return False, seconds, "independent Designer check failed"
+
+
+def _cleanup_session_owned(session: LocalRuntimeSession) -> bool:
+    ok = True
+    try:
+        if session.environment.settings.run_root.exists():
+            session.environment.cleanup()
+    except Exception:  # noqa: BLE001
+        ok = False
+    try:
+        session.workspace.cleanup()
+    except Exception:  # noqa: BLE001
+        ok = False
+    return ok
+
+
+def _replace_cleanup_failure(record: TaskBenchmarkRecord) -> TaskBenchmarkRecord:
+    from dataclasses import replace
+
+    reasons = (*record.failure_reasons, "owned cleanup failed")
+    return replace(
+        record,
+        cleanup_succeeded=False,
+        verified_pass=False,
+        outcome="failed",
+        failure_category=(
+            record.failure_category if record.failure_category != "none" else "benchmark-environment"
+        ),
+        failure_reasons=reasons,
+    )
+
+
+def _failure_category(
+    result: RuntimeRunResult,
+    verified: bool,
+    source_exact: bool,
+    designer_passed: bool,
+) -> str:
+    if verified:
+        return "none"
+    if result.state.status is TaskStatus.NEEDS_HUMAN:
+        return "unsupported-breadth"
+    reason = result.reason.casefold()
+    if "disposable test environment setup failed" in reason or "1c executable" in reason:
+        return "benchmark-environment"
+    if result.state.status is not TaskStatus.COMPLETED or result.runtime_blocked:
+        return "product-bug"
+    if source_exact and not designer_passed:
+        return "upstream-tool"
+    return "product-bug"
+
+
+def _failure_reasons(
+    result: RuntimeRunResult,
+    changed: tuple[str, ...],
+    missing: tuple[str, ...],
+    unexpected: tuple[str, ...],
+    designer_reason: str | None,
+    close_error: str | None,
+) -> tuple[str, ...]:
+    reasons: list[str] = []
+    if result.state.status is not TaskStatus.COMPLETED or result.runtime_blocked:
+        reasons.append(result.reason[:1024])
+    if changed:
+        reasons.append("source differs from pinned oracle: " + ", ".join(changed[:20]))
+    if missing:
+        reasons.append("source files missing: " + ", ".join(missing[:20]))
+    if unexpected:
+        reasons.append("unexpected source files: " + ", ".join(unexpected[:20]))
+    if designer_reason:
+        reasons.append(designer_reason)
+    if close_error:
+        reasons.append(close_error)
+    return tuple(dict.fromkeys(reasons))
+
+
+def _changed_paths(before: Mapping[str, str], after: Mapping[str, str]) -> tuple[str, ...]:
+    return tuple(
+        sorted(
+            path
+            for path in set(before) | set(after)
+            if before.get(path) != after.get(path)
+        )
+    )
+
+
+def _product_sha(value: str) -> str:
+    sha = value.strip().casefold()
+    if len(sha) != 40 or any(char not in "0123456789abcdef" for char in sha):
+        raise ValueError("product_commit must be a full lowercase Git SHA")
+    return sha
+
+
+def _required_mapping(value: Mapping[str, Any], name: str) -> Mapping[str, Any]:
+    item = value.get(name)
+    if not isinstance(item, dict):
+        raise RealisticPackError(f"{name} must be an object")
+    return cast(Mapping[str, Any], item)
+
+
+def _required_string(value: Mapping[str, Any], name: str) -> str:
+    item = value.get(name)
+    if not isinstance(item, str) or not item.strip():
+        raise RealisticPackError(f"{name} must be a non-empty string")
+    return item.strip()
+
+
+def _required_strings(value: Mapping[str, Any], name: str) -> tuple[str, ...]:
+    item = value.get(name)
+    if (
+        not isinstance(item, list)
+        or not item
+        or any(not isinstance(entry, str) or not entry.strip() for entry in item)
+    ):
+        raise RealisticPackError(f"{name} must be a non-empty string array")
+    return tuple(cast(str, entry).strip() for entry in item)
+
+
+def _required_int(value: Mapping[str, Any], name: str) -> int:
+    item = value.get(name)
+    if isinstance(item, bool) or not isinstance(item, int) or item <= 0:
+        raise RealisticPackError(f"{name} must be a positive integer")
+    return item
+
+
+def _required_float(value: Mapping[str, Any], name: str) -> float:
+    item = value.get(name)
+    if isinstance(item, bool) or not isinstance(item, (int, float)) or float(item) <= 0:
+        raise RealisticPackError(f"{name} must be a positive number")
+    return float(item)
+
+
+__all__ = ["RealisticBenchmarkResult", "run_realistic_benchmark", "utc_now"]

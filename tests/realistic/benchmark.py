@@ -1,0 +1,248 @@
+from __future__ import annotations
+
+import json
+import math
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from pathlib import Path
+
+from tests.golden.benchmark import TaskBenchmarkRecord
+
+REALISTIC_SCHEMA_VERSION = 1
+REPORT_FILE = "realistic-benchmark.json"
+REPORT_TEXT_FILE = "realistic-benchmark.txt"
+
+
+@dataclass(frozen=True, slots=True)
+class RealisticDiscoveryMetrics:
+    candidate_count: int
+    selected_resource_count: int
+    snippet_count: int
+    context_bytes: int
+    estimated_context_tokens: int
+    truncated: bool
+
+    def __post_init__(self) -> None:
+        for name, value in (
+            ("candidate_count", self.candidate_count),
+            ("selected_resource_count", self.selected_resource_count),
+            ("snippet_count", self.snippet_count),
+            ("context_bytes", self.context_bytes),
+            ("estimated_context_tokens", self.estimated_context_tokens),
+        ):
+            if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+                raise ValueError(f"{name} must be a non-negative integer")
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "candidate_count": self.candidate_count,
+            "selected_resource_count": self.selected_resource_count,
+            "snippet_count": self.snippet_count,
+            "context_bytes": self.context_bytes,
+            "estimated_context_tokens": self.estimated_context_tokens,
+            "truncated": self.truncated,
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class RealisticTaskRecord:
+    base: TaskBenchmarkRecord
+    discovery: RealisticDiscoveryMetrics
+    change_surface_count: int
+    performance_cliffs: tuple[str, ...]
+
+    def __post_init__(self) -> None:
+        if (
+            isinstance(self.change_surface_count, bool)
+            or not isinstance(self.change_surface_count, int)
+            or self.change_surface_count < 0
+        ):
+            raise ValueError("change_surface_count must be a non-negative integer")
+
+    def to_dict(self) -> dict[str, object]:
+        result = dict(self.base.to_dict())
+        result["discovery"] = self.discovery.to_dict()
+        result["change_surface_count"] = self.change_surface_count
+        result["performance_cliffs"] = list(self.performance_cliffs)
+        return result
+
+
+@dataclass(frozen=True, slots=True)
+class RealisticBenchmarkReport:
+    benchmark_id: str
+    benchmark_version: str
+    product_commit: str
+    platform_version: str
+    source: dict[str, object]
+    model: dict[str, object]
+    controls: dict[str, object]
+    tasks: tuple[RealisticTaskRecord, ...]
+    harness_gates: dict[str, bool]
+    follow_up_candidates: tuple[dict[str, object], ...]
+
+    def __post_init__(self) -> None:
+        if not self.benchmark_id.strip() or not self.benchmark_version.strip():
+            raise ValueError("realistic report requires benchmark identity")
+        if len(self.product_commit) != 40 or any(
+            char not in "0123456789abcdef" for char in self.product_commit
+        ):
+            raise ValueError("realistic report product_commit must be a lowercase Git SHA")
+        if not self.platform_version.strip():
+            raise ValueError("realistic report requires platform_version")
+        if not self.tasks:
+            raise ValueError("realistic report requires at least one task")
+        if not self.harness_gates or any(
+            not isinstance(value, bool) for value in self.harness_gates.values()
+        ):
+            raise ValueError("realistic report requires boolean harness gates")
+
+    @property
+    def harness_passed(self) -> bool:
+        return all(self.harness_gates.values())
+
+    @property
+    def verified_pass_rate(self) -> float:
+        return sum(item.base.verified_pass for item in self.tasks) / len(self.tasks)
+
+    def to_dict(self) -> dict[str, object]:
+        cliff_count = sum(len(item.performance_cliffs) for item in self.tasks)
+        return {
+            "schema_version": REALISTIC_SCHEMA_VERSION,
+            "benchmark_id": self.benchmark_id,
+            "benchmark_version": self.benchmark_version,
+            "product_commit": self.product_commit,
+            "platform_version": self.platform_version,
+            "source": self.source,
+            "model": self.model,
+            "controls": self.controls,
+            "aggregate": {
+                "tasks_run": len(self.tasks),
+                "verified_passes": sum(item.base.verified_pass for item in self.tasks),
+                "verified_pass_rate": self.verified_pass_rate,
+                "performance_cliffs": cliff_count,
+            },
+            "harness_gates": self.harness_gates,
+            "harness_passed": self.harness_passed,
+            "follow_up_candidates": list(self.follow_up_candidates),
+            "tasks": [item.to_dict() for item in self.tasks],
+        }
+
+    def render_text(self) -> str:
+        lines = [
+            "Realistic post-Alpha benchmark",
+            f"Product commit: {self.product_commit}",
+            f"Platform: {self.platform_version}",
+            f"Tasks: {len(self.tasks)}",
+            f"Verified pass rate: {self.verified_pass_rate:.3f}",
+            f"Harness: {'PASS' if self.harness_passed else 'FAIL'}",
+            "",
+            "Task results:",
+        ]
+        for item in self.tasks:
+            base = item.base
+            cliffs = ",".join(item.performance_cliffs) or "none"
+            lines.append(
+                f"- {base.task_id}: {base.outcome}; category={base.failure_category}; "
+                f"attempts={base.attempts}; candidates={item.discovery.candidate_count}; "
+                f"context_bytes={item.discovery.context_bytes}; changes={item.change_surface_count}; "
+                f"cliffs={cliffs}"
+            )
+        if self.follow_up_candidates:
+            lines.extend(("", "Focused follow-up candidates:"))
+            for candidate in self.follow_up_candidates:
+                lines.append(
+                    f"- {candidate['task_id']}: {candidate['category']} - {candidate['title']}"
+                )
+        lines.extend(("", "Harness gates:"))
+        for name, passed in sorted(self.harness_gates.items()):
+            lines.append(f"- {name}: {'PASS' if passed else 'FAIL'}")
+        return "\n".join(lines) + "\n"
+
+
+def performance_cliffs(
+    record: TaskBenchmarkRecord,
+    discovery: RealisticDiscoveryMetrics,
+    thresholds: Mapping[str, object],
+) -> tuple[str, ...]:
+    full_round_trips = _positive_number(
+        thresholds.get("full_configuration_round_trips"),
+        "full_configuration_round_trips",
+    )
+    candidate_count = _positive_number(
+        thresholds.get("discovery_candidate_count"),
+        "discovery_candidate_count",
+    )
+    context_bytes = _positive_number(
+        thresholds.get("discovery_context_bytes"),
+        "discovery_context_bytes",
+    )
+    designer_seconds = _positive_number(thresholds.get("designer_seconds"), "designer_seconds")
+    enterprise_seconds = _positive_number(
+        thresholds.get("enterprise_seconds"), "enterprise_seconds"
+    )
+    result: list[str] = []
+    if record.full_configuration_round_trips >= full_round_trips:
+        result.append("full-configuration-round-trip")
+    if discovery.candidate_count >= candidate_count:
+        result.append("broad-discovery-candidate-set")
+    if discovery.context_bytes >= context_bytes:
+        result.append("large-discovery-context")
+    if discovery.truncated:
+        result.append("discovery-truncated")
+    if max(record.designer_seconds, record.independent_verification_seconds) >= designer_seconds:
+        result.append("slow-designer-verification")
+    if record.enterprise_seconds >= enterprise_seconds:
+        result.append("slow-enterprise-startup")
+    return tuple(result)
+
+
+def follow_up_candidates(records: Sequence[RealisticTaskRecord]) -> tuple[dict[str, object], ...]:
+    result: list[dict[str, object]] = []
+    for record in records:
+        base = record.base
+        if base.verified_pass:
+            continue
+        result.append(
+            {
+                "task_id": base.task_id,
+                "category": base.failure_category,
+                "title": f"Investigate realistic benchmark failure: {base.task_id}",
+                "reasons": list(base.failure_reasons),
+                "product_commit_required": True,
+            }
+        )
+    return tuple(result)
+
+
+def persist_report(output_root: Path, report: RealisticBenchmarkReport) -> tuple[Path, Path]:
+    output_root.mkdir(parents=True, exist_ok=True)
+    json_path = output_root / REPORT_FILE
+    text_path = output_root / REPORT_TEXT_FILE
+    payload = json.dumps(report.to_dict(), ensure_ascii=False, indent=2, sort_keys=True) + "\n"
+    json_path.write_text(payload, encoding="utf-8")
+    text_path.write_text(report.render_text(), encoding="utf-8")
+    return json_path, text_path
+
+
+def _positive_number(value: object, label: str) -> float:
+    if (
+        isinstance(value, bool)
+        or not isinstance(value, (int, float))
+        or not math.isfinite(float(value))
+        or float(value) <= 0
+    ):
+        raise ValueError(f"{label} must be a positive finite number")
+    return float(value)
+
+
+__all__ = [
+    "REALISTIC_SCHEMA_VERSION",
+    "REPORT_FILE",
+    "REPORT_TEXT_FILE",
+    "RealisticBenchmarkReport",
+    "RealisticDiscoveryMetrics",
+    "RealisticTaskRecord",
+    "follow_up_candidates",
+    "performance_cliffs",
+    "persist_report",
+]

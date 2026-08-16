@@ -48,7 +48,7 @@ class TreeComparison:
 def _load_json(name: str) -> dict[str, Any]:
     try:
         value = json.loads((DATA_ROOT / name).read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
+    except (OSError, UnicodeError, json.JSONDecodeError) as exc:
         raise RealisticPackError(f"cannot read realistic benchmark data {name}: {exc}") from exc
     if not isinstance(value, dict):
         raise RealisticPackError(f"{name} must contain a JSON object")
@@ -69,77 +69,32 @@ def load_tasks() -> tuple[dict[str, Any], ...]:
     return tuple(cast(dict[str, Any], item) for item in raw)
 
 
-def _mapping(value: object, label: str) -> dict[str, Any]:
-    if not isinstance(value, dict):
-        raise RealisticPackError(f"{label} must be an object")
-    return cast(dict[str, Any], value)
-
-
-def _string(value: object, label: str) -> str:
-    if not isinstance(value, str) or not value.strip():
-        raise RealisticPackError(f"{label} must be a non-empty string")
-    return value.strip()
-
-
-def _strings(value: object, label: str) -> tuple[str, ...]:
-    if (
-        not isinstance(value, list)
-        or not value
-        or any(not isinstance(item, str) or not item.strip() for item in value)
-    ):
-        raise RealisticPackError(f"{label} must be a non-empty string array")
-    return tuple(cast(str, item).strip() for item in value)
-
-
-def safe_relative_path(value: object, label: str) -> str:
-    text = _string(value, label)
-    if "\\" in text or "\x00" in text or any(char in text for char in "*?[]"):
-        raise RealisticPackError(f"{label} must be a normalized portable relative path")
-    path = PurePosixPath(text)
-    if (
-        path.is_absolute()
-        or path.as_posix() != text
-        or any(part in {"", ".", ".."} or ":" in part for part in path.parts)
-    ):
-        raise RealisticPackError(f"{label} must be a normalized portable relative path")
-    return text
-
-
-def _positive_number(value: object, label: str, *, integer: bool = False) -> float | int:
-    if isinstance(value, bool):
-        raise RealisticPackError(f"{label} must be positive")
-    if integer:
-        if not isinstance(value, int) or value <= 0:
-            raise RealisticPackError(f"{label} must be a positive integer")
-        return value
-    if not isinstance(value, (int, float)) or not math.isfinite(float(value)) or float(value) <= 0:
-        raise RealisticPackError(f"{label} must be a positive finite number")
-    return float(value)
-
-
 def validate_pack() -> dict[str, object]:
     manifest = load_manifest()
     if manifest.get("schema_version") != _SCHEMA_VERSION:
         raise RealisticPackError("unsupported manifest schema_version")
     source = _mapping(manifest.get("source"), "source")
     _string(source.get("repository"), "source.repository")
-    revision = _string(source.get("revision"), "source.revision")
-    if len(revision) != 40 or any(char not in "0123456789abcdef" for char in revision):
-        raise RealisticPackError("source.revision must be a pinned lowercase Git SHA")
+    revision = _git_sha(source.get("revision"), "source.revision")
+    source_tree = _git_sha(source.get("source_tree"), "source.source_tree")
     safe_relative_path(source.get("source_subdir"), "source.source_subdir")
     safe_relative_path(source.get("license_path"), "source.license_path")
+    _string(source.get("configuration_name"), "source.configuration_name")
+    _string(source.get("configuration_version"), "source.configuration_version")
     if _string(source.get("license"), "source.license") != "MIT":
         raise RealisticPackError("realistic source must retain its declared MIT license")
     if source.get("contains_business_data") is not False:
         raise RealisticPackError("realistic source must explicitly declare no business data")
+    _string(manifest.get("platform_version"), "platform_version")
 
     tasks = load_tasks()
     if not _MIN_TASKS <= len(tasks) <= _MAX_TASKS:
         raise RealisticPackError(f"realistic benchmark requires {_MIN_TASKS}..{_MAX_TASKS} tasks")
     if manifest.get("task_count") != len(tasks):
         raise RealisticPackError("manifest task_count disagrees with tasks.json")
-
-    required_families = frozenset(_strings(manifest.get("required_families"), "required_families"))
+    required_families = frozenset(
+        _strings(manifest.get("required_families"), "required_families")
+    )
     seen_ids: set[str] = set()
     seen_families: set[str] = set()
     for task in tasks:
@@ -156,28 +111,20 @@ def validate_pack() -> dict[str, object]:
         )
 
     cliffs = _mapping(manifest.get("performance_cliffs"), "performance_cliffs")
-    _positive_number(
-        cliffs.get("full_configuration_round_trips"),
-        "performance_cliffs.full_configuration_round_trips",
-        integer=True,
-    )
-    _positive_number(
-        cliffs.get("discovery_candidate_count"),
-        "performance_cliffs.discovery_candidate_count",
-        integer=True,
-    )
-    _positive_number(
-        cliffs.get("discovery_context_bytes"),
-        "performance_cliffs.discovery_context_bytes",
-        integer=True,
-    )
-    _positive_number(cliffs.get("designer_seconds"), "performance_cliffs.designer_seconds")
-    _positive_number(cliffs.get("enterprise_seconds"), "performance_cliffs.enterprise_seconds")
+    for name in (
+        "full_configuration_round_trips",
+        "discovery_candidate_count",
+        "discovery_context_bytes",
+    ):
+        _positive_number(cliffs.get(name), f"performance_cliffs.{name}", integer=True)
+    for name in ("designer_seconds", "enterprise_seconds"):
+        _positive_number(cliffs.get(name), f"performance_cliffs.{name}")
     return {
         "benchmark_id": _string(manifest.get("benchmark_id"), "benchmark_id"),
         "benchmark_version": _string(manifest.get("benchmark_version"), "benchmark_version"),
         "task_count": len(tasks),
         "source_revision": revision,
+        "source_tree": source_tree,
         "families": tuple(sorted(seen_families)),
     }
 
@@ -191,11 +138,11 @@ def _validate_task(task: Mapping[str, Any]) -> None:
     _string(task.get("family"), f"task {task_id}.family")
     _string(task.get("request"), f"task {task_id}.request")
     target = safe_relative_path(task.get("target_path"), f"task {task_id}.target_path")
-    allowed = _strings(task.get("allowed_paths"), f"task {task_id}.allowed_paths")
-    normalized_allowed = tuple(
-        safe_relative_path(item, f"task {task_id}.allowed_paths") for item in allowed
+    allowed = tuple(
+        safe_relative_path(item, f"task {task_id}.allowed_paths")
+        for item in _strings(task.get("allowed_paths"), f"task {task_id}.allowed_paths")
     )
-    if target not in normalized_allowed:
+    if target not in allowed:
         raise RealisticPackError(f"task {task_id} target_path must be allowed")
 
     mutation = _mapping(task.get("mutation"), f"task {task_id}.mutation")
@@ -210,7 +157,9 @@ def _validate_task(task: Mapping[str, Any]) -> None:
     if set(budget) != {"max_attempts", "max_seconds"}:
         raise RealisticPackError(f"task {task_id}.budget must contain max_attempts/max_seconds")
     attempts = _positive_number(
-        budget.get("max_attempts"), f"task {task_id}.budget.max_attempts", integer=True
+        budget.get("max_attempts"),
+        f"task {task_id}.budget.max_attempts",
+        integer=True,
     )
     if cast(int, attempts) > 10:
         raise RealisticPackError(f"task {task_id}.budget.max_attempts cannot exceed 10")
@@ -218,26 +167,22 @@ def _validate_task(task: Mapping[str, Any]) -> None:
     if float(seconds) > 3600.0:
         raise RealisticPackError(f"task {task_id}.budget.max_seconds cannot exceed 3600")
 
-    verification = frozenset(_strings(task.get("verification"), f"task {task_id}.verification"))
+    verification = frozenset(
+        _strings(task.get("verification"), f"task {task_id}.verification")
+    )
     if verification != _REQUIRED_VERIFICATION:
         raise RealisticPackError(
             f"task {task_id} must use pinned-source-exact and designer verification"
         )
 
 
-def task_by_id(task_id: str) -> dict[str, Any]:
-    matches = tuple(task for task in load_tasks() if task.get("task_id") == task_id)
-    if len(matches) != 1:
-        raise RealisticPackError(f"unknown or duplicate realistic task_id: {task_id}")
-    return matches[0]
-
-
 def validate_source_checkout(checkout_root: Path) -> Path:
     validate_pack()
-    manifest = load_manifest()
-    source = _mapping(manifest.get("source"), "source")
+    source = _mapping(load_manifest().get("source"), "source")
     checkout = _real_directory(checkout_root, "source checkout")
-    license_path = checkout / safe_relative_path(source.get("license_path"), "source.license_path")
+    license_path = checkout / safe_relative_path(
+        source.get("license_path"), "source.license_path"
+    )
     if not license_path.is_file() or license_path.is_symlink():
         raise RealisticPackError("pinned realistic source license is missing")
     try:
@@ -245,9 +190,13 @@ def validate_source_checkout(checkout_root: Path) -> Path:
     except (OSError, UnicodeError) as exc:
         raise RealisticPackError("pinned realistic source license is unreadable") from exc
     if "MIT License" not in license_text:
-        raise RealisticPackError("pinned realistic source no longer contains the expected MIT license")
+        raise RealisticPackError(
+            "pinned realistic source no longer contains the expected MIT license"
+        )
 
-    source_root = checkout / safe_relative_path(source.get("source_subdir"), "source.source_subdir")
+    source_root = checkout / safe_relative_path(
+        source.get("source_subdir"), "source.source_subdir"
+    )
     source_root = _real_directory(source_root, "configuration source root")
     config = source_root / "Configuration.xml"
     if not config.is_file() or config.is_symlink():
@@ -256,8 +205,13 @@ def validate_source_checkout(checkout_root: Path) -> Path:
         text = config.read_text(encoding="utf-8-sig")
     except (OSError, UnicodeError) as exc:
         raise RealisticPackError("realistic Configuration.xml is unreadable") from exc
-    if "<ConfigurationExtensionPurpose>" in text or "<ObjectBelonging>Adopted</ObjectBelonging>" in text:
-        raise RealisticPackError("realistic source must be a standalone configuration, not an extension")
+    if (
+        "<ConfigurationExtensionPurpose>" in text
+        or "<ObjectBelonging>Adopted</ObjectBelonging>" in text
+    ):
+        raise RealisticPackError(
+            "realistic source must be a standalone configuration, not an extension"
+        )
     expected_name = _string(source.get("configuration_name"), "source.configuration_name")
     if f"<Name>{expected_name}</Name>" not in text:
         raise RealisticPackError("realistic source configuration name disagrees with the manifest")
@@ -266,49 +220,6 @@ def validate_source_checkout(checkout_root: Path) -> Path:
     for task in load_tasks():
         _validate_seed_against_source(source_root, task)
     return source_root
-
-
-def _real_directory(path: Path, label: str) -> Path:
-    try:
-        resolved = path.resolve(strict=True)
-        info = path.lstat()
-    except OSError as exc:
-        raise RealisticPackError(f"{label} is unavailable: {path}") from exc
-    if path.is_symlink() or not stat.S_ISDIR(info.st_mode):
-        raise RealisticPackError(f"{label} must be a real directory")
-    return resolved
-
-
-def _assert_no_links(root: Path) -> None:
-    for path in root.rglob("*"):
-        try:
-            info = path.lstat()
-        except OSError as exc:
-            raise RealisticPackError(f"realistic source entry is unreadable: {path}") from exc
-        is_reparse = bool(getattr(info, "st_file_attributes", 0) & 0x400)
-        if path.is_symlink() or is_reparse:
-            raise RealisticPackError(
-                f"realistic source must not contain links/reparse points: {path.relative_to(root)}"
-            )
-
-
-def _validate_seed_against_source(source_root: Path, task: Mapping[str, Any]) -> None:
-    task_id = _string(task.get("task_id"), "task.task_id")
-    target = source_root / safe_relative_path(
-        task.get("target_path"), f"task {task_id}.target_path"
-    )
-    if not target.is_file() or target.is_symlink():
-        raise RealisticPackError(f"task {task_id} target is missing from pinned source")
-    mutation = _mapping(task.get("mutation"), f"task {task_id}.mutation")
-    needle = _string(mutation.get("before"), f"task {task_id}.mutation.before").encode("utf-8")
-    try:
-        count = target.read_bytes().count(needle)
-    except OSError as exc:
-        raise RealisticPackError(f"task {task_id} target is unreadable") from exc
-    if count != 1:
-        raise RealisticPackError(
-            f"task {task_id} seed must match pinned source exactly once; found {count}"
-        )
 
 
 def snapshot_tree(root: Path) -> dict[str, str]:
@@ -373,6 +284,120 @@ def apply_seed_mutation(workspace_root: Path, task: Mapping[str, Any]) -> None:
         target.write_bytes(data.replace(before, after, 1))
     except OSError as exc:
         raise RealisticPackError(f"task {task_id} seed could not be written") from exc
+
+
+def task_by_id(task_id: str) -> dict[str, Any]:
+    matches = tuple(task for task in load_tasks() if task.get("task_id") == task_id)
+    if len(matches) != 1:
+        raise RealisticPackError(f"unknown or duplicate realistic task_id: {task_id}")
+    return matches[0]
+
+
+def safe_relative_path(value: object, label: str) -> str:
+    text = _string(value, label)
+    if "\\" in text or "\x00" in text or any(char in text for char in "*?[]"):
+        raise RealisticPackError(f"{label} must be a normalized portable relative path")
+    path = PurePosixPath(text)
+    if (
+        path.is_absolute()
+        or path.as_posix() != text
+        or any(part in {"", ".", ".."} or ":" in part for part in path.parts)
+    ):
+        raise RealisticPackError(f"{label} must be a normalized portable relative path")
+    return text
+
+
+def _validate_seed_against_source(source_root: Path, task: Mapping[str, Any]) -> None:
+    task_id = _string(task.get("task_id"), "task.task_id")
+    target = source_root / safe_relative_path(
+        task.get("target_path"), f"task {task_id}.target_path"
+    )
+    if not target.is_file() or target.is_symlink():
+        raise RealisticPackError(f"task {task_id} target is missing from pinned source")
+    mutation = _mapping(task.get("mutation"), f"task {task_id}.mutation")
+    needle = _string(mutation.get("before"), f"task {task_id}.mutation.before").encode("utf-8")
+    try:
+        count = target.read_bytes().count(needle)
+    except OSError as exc:
+        raise RealisticPackError(f"task {task_id} target is unreadable") from exc
+    if count != 1:
+        raise RealisticPackError(
+            f"task {task_id} seed must match pinned source exactly once; found {count}"
+        )
+
+
+def _real_directory(path: Path, label: str) -> Path:
+    try:
+        resolved = path.resolve(strict=True)
+        info = path.lstat()
+    except OSError as exc:
+        raise RealisticPackError(f"{label} is unavailable: {path}") from exc
+    if path.is_symlink() or not stat.S_ISDIR(info.st_mode):
+        raise RealisticPackError(f"{label} must be a real directory")
+    return resolved
+
+
+def _assert_no_links(root: Path) -> None:
+    for path in root.rglob("*"):
+        try:
+            info = path.lstat()
+        except OSError as exc:
+            raise RealisticPackError(f"realistic source entry is unreadable: {path}") from exc
+        is_reparse = bool(getattr(info, "st_file_attributes", 0) & 0x400)
+        if path.is_symlink() or is_reparse:
+            raise RealisticPackError(
+                f"realistic source must not contain links/reparse points: {path.relative_to(root)}"
+            )
+
+
+def _mapping(value: object, label: str) -> dict[str, Any]:
+    if not isinstance(value, dict):
+        raise RealisticPackError(f"{label} must be an object")
+    return cast(dict[str, Any], value)
+
+
+def _string(value: object, label: str) -> str:
+    if not isinstance(value, str) or not value.strip():
+        raise RealisticPackError(f"{label} must be a non-empty string")
+    return value.strip()
+
+
+def _strings(value: object, label: str) -> tuple[str, ...]:
+    if (
+        not isinstance(value, list)
+        or not value
+        or any(not isinstance(item, str) or not item.strip() for item in value)
+    ):
+        raise RealisticPackError(f"{label} must be a non-empty string array")
+    return tuple(cast(str, item).strip() for item in value)
+
+
+def _git_sha(value: object, label: str) -> str:
+    text = _string(value, label)
+    if len(text) != 40 or any(char not in "0123456789abcdef" for char in text):
+        raise RealisticPackError(f"{label} must be a pinned lowercase Git SHA")
+    return text
+
+
+def _positive_number(
+    value: object,
+    label: str,
+    *,
+    integer: bool = False,
+) -> float | int:
+    if isinstance(value, bool):
+        raise RealisticPackError(f"{label} must be positive")
+    if integer:
+        if not isinstance(value, int) or value <= 0:
+            raise RealisticPackError(f"{label} must be a positive integer")
+        return value
+    if (
+        not isinstance(value, (int, float))
+        or not math.isfinite(float(value))
+        or float(value) <= 0
+    ):
+        raise RealisticPackError(f"{label} must be a positive finite number")
+    return float(value)
 
 
 __all__ = [

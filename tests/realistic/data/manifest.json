@@ -2,9 +2,11 @@
   "schema_version": 1,
   "benchmark_id": "realistic-post-alpha",
   "benchmark_version": "1.0.0",
+  "platform_version": "8.3.27",
   "source": {
     "repository": "Stepa86/1C-Gitter",
     "revision": "ed18d14397db05526453acdbfcdc661359c4eb97",
+    "source_tree": "d779930a7f302ca7e70580e0b35228c1b8125647",
     "source_subdir": "src",
     "license": "MIT",
     "license_path": "LICENSE",

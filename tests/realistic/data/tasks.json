@@ -6,126 +6,78 @@
       "family": "localized-bug",
       "request": "Исправь настройку Git: процедура СконфигурироватьEmailПользователя должна записывать email пользователя в ключ user.email, не меняя имя пользователя и не затрагивая другие Git-настройки.",
       "target_path": "CommonModules/Git/Ext/Module.bsl",
-      "allowed_paths": [
-        "CommonModules/Git/Ext/Module.bsl"
-      ],
+      "allowed_paths": ["CommonModules/Git/Ext/Module.bsl"],
       "mutation": {
         "before": "Config( ЛокальныйРепозиторийАдрес, \"user.email\", Email );",
         "after": "Config( ЛокальныйРепозиторийАдрес, \"user.name\", Email );"
       },
-      "budget": {
-        "max_attempts": 4,
-        "max_seconds": 900.0
-      },
-      "verification": [
-        "pinned-source-exact",
-        "designer"
-      ]
+      "budget": {"max_attempts": 4, "max_seconds": 900.0},
+      "verification": ["pinned-source-exact", "designer"]
     },
     {
       "task_id": "git-repository-detection",
       "family": "business-rule",
       "request": "Исправь проверку локального Git-репозитория: КаталогСодержитРепозиторий должен возвращать Истина только когда найден хотя бы один .git и первый найденный объект является каталогом.",
       "target_path": "CommonModules/Git/Ext/Module.bsl",
-      "allowed_paths": [
-        "CommonModules/Git/Ext/Module.bsl"
-      ],
+      "allowed_paths": ["CommonModules/Git/Ext/Module.bsl"],
       "mutation": {
         "before": "Возврат МассивФайлов.Количество() > 0 И МассивФайлов[0].ЭтоКаталог();",
         "after": "Возврат МассивФайлов.Количество() = 0 И МассивФайлов[0].ЭтоКаталог();"
       },
-      "budget": {
-        "max_attempts": 4,
-        "max_seconds": 900.0
-      },
-      "verification": [
-        "pinned-source-exact",
-        "designer"
-      ]
+      "budget": {"max_attempts": 4, "max_seconds": 900.0},
+      "verification": ["pinned-source-exact", "designer"]
     },
     {
       "task_id": "repository-user-owner-filter",
       "family": "shared-common-module",
       "request": "Исправь получение параметров пользователя хранилища по имени: запрос должен фильтровать Владельца по переданному хранилищу, а не по имени пользователя. Сохрани общий контракт функции ПараметрыПользователя.",
       "target_path": "CommonModules/_ПользователиВызовСервера/Ext/Module.bsl",
-      "allowed_paths": [
-        "CommonModules/_ПользователиВызовСервера/Ext/Module.bsl"
-      ],
+      "allowed_paths": ["CommonModules/_ПользователиВызовСервера/Ext/Module.bsl"],
       "mutation": {
         "before": "Запрос.УстановитьПараметр( \"Владелец\", пХранилище );",
         "after": "Запрос.УстановитьПараметр( \"Владелец\", пИмяИлиСсылка );"
       },
-      "budget": {
-        "max_attempts": 4,
-        "max_seconds": 900.0
-      },
-      "verification": [
-        "pinned-source-exact",
-        "designer"
-      ]
+      "budget": {"max_attempts": 4, "max_seconds": 900.0},
+      "verification": ["pinned-source-exact", "designer"]
     },
     {
       "task_id": "adaptation-form-sort",
       "family": "form",
       "request": "Исправь существующую форму адаптации расширения: список команд должен сортироваться по пользовательскому синониму команды, а не по техническому имени. Не меняй состав и значения списка.",
       "target_path": "CommonForms/ирАдаптацияРасширения/Ext/Form/Module.bsl",
-      "allowed_paths": [
-        "CommonForms/ирАдаптацияРасширения/Ext/Form/Module.bsl"
-      ],
+      "allowed_paths": ["CommonForms/ирАдаптацияРасширения/Ext/Form/Module.bsl"],
       "mutation": {
         "before": "СписокКоманд.Сортировать(\"СинонимКоманды\");",
         "after": "СписокКоманд.Сортировать(\"ИмяКоманды\");"
       },
-      "budget": {
-        "max_attempts": 4,
-        "max_seconds": 900.0
-      },
-      "verification": [
-        "pinned-source-exact",
-        "designer"
-      ]
+      "budget": {"max_attempts": 4, "max_seconds": 900.0},
+      "verification": ["pinned-source-exact", "designer"]
     },
     {
       "task_id": "managed-form-in-ordinary-app",
       "family": "metadata",
       "request": "Верни метаданные конфигурации Gitter в поддерживаемый режим: управляемые формы должны быть разрешены в обычном приложении. Остальные свойства конфигурации не изменяй.",
       "target_path": "Configuration.xml",
-      "allowed_paths": [
-        "Configuration.xml"
-      ],
+      "allowed_paths": ["Configuration.xml"],
       "mutation": {
         "before": "<UseManagedFormInOrdinaryApplication>true</UseManagedFormInOrdinaryApplication>",
         "after": "<UseManagedFormInOrdinaryApplication>false</UseManagedFormInOrdinaryApplication>"
       },
-      "budget": {
-        "max_attempts": 4,
-        "max_seconds": 900.0
-      },
-      "verification": [
-        "pinned-source-exact",
-        "designer"
-      ]
+      "budget": {"max_attempts": 4, "max_seconds": 900.0},
+      "verification": ["pinned-source-exact", "designer"]
     },
     {
-      "task_id": "accumulation-register-label",
+      "task_id": "information-register-label",
       "family": "ambiguous-target",
       "request": "Исправь человекочитаемое имя типа метаданных InformationRegisters: в общем кэширующем модуле оно должно быть «Регистр сведений». Не меняй технический ключ, имя коллекции или похожие общие модули.",
       "target_path": "CommonModules/_ОбщегоНазначенияПовтИсп/Ext/Module.bsl",
-      "allowed_paths": [
-        "CommonModules/_ОбщегоНазначенияПовтИсп/Ext/Module.bsl"
-      ],
+      "allowed_paths": ["CommonModules/_ОбщегоНазначенияПовтИсп/Ext/Module.bsl"],
       "mutation": {
         "before": "СтруктВставить( данные, \"InformationRegisters\", \"РегистрыСведений\", \"Регистр сведений\" );",
         "after": "СтруктВставить( данные, \"InformationRegisters\", \"РегистрыСведений\", \"Регистр накопления\" );"
       },
-      "budget": {
-        "max_attempts": 4,
-        "max_seconds": 900.0
-      },
-      "verification": [
-        "pinned-source-exact",
-        "designer"
-      ]
+      "budget": {"max_attempts": 4, "max_seconds": 900.0},
+      "verification": ["pinned-source-exact", "designer"]
     }
   ]
 }
