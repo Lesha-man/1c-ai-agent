@@ -239,6 +239,38 @@ async def _run_task(
         goal=goal,
         now=utc_now(),
     )
+    try:
+        return await _execute_task_session(
+            task,
+            config,
+            pristine,
+            ledger,
+            session,
+            verifier_root,
+            workspace_root,
+            seeded,
+            max_seconds,
+            task_id,
+            family,
+        )
+    except BaseException as exc:
+        await _cleanup_aborted_session(session, exc)
+        raise
+
+
+async def _execute_task_session(
+    task: Mapping[str, Any],
+    config: LocalRuntimeConfig,
+    pristine: Mapping[str, str],
+    ledger: PaidBudgetLedger,
+    session: LocalRuntimeSession,
+    verifier_root: Path,
+    workspace_root: Path,
+    seeded: Mapping[str, str],
+    max_seconds: float,
+    task_id: str,
+    family: str,
+) -> tuple[RealisticTaskRecord, bool]:
     telemetry: SessionTelemetry
     discovery: DiscoveryTelemetry
     started = perf_counter()
@@ -248,29 +280,39 @@ async def _run_task(
         result = await _run_with_wall_budget(session, max_seconds)
     wall_seconds = max(0.0, perf_counter() - started)
 
-    session.finalize(result)
+    finalization_error: str | None = None
+    try:
+        session.finalize(result)
+    except Exception as exc:  # noqa: BLE001
+        finalization_error = f"product final report failed: {type(exc).__name__}"
     plan = session.store.load_plan()
     discovered_resources = (
         () if plan is None else tuple(sorted({item.reference for item in plan.resources}))
     )
     selected_count = len(discovered_resources)
 
-    close_error: str | None = None
-    try:
-        await session.close()
-    except Exception as exc:  # noqa: BLE001
-        close_error = f"product provider close failed: {type(exc).__name__}"
+    close_error = await _close_session(session)
 
     verification_started = perf_counter()
     exact = compare_snapshot(pristine, workspace_root)
-    designer_passed, _designer_seconds, designer_reason = await _independent_designer(
-        config,
-        session,
-        verifier_root,
-    )
+    try:
+        designer_passed, _designer_seconds, designer_reason = await _independent_designer(
+            config,
+            session,
+            verifier_root,
+        )
+    except Exception as exc:  # noqa: BLE001
+        designer_passed = False
+        designer_reason = f"independent Designer verifier failed: {type(exc).__name__}"
     verification_seconds = max(0.0, perf_counter() - verification_started)
     product_completed = result.state.status is TaskStatus.COMPLETED and not result.runtime_blocked
-    verified = product_completed and exact.exact and designer_passed and close_error is None
+    verified = (
+        product_completed
+        and exact.exact
+        and designer_passed
+        and finalization_error is None
+        and close_error is None
+    )
 
     current = snapshot_tree(workspace_root)
     changed_resources = _changed_paths(seeded, current)
@@ -283,6 +325,7 @@ async def _run_task(
         exact.missing,
         exact.unexpected,
         designer_reason,
+        finalization_error,
         close_error,
     )
     category = _failure_category(result, verified, exact.exact, designer_passed)
@@ -406,6 +449,27 @@ async def _independent_designer(
     return False, seconds, "independent Designer check failed"
 
 
+async def _close_session(session: LocalRuntimeSession) -> str | None:
+    try:
+        await session.close()
+    except Exception as exc:  # noqa: BLE001
+        return f"product provider close failed: {type(exc).__name__}"
+    return None
+
+
+async def _cleanup_aborted_session(
+    session: LocalRuntimeSession,
+    failure: BaseException,
+) -> None:
+    try:
+        close_error = await asyncio.shield(_close_session(session))
+        if close_error:
+            failure.add_note(close_error)
+    finally:
+        if not _cleanup_session_owned(session):
+            failure.add_note("owned cleanup also failed")
+
+
 def _cleanup_session_owned(session: LocalRuntimeSession) -> bool:
     ok = True
     try:
@@ -464,6 +528,7 @@ def _failure_reasons(
     missing: tuple[str, ...],
     unexpected: tuple[str, ...],
     designer_reason: str | None,
+    finalization_error: str | None,
     close_error: str | None,
 ) -> tuple[str, ...]:
     reasons: list[str] = []
@@ -477,6 +542,8 @@ def _failure_reasons(
         reasons.append("unexpected source files: " + ", ".join(unexpected[:20]))
     if designer_reason:
         reasons.append(designer_reason)
+    if finalization_error:
+        reasons.append(finalization_error)
     if close_error:
         reasons.append(close_error)
     return tuple(dict.fromkeys(reasons))
