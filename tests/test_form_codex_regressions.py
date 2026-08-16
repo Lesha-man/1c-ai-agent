@@ -101,12 +101,15 @@ def test_managed_form_enterprise_scenario_round_trips_typed_request() -> None:
     assert scenario.steps[-1].target == REQUEST.control_name
 
 
-def test_enterprise_field_usability_protocol_fails_closed_on_missing_flags() -> None:
+def test_enterprise_field_usability_protocol_attests_explicit_dom_booleans() -> None:
     scenario = resolve_managed_form_scenario(managed_form_test_scenario_id(REQUEST))
     assert scenario is not None
 
     javascript = _compile_scenario(scenario)
 
+    assert "const p=getPage()" in javascript
+    assert "Boolean(el.disabled)" in javascript
+    assert "Boolean(el.readOnly)" in javascript
     assert "typeof x.disabled!=='boolean'" in javascript
     assert "typeof x.readonly!=='boolean'" in javascript
     assert "x.disabled===true" in javascript
