@@ -14,7 +14,10 @@ from tools.onec import ConfigurationTarget, MutationState, OperationControls, Op
 _OBJECT_XML = """<?xml version="1.0" encoding="UTF-8"?>
 <MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses">
   <Catalog>
-    <Properties><Name>GoldenItem</Name></Properties>
+    <Properties>
+      <Name>GoldenItem</Name>
+      <DefaultObjectForm>Catalog.GoldenItem.Form.ObjectForm</DefaultObjectForm>
+    </Properties>
     <ChildObjects>
       <Attribute><Properties><Name>Комментарий</Name></Properties></Attribute>
     </ChildObjects>

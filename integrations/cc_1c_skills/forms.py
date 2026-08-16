@@ -612,6 +612,13 @@ class PinnedFormEditor:
                 identity_error,
                 Retryability.NEVER,
             )
+        default_form_error = _default_object_form_error(object_bytes, request)
+        if default_form_error is not None:
+            return FormFailure(
+                FormFailureKind.INVALID_REQUEST,
+                default_form_error,
+                Retryability.NEVER,
+            )
         form_error = _form_identity_error(form_bytes)
         if form_error is not None:
             return FormFailure(
@@ -693,21 +700,22 @@ def _binding_error(
     object_bytes: bytes,
     request: AddBoundInputFieldRequest,
 ) -> tuple[FormFailureKind, str] | None:
-    try:
-        root = ET.fromstring(object_bytes)
-    except ET.ParseError as exc:
-        return FormFailureKind.SOURCE_VALIDATION, f"metadata object is not valid XML: {exc}"
+    target = _target_object(object_bytes, request)
+    if isinstance(target, str):
+        return FormFailureKind.SOURCE_VALIDATION, target
     wanted = request.attribute_name.casefold()
     standard = _STANDARD_BINDINGS.get(request.target.object_type, frozenset())
     if any(item.casefold() == wanted for item in standard):
         return None
+    child_objects = _first_child(target, "ChildObjects")
     matches: list[str] = []
-    for element in root.iter():
-        if _local(element.tag) != "Attribute":
-            continue
-        name = _descendant_text(element, "Name")
-        if name is not None and name.casefold() == wanted:
-            matches.append(name)
+    if child_objects is not None:
+        for element in child_objects:
+            if _local(element.tag) != "Attribute":
+                continue
+            name = _child_text(_first_child(element, "Properties"), "Name")
+            if name is not None and name.casefold() == wanted:
+                matches.append(name)
     if not matches:
         return (
             FormFailureKind.METADATA_BINDING_MISSING,
@@ -725,6 +733,32 @@ def _object_identity_error(
     object_bytes: bytes,
     request: AddBoundInputFieldRequest,
 ) -> str | None:
+    target = _target_object(object_bytes, request)
+    return target if isinstance(target, str) else None
+
+
+def _default_object_form_error(
+    object_bytes: bytes,
+    request: AddBoundInputFieldRequest,
+) -> str | None:
+    target = _target_object(object_bytes, request)
+    if isinstance(target, str):
+        return target
+    properties = _first_child(target, "Properties")
+    actual = _child_text(properties, "DefaultObjectForm")
+    expected = f"{request.target.object_type}.{request.target.name}.Form.{request.form_name}"
+    if actual != expected:
+        return (
+            f"managed form {request.form_name} is not the explicit default object form; "
+            "authoritative Enterprise verification currently opens only the default form"
+        )
+    return None
+
+
+def _target_object(
+    object_bytes: bytes,
+    request: AddBoundInputFieldRequest,
+) -> ET.Element | str:
     try:
         root = ET.fromstring(object_bytes)
     except ET.ParseError as exc:
@@ -732,9 +766,11 @@ def _object_identity_error(
     candidates = [item for item in root.iter() if _local(item.tag) == request.target.object_type]
     if len(candidates) != 1:
         return f"metadata source must contain exactly one {request.target.object_type}"
-    if _descendant_text(candidates[0], "Name") != request.target.name:
+    target = candidates[0]
+    properties = _first_child(target, "Properties")
+    if _child_text(properties, "Name") != request.target.name:
         return "metadata source object name does not match the requested target"
-    return None
+    return target
 
 
 def _form_identity_error(form_bytes: bytes) -> str | None:
@@ -835,22 +871,18 @@ def _element_name(element: ET.Element) -> str | None:
     return _child_text(element, "Name")
 
 
-def _child_text(element: ET.Element, name: str) -> str | None:
-    for child in element:
-        if _local(child.tag) == name and child.text is not None:
-            value = child.text.strip()
-            if value:
-                return value
-    return None
+def _first_child(element: ET.Element | None, name: str) -> ET.Element | None:
+    if element is None:
+        return None
+    return next((child for child in element if _local(child.tag) == name), None)
 
 
-def _descendant_text(element: ET.Element, name: str) -> str | None:
-    for child in element.iter():
-        if _local(child.tag) == name and child.text is not None:
-            value = child.text.strip()
-            if value:
-                return value
-    return None
+def _child_text(element: ET.Element | None, name: str) -> str | None:
+    child = _first_child(element, name)
+    if child is None or child.text is None:
+        return None
+    value = child.text.strip()
+    return value or None
 
 
 def _local(tag: str) -> str:

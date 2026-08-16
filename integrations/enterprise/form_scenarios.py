@@ -12,8 +12,11 @@ def resolve_managed_form_scenario(scenario: TestScenarioId) -> AcceptanceScenari
         return None
     return AcceptanceScenario(
         scenario_id=scenario,
-        name="Managed form field is visible and usable",
-        preconditions=("semantic form edit loaded into the disposable TEST infobase",),
+        name="Managed default object form field is visible and usable",
+        preconditions=(
+            "semantic form edit loaded into the disposable TEST infobase",
+            "requested form was source-attested as the explicit default object form",
+        ),
         steps=(
             AcceptanceStep("ready", AcceptanceStepKind.WEB_CLIENT_READY),
             AcceptanceStep(

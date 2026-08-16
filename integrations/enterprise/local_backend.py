@@ -4,8 +4,10 @@ import asyncio
 import os
 import shutil
 import socket
+import stat
 from pathlib import Path
 from time import perf_counter
+from uuid import uuid4
 
 from tools.onec import Diagnostic, OperationControls
 
@@ -17,6 +19,17 @@ from .cc1c_web import Cc1cWebTestBackend
 from .scenario import AcceptanceScenario
 
 _DISPOSABLE_TEST_MARKER = "onec-ai-disposable-test-v1"
+_BOOTSTRAP_MARKER_NAME = ".onec-ai-enterprise-bootstrap"
+_BOOTSTRAP_MARKER_VALUE = "onec-ai-enterprise-bootstrap-v1"
+_BOOTSTRAP_OWNED_NAMES = (
+    "cc-1c-skills",
+    "enterprise-runtime",
+    "node-v22.18.0-win-x64.zip",
+    "node-extract",
+    "httpd-2.4.68-260617-Win64-VS18.zip",
+    "apache-extract",
+)
+_WINDOWS_REPARSE_POINT = 0x400
 
 
 class LocalCc1cWebTestBackend:
@@ -88,6 +101,7 @@ class LocalCc1cWebTestBackend:
                 settings = self._settings()
                 backend = Cc1cWebTestBackend(settings, runner=self._runner)
             except (OSError, UnicodeError, ValueError):
+                _invalidate_bootstrap_marker(self._run_root)
                 return EnterpriseBackendResult(
                     EnterpriseOutcome.BROWSER_ERROR,
                     max(0.0, perf_counter() - started),
@@ -95,7 +109,8 @@ class LocalCc1cWebTestBackend:
                     diagnostics=(
                         Diagnostic.bounded(
                             "enterprise.local-runtime-invalid",
-                            "prepared Enterprise runtime failed local safety validation",
+                            "prepared Enterprise runtime failed local safety validation; "
+                            "the next run will rebuild owned bootstrap state",
                         ),
                     ),
                 )
@@ -144,19 +159,19 @@ class LocalCc1cWebTestBackend:
                 max(0.0, perf_counter() - started),
                 "Enterprise verification cannot attest the disposable TEST marker",
             )
-        cc_root = self._run_root / "cc-1c-skills"
-        runtime_root = self._run_root / "enterprise-runtime"
-        if cc_root.is_dir() and runtime_root.is_dir():
+        if _bootstrap_complete(self._run_root):
             return None
-        if cc_root.exists() or runtime_root.exists():
+        try:
+            _reset_incomplete_bootstrap(self._run_root)
+        except OSError:
             return EnterpriseBackendResult(
                 EnterpriseOutcome.BROWSER_ERROR,
                 max(0.0, perf_counter() - started),
-                "owned Enterprise runtime bootstrap is incomplete; recreate the disposable TEST",
+                "incomplete owned Enterprise bootstrap could not be cleaned safely",
                 diagnostics=(
                     Diagnostic.bounded(
-                        "enterprise.bootstrap-incomplete",
-                        "only part of the run-owned Enterprise runtime exists",
+                        "enterprise.bootstrap-cleanup-failed",
+                        "run-owned partial bootstrap state was retained for safe diagnosis",
                     ),
                 ),
             )
@@ -175,6 +190,7 @@ class LocalCc1cWebTestBackend:
                 max(0.0, perf_counter() - started),
                 "Windows PowerShell is unavailable for Enterprise bootstrap",
             )
+        runtime_root = self._run_root / "enterprise-runtime"
         browser_root = runtime_root / "playwright-browsers"
         environment = child_environment(browser_root)
         original_path = environment.get("PATH", "")
@@ -231,11 +247,20 @@ class LocalCc1cWebTestBackend:
                 "Enterprise runtime bootstrap failed",
                 diagnostics=diagnostic,
             )
-        if not cc_root.is_dir() or not runtime_root.is_dir():
+        if not _bootstrap_resources_present(self._run_root):
             return EnterpriseBackendResult(
                 EnterpriseOutcome.BROWSER_ERROR,
                 duration,
                 "Enterprise runtime bootstrap did not produce required owned resources",
+                diagnostics=diagnostic,
+            )
+        try:
+            _write_bootstrap_marker(self._run_root)
+        except OSError:
+            return EnterpriseBackendResult(
+                EnterpriseOutcome.BROWSER_ERROR,
+                duration,
+                "Enterprise runtime bootstrap completed but readiness could not be persisted",
                 diagnostics=diagnostic,
             )
         return None
@@ -256,6 +281,67 @@ class LocalCc1cWebTestBackend:
             port=_free_loopback_port(),
             run_marker_value=_DISPOSABLE_TEST_MARKER,
         )
+
+
+def _bootstrap_complete(run_root: Path) -> bool:
+    marker = run_root / _BOOTSTRAP_MARKER_NAME
+    try:
+        if marker.read_text(encoding="utf-8").strip() != _BOOTSTRAP_MARKER_VALUE:
+            return False
+    except (OSError, UnicodeError):
+        return False
+    return _bootstrap_resources_present(run_root)
+
+
+def _bootstrap_resources_present(run_root: Path) -> bool:
+    runtime_root = run_root / "enterprise-runtime"
+    return (
+        (run_root / "cc-1c-skills").is_dir()
+        and (runtime_root / "web-test").is_dir()
+        and (runtime_root / "web-publish").is_dir()
+        and (runtime_root / "node" / "node.exe").is_file()
+        and (runtime_root / "playwright-browsers").is_dir()
+        and (runtime_root / "apache-seed" / "bin" / "httpd.exe").is_file()
+    )
+
+
+def _reset_incomplete_bootstrap(run_root: Path) -> None:
+    _invalidate_bootstrap_marker(run_root)
+    for name in _BOOTSTRAP_OWNED_NAMES:
+        path = run_root / name
+        try:
+            info = path.lstat()
+        except FileNotFoundError:
+            continue
+        if stat.S_ISLNK(info.st_mode) or bool(
+            getattr(info, "st_file_attributes", 0) & _WINDOWS_REPARSE_POINT
+        ):
+            raise OSError(f"owned bootstrap path is a link or reparse point: {name}")
+        if stat.S_ISDIR(info.st_mode):
+            shutil.rmtree(path)
+        else:
+            path.unlink()
+
+
+def _write_bootstrap_marker(run_root: Path) -> None:
+    marker = run_root / _BOOTSTRAP_MARKER_NAME
+    temporary = run_root / f"{_BOOTSTRAP_MARKER_NAME}.{uuid4().hex}.tmp"
+    try:
+        temporary.write_text(_BOOTSTRAP_MARKER_VALUE + "\n", encoding="utf-8")
+        os.replace(temporary, marker)
+    finally:
+        try:
+            temporary.unlink()
+        except FileNotFoundError:
+            pass
+
+
+def _invalidate_bootstrap_marker(run_root: Path) -> None:
+    marker = run_root / _BOOTSTRAP_MARKER_NAME
+    try:
+        marker.unlink()
+    except FileNotFoundError:
+        pass
 
 
 def _remaining_controls(

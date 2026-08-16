@@ -11,6 +11,7 @@ from tools.forms import (
     FormCapabilityManifest,
     FormEditResult,
     FormFailure,
+    FormFailureKind,
     FormTools,
     form_source_path,
 )
@@ -19,13 +20,16 @@ from tools.onec import (
     CapabilityManifest,
     CapabilityName,
     ConfigurationTarget,
+    FailureKind,
     OneCTools,
     OperationControls,
     OperationResult,
     OperationScope,
+    OperationStatus,
     ResourceRef,
     SourcePath,
 )
+from tools.onec import MutationState as ToolMutationState
 from tools.workspace import Workspace
 
 from ._executor_types import ExecutionResult
@@ -33,15 +37,21 @@ from ._executor_validate import result_scope_safety
 from ._form_executor_core import FormExecutor as _CoreFormExecutor
 from ._planner_types import Plan, PlanChangeClass
 from .form_intent import validate_form_plan
-from .state import TaskState
+from .state import (
+    MutationState,
+    TaskState,
+    ToolOutcome,
+    ToolOutcomeStatus,
+)
 
 
 class _ObservedFormTools:
-    """Retain structured semantic failure classification for orchestrator retry gates."""
+    """Retain structured semantic result classification for retry/recovery gates."""
 
     def __init__(self, tools: FormTools) -> None:
         self._tools = tools
         self.last_failure: FormFailure | None = None
+        self.last_edit_result: FormEditResult | None = None
 
     def capabilities(self) -> FormCapabilityManifest:
         return self._tools.capabilities()
@@ -61,6 +71,7 @@ class _ObservedFormTools:
         controls: OperationControls = DEFAULT_CONTROLS,
     ) -> FormEditResult:
         result = await self._tools.add_bound_input_field(request, controls)
+        self.last_edit_result = result
         self.last_failure = result.failure
         return result
 
@@ -252,9 +263,124 @@ class FormExecutor:
             now=now,
             controls=controls,
         )
+        if observed.last_edit_result is not None:
+            result = _persist_form_edit_outcome(
+                result,
+                observed.last_edit_result,
+                attempt_id=attempt_id,
+                now=now,
+            )
         if observed.last_failure is not None:
             return replace(result, retryability=observed.last_failure.retryability)
         return result
+
+
+def _persist_form_edit_outcome(
+    execution: ExecutionResult,
+    edit: FormEditResult,
+    *,
+    attempt_id: str,
+    now: str,
+) -> ExecutionResult:
+    """Attach the semantic form mutation outcome to the finished attempt durably."""
+
+    if not execution.state.attempts or execution.state.attempts[-1].attempt_id != attempt_id:
+        return execution
+    operation_id = f"{attempt_id}:3:add_bound_input_field"
+    attempt = execution.state.attempts[-1]
+    if any(item.operation_id == operation_id for item in attempt.tool_outcomes):
+        return execution
+    evidence_ids = tuple(
+        item.evidence_id
+        for item in execution.state.evidence
+        if item.attempt_id == attempt_id and item.operation_id == operation_id
+    )
+    failure = edit.failure
+    outcome = ToolOutcome.bounded(
+        operation_id=operation_id,
+        capability=CapabilityName.WRITE_TEXT,
+        status=_form_outcome_status(edit.status),
+        mutation_state=_form_mutation_state(edit),
+        recorded_at=now,
+        evidence_ids=evidence_ids,
+        failure_kind=_form_failure_kind(edit),
+        retryability=None if failure is None else failure.retryability,
+        diagnostic=None if failure is None else failure.message,
+    )
+    updated_attempt = replace(
+        attempt,
+        tool_outcomes=(*attempt.tool_outcomes, outcome),
+    )
+    updated_state = replace(
+        execution.state,
+        attempts=(*execution.state.attempts[:-1], updated_attempt),
+    )
+    return replace(execution, state=updated_state)
+
+
+def _form_outcome_status(status: OperationStatus) -> ToolOutcomeStatus:
+    return {
+        OperationStatus.SUCCEEDED: ToolOutcomeStatus.SUCCEEDED,
+        OperationStatus.FAILED: ToolOutcomeStatus.FAILED,
+        OperationStatus.UNAVAILABLE: ToolOutcomeStatus.UNAVAILABLE,
+        OperationStatus.CANCELLED: ToolOutcomeStatus.CANCELLED,
+        OperationStatus.UNKNOWN: ToolOutcomeStatus.UNKNOWN,
+    }[status]
+
+
+def _form_mutation_state(result: FormEditResult) -> MutationState:
+    if result.succeeded:
+        return MutationState.KNOWN_SUCCEEDED
+    failure = result.failure
+    assert failure is not None
+    if failure.mutation_state is ToolMutationState.UNKNOWN:
+        return MutationState.UNKNOWN
+    if failure.mutation_state is ToolMutationState.MUTATED:
+        return MutationState.KNOWN_SUCCEEDED
+    if failure.kind in {
+        FormFailureKind.INVALID_REQUEST,
+        FormFailureKind.TARGET_NOT_FOUND,
+        FormFailureKind.METADATA_BINDING_MISSING,
+        FormFailureKind.METADATA_BINDING_AMBIGUOUS,
+        FormFailureKind.DUPLICATE_CONTROL,
+        FormFailureKind.UNSUPPORTED_LAYOUT,
+        FormFailureKind.SOURCE_VALIDATION,
+        FormFailureKind.ANALYSIS_FAILED,
+        FormFailureKind.EDITOR_STARTUP,
+        FormFailureKind.CANCELLED,
+    }:
+        return MutationState.NOT_RUN
+    return MutationState.KNOWN_FAILED
+
+
+def _form_failure_kind(result: FormEditResult) -> FailureKind | None:
+    failure = result.failure
+    if failure is None:
+        return None
+    if result.status is OperationStatus.UNAVAILABLE:
+        return FailureKind.CAPABILITY_UNAVAILABLE
+    if failure.kind is FormFailureKind.UNKNOWN_STATE:
+        return FailureKind.UNKNOWN_STATE
+    if failure.kind is FormFailureKind.TIMEOUT:
+        return FailureKind.TIMEOUT
+    if failure.kind is FormFailureKind.CANCELLED:
+        return FailureKind.CANCELLED
+    if failure.mutation_state is ToolMutationState.MUTATED:
+        return FailureKind.INTERNAL
+    if failure.kind in {
+        FormFailureKind.INVALID_REQUEST,
+        FormFailureKind.TARGET_NOT_FOUND,
+        FormFailureKind.METADATA_BINDING_MISSING,
+        FormFailureKind.METADATA_BINDING_AMBIGUOUS,
+        FormFailureKind.DUPLICATE_CONTROL,
+        FormFailureKind.UNSUPPORTED_LAYOUT,
+    }:
+        return FailureKind.INVALID_INPUT
+    if failure.kind is FormFailureKind.SOURCE_VALIDATION:
+        return FailureKind.SOURCE_VALIDATION
+    if failure.kind is FormFailureKind.EDITOR_STARTUP:
+        return FailureKind.TOOL_STARTUP
+    return FailureKind.INTERNAL
 
 
 __all__ = ["FormExecutor"]
