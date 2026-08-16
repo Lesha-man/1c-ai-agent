@@ -15,6 +15,9 @@ from integrations.llm.openai import OPENAI_PROXY_ENV, OpenAIResponsesModel, Open
 from tools.model import (
     ContextSegment,
     ContextSegmentKind,
+    JsonProperty,
+    JsonSchema,
+    JsonType,
     ModelFailureKind,
     ModelRequest,
 )
@@ -75,6 +78,11 @@ def _request() -> ModelRequest:
                 ContextSegmentKind.USER_GOAL,
                 "Return a structured result.",
             ),
+        ),
+        output_schema=JsonSchema(
+            JsonType.OBJECT,
+            properties=(JsonProperty("result", JsonSchema(JsonType.STRING, max_length=16)),),
+            max_properties=1,
         ),
     )
 
@@ -337,6 +345,7 @@ async def test_proxy_builder_preserves_explicit_environment_ca_trust(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     seen_http: list[dict[str, Any]] = []
+    seen_openai: list[dict[str, Any]] = []
     seen_tls: list[tuple[str | None, str | None]] = []
     context = cast(ssl.SSLContext, object())
 
@@ -344,7 +353,9 @@ async def test_proxy_builder_preserves_explicit_environment_ca_trust(
         pass
 
     class FakeOpenAIClient(_FakeClient):
-        pass
+        def __init__(self, **kwargs: Any) -> None:
+            super().__init__()
+            seen_openai.append(dict(kwargs))
 
     def http_client_type(**kwargs: Any) -> FakeHttpClient:
         seen_http.append(dict(kwargs))
@@ -387,6 +398,7 @@ async def test_proxy_builder_preserves_explicit_environment_ca_trust(
             "verify": context,
         }
     ]
+    assert len(seen_openai) == 1
 
 
 def test_proxy_builder_sanitizes_sdk_transport_constructor_error(
