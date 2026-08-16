@@ -25,7 +25,7 @@ def _parser() -> argparse.ArgumentParser:
         "--product-commit",
         help=(
             "optional expected 40-character HEAD SHA; the run fails if it does not match "
-            "the clean tracked checkout"
+            "the clean checkout with no non-ignored untracked paths"
         ),
     )
     parser.add_argument(

@@ -12,6 +12,7 @@ from tools.model import DEFAULT_MODEL_CONTROLS, ModelControls, ModelRequest, Mod
 from tools.onec import (
     DEFAULT_CONTROLS,
     CapabilityName,
+    Diagnostic,
     FailureKind,
     MutationState,
     OperationControls,
@@ -32,6 +33,7 @@ _TOOL_METHODS: Mapping[str, CapabilityName] = {
 _DESIGNER_FAULT = "first-attempt-syntax-error"
 _ENTERPRISE_FAULT = "first-attempt-enterprise-assertion-failure"
 _SYNTAX_FAULT_SUFFIX = "\nЕсли Тогда\n"
+_ENTERPRISE_FAULT_DIAGNOSTIC = "benchmark.injected-enterprise-assertion"
 
 
 @dataclass(slots=True)
@@ -215,7 +217,7 @@ def _instrument_tools(session: object, telemetry: SessionTelemetry) -> None:
             _capability: CapabilityName = capability,
             _method_name: str = method_name,
             **kwargs: Any,
-        ) -> OperationResult[Any]:
+         ) -> OperationResult[Any]:
             result = cast(OperationResult[Any], await _original(*args, **kwargs))
             if result.operation is not _capability:
                 raise RuntimeError(
@@ -281,14 +283,22 @@ def _semantic_tools(session: object) -> object:
 
 
 def _enterprise_failure(result: OperationResult[Any]) -> OperationResult[Any]:
+    # This is synthetic benchmark evidence. Never retain a real successful
+    # TestObservation, success evidence, or success diagnostics on the injected
+    # failure because downstream reports must not mistake them for an actual
+    # Enterprise assertion failure.
     return OperationResult(
         CapabilityName.RUN_TEST,
         OperationStatus.FAILED,
         result.duration_seconds,
         result.scope,
         affected_resources=result.affected_resources,
-        evidence=result.evidence,
-        diagnostics=result.diagnostics,
+        diagnostics=(
+            Diagnostic.bounded(
+                _ENTERPRISE_FAULT_DIAGNOSTIC,
+                "declared benchmark fault: first Enterprise assertion fails",
+            ),
+        ),
         failure=OperationFailure(
             FailureKind.ACCEPTANCE_TEST,
             "declared benchmark fault: first Enterprise assertion fails",

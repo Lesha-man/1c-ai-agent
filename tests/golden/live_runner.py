@@ -19,8 +19,10 @@ from agent.discovery.docs_context import documentation_external_context
 from agent.runtime import RuntimeRunResult
 from agent.runtime_store import MutationWindowStatus
 from agent.state import AttemptStatus, TaskStatus
-from integrations.cc_1c_skills import PINNED_REVISION
 from integrations.enterprise import (
+    AcceptanceScenario,
+    AcceptanceStep,
+    AcceptanceStepKind,
     EnterpriseAcceptanceAdapter,
     LocalCc1cWebTestBackend,
     resolve_managed_form_scenario,
@@ -29,7 +31,6 @@ from integrations.local_runtime import LocalRuntimeSession, create_new_local_ses
 from integrations.local_runtime_config import LocalRuntimeConfig
 from integrations.onec_cli import OneCCliAdapter, OneCCliSettings, resolve_onec_executable
 from integrations.onec_docs import OneCOfficialDocsProvider
-from integrations.onec_mcp import UPSTREAM_REVISION as MCP_REVISION
 from integrations.onec_mcp import OneCMcpSettings, OneCMcpTools
 from tools.forms import AddBoundInputFieldRequest, managed_form_test_scenario_id
 from tools.onec import (
@@ -38,6 +39,7 @@ from tools.onec import (
     OperationScope,
     OperationStatus,
     ResourceRef,
+    TestScenarioId,
 )
 from tools.onec_docs import DocumentationResult, DocumentationSearchRequest, DocumentationStatus
 
@@ -53,6 +55,7 @@ from .benchmark import (
     grade_workspace_semantics,
     persist_benchmark_report,
 )
+from .benchmark.dependencies import attest_dependency_materializations
 from .documentation import DocumentationEvalGrade, grade_documentation_eval
 from .instrumentation import SessionTelemetry, instrument_local_session
 from .pack import ROOT, load_manifest, load_tasks, materialize_task, validate_pack
@@ -107,6 +110,10 @@ async def run_product_alpha_benchmark(
     manifest = load_manifest()
     thresholds = BenchmarkThresholds()
     commit = _product_commit(product_commit)
+    dependencies = attest_dependency_materializations(
+        skills_root=base_config.skills_root,
+        mcp_root=base_config.mcp_root,
+    )
     output = _create_output_root(output_root)
     executable = _require_product_platform(
         base_config,
@@ -149,8 +156,8 @@ async def run_product_alpha_benchmark(
             "model": base_config.model,
             "reasoning_effort": base_config.reasoning_effort,
         },
-        skill_revision=PINNED_REVISION,
-        mcp_revision=MCP_REVISION,
+        skill_revision=dependencies.skill_revision,
+        mcp_revision=dependencies.mcp_revision,
         controls={
             "max_cycles": base_config.max_cycles,
             "model_timeout_seconds": base_config.model_timeout_seconds,
@@ -209,15 +216,24 @@ async def _run_task(
     started = perf_counter()
     documentation_result: DocumentationResult | None = None
     if task.get("documentation_required") is True:
-        documentation_result = await _attach_documentation(
-            session,
-            provider,
-            task,
-            manifest_version,
-        )
+        try:
+            documentation_result = await _attach_documentation(
+                session,
+                provider,
+                task,
+                manifest_version,
+            )
+        except asyncio.CancelledError:
+            await _cleanup_cancelled_task(session, workspace_root)
+            raise
     fault_profile = task.get("fault_profile")
     if fault_profile is not None and not isinstance(fault_profile, str):
+        try:
+            await _close_session(session)
+        finally:
+            _cleanup_product_owned(session, workspace_root)
         raise BenchmarkError(f"Golden task {task_id} fault_profile is malformed")
+    _install_benchmark_enterprise_resolver(session, task_id)
     telemetry = instrument_local_session(session, fault_profile=fault_profile)
 
     timed_out = False
@@ -239,6 +255,9 @@ async def _run_task(
             ),
             runtime_blocked=True,
         )
+    except asyncio.CancelledError:
+        await _cleanup_cancelled_task(session, workspace_root)
+        raise
     wall_seconds = max(0.0, perf_counter() - started)
 
     finalization_error: str | None = None
@@ -253,7 +272,11 @@ async def _run_task(
     discovered_resources = (
         () if plan is None else tuple(sorted({item.reference for item in plan.resources}))
     )
-    close_error = await _close_session(session)
+    try:
+        close_error = await _close_session(session)
+    except asyncio.CancelledError:
+        await _cleanup_cancelled_task(session, workspace_root)
+        raise
 
     try:
         independent = await _independent_verify(
@@ -263,6 +286,9 @@ async def _run_task(
             verifier_root,
             baseline,
         )
+    except asyncio.CancelledError:
+        await _cleanup_cancelled_task(session, workspace_root)
+        raise
     except Exception as exc:  # noqa: BLE001
         independent = IndependentVerification(
             False,
@@ -533,20 +559,26 @@ async def _verify_enterprise(
     verifier_root: Path,
     executable: Path,
 ) -> bool:
-    if task_id != "form-simple-control":
+    scenario: TestScenarioId
+    resolver = resolve_managed_form_scenario
+    if task_id == "form-simple-control":
+        if form_control_name is None or form_data_path is None:
+            return False
+        prefix = "Объект."
+        if not form_data_path.startswith(prefix):
+            return False
+        request = AddBoundInputFieldRequest(
+            ConfigurationTarget("Catalog", "GoldenItem"),
+            "ItemForm",
+            form_control_name,
+            form_data_path.removeprefix(prefix),
+        )
+        scenario = managed_form_test_scenario_id(request)
+    elif task_id == "retry-enterprise-failure":
+        scenario = TestScenarioId("fixture.enterprise.pass")
+        resolver = _benchmark_enterprise_resolver
+    else:
         return False
-    if form_control_name is None or form_data_path is None:
-        return False
-    prefix = "Объект."
-    if not form_data_path.startswith(prefix):
-        return False
-    request = AddBoundInputFieldRequest(
-        ConfigurationTarget("Catalog", "GoldenItem"),
-        "ItemForm",
-        form_control_name,
-        form_data_path.removeprefix(prefix),
-    )
-    scenario = managed_form_test_scenario_id(request)
     evidence_root = verifier_root / "enterprise-evidence"
     enterprise = EnterpriseAcceptanceAdapter(
         (),
@@ -559,13 +591,46 @@ async def _verify_enterprise(
             prepare_script=ROOT / "scripts" / "ci" / "prepare-enterprise-web-test.ps1",
         ),
         evidence_root=evidence_root,
-        scenario_resolver=resolve_managed_form_scenario,
+        scenario_resolver=resolver,
     )
     try:
         result = await enterprise.run_test(scenario, config.runtime_controls.operation)
         return result.status is OperationStatus.SUCCEEDED
     finally:
         await enterprise.close()
+
+
+def _install_benchmark_enterprise_resolver(
+    session: LocalRuntimeSession,
+    task_id: str,
+) -> None:
+    if task_id != "retry-enterprise-failure" or session.enterprise is None:
+        return
+    # Test-harness wiring only: preserve managed-form scenarios while making the declared
+    # retry task's arbitrary verification id resolve to the real fixture smoke scenario.
+    session.enterprise._scenario_resolver = _benchmark_enterprise_resolver  # noqa: SLF001
+
+
+def _benchmark_enterprise_resolver(scenario: TestScenarioId) -> AcceptanceScenario | None:
+    managed = resolve_managed_form_scenario(scenario)
+    if managed is not None:
+        return managed
+    return AcceptanceScenario(
+        scenario_id=scenario,
+        name="Golden retry task real Enterprise smoke",
+        preconditions=(
+            "requested source state is loaded into the disposable TEST infobase",
+        ),
+        steps=(
+            AcceptanceStep("ready", AcceptanceStepKind.WEB_CLIENT_READY),
+            AcceptanceStep(
+                "section",
+                AcceptanceStepKind.ASSERT_SECTION_PRESENT,
+                target="КРЛФ ПС",
+            ),
+        ),
+        timeout_seconds=120.0,
+    )
 
 
 def _verification_targets(task: Mapping[str, Any]) -> tuple[ConfigurationTarget, ...]:
@@ -625,6 +690,18 @@ async def _close_session(session: LocalRuntimeSession) -> str | None:
     except Exception as exc:  # noqa: BLE001
         return f"product provider close failed: {type(exc).__name__}"
     return None
+
+
+async def _cleanup_cancelled_task(
+    session: LocalRuntimeSession,
+    workspace_root: Path,
+) -> None:
+    """Best-effort owned cleanup while preserving the caller's cancellation."""
+
+    try:
+        await asyncio.shield(_close_session(session))
+    finally:
+        _cleanup_product_owned(session, workspace_root)
 
 
 def _cleanup_product_owned(
@@ -699,17 +776,30 @@ def _read_tree(root: Path) -> dict[str, bytes]:
 
 
 def _create_output_root(path: Path) -> Path:
-    target = Path(os.path.abspath(path))
-    repository = ROOT.resolve()
+    raw_target = Path(os.path.abspath(path))
+    if raw_target.exists() or raw_target.is_symlink():
+        raise BenchmarkError("benchmark output path must not already exist")
+    if not raw_target.parent.is_dir():
+        raise BenchmarkError("benchmark output parent must already exist")
+    try:
+        resolved_parent = raw_target.parent.resolve(strict=True)
+    except OSError as exc:
+        raise BenchmarkError("benchmark output parent cannot be resolved") from exc
+    target = resolved_parent / raw_target.name
+    repository = ROOT.resolve(strict=True)
     if target == repository or repository in target.parents or target in repository.parents:
         raise BenchmarkError("benchmark output must be outside the repository tree")
-    if target.exists():
-        raise BenchmarkError("benchmark output path must not already exist")
-    if not target.parent.is_dir():
-        raise BenchmarkError("benchmark output parent must already exist")
     target.mkdir()
-    (target / _TASKS_DIR).mkdir()
-    return target.resolve(strict=True)
+    resolved_target = target.resolve(strict=True)
+    if (
+        resolved_target == repository
+        or repository in resolved_target.parents
+        or resolved_target in repository.parents
+    ):
+        shutil.rmtree(resolved_target, ignore_errors=True)
+        raise BenchmarkError("benchmark output must be outside the repository tree")
+    (resolved_target / _TASKS_DIR).mkdir()
+    return resolved_target
 
 
 def _persist_predeclared(
@@ -814,7 +904,7 @@ def _required_mapping(value: Mapping[str, Any], key: str) -> Mapping[str, Any]:
 def _required_string(value: Mapping[str, Any], key: str) -> str:
     raw = value.get(key)
     if not isinstance(raw, str) or not raw.strip():
-        raise BenchmarkError(f"Golden field {key} must be a non-empty string")
+        raise BenchmarkError('Golden field {key} must be a non-empty string')
     return raw.strip()
 
 

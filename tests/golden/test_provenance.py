@@ -10,6 +10,7 @@ from tests.golden.benchmark import BenchmarkError
 from tests.golden.benchmark.provenance import attest_product_checkout
 
 _HEAD = "a" * 40
+_STATUS = ("git", "status", "--porcelain=v1", "--untracked-files=all")
 
 
 def _runner(
@@ -30,7 +31,7 @@ def test_product_checkout_attestation_accepts_clean_matching_head(tmp_path: Path
         process_runner=_runner(
             {
                 ("git", "rev-parse", "HEAD"): (0, _HEAD + "\n"),
-                ("git", "status", "--porcelain=v1", "--untracked-files=no"): (0, ""),
+                _STATUS: (0, ""),
             }
         ),
     )
@@ -46,22 +47,38 @@ def test_product_checkout_attestation_rejects_expected_commit_mismatch(tmp_path:
             process_runner=_runner(
                 {
                     ("git", "rev-parse", "HEAD"): (0, _HEAD + "\n"),
-                    ("git", "status", "--porcelain=v1", "--untracked-files=no"): (0, ""),
+                    _STATUS: (0, ""),
                 }
             ),
         )
 
 
 def test_product_checkout_attestation_rejects_dirty_tracked_checkout(tmp_path: Path) -> None:
-    with pytest.raises(BenchmarkError, match="tracked checkout is dirty"):
+    with pytest.raises(BenchmarkError, match="tracked or non-ignored untracked"):
         attest_product_checkout(
             tmp_path,
             process_runner=_runner(
                 {
                     ("git", "rev-parse", "HEAD"): (0, _HEAD + "\n"),
-                    ("git", "status", "--porcelain=v1", "--untracked-files=no"): (
+                    _STATUS: (
                         0,
                         " M tests/golden/live_runner.py\n",
+                    ),
+                }
+            ),
+        )
+
+
+def test_product_checkout_attestation_rejects_untracked_import_shadow(tmp_path: Path) -> None:
+    with pytest.raises(BenchmarkError, match="tracked or non-ignored untracked"):
+        attest_product_checkout(
+            tmp_path,
+            process_runner=_runner(
+                {
+                    ("git", "rev-parse", "HEAD"): (0, _HEAD + "\n"),
+                    _STATUS: (
+                        0,
+                        "?? scripts/openai.py\n",
                     ),
                 }
             ),

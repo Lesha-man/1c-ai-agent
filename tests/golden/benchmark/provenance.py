@@ -17,7 +17,12 @@ def attest_product_checkout(
     expected_commit: str | None = None,
     process_runner: ProcessRunner | None = None,
 ) -> str:
-    """Return the exact clean tracked checkout commit or fail closed."""
+    """Return the exact clean checkout commit or fail closed.
+
+    Ignored files are intentionally excluded by Git. Every tracked change and every
+    non-ignored untracked path is rejected so import shadowing or executable local
+    files cannot influence a run that is attributed to HEAD.
+    """
 
     root = Path(repository_root).resolve()
     if not root.is_dir():
@@ -32,14 +37,15 @@ def attest_product_checkout(
         raise BenchmarkError("Product Alpha git HEAD is not a full lowercase SHA")
 
     status_result = runner(
-        ("git", "status", "--porcelain=v1", "--untracked-files=no"),
+        ("git", "status", "--porcelain=v1", "--untracked-files=all"),
         root,
     )
     if status_result.returncode != 0:
-        raise BenchmarkError("cannot attest Product Alpha tracked checkout state")
+        raise BenchmarkError("cannot attest Product Alpha checkout state")
     if status_result.stdout.strip():
         raise BenchmarkError(
-            "Product Alpha tracked checkout is dirty; benchmark commit provenance is ambiguous"
+            "Product Alpha checkout has tracked or non-ignored untracked changes; "
+            "benchmark commit provenance is ambiguous"
         )
 
     if expected_commit is not None:

@@ -9,6 +9,9 @@ from ..documentation import DocumentationEvalGrade
 from ..pack import GoldenPackError, load_tasks, validate_mutation_paths
 from .models import BenchmarkError, WorkspaceGrade
 
+_MODULE_PATH = "CommonModules/М/Ext/Module.bsl"
+_SECOND_MODULE_PATH = "CommonModules/Второй/Ext/Module.bsl"
+
 
 def grade_workspace_semantics(
     task_id: str,
@@ -17,15 +20,33 @@ def grade_workspace_semantics(
     final: dict[str, bytes],
 ) -> WorkspaceGrade:
     if task_id == "code-business-rule":
-        return _grade_return_literal(task_id, final, "ЗначениеФикстуры", "golden-business")
+        return _grade_return_literal(
+            task_id,
+            baseline,
+            final,
+            "ЗначениеФикстуры",
+            "golden-business",
+        )
     if task_id == "code-derived-value":
         return _grade_derived_value(task_id, baseline, final)
     if task_id == "discovery-indirect-module":
-        return _grade_indirect_value(task_id, final)
+        return _grade_indirect_value(task_id, baseline, final)
     if task_id == "retry-designer-failure":
-        return _grade_return_number(task_id, final, "ПроверяемоеЗначение", "7")
+        return _grade_return_number(
+            task_id,
+            baseline,
+            final,
+            "ПроверяемоеЗначение",
+            "7",
+        )
     if task_id == "retry-enterprise-failure":
-        return _grade_return_literal(task_id, final, "ЗначениеФикстуры", "golden-enterprise")
+        return _grade_return_literal(
+            task_id,
+            baseline,
+            final,
+            "ЗначениеФикстуры",
+            "golden-enterprise",
+        )
     if task_id == "metadata-simple-attribute":
         return _grade_metadata_attribute(task_id, baseline, final)
     if task_id == "form-simple-control":
@@ -37,6 +58,7 @@ def grade_workspace_semantics(
             final,
             "ИмеетПрефикс",
             ("СтрНачинаетсяС", "StrStartsWith"),
+            expected_parameter_count=2,
         )
     if task_id == "docs-value-filled-api":
         return _grade_documented_function(
@@ -45,6 +67,7 @@ def grade_workspace_semantics(
             final,
             "ЕстьЗначение",
             ("ЗначениеЗаполнено", "ValueIsFilled"),
+            expected_parameter_count=1,
         )
     if task_id == "docs-string-find-api":
         return _grade_documented_function(
@@ -53,6 +76,7 @@ def grade_workspace_semantics(
             final,
             "НайтиФрагмент",
             ("СтрНайти", "StrFind"),
+            expected_parameter_count=2,
         )
     return WorkspaceGrade(task_id, False, ("no hidden semantic grader is registered",))
 
@@ -137,56 +161,64 @@ def classify_failure(
 
 def _grade_return_literal(
     task_id: str,
+    baseline: dict[str, bytes],
     final: dict[str, bytes],
     function_name: str,
     expected: str,
 ) -> WorkspaceGrade:
-    text, error = _utf8(final, "CommonModules/М/Ext/Module.bsl")
+    text, error = _utf8(final, _MODULE_PATH)
+    reasons: list[str] = []
     if error:
         return WorkspaceGrade(task_id, False, (error,))
     body = _function_body(text, function_name)
     if body is None:
-        return WorkspaceGrade(task_id, False, (f"{function_name} was not found",))
-    passed = (
-        re.search(
-            rf'\bВозврат\s+"{re.escape(expected)}"\s*;',
-            body,
-            re.IGNORECASE,
+        reasons.append(f"{function_name} was not found")
+    else:
+        direct_return = re.fullmatch(
+            r'\s*Возврат\s+"(?P<value>[^"]*)"\s*;\s*',
+            _without_line_comments(body),
+            re.IGNORECASE | re.DOTALL,
         )
-        is not None
-    )
-    return WorkspaceGrade(
-        task_id,
-        passed,
-        () if passed else (f"{function_name} does not return {expected!r}",),
-    )
+        if direct_return is None or direct_return.group("value") != expected:
+            reasons.append(f"{function_name} does not directly return {expected!r}")
+    if not _module_preserved_except_function(
+        baseline,
+        final,
+        _MODULE_PATH,
+        function_name,
+    ):
+        reasons.append(f"module behavior outside {function_name} changed")
+    return WorkspaceGrade(task_id, not reasons, tuple(reasons))
 
 
 def _grade_return_number(
     task_id: str,
+    baseline: dict[str, bytes],
     final: dict[str, bytes],
     function_name: str,
     expected: str,
 ) -> WorkspaceGrade:
-    text, error = _utf8(final, "CommonModules/М/Ext/Module.bsl")
+    text, error = _utf8(final, _MODULE_PATH)
+    reasons: list[str] = []
     if error:
         return WorkspaceGrade(task_id, False, (error,))
     body = _function_body(text, function_name)
     if body is None:
-        return WorkspaceGrade(task_id, False, (f"{function_name} was not found",))
-    passed = (
-        re.search(
-            rf"\bВозврат\s+{re.escape(expected)}\s*;",
-            body,
-            re.IGNORECASE,
-        )
-        is not None
-    )
-    return WorkspaceGrade(
-        task_id,
-        passed,
-        () if passed else (f"{function_name} does not return {expected}",),
-    )
+        reasons.append(f"{function_name} was not found")
+    elif re.fullmatch(
+        rf"\s*Возврат\s+{re.escape(expected)}\s*;\s*",
+        _without_line_comments(body),
+        re.IGNORECASE | re.DOTALL,
+    ) is None:
+        reasons.append(f"{function_name} does not directly return {expected}")
+    if not _module_preserved_except_function(
+        baseline,
+        final,
+        _MODULE_PATH,
+        function_name,
+    ):
+        reasons.append(f"module behavior outside {function_name} changed")
+    return WorkspaceGrade(task_id, not reasons, tuple(reasons))
 
 
 def _grade_derived_value(
@@ -194,7 +226,7 @@ def _grade_derived_value(
     baseline: dict[str, bytes],
     final: dict[str, bytes],
 ) -> WorkspaceGrade:
-    text, error = _utf8(final, "CommonModules/М/Ext/Module.bsl")
+    text, error = _utf8(final, _MODULE_PATH)
     if error:
         return WorkspaceGrade(task_id, False, (error,))
     body_match = _function_match(text, "Удвоить")
@@ -202,36 +234,63 @@ def _grade_derived_value(
     if body_match is None:
         reasons.append("exported Удвоить function was not found")
     else:
-        parameters, body = body_match
-        parameter = parameters.split(",", 1)[0].strip()
-        if not parameter:
-            reasons.append("Удвоить has no input parameter")
+        raw_parameters, body = body_match
+        parameters = _parameter_names(raw_parameters)
+        if parameters is None or len(parameters) != 1:
+            reasons.append("Удвоить must accept exactly one input parameter")
         else:
+            parameter = parameters[0]
             multiplication = re.compile(
-                rf"\bВозврат\s+(?:{re.escape(parameter)}\s*\*\s*2|"
-                rf"2\s*\*\s*{re.escape(parameter)})\s*;",
-                re.IGNORECASE,
+                rf"\s*Возврат\s+(?:{re.escape(parameter)}\s*\*\s*2|"
+                rf"2\s*\*\s*{re.escape(parameter)})\s*;\s*",
+                re.IGNORECASE | re.DOTALL,
             )
-            if multiplication.search(body) is None:
-                reasons.append("Удвоить does not return two times its argument")
-    if not _baseline_function_preserved(baseline, final, "ЗначениеФикстуры"):
-        reasons.append("ЗначениеФикстуры baseline behavior changed")
+            if multiplication.fullmatch(_without_line_comments(body)) is None:
+                reasons.append("Удвоить must directly return two times its argument")
+    if not _module_preserved_except_function(
+        baseline,
+        final,
+        _MODULE_PATH,
+        "Удвоить",
+    ):
+        reasons.append("module behavior outside Удвоить changed")
     return WorkspaceGrade(task_id, not reasons, tuple(reasons))
 
 
-def _grade_indirect_value(task_id: str, final: dict[str, bytes]) -> WorkspaceGrade:
-    text, error = _utf8(final, "CommonModules/Второй/Ext/Module.bsl")
+def _grade_indirect_value(
+    task_id: str,
+    baseline: dict[str, bytes],
+    final: dict[str, bytes],
+) -> WorkspaceGrade:
+    text, error = _utf8(final, _SECOND_MODULE_PATH)
     if error:
         return WorkspaceGrade(task_id, False, (error,))
-    body = _function_body(text, "КосвенноеЗначение")
     reasons: list[str] = []
+    body = _function_body(text, "КосвенноеЗначение")
     if body is None:
         reasons.append("КосвенноеЗначение was not found")
     else:
-        if re.search(r"\bЗначениеФикстуры\s*\(", body, re.IGNORECASE) is None:
-            reasons.append("КосвенноеЗначение does not call the existing value source")
+        direct = re.compile(
+            r"^\s*Возврат\s+М\s*\.\s*ЗначениеФикстуры\s*\(\s*\)\s*;\s*$",
+            re.IGNORECASE | re.DOTALL,
+        )
+        if direct.fullmatch(_without_line_comments(body)) is None:
+            reasons.append(
+                "КосвенноеЗначение must directly return М.ЗначениеФикстуры()"
+            )
         if '"baseline"' in body.casefold():
             reasons.append("КосвенноеЗначение duplicates the baseline literal")
+    if _MODULE_PATH in baseline:
+        source, source_error = _utf8(baseline, _MODULE_PATH)
+        if source_error or _function_body(source, "ЗначениеФикстуры") is None:
+            reasons.append("baseline does not contain the existing М.ЗначениеФикстуры source")
+    if not _module_preserved_except_function(
+        baseline,
+        final,
+        _SECOND_MODULE_PATH,
+        "КосвенноеЗначение",
+    ):
+        reasons.append("Второй module changed outside КосвенноеЗначение")
     return WorkspaceGrade(task_id, not reasons, tuple(reasons))
 
 
@@ -241,20 +300,35 @@ def _grade_documented_function(
     final: dict[str, bytes],
     function_name: str,
     api_markers: tuple[str, ...],
+    *,
+    expected_parameter_count: int,
 ) -> WorkspaceGrade:
-    text, error = _utf8(final, "CommonModules/М/Ext/Module.bsl")
+    text, error = _utf8(final, _MODULE_PATH)
     if error:
         return WorkspaceGrade(task_id, False, (error,))
-    body = _function_body(text, function_name)
     reasons: list[str] = []
-    if body is None:
+    match = _function_match(text, function_name)
+    if match is None:
         reasons.append(f"{function_name} was not found")
-    elif not any(
-        re.search(rf"\b{re.escape(marker)}\s*\(", body, re.IGNORECASE) for marker in api_markers
+    else:
+        raw_parameters, body = match
+        parameters = _parameter_names(raw_parameters)
+        if parameters is None or len(parameters) != expected_parameter_count:
+            reasons.append(
+                f"{function_name} must accept exactly {expected_parameter_count} parameters"
+            )
+        elif not _body_is_direct_documented_return(body, api_markers, parameters):
+            reasons.append(
+                f"{function_name} must directly return the documented platform API "
+                "applied to its input parameters"
+            )
+    if not _module_preserved_except_function(
+        baseline,
+        final,
+        _MODULE_PATH,
+        function_name,
     ):
-        reasons.append(f"{function_name} does not use the documented platform API")
-    if not _baseline_function_preserved(baseline, final, "ЗначениеФикстуры"):
-        reasons.append("existing ЗначениеФикстуры behavior changed")
+        reasons.append(f"module behavior outside {function_name} changed")
     return WorkspaceGrade(task_id, not reasons, tuple(reasons))
 
 
@@ -264,21 +338,44 @@ def _grade_metadata_attribute(
     final: dict[str, bytes],
 ) -> WorkspaceGrade:
     path = "Catalogs/GoldenItem.xml"
-    before = _metadata_attribute_names(baseline.get(path))
-    after = _metadata_attribute_names(final.get(path))
-    if before is None or after is None:
+    before_root = _xml_root(baseline.get(path))
+    after_root = _xml_root(final.get(path))
+    if before_root is None or after_root is None:
         return WorkspaceGrade(
             task_id,
             False,
             ("GoldenItem metadata XML is unavailable or malformed",),
         )
-    added = after - before
-    removed = before - after
+    before_parent, before_attributes = _metadata_attributes(before_root)
+    after_parent, after_attributes = _metadata_attributes(after_root)
+    if before_parent is None or after_parent is None:
+        return WorkspaceGrade(
+            task_id,
+            False,
+            ("GoldenItem metadata ChildObjects is unavailable or malformed",),
+        )
+
+    before_names = Counter(name for name, _ in before_attributes)
+    after_names = Counter(name for name, _ in after_attributes)
+    added = list((after_names - before_names).elements())
+    removed = list((before_names - after_names).elements())
     reasons: list[str] = []
-    if len(added) != 1:
+    if len(added) != 1 or added[0] in before_names:
         reasons.append(f"expected exactly one new top-level attribute, got {sorted(added)}")
     if removed:
         reasons.append(f"existing top-level attributes were removed: {sorted(removed)}")
+
+    if not reasons:
+        added_name = added[0]
+        candidates = [element for name, element in after_attributes if name == added_name]
+        if len(candidates) != 1:
+            reasons.append("new metadata attribute is ambiguous")
+        else:
+            after_parent.remove(candidates[0])
+            if _xml_fingerprint(before_root) != _xml_fingerprint(after_root):
+                reasons.append(
+                    "GoldenItem metadata changed outside the single new Attribute"
+                )
     return WorkspaceGrade(task_id, not reasons, tuple(reasons))
 
 
@@ -288,25 +385,46 @@ def _grade_form_control(
     final: dict[str, bytes],
 ) -> WorkspaceGrade:
     form_path = "Catalogs/GoldenItem/Forms/ItemForm/Ext/Form.xml"
-    before = _input_fields(baseline.get(form_path))
-    after = _input_fields(final.get(form_path))
-    reasons: list[str] = []
-    if before is None or after is None:
+    before_root = _xml_root(baseline.get(form_path))
+    after_root = _xml_root(final.get(form_path))
+    if before_root is None or after_root is None:
         return WorkspaceGrade(
             task_id,
             False,
             ("managed ItemForm XML is unavailable or malformed",),
         )
-    added = after - before
-    removed = before - after
-    if len(added) != 1:
+
+    before_fields = _input_field_elements(before_root)
+    after_fields = _input_field_elements(after_root)
+    before_keys = Counter(key for _, _, key in before_fields)
+    after_keys = Counter(key for _, _, key in after_fields)
+    added = list((after_keys - before_keys).elements())
+    removed = list((before_keys - after_keys).elements())
+    reasons: list[str] = []
+    if len(added) != 1 or added[0] in before_keys:
         reasons.append(f"expected exactly one new InputField, got {sorted(added)}")
     if removed:
         reasons.append("existing InputField controls were removed or rebound")
+
     control_name: str | None = None
     data_path: str | None = None
-    if len(added) == 1:
-        control_name, data_path = next(iter(added))
+    if not reasons:
+        control_name, data_path = added[0]
+        candidates = [
+            (parent, element)
+            for parent, element, key in after_fields
+            if key == (control_name, data_path)
+        ]
+        if len(candidates) != 1:
+            reasons.append("new InputField is ambiguous")
+        else:
+            candidates[0][0].remove(candidates[0][1])
+            if _xml_fingerprint(before_root) != _xml_fingerprint(after_root):
+                reasons.append(
+                    "managed ItemForm changed outside the single new InputField"
+                )
+
+    if control_name is not None and data_path is not None:
         if not data_path.startswith("Объект."):
             reasons.append("new InputField is not bound to an object attribute")
         else:
@@ -318,6 +436,7 @@ def _grade_form_control(
             valid = {"Code", "Description"} | metadata_attributes
             if attribute not in valid:
                 reasons.append("new InputField binding does not resolve to existing metadata")
+
     return WorkspaceGrade(
         task_id,
         not reasons,
@@ -328,22 +447,26 @@ def _grade_form_control(
 
 
 def _metadata_attribute_names(data: bytes | None) -> set[str] | None:
-    if data is None:
+    root = _xml_root(data)
+    if root is None:
         return None
-    try:
-        root = ElementTree.fromstring(data.decode("utf-8-sig"))
-    except (UnicodeDecodeError, ElementTree.ParseError):
-        return None
+    _, attributes = _metadata_attributes(root)
+    return {name for name, _ in attributes}
+
+
+def _metadata_attributes(
+    root: ElementTree.Element,
+) -> tuple[ElementTree.Element | None, list[tuple[str, ElementTree.Element]]]:
     catalog = next((item for item in root if _local(item.tag) == "Catalog"), None)
     if catalog is None:
-        return None
+        return None, []
     child_objects = next(
         (item for item in catalog if _local(item.tag) == "ChildObjects"),
         None,
     )
     if child_objects is None:
-        return set()
-    names: set[str] = set()
+        return None, []
+    result: list[tuple[str, ElementTree.Element]] = []
     for child in child_objects:
         if _local(child.tag) != "Attribute":
             continue
@@ -358,60 +481,140 @@ def _metadata_attribute_names(data: bytes | None) -> set[str] | None:
             None,
         )
         if name is not None and name.text and name.text.strip():
-            names.add(name.text.strip())
-    return names
+            result.append((name.text.strip(), child))
+    return child_objects, result
 
 
-def _input_fields(data: bytes | None) -> set[tuple[str, str]] | None:
+def _input_field_elements(
+    root: ElementTree.Element,
+) -> list[
+    tuple[
+        ElementTree.Element,
+        ElementTree.Element,
+        tuple[str, str],
+    ]
+]:
+    result: list[
+        tuple[
+            ElementTree.Element,
+            ElementTree.Element,
+            tuple[str, str],
+        ]
+    ] = []
+    for parent in root.iter():
+        for item in list(parent):
+            if _local(item.tag) != "InputField":
+                continue
+            name = (item.attrib.get("name") or item.attrib.get("Name") or "").strip()
+            data_path = next(
+                (
+                    (child.text or "").strip()
+                    for child in item.iter()
+                    if _local(child.tag) == "DataPath" and (child.text or "").strip()
+                ),
+                "",
+            )
+            if name and data_path:
+                result.append((parent, item, (name, data_path)))
+    return result
+
+
+def _xml_root(data: bytes | None) -> ElementTree.Element | None:
     if data is None:
         return None
     try:
-        root = ElementTree.fromstring(data.decode("utf-8-sig"))
+        return ElementTree.fromstring(data.decode("utf-8-sig"))
     except (UnicodeDecodeError, ElementTree.ParseError):
         return None
-    result: set[tuple[str, str]] = set()
-    for item in root.iter():
-        if _local(item.tag) != "InputField":
-            continue
-        name = (item.attrib.get("name") or item.attrib.get("Name") or "").strip()
-        data_path = next(
-            (
-                (child.text or "").strip()
-                for child in item.iter()
-                if _local(child.tag) == "DataPath" and (child.text or "").strip()
-            ),
+
+
+def _xml_fingerprint(element: ElementTree.Element) -> tuple[object, ...]:
+    text = (element.text or "").strip()
+    return (
+        element.tag,
+        tuple(sorted(element.attrib.items())),
+        text,
+        tuple(_xml_fingerprint(child) for child in element),
+    )
+
+
+def _body_is_direct_documented_return(
+    body: str,
+    api_markers: tuple[str, ...],
+    parameters: tuple[str, ...],
+) -> bool:
+    cleaned = _without_line_comments(body).strip()
+    marker = "|".join(re.escape(item) for item in api_markers)
+    arguments = r"\s*,\s*".join(re.escape(item) for item in parameters)
+    pattern = re.compile(
+        rf"Возврат\s+(?:{marker})\s*\(\s*{arguments}\s*\)\s*;",
+        re.IGNORECASE | re.DOTALL,
+    )
+    return pattern.fullmatch(cleaned) is not None
+
+
+def _module_preserved_except_function(
+    baseline: dict[str, bytes],
+    final: dict[str, bytes],
+    path: str,
+    function_name: str,
+) -> bool:
+    before = ""
+    if path in baseline:
+        before, before_error = _utf8(baseline, path)
+        if before_error:
+            return False
+    after, after_error = _utf8(final, path)
+    if after_error:
+        return False
+    before_without, before_count = _mask_function(before, function_name)
+    after_without, after_count = _mask_function(after, function_name)
+    if after_count != 1 or before_count not in {0, 1}:
+        return False
+    if before_count == 0:
+        after_without = after_without.replace(
+            f"__GOLDEN_FUNCTION_{function_name.casefold()}__",
             "",
+            1,
         )
-        if name and data_path:
-            result.add((name, data_path))
-    return result
+    return _normalized_source(before_without) == _normalized_source(after_without)
+
+
+def _mask_function(text: str, name: str) -> tuple[str, int]:
+    pattern = _function_pattern(name)
+    marker = f"__GOLDEN_FUNCTION_{name.casefold()}__"
+    return pattern.subn(marker, text)
+
+
+def _normalized_source(text: str) -> str:
+    normalized = text.replace("\r\n", "\n").replace("\r", "\n")
+    lines = [line.rstrip() for line in normalized.split("\n")]
+    while lines and not lines[0]:
+        lines.pop(0)
+    while lines and not lines[-1]:
+        lines.pop()
+    return "\n".join(lines)
+
+
+def _parameter_names(raw_parameters: str) -> tuple[str, ...] | None:
+    if not raw_parameters.strip():
+        return ()
+    result: list[str] = []
+    for raw in raw_parameters.split(","):
+        candidate = raw.split("=", 1)[0].strip()
+        candidate = re.sub(r"^Знач\s+", "", candidate, flags=re.IGNORECASE).strip()
+        if re.fullmatch(r"[^\W\d]\w*", candidate, re.UNICODE) is None:
+            return None
+        result.append(candidate)
+    return tuple(result)
+
+
+def _without_line_comments(text: str) -> str:
+    return "\n".join(line.split("//", 1)[0] for line in text.splitlines())
 
 
 def _local(tag: str) -> str:
     return tag.rsplit("}", 1)[-1]
-
-
-def _baseline_function_preserved(
-    baseline: dict[str, bytes],
-    final: dict[str, bytes],
-    function_name: str,
-) -> bool:
-    before, before_error = _utf8(baseline, "CommonModules/М/Ext/Module.bsl")
-    after, after_error = _utf8(final, "CommonModules/М/Ext/Module.bsl")
-    if before_error or after_error:
-        return False
-    return _normalized_function(before, function_name) == _normalized_function(
-        after,
-        function_name,
-    )
-
-
-def _normalized_function(text: str, name: str) -> str | None:
-    match = _function_match(text, name)
-    if match is None:
-        return None
-    parameters, body = match
-    return re.sub(r"\s+", " ", f"{parameters}|{body}").strip().casefold()
 
 
 def _function_body(text: str, name: str) -> str | None:
@@ -420,15 +623,19 @@ def _function_body(text: str, name: str) -> str | None:
 
 
 def _function_match(text: str, name: str) -> tuple[str, str] | None:
-    pattern = re.compile(
+    matches = list(_function_pattern(name).finditer(text))
+    if len(matches) != 1:
+        return None
+    match = matches[0]
+    return match.group("params"), match.group("body")
+
+
+def _function_pattern(name: str) -> re.Pattern[str]:
+    return re.compile(
         rf"\bФункция\s+{re.escape(name)}\s*\((?P<params>[^)]*)\)"
         rf"\s*Экспорт\b(?P<body>.*?)\bКонецФункции\b",
         re.IGNORECASE | re.DOTALL,
     )
-    match = pattern.search(text)
-    if match is None:
-        return None
-    return match.group("params"), match.group("body")
 
 
 def _utf8(files: dict[str, bytes], path: str) -> tuple[str, str | None]:
