@@ -47,7 +47,7 @@ def main() -> int:
 
 def _mapping(value: object, label: str) -> dict[str, Any]:
     if not isinstance(value, dict):
-        raise ValueError(f"{label} must be an object")
+        raise TypeError(f"{label} must be an object")
     return cast(dict[str, Any], value)
 
 

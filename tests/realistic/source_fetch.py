@@ -86,9 +86,7 @@ def _validated_members(
         path = PurePosixPath(raw_name)
         parts = path.parts
         if path.is_absolute() or not parts or any(part in {"", ".", ".."} for part in parts):
-            raise RealisticSourceFetchError(
-                f"source archive contains an unsafe path: {raw_name}"
-            )
+            raise RealisticSourceFetchError(f"source archive contains an unsafe path: {raw_name}")
         if any(":" in part for part in parts):
             raise RealisticSourceFetchError(
                 f"source archive contains a Windows-unsafe path: {raw_name}"
@@ -97,9 +95,7 @@ def _validated_members(
         mode = (info.external_attr >> 16) & 0xFFFF
         file_type = stat.S_IFMT(mode)
         if file_type == stat.S_IFLNK:
-            raise RealisticSourceFetchError(
-                f"source archive contains a symbolic link: {raw_name}"
-            )
+            raise RealisticSourceFetchError(f"source archive contains a symbolic link: {raw_name}")
         allowed_types = {0, stat.S_IFREG, stat.S_IFDIR}
         if file_type not in allowed_types:
             raise RealisticSourceFetchError(
@@ -132,15 +128,17 @@ def _download_archive(url: str, destination: Path) -> None:
     request = urllib.request.Request(url, headers={"User-Agent": _USER_AGENT})
     total = 0
     try:
-        with urllib.request.urlopen(request, timeout=120) as response:
-            with destination.open("xb") as output:
-                while chunk := response.read(_COPY_CHUNK_BYTES):
-                    total += len(chunk)
-                    if total > _MAX_ARCHIVE_BYTES:
-                        raise RealisticSourceFetchError(
-                            "source archive download exceeds the safety limit"
-                        )
-                    output.write(chunk)
+        with (
+            urllib.request.urlopen(request, timeout=120) as response,
+            destination.open("xb") as output,
+        ):
+            while chunk := response.read(_COPY_CHUNK_BYTES):
+                total += len(chunk)
+                if total > _MAX_ARCHIVE_BYTES:
+                    raise RealisticSourceFetchError(
+                        "source archive download exceeds the safety limit"
+                    )
+                output.write(chunk)
     except OSError as exc:
         raise RealisticSourceFetchError("failed to download pinned source archive") from exc
 
@@ -148,9 +146,7 @@ def _download_archive(url: str, destination: Path) -> None:
 def _validated_repository(repository: str) -> tuple[str, str]:
     parts = repository.split("/")
     if len(parts) != 2 or any(not _safe_slug(part) for part in parts):
-        raise RealisticSourceFetchError(
-            "source repository must be a GitHub owner/repository slug"
-        )
+        raise RealisticSourceFetchError("source repository must be a GitHub owner/repository slug")
     return parts[0], parts[1]
 
 
@@ -160,9 +156,7 @@ def _safe_slug(value: str) -> bool:
 
 def _validated_revision(revision: str) -> str:
     if len(revision) != 40 or any(char not in "0123456789abcdef" for char in revision):
-        raise RealisticSourceFetchError(
-            "source revision must be a full lowercase Git commit SHA"
-        )
+        raise RealisticSourceFetchError("source revision must be a full lowercase Git commit SHA")
     return revision
 
 
