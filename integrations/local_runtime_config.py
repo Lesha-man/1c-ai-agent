@@ -15,10 +15,11 @@ from agent.runtime_store import config_fingerprint
 from tools.model import ModelControls
 from tools.onec import OperationControls
 
+from .llm import provider_spec
+
 _CONFIG_SCHEMA_VERSION = 1
 _TASK_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{7,127}$")
 _SECRET_KEYS = ("password", "secret", "token", "api_key")
-_REASONING_EFFORTS = frozenset({"none", "minimal", "low", "medium", "high", "xhigh", "max"})
 _REPARSE_POINT = 0x400
 _ALLOWED_KEYS = frozenset(
     {
@@ -82,17 +83,22 @@ class LocalRuntimeConfig:
             value = getattr(self, name)
             if not isinstance(value, str) or not value.strip():
                 raise LocalRuntimeConfigError(f"{name} must be a non-empty string")
-        object.__setattr__(self, "provider", self.provider.strip().casefold())
+        normalized_provider = self.provider.strip().casefold()
+        try:
+            spec = provider_spec(normalized_provider)
+        except ValueError as exc:
+            raise LocalRuntimeConfigError(str(exc)) from None
+        object.__setattr__(self, "provider", normalized_provider)
         object.__setattr__(self, "model", self.model.strip())
         object.__setattr__(self, "api_key_env", self.api_key_env.strip())
         object.__setattr__(self, "source_origin", self.source_origin.strip())
         object.__setattr__(self, "source_revision", self.source_revision.strip())
-        if self.provider != "openai":
-            raise LocalRuntimeConfigError("only the audited openai provider is supported")
         if self.reasoning_effort is not None:
             effort = self.reasoning_effort.strip().casefold()
-            if effort not in _REASONING_EFFORTS:
-                raise LocalRuntimeConfigError("unsupported OpenAI reasoning_effort")
+            if effort not in spec.reasoning_efforts:
+                raise LocalRuntimeConfigError(
+                    f"unsupported {spec.name} reasoning_effort: {effort or '<empty>'}"
+                )
             object.__setattr__(self, "reasoning_effort", effort)
         if any(char.isspace() for char in self.api_key_env) or "=" in self.api_key_env:
             raise LocalRuntimeConfigError("api_key_env must be an environment variable name")
@@ -163,6 +169,27 @@ class LocalRuntimeConfig:
         operation_timeout_seconds: float | None = None,
         max_cycles: int | None = None,
     ) -> LocalRuntimeConfig:
+        selected_provider = self.provider if provider is None else provider.strip().casefold()
+        try:
+            spec = provider_spec(selected_provider)
+        except ValueError as exc:
+            raise LocalRuntimeConfigError(str(exc)) from None
+        provider_changed = selected_provider != self.provider
+        selected_model = (
+            spec.default_model
+            if provider_changed and model is None
+            else (self.model if model is None else model)
+        )
+        selected_api_key_env = (
+            spec.default_api_key_env
+            if provider_changed and api_key_env is None
+            else (self.api_key_env if api_key_env is None else api_key_env)
+        )
+        selected_reasoning = (
+            None
+            if provider_changed and reasoning_effort is None
+            else (self.reasoning_effort if reasoning_effort is None else reasoning_effort)
+        )
         updated = replace(
             self,
             workspace_root=(
@@ -171,12 +198,10 @@ class LocalRuntimeConfig:
                 else Path(os.path.abspath(workspace_root))
             ),
             task_root=(self.task_root if task_root is None else Path(os.path.abspath(task_root))),
-            provider=self.provider if provider is None else provider,
-            model=self.model if model is None else model,
-            api_key_env=self.api_key_env if api_key_env is None else api_key_env,
-            reasoning_effort=(
-                self.reasoning_effort if reasoning_effort is None else reasoning_effort
-            ),
+            provider=selected_provider,
+            model=selected_model,
+            api_key_env=selected_api_key_env,
+            reasoning_effort=selected_reasoning,
             max_attempts=self.max_attempts if max_attempts is None else max_attempts,
             model_timeout_seconds=(
                 self.model_timeout_seconds
@@ -239,9 +264,13 @@ def load_local_runtime_config(path: Path) -> LocalRuntimeConfig:
         default=Path(sys.executable),
     )
     onec_executable = _optional_path(value, "onec_executable", base=base)
-    provider = _string(value, "provider", default="openai")
-    model = _string(value, "model", default="gpt-5.1")
-    api_key_env = _string(value, "api_key_env", default="OPENAI_API_KEY")
+    provider = _string(value, "provider", default="openai").casefold()
+    try:
+        spec = provider_spec(provider)
+    except ValueError as exc:
+        raise LocalRuntimeConfigError(str(exc)) from None
+    model = _string(value, "model", default=spec.default_model)
+    api_key_env = _string(value, "api_key_env", default=spec.default_api_key_env)
     reasoning = value.get("reasoning_effort")
     if reasoning is not None and not isinstance(reasoning, str):
         raise LocalRuntimeConfigError("reasoning_effort must be a string or null")
