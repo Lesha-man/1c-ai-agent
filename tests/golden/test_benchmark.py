@@ -114,16 +114,12 @@ def test_build_and_persist_report_is_machine_and_human_readable(tmp_path: Path) 
 def test_workspace_grader_accepts_business_rule_and_rejects_wrong_literal() -> None:
     good = {
         "CommonModules/М/Ext/Module.bsl": (
-            'Функция ЗначениеФикстуры() Экспорт\n'
-            '\tВозврат "golden-business";\n'
-            "КонецФункции\n"
+            'Функция ЗначениеФикстуры() Экспорт\n\tВозврат "golden-business";\nКонецФункции\n'
         ).encode(),
     }
     bad = {
         "CommonModules/М/Ext/Module.bsl": (
-            'Функция ЗначениеФикстуры() Экспорт\n'
-            '\tВозврат "other";\n'
-            "КонецФункции\n"
+            'Функция ЗначениеФикстуры() Экспорт\n\tВозврат "other";\nКонецФункции\n'
         ).encode(),
     }
 
@@ -142,16 +138,12 @@ def test_workspace_grader_accepts_business_rule_and_rejects_wrong_literal() -> N
 def test_workspace_grader_requires_indirect_call_without_literal_copy() -> None:
     final = {
         "CommonModules/Второй/Ext/Module.bsl": (
-            "Функция КосвенноеЗначение() Экспорт\n"
-            "\tВозврат М.ЗначениеФикстуры();\n"
-            "КонецФункции\n"
+            "Функция КосвенноеЗначение() Экспорт\n\tВозврат М.ЗначениеФикстуры();\nКонецФункции\n"
         ).encode(),
     }
     duplicated = {
         "CommonModules/Второй/Ext/Module.bsl": (
-            "Функция КосвенноеЗначение() Экспорт\n"
-            '\tВозврат "baseline";\n'
-            "КонецФункции\n"
+            'Функция КосвенноеЗначение() Экспорт\n\tВозврат "baseline";\nКонецФункции\n'
         ).encode(),
     }
 

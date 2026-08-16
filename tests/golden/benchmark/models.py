@@ -119,9 +119,7 @@ class TaskBenchmarkRecord:
             ("model_total_tokens", self.model_total_tokens),
         ):
             if token_value is not None and (
-                isinstance(token_value, bool)
-                or not isinstance(token_value, int)
-                or token_value < 0
+                isinstance(token_value, bool) or not isinstance(token_value, int) or token_value < 0
             ):
                 raise ValueError(f"{name} must be a non-negative integer when present")
         if self.model_cost_usd is not None and (
@@ -163,9 +161,7 @@ class TaskBenchmarkRecord:
             "protected_repository_intact": self.protected_repository_intact,
             "failure_category": self.failure_category,
             "failure_reasons": list(self.failure_reasons),
-            "documentation": (
-                None if self.documentation is None else self.documentation.to_dict()
-            ),
+            "documentation": (None if self.documentation is None else self.documentation.to_dict()),
         }
 
 

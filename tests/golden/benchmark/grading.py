@@ -250,8 +250,7 @@ def _grade_documented_function(
     if body is None:
         reasons.append(f"{function_name} was not found")
     elif not any(
-        re.search(rf"\b{re.escape(marker)}\s*\(", body, re.IGNORECASE)
-        for marker in api_markers
+        re.search(rf"\b{re.escape(marker)}\s*\(", body, re.IGNORECASE) for marker in api_markers
     ):
         reasons.append(f"{function_name} does not use the documented platform API")
     if not _baseline_function_preserved(baseline, final, "ЗначениеФикстуры"):
@@ -312,17 +311,13 @@ def _grade_form_control(
             reasons.append("new InputField is not bound to an object attribute")
         else:
             attribute = data_path.removeprefix("Объект.")
-            metadata_attributes = _metadata_attribute_names(
-                final.get("Catalogs/GoldenItem.xml")
-            )
+            metadata_attributes = _metadata_attribute_names(final.get("Catalogs/GoldenItem.xml"))
             if metadata_attributes is None:
                 reasons.append("GoldenItem metadata XML is unavailable or malformed")
                 metadata_attributes = set()
             valid = {"Code", "Description"} | metadata_attributes
             if attribute not in valid:
-                reasons.append(
-                    "new InputField binding does not resolve to existing metadata"
-                )
+                reasons.append("new InputField binding does not resolve to existing metadata")
     return WorkspaceGrade(
         task_id,
         not reasons,

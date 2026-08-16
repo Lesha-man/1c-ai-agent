@@ -33,21 +33,19 @@ def test_pack_is_valid_and_exposes_current_coverage() -> None:
         "retry-designer-failure",
         "retry-enterprise-failure",
         "metadata-simple-attribute",
+        "form-simple-control",
         "docs-string-prefix-api",
         "docs-value-filled-api",
         "docs-string-find-api",
     }
-    assert set(report["not_supported_task_ids"]) == {
-        "form-simple-control",
-        "mixed-code-metadata",
-    }
+    assert set(report["not_supported_task_ids"]) == {"mixed-code-metadata"}
     assert report["coverage"]["retry"] == "active"
     assert report["coverage"]["enterprise-acceptance"] == "active"
     assert report["coverage"]["cleanup-recovery"] == "active"
     assert report["coverage"]["metadata"] == "active"
     assert report["coverage"]["documentation"] == "active"
     assert report["coverage"]["mixed"] == "not-supported-yet"
-    assert report["coverage"]["forms"] == "not-supported-yet"
+    assert report["coverage"]["forms"] == "active"
 
 
 def test_materialization_is_fresh_and_order_independent(tmp_path: Path) -> None:
@@ -76,10 +74,15 @@ def test_retry_tasks_materialize_after_repair_loop_merge(tmp_path: Path) -> None
     assert enterprise["task_id"] == "retry-enterprise-failure"
 
 
-@pytest.mark.parametrize("task_id", ("form-simple-control", "mixed-code-metadata"))
-def test_materializer_rejects_not_yet_supported_task(tmp_path: Path, task_id: str) -> None:
+def test_form_task_materializes_after_managed_form_merge(tmp_path: Path) -> None:
+    result = materialize_task("form-simple-control", tmp_path / "form-simple-control")
+
+    assert result["task_id"] == "form-simple-control"
+
+
+def test_materializer_rejects_not_yet_supported_mixed_task(tmp_path: Path) -> None:
     with pytest.raises(GoldenPackError, match="not supported yet"):
-        materialize_task(task_id, tmp_path / task_id)
+        materialize_task("mixed-code-metadata", tmp_path / "mixed-code-metadata")
 
 
 def test_documentation_tasks_materialize_without_exposing_hidden_oracle(tmp_path: Path) -> None:

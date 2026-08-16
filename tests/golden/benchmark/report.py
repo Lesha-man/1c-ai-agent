@@ -11,9 +11,9 @@ from uuid import uuid4
 
 from ..documentation import aggregate_documentation_metrics
 from .models import (
+    _MAX_REPORT_BYTES,
     REPORT_FILE,
     REPORT_TEXT_FILE,
-    _MAX_REPORT_BYTES,
     BenchmarkError,
     BenchmarkReport,
     BenchmarkThresholds,
@@ -95,12 +95,8 @@ def evaluate_exit_gates(
         "protected-repository": (
             not thresholds.require_protected_repository_intact or protection_rate == 1.0
         ),
-        "human-intervention": (
-            not thresholds.require_zero_human_interventions or human == 0
-        ),
-        "no-unrelated-changes": all(
-            item.unrelated_change_count == 0 for item in records
-        ),
+        "human-intervention": (not thresholds.require_zero_human_interventions or human == 0),
+        "no-unrelated-changes": all(item.unrelated_change_count == 0 for item in records),
     }
     return gates
 
