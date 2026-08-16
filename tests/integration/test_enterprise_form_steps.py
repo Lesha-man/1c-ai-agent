@@ -38,10 +38,13 @@ def test_compiler_uses_semantic_web_test_helpers_for_form_field() -> None:
 
     assert 'navigateLink("Catalog.GoldenItem")' in code
     assert "clickElement(" in code
-    assert "getFormState()" in code
-    assert "const f=s&&s.form" in code
-    assert "Array.isArray(f.fields)" in code
-    assert ".fields.find(v=>v.name===t)" in code
+    assert "const f=await getFormState()" in code
+    assert "const f=s&&s.form" not in code
+    assert "Array.isArray(f.fields)?f.fields:[]" in code
+    assert "fields.find(v=>v.name===t)" in code
+    assert "formCount=" in code
+    assert "message=" in code
+    assert "fields=" in code
     assert "x.disabled===true" in code
     assert "x.readonly===true" in code
     assert json.dumps('Field "quoted"\\name', ensure_ascii=False) in code
@@ -49,12 +52,15 @@ def test_compiler_uses_semantic_web_test_helpers_for_form_field() -> None:
     assert "require(" not in code
 
 
-def test_field_assertion_reports_presence_disabled_and_readonly_separately() -> None:
+def test_field_assertion_reports_bounded_state_when_field_is_absent() -> None:
     code = _compile_scenario(
         _scenario(AcceptanceStep("field", AcceptanceStepKind.ASSERT_FIELD_USABLE, "Комментарий"))
     )
 
-    assert "required field not present" in code
+    assert "required field not present; " in code
+    assert "fields.slice(0,12)" in code
+    assert ".slice(0,64)" in code
+    assert ".slice(0,160)" in code
     assert "required field is disabled" in code
     assert "required field is read-only" in code
     assert "required field present and usable" in code
