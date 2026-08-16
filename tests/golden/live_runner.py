@@ -789,9 +789,9 @@ def _remove_exact_created_output(target: Path, created_info: os.stat_result) -> 
         current_info = target.lstat()
     except OSError:
         return
-    if not _real_directory_info(current_info) or not _same_directory_identity(
-        created_info,
-        current_info,
+    if (
+        not _real_directory_info(current_info)
+        or not _same_directory_identity(created_info, current_info)
     ):
         return
     try:

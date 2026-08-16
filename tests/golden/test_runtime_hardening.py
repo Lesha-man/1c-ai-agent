@@ -133,7 +133,9 @@ def test_output_root_containment_race_never_deletes_resolved_target(
 
     def forbidden_rmtree(*args: object, **kwargs: object) -> None:
         del args, kwargs
-        raise AssertionError("containment rejection must never recursively delete a resolved target")
+        raise AssertionError(
+            "containment rejection must never recursively delete a resolved target"
+        )
 
     monkeypatch.setattr(Path, "resolve", raced_resolve)
     monkeypatch.setattr(shutil, "rmtree", forbidden_rmtree)
