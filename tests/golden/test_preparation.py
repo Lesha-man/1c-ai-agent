@@ -61,9 +61,7 @@ def test_non_form_preparation_never_invokes_external_tool(tmp_path: Path) -> Non
     materialize_task("code-business-rule", destination)
     skills = _fake_skills(tmp_path / "skills")
 
-    def forbidden_runner(
-        command: tuple[str, ...], cwd: Path, timeout: float
-    ) -> tuple[int, str]:
+    def forbidden_runner(command: tuple[str, ...], cwd: Path, timeout: float) -> tuple[int, str]:
         del command, cwd, timeout
         raise AssertionError("non-form preparation must not execute form-add")
 

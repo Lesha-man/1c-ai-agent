@@ -136,25 +136,29 @@ def _require_pinned_revision(skills_root: Path) -> None:
     except (OSError, UnicodeError) as exc:
         raise GoldenPackError("cc-1c-skills revision marker is unreadable") from exc
     if revision != PINNED_REVISION:
-        raise GoldenPackError("benchmark form preparation requires the pinned cc-1c-skills revision")
+        raise GoldenPackError(
+            "benchmark form preparation requires the pinned cc-1c-skills revision"
+        )
 
 
 def _prepared_tree_digest(root: Path) -> str:
     digest = hashlib.sha256()
     files: list[Path] = []
     for path in root.rglob("*"):
-        relative = path.relative_to(root)
-        if relative.as_posix() == _RUN_MANIFEST:
+        relative_path = path.relative_to(root)
+        if relative_path.as_posix() == _RUN_MANIFEST:
             continue
         if _is_link_or_reparse(path):
-            raise GoldenPackError(f"prepared Golden baseline contains a link: {relative}")
+            raise GoldenPackError(
+                f"prepared Golden baseline contains a link: {relative_path}"
+            )
         if path.is_file():
             files.append(path)
     for path in sorted(files, key=lambda item: item.relative_to(root).as_posix()):
-        relative = path.relative_to(root).as_posix().encode("utf-8")
+        relative_bytes = path.relative_to(root).as_posix().encode("utf-8")
         data = path.read_bytes()
-        digest.update(len(relative).to_bytes(8, "big"))
-        digest.update(relative)
+        digest.update(len(relative_bytes).to_bytes(8, "big"))
+        digest.update(relative_bytes)
         digest.update(len(data).to_bytes(8, "big"))
         digest.update(data)
     return digest.hexdigest()
