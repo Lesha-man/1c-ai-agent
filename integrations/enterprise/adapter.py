@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+from collections.abc import Callable
 from pathlib import Path
 from typing import cast
 
@@ -31,7 +32,10 @@ from ._results import (
 from ._surface import EnterpriseSurface
 from ._types import EnterpriseBackend, EnterpriseBackendResult, EnterpriseOutcome
 from ._validation import validate_backend_result, validate_evidence
+from .form_scenarios import resolve_managed_form_scenario
 from .scenario import AcceptanceScenario, scenario_registry
+
+ScenarioResolver = Callable[[TestScenarioId], AcceptanceScenario | None]
 
 
 class EnterpriseAcceptanceAdapter(EnterpriseSurface):
@@ -43,8 +47,10 @@ class EnterpriseAcceptanceAdapter(EnterpriseSurface):
         backend: EnterpriseBackend,
         *,
         evidence_root: Path,
+        scenario_resolver: ScenarioResolver | None = None,
     ) -> None:
         self._scenarios = scenario_registry(scenarios)
+        self._scenario_resolver = scenario_resolver or resolve_managed_form_scenario
         self._backend = backend
         self._evidence_root = Path(os.path.abspath(evidence_root))
         self._closed = False
@@ -61,6 +67,8 @@ class EnterpriseAcceptanceAdapter(EnterpriseSurface):
         scope = scenario_scope(scenario)
         selected = self._scenarios.get(scenario.value)
         if selected is None:
+            selected = self._scenario_resolver(scenario)
+        if selected is None or selected.scenario_id != scenario:
             return failure(
                 scope,
                 FailureKind.INVALID_INPUT,

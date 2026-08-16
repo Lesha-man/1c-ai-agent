@@ -46,6 +46,11 @@ from .cc_1c_skills import SkillCatalog
 from .cc_1c_skills.forms import PinnedFormEditor
 from .cc_1c_skills.metadata import PinnedMetadataEditor
 from .disposable_onec import DisposableOneCEnvironment, DisposableOneCSettings
+from .enterprise import (
+    EnterpriseAcceptanceAdapter,
+    LocalCc1cWebTestBackend,
+    resolve_managed_form_scenario,
+)
 from .llm.openai import OpenAIResponsesModel, OpenAIResponsesSettings
 from .local_runtime_config import LocalRuntimeConfig, LocalTaskPaths
 from .onec_cli import OneCCliAdapter, OneCCliSettings, resolve_onec_executable
@@ -197,6 +202,7 @@ class LocalRuntimeSession:
     model: OpenAIResponsesModel
     recovery: _LocalRecovery
     initialized: bool
+    enterprise: EnterpriseAcceptanceAdapter | None = None
 
     @property
     def model_provenance(self) -> ModelReportProvenance:
@@ -214,6 +220,7 @@ class LocalRuntimeSession:
             ToolReportProvenance("metadata-authoring", SKILLS_REPOSITORY, SKILLS_REVISION),
             ToolReportProvenance("form-authoring", SKILLS_REPOSITORY, SKILLS_REVISION),
             ToolReportProvenance("check/update", "official 1C CLI/Designer"),
+            ToolReportProvenance("enterprise-acceptance", SKILLS_REPOSITORY, SKILLS_REVISION),
             ToolReportProvenance("workspace-write", "repository workspace adapter"),
         )
 
@@ -311,19 +318,26 @@ class LocalRuntimeSession:
         self.workspace.cleanup()
 
     async def close(self) -> None:
-        mcp_error: Exception | None = None
+        errors: list[tuple[str, Exception]] = []
         try:
             await self.recovery.mcp.close()
         except Exception as exc:  # noqa: BLE001
-            mcp_error = exc
+            errors.append(("MCP", exc))
+        if self.enterprise is not None:
+            try:
+                await self.enterprise.close()
+            except Exception as exc:  # noqa: BLE001
+                errors.append(("Enterprise", exc))
         try:
             await self.model.close()
-        except Exception as exc:
-            if mcp_error is not None:
-                exc.add_note(f"MCP close also failed: {type(mcp_error).__name__}")
-            raise
-        if mcp_error is not None:
-            raise mcp_error
+        except Exception as exc:  # noqa: BLE001
+            errors.append(("model", exc))
+        if errors:
+            label, primary = errors[0]
+            for extra_label, extra in errors[1:]:
+                primary.add_note(f"{extra_label} close also failed: {type(extra).__name__}")
+            primary.add_note(f"primary close failure: {label}")
+            raise primary
 
 
 def create_new_local_session(
@@ -431,7 +445,29 @@ def _build_session(
         )
     )
     bindings = _build_onec_bindings(config, paths, workspace, environment)
-    tools = ProductOneCTools(mcp=bindings.mcp, cli=bindings.cli, workspace=workspace)
+    enterprise_evidence = paths.evidence_root / "enterprise"
+    enterprise = EnterpriseAcceptanceAdapter(
+        (),
+        LocalCc1cWebTestBackend(
+            run_root=environment.settings.run_root,
+            infobase_path=environment.infobase_path,
+            evidence_root=enterprise_evidence,
+            python_executable=config.python_executable,
+            onec_bin=executable.parent,
+            prepare_script=Path(__file__).resolve().parents[1]
+            / "scripts"
+            / "ci"
+            / "prepare-enterprise-web-test.ps1",
+        ),
+        evidence_root=enterprise_evidence,
+        scenario_resolver=resolve_managed_form_scenario,
+    )
+    tools = ProductOneCTools(
+        mcp=bindings.mcp,
+        cli=bindings.cli,
+        workspace=workspace,
+        enterprise=enterprise,
+    )
     model = OpenAIResponsesModel(
         OpenAIResponsesSettings(
             config.model,
@@ -475,6 +511,7 @@ def _build_session(
         model,
         recovery,
         initialized,
+        enterprise,
     )
 
 

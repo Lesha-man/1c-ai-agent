@@ -4,6 +4,8 @@ from typing import cast
 
 import pytest
 
+from agent._executor_types import ExecutionDecision
+from agent.form_executor import FormExecutor
 from agent.orchestrator import OrchestrationDecision, RepairOrchestrator
 from agent.retry import RetryController
 from agent.state import AttemptStatus, TaskStatus
@@ -14,9 +16,17 @@ from tests.test_form_executor import (
     FormWorkspace,
     _state_and_plan,
 )
-from tools.forms import AddBoundInputFieldRequest, FormEditResult, FormTools
+from tools.forms import (
+    AddBoundInputFieldRequest,
+    FormEditResult,
+    FormFailure,
+    FormFailureKind,
+    FormOperationName,
+    FormTools,
+)
 from tools.onec import (
     CapabilityName,
+    MutationState,
     OneCTools,
     OperationControls,
     OperationResult,
@@ -24,6 +34,7 @@ from tools.onec import (
     OperationStatus,
     ResourceKind,
     ResourceRef,
+    Retryability,
     TestObservation,
     TestScenarioId,
 )
@@ -41,7 +52,21 @@ class FailOnceFormTools(FakeFormTools):
         controls: OperationControls,
     ) -> FormEditResult:
         self._edit_attempts += 1
-        self.mode = "validation-failure" if self._edit_attempts == 1 else "success"
+        if self._edit_attempts == 1:
+            self.calls.append("add_bound_input_field")
+            return FormEditResult(
+                FormOperationName.ADD_BOUND_INPUT_FIELD,
+                OperationStatus.FAILED,
+                0.01,
+                request,
+                failure=FormFailure(
+                    FormFailureKind.EDITOR_STARTUP,
+                    "pinned form-edit could not start",
+                    Retryability.SAFE,
+                    MutationState.NOT_MUTATED,
+                ),
+            )
+        self.mode = "success"
         return await super().add_bound_input_field(request, controls)
 
 
@@ -64,7 +89,7 @@ class AcceptancePlatformTools(FakePlatformTools):
 
 
 @pytest.mark.asyncio
-async def test_controlled_form_failure_retries_semantically_once_and_then_passes() -> None:
+async def test_controlled_safe_form_failure_retries_semantically_once_and_then_passes() -> None:
     workspace = FormWorkspace()
     platform = AcceptancePlatformTools(workspace)
     forms = FailOnceFormTools(workspace)
@@ -92,3 +117,27 @@ async def test_controlled_form_failure_retries_semantically_once_and_then_passes
         item.source == "agent.orchestrator.form-semantic-retry" for item in result.state.evidence
     )
     assert model.received_requests == ()
+
+
+@pytest.mark.asyncio
+async def test_deterministic_form_failure_preserves_never_retryability() -> None:
+    workspace = FormWorkspace()
+    platform = FakePlatformTools(workspace)
+    forms = FakeFormTools(workspace, mode="validation-failure")
+    state, plan = _state_and_plan()
+    executor = FormExecutor(
+        cast(FormTools, forms),
+        cast(OneCTools, platform),
+        cast(Workspace, workspace),
+    )
+
+    result = await executor.execute(
+        state,
+        plan,
+        attempt_id="task-form-30-attempt-1",
+        now=state.updated_at,
+    )
+
+    assert result.decision is ExecutionDecision.FAILED
+    assert result.rolled_back
+    assert result.retryability is Retryability.NEVER

@@ -14,6 +14,7 @@ from tools.onec import (
     OperationControls,
     OperationStatus,
     Retryability,
+    TestScenarioId,
 )
 from tools.workspace import WorkspacePath
 
@@ -42,6 +43,7 @@ class FormFailureKind(StrEnum):
 
 
 _OBJECT_SOURCE_DIRECTORIES = {"Catalog": "Catalogs", "Document": "Documents"}
+_MANAGED_FORM_SCENARIO_PREFIX = "managed-form-field:"
 
 
 @dataclass(frozen=True, slots=True)
@@ -327,6 +329,51 @@ class FormTools(Protocol):
     ) -> FormAttestationResult: ...
 
 
+def managed_form_test_scenario_id(request: AddBoundInputFieldRequest) -> TestScenarioId:
+    target = ConfigurationTarget(
+        request.target.object_type,
+        request.target.name,
+        (
+            "Form",
+            request.form_name,
+            "InputField",
+            request.control_name,
+            "Attribute",
+            request.attribute_name,
+        ),
+    )
+    return TestScenarioId(f"{_MANAGED_FORM_SCENARIO_PREFIX}{target.reference}")
+
+
+def parse_managed_form_test_scenario(
+    scenario: TestScenarioId,
+) -> AddBoundInputFieldRequest | None:
+    value = scenario.value
+    if not value.startswith(_MANAGED_FORM_SCENARIO_PREFIX):
+        return None
+    reference = value.removeprefix(_MANAGED_FORM_SCENARIO_PREFIX)
+    segments = reference.split(".")
+    if len(segments) != 8:
+        return None
+    object_type, name, form_marker, form_name, control_marker, control_name, attr_marker, attr = (
+        segments
+    )
+    if form_marker != "Form" or control_marker != "InputField" or attr_marker != "Attribute":
+        return None
+    try:
+        request = AddBoundInputFieldRequest(
+            ConfigurationTarget(object_type, name),
+            form_name,
+            control_name,
+            attr,
+        )
+    except ValueError:
+        return None
+    if managed_form_test_scenario_id(request) != scenario:
+        return None
+    return request
+
+
 def form_source_path(target: ConfigurationTarget, form_name: str) -> WorkspacePath:
     if target.child_path:
         raise ValueError("form source path requires a top-level target")
@@ -405,5 +452,7 @@ __all__ = [
     "FormToolScript",
     "FormTools",
     "form_source_path",
+    "managed_form_test_scenario_id",
     "object_source_path",
+    "parse_managed_form_test_scenario",
 ]

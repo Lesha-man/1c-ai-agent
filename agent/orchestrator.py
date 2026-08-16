@@ -7,7 +7,13 @@ from collections.abc import Callable, Mapping
 
 from tools.forms import FormTools
 from tools.metadata import MetadataTools
-from tools.onec import DEFAULT_CONTROLS, CapabilityName, OneCTools, OperationControls
+from tools.onec import (
+    DEFAULT_CONTROLS,
+    CapabilityName,
+    OneCTools,
+    OperationControls,
+    Retryability,
+)
 from tools.workspace import Workspace
 
 from ._executor_types import ExecutionDecision, SourceEdit
@@ -376,6 +382,7 @@ class RepairOrchestrator(_RepairStopMixin):
                     form_plan
                     and execution.decision is ExecutionDecision.FAILED
                     and execution.rolled_back
+                    and execution.retryability is Retryability.SAFE
                     and len(working.attempts) < working.max_attempts
                     and not form_retry_used
                 ):
@@ -387,9 +394,9 @@ class RepairOrchestrator(_RepairStopMixin):
                             source=_FORM_SEMANTIC_RETRY_SOURCE,
                             recorded_at=retry_now,
                             summary=(
-                                "form executor restored the failed attempt to its pre-edit source "
-                                "snapshot before any unresolved infobase mutation; replay the "
-                                "validated semantic form operation once"
+                                "form executor restored a structured retryable=safe failure to its "
+                                "pre-edit source snapshot with no unresolved infobase mutation; "
+                                "replay the validated semantic form operation once"
                             ),
                             artifact_ref=f"form-semantic-retry:{attempt_id}",
                         ),

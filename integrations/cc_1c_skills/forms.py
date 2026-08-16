@@ -518,7 +518,18 @@ class PinnedFormEditor:
                     retryability=process_error[3],
                     diagnostics=tuple(diagnostics),
                 )
-        final_bytes = self._path(form_source_path(request.target, request.form_name)).read_bytes()
+        try:
+            final_bytes = self._path(
+                form_source_path(request.target, request.form_name)
+            ).read_bytes()
+        except (OSError, ValueError):
+            return _attestation_failure(
+                request,
+                started,
+                FormFailureKind.SOURCE_VALIDATION,
+                "managed-form source could not be safely re-attested after read-only validation",
+                diagnostics=tuple(diagnostics),
+            )
         if final_bytes != form_bytes:
             return _attestation_failure(
                 request,

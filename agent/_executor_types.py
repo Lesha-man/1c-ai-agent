@@ -3,7 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from enum import StrEnum
 
-from tools.onec import SourcePath
+from tools.onec import Retryability, SourcePath
 from tools.workspace import WorkspaceDiff, WorkspaceSnapshot
 
 from .state import TaskState
@@ -62,3 +62,4 @@ class ExecutionResult:
     diff: WorkspaceDiff | None = None
     source_mutations: tuple[SourceMutation, ...] = ()
     rolled_back: bool = False
+    retryability: Retryability | None = None

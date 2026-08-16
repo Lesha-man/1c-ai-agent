@@ -30,6 +30,7 @@ class Cc1cWebTestSettings:
     apache_root: Path
     publication_name: str
     port: int
+    run_marker_value: str | None = None
 
     def __post_init__(self) -> None:
         run_id = self.run_id.strip()
@@ -38,6 +39,9 @@ class Cc1cWebTestSettings:
         publication = self.publication_name.strip().lower()
         if not _SAFE_NAME.fullmatch(publication):
             raise ValueError("publication_name must be a safe lowercase identifier")
+        marker_value = run_id if self.run_marker_value is None else self.run_marker_value.strip()
+        if not marker_value or "\x00" in marker_value or len(marker_value) > 128:
+            raise ValueError("run_marker_value must be a bounded non-empty marker")
         if (
             isinstance(self.port, bool)
             or not isinstance(self.port, int)
@@ -65,7 +69,7 @@ class Cc1cWebTestSettings:
         require_real_directory(evidence, "evidence_root")
         marker = run_root / ".onec-ai-disposable-test"
         require_real_file(marker, "disposable run marker")
-        if marker.read_text(encoding="utf-8").strip() != run_id:
+        if marker.read_text(encoding="utf-8").strip() != marker_value:
             raise ValueError("run_root is not marked as this adapter's disposable TEST run")
         require_real_directory(infobase, "infobase_path")
         require_real_file(infobase / "1Cv8.1CD", "disposable infobase database")
@@ -77,6 +81,7 @@ class Cc1cWebTestSettings:
             raise ValueError("Enterprise runtime source does not match pinned cc-1c-skills")
         object.__setattr__(self, "run_id", run_id)
         object.__setattr__(self, "publication_name", publication)
+        object.__setattr__(self, "run_marker_value", marker_value)
         object.__setattr__(self, "run_root", run_root)
         object.__setattr__(self, "infobase_path", infobase)
         object.__setattr__(self, "evidence_root", evidence)

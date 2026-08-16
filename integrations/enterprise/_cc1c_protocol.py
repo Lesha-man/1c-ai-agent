@@ -61,8 +61,10 @@ def _compile_scenario(scenario: AcceptanceScenario) -> str:
                 "+', message='+String(f?.message||'').slice(0,160)"
                 "+', fields='+names;"
                 f"assertion({sid},'required field not present; '+state);}}"
-                f"if(x.disabled===true) assertion({sid},'required field is disabled');"
-                f"if(x.readonly===true) assertion({sid},'required field is read-only');"
+                "if(typeof x.disabled!=='boolean'||typeof x.readonly!=='boolean')"
+                f"assertion({sid},'required field usability flags are missing or invalid');"
+                f"if(x.disabled!==false) assertion({sid},'required field is disabled');"
+                f"if(x.readonly!==false) assertion({sid},'required field is read-only');"
                 f"emit({sid},true,'required field present and usable');}}"
             )
         else:

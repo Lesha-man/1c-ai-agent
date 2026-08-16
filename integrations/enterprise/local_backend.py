@@ -1,0 +1,286 @@
+from __future__ import annotations
+
+import asyncio
+import os
+import shutil
+import socket
+from pathlib import Path
+from time import perf_counter
+
+from tools.onec import Diagnostic, OperationControls
+
+from ._cc1c_lifecycle import child_environment
+from ._cc1c_process import WindowsOwnedTreeRunner
+from ._cc1c_source import Cc1cWebTestSettings
+from ._types import EnterpriseBackendResult, EnterpriseOutcome
+from .cc1c_web import Cc1cWebTestBackend
+from .scenario import AcceptanceScenario
+
+_DISPOSABLE_TEST_MARKER = "onec-ai-disposable-test-v1"
+
+
+class LocalCc1cWebTestBackend:
+    """Lazy reusable wrapper that creates one pinned cc-1c backend per TEST verification."""
+
+    def __init__(
+        self,
+        *,
+        run_root: Path,
+        infobase_path: Path,
+        evidence_root: Path,
+        python_executable: Path,
+        onec_bin: Path,
+        prepare_script: Path,
+        runner: WindowsOwnedTreeRunner | None = None,
+    ) -> None:
+        self._run_root = Path(os.path.abspath(run_root))
+        self._infobase = Path(os.path.abspath(infobase_path))
+        self._evidence_root = Path(os.path.abspath(evidence_root))
+        self._python = Path(os.path.abspath(python_executable))
+        self._onec_bin = Path(os.path.abspath(onec_bin))
+        self._prepare_script = Path(os.path.abspath(prepare_script))
+        self._runner = runner or WindowsOwnedTreeRunner()
+        self._lock = asyncio.Lock()
+        self._closed = False
+        self._sequence = 0
+
+    def availability_reason(self) -> str | None:
+        if self._closed:
+            return "local Enterprise acceptance backend is closed"
+        if os.name != "nt":
+            return "Enterprise web-test requires the configured Windows runner"
+        if shutil.which("powershell.exe") is None:
+            return "Windows PowerShell is required for pinned Enterprise web-test bootstrap"
+        if not self._python.is_file():
+            return "configured Python executable is unavailable for Enterprise bootstrap"
+        if not (self._onec_bin / "1cv8.exe").is_file():
+            return "configured 1C platform executable is unavailable"
+        if not (self._onec_bin / "wsap24.dll").is_file():
+            return "1C Web server extension wsap24.dll is required for Enterprise verification"
+        if not self._prepare_script.is_file():
+            return "repository Enterprise web-test bootstrap script is unavailable"
+        return None
+
+    async def run(
+        self,
+        scenario: AcceptanceScenario,
+        controls: OperationControls,
+    ) -> EnterpriseBackendResult:
+        started = perf_counter()
+        unavailable = self.availability_reason()
+        if unavailable is not None:
+            return EnterpriseBackendResult(EnterpriseOutcome.UNAVAILABLE, 0.0, unavailable)
+        async with self._lock:
+            unavailable = self.availability_reason()
+            if unavailable is not None:
+                return EnterpriseBackendResult(EnterpriseOutcome.UNAVAILABLE, 0.0, unavailable)
+            prepared = await self._ensure_prepared(controls, started)
+            if prepared is not None:
+                return prepared
+            remaining_controls = _remaining_controls(controls, perf_counter() - started)
+            if remaining_controls is None:
+                return EnterpriseBackendResult(
+                    EnterpriseOutcome.TIMEOUT,
+                    max(0.0, perf_counter() - started),
+                    "Enterprise runtime bootstrap exhausted the operation time bound",
+                )
+            try:
+                settings = self._settings()
+                backend = Cc1cWebTestBackend(settings, runner=self._runner)
+            except (OSError, UnicodeError, ValueError):
+                return EnterpriseBackendResult(
+                    EnterpriseOutcome.BROWSER_ERROR,
+                    max(0.0, perf_counter() - started),
+                    "local Enterprise runtime could not be safely attested",
+                    diagnostics=(
+                        Diagnostic.bounded(
+                            "enterprise.local-runtime-invalid",
+                            "prepared Enterprise runtime failed local safety validation",
+                        ),
+                    ),
+                )
+            try:
+                result = await backend.run(scenario, remaining_controls)
+                return EnterpriseBackendResult(
+                    result.outcome,
+                    max(0.0, perf_counter() - started),
+                    result.summary,
+                    steps=result.steps,
+                    evidence=result.evidence,
+                    mutation_state=result.mutation_state,
+                    execution_started=result.execution_started,
+                    cleanup_confirmed=result.cleanup_confirmed,
+                    diagnostics=result.diagnostics,
+                )
+            finally:
+                await backend.close()
+
+    async def close(self) -> None:
+        async with self._lock:
+            self._closed = True
+
+    async def _ensure_prepared(
+        self,
+        controls: OperationControls,
+        started: float,
+    ) -> EnterpriseBackendResult | None:
+        if not self._run_root.is_dir() or not (self._infobase / "1Cv8.1CD").is_file():
+            return EnterpriseBackendResult(
+                EnterpriseOutcome.UNAVAILABLE,
+                max(0.0, perf_counter() - started),
+                "disposable TEST infobase is not ready for Enterprise verification",
+            )
+        marker = self._run_root / ".onec-ai-disposable-test"
+        try:
+            if marker.read_text(encoding="utf-8").strip() != _DISPOSABLE_TEST_MARKER:
+                return EnterpriseBackendResult(
+                    EnterpriseOutcome.UNAVAILABLE,
+                    max(0.0, perf_counter() - started),
+                    "Enterprise verification requires the owned disposable TEST marker",
+                )
+        except (OSError, UnicodeError):
+            return EnterpriseBackendResult(
+                EnterpriseOutcome.UNAVAILABLE,
+                max(0.0, perf_counter() - started),
+                "Enterprise verification cannot attest the disposable TEST marker",
+            )
+        cc_root = self._run_root / "cc-1c-skills"
+        runtime_root = self._run_root / "enterprise-runtime"
+        if cc_root.is_dir() and runtime_root.is_dir():
+            return None
+        if cc_root.exists() or runtime_root.exists():
+            return EnterpriseBackendResult(
+                EnterpriseOutcome.BROWSER_ERROR,
+                max(0.0, perf_counter() - started),
+                "owned Enterprise runtime bootstrap is incomplete; recreate the disposable TEST",
+                diagnostics=(
+                    Diagnostic.bounded(
+                        "enterprise.bootstrap-incomplete",
+                        "only part of the run-owned Enterprise runtime exists",
+                    ),
+                ),
+            )
+        try:
+            self._evidence_root.mkdir(parents=True, exist_ok=True)
+        except OSError:
+            return EnterpriseBackendResult(
+                EnterpriseOutcome.BROWSER_ERROR,
+                max(0.0, perf_counter() - started),
+                "Enterprise evidence directory could not be prepared safely",
+            )
+        powershell = shutil.which("powershell.exe")
+        if powershell is None:
+            return EnterpriseBackendResult(
+                EnterpriseOutcome.UNAVAILABLE,
+                max(0.0, perf_counter() - started),
+                "Windows PowerShell is unavailable for Enterprise bootstrap",
+            )
+        browser_root = runtime_root / "playwright-browsers"
+        environment = child_environment(browser_root)
+        original_path = environment.get("PATH", "")
+        environment["PATH"] = str(self._python.parent) + (
+            os.pathsep + original_path if original_path else ""
+        )
+        outcome = await self._runner.run(
+            Path(powershell),
+            (
+                "-NoProfile",
+                "-NonInteractive",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-File",
+                str(self._prepare_script),
+                "-RunRoot",
+                str(self._run_root),
+            ),
+            controls,
+            cwd=self._prepare_script.parents[2],
+            env=environment,
+        )
+        duration = max(0.0, perf_counter() - started)
+        diagnostic = tuple(
+            item
+            for item in (
+                Diagnostic.bounded("enterprise.bootstrap.stdout", outcome.stdout.strip())
+                if outcome.stdout.strip()
+                else None,
+                Diagnostic.bounded("enterprise.bootstrap.stderr", outcome.stderr.strip())
+                if outcome.stderr.strip()
+                else None,
+            )
+            if item is not None
+        )
+        if outcome.cancelled:
+            return EnterpriseBackendResult(
+                EnterpriseOutcome.CANCELLED,
+                duration,
+                "Enterprise runtime bootstrap was cancelled",
+                diagnostics=diagnostic,
+            )
+        if outcome.timed_out or not outcome.termination_confirmed:
+            return EnterpriseBackendResult(
+                EnterpriseOutcome.TIMEOUT,
+                duration,
+                "Enterprise runtime bootstrap did not terminate cleanly",
+                diagnostics=diagnostic,
+            )
+        if not outcome.started or outcome.exit_code != 0:
+            return EnterpriseBackendResult(
+                EnterpriseOutcome.BROWSER_ERROR,
+                duration,
+                "Enterprise runtime bootstrap failed",
+                diagnostics=diagnostic,
+            )
+        if not cc_root.is_dir() or not runtime_root.is_dir():
+            return EnterpriseBackendResult(
+                EnterpriseOutcome.BROWSER_ERROR,
+                duration,
+                "Enterprise runtime bootstrap did not produce required owned resources",
+                diagnostics=diagnostic,
+            )
+        return None
+
+    def _settings(self) -> Cc1cWebTestSettings:
+        self._sequence += 1
+        suffix = str(self._sequence)
+        return Cc1cWebTestSettings(
+            run_id="product-enterprise",
+            run_root=self._run_root,
+            infobase_path=self._infobase,
+            evidence_root=self._evidence_root,
+            cc_skills_root=self._run_root / "cc-1c-skills",
+            runtime_root=self._run_root / "enterprise-runtime",
+            onec_bin=self._onec_bin,
+            apache_root=self._run_root / f"apache-product-{suffix}",
+            publication_name=f"onecai{suffix}",
+            port=_free_loopback_port(),
+            run_marker_value=_DISPOSABLE_TEST_MARKER,
+        )
+
+
+def _remaining_controls(
+    controls: OperationControls,
+    elapsed_seconds: float,
+) -> OperationControls | None:
+    if controls.timeout_seconds is None:
+        return controls
+    remaining = controls.timeout_seconds - max(0.0, elapsed_seconds)
+    if remaining <= 0:
+        return None
+    return OperationControls(
+        timeout_seconds=remaining,
+        deadline=controls.deadline,
+        cancellation=controls.cancellation,
+    )
+
+
+def _free_loopback_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = int(probe.getsockname()[1])
+    if port < 1024:
+        raise ValueError("operating system selected an invalid Enterprise publication port")
+    return port
+
+
+__all__ = ["LocalCc1cWebTestBackend"]
