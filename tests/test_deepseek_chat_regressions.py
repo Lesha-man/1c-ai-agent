@@ -56,9 +56,7 @@ class _ProviderError(OpenAIError):
 
 def _manifest() -> CapabilityManifest:
     return CapabilityManifest(
-        (
-            Capability(CapabilityName.READ_TEXT, True, MutationEffect.READ_ONLY, True, False, True),
-        )
+        (Capability(CapabilityName.READ_TEXT, True, MutationEffect.READ_ONLY, True, False, True),)
     )
 
 
@@ -161,9 +159,7 @@ async def test_thinking_tool_continuation_is_transient_provider_state() -> None:
         '{"status":"success","snapshot":{"path":"module.bsl"}}',
         "read_text:module.bsl",
     )
-    second = await model.invoke(
-        _request("deepseek-turn-2", segments=(*_base_segments(), followup))
-    )
+    second = await model.invoke(_request("deepseek-turn-2", segments=(*_base_segments(), followup)))
     assert second.succeeded
     assert hidden not in repr(second)
 
@@ -235,7 +231,7 @@ async def test_cancellation_during_retry_backoff_is_not_swallowed(
     async def cancel_sleep(_delay: float) -> None:
         raise asyncio.CancelledError
 
-    monkeypatch.setattr(adapter_module.asyncio, "sleep", cancel_sleep)
+    monkeypatch.setattr(asyncio, "sleep", cancel_sleep)
 
     with pytest.raises(asyncio.CancelledError):
         await model.invoke(_request("cancel-retry"))

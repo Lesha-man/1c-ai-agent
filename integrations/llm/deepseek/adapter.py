@@ -14,7 +14,6 @@ from openai import OpenAIError
 
 from tools.model import (
     DEFAULT_MODEL_CONTROLS,
-    ContextSegment,
     ContextSegmentKind,
     JsonSchema,
     JsonType,
@@ -253,7 +252,7 @@ class DeepSeekChatModel:
                 sent_messages = _payload_messages(payload)
                 self._pending_continuation = _PendingToolContinuation(
                     request=request,
-                    messages=tuple([*sent_messages, assistant_message]),
+                    messages=(*sent_messages, assistant_message),
                     call_ids=tuple(call.call_id for call in result.tool_calls),
                 )
             elif result.succeeded:
