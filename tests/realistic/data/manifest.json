@@ -1,0 +1,32 @@
+{
+  "schema_version": 1,
+  "benchmark_id": "realistic-post-alpha",
+  "benchmark_version": "1.0.0",
+  "source": {
+    "repository": "Stepa86/1C-Gitter",
+    "revision": "ed18d14397db05526453acdbfcdc661359c4eb97",
+    "source_subdir": "src",
+    "license": "MIT",
+    "license_path": "LICENSE",
+    "configuration_name": "Gitter",
+    "configuration_version": "1.1.0.8",
+    "archived_upstream": true,
+    "contains_business_data": false
+  },
+  "task_count": 6,
+  "required_families": [
+    "localized-bug",
+    "business-rule",
+    "shared-common-module",
+    "form",
+    "metadata",
+    "ambiguous-target"
+  ],
+  "performance_cliffs": {
+    "full_configuration_round_trips": 1,
+    "discovery_candidate_count": 100,
+    "discovery_context_bytes": 524288,
+    "designer_seconds": 120.0,
+    "enterprise_seconds": 120.0
+  }
+}
