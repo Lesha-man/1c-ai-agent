@@ -1,0 +1,127 @@
+name: Realistic Source 1C Smoke
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/realistic-source-smoke.yml"
+      - ".github/workflows/realistic-benchmark.yml"
+      - "scripts/ci/smoke-realistic-source.py"
+      - "scripts/run-realistic-benchmark.py"
+      - "tests/realistic/**"
+      - "docs/REALISTIC_BENCHMARK.md"
+  pull_request:
+    paths:
+      - ".github/workflows/realistic-source-smoke.yml"
+      - ".github/workflows/realistic-benchmark.yml"
+      - "scripts/ci/smoke-realistic-source.py"
+      - "scripts/run-realistic-benchmark.py"
+      - "tests/realistic/**"
+      - "docs/REALISTIC_BENCHMARK.md"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: realistic-source-onec-${{ github.repository }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  source-smoke:
+    runs-on: [self-hosted, Windows, X64, onec, integration]
+    timeout-minutes: 30
+    env:
+      ONEC_BIN: 'C:\Program Files\1cv8\8.3.27.1644\bin'
+      SOURCE_REVISION: ed18d14397db05526453acdbfcdc661359c4eb97
+      SOURCE_TREE: d779930a7f302ca7e70580e0b35228c1b8125647
+      CANDIDATE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+    steps:
+      - name: Checkout exact candidate
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ env.CANDIDATE_SHA }}
+          persist-credentials: false
+
+      - name: Checkout pinned realistic source
+        uses: actions/checkout@v4
+        with:
+          repository: Stepa86/1C-Gitter
+          ref: ed18d14397db05526453acdbfcdc661359c4eb97
+          path: realistic-source
+          persist-credentials: false
+
+      - name: Verify exact candidate and source pins
+        shell: powershell
+        run: |
+          $ErrorActionPreference = "Stop"
+          $candidateSha = (& git rev-parse HEAD).Trim().ToLowerInvariant()
+          if ($candidateSha -ne $env:CANDIDATE_SHA.ToLowerInvariant()) {
+              throw "Checked-out candidate differs from exact PR/push head."
+          }
+          $sourceRoot = Join-Path $env:GITHUB_WORKSPACE "realistic-source"
+          $sourceSha = (& git -C $sourceRoot rev-parse HEAD).Trim().ToLowerInvariant()
+          $sourceTree = (& git -C $sourceRoot rev-parse HEAD:src).Trim().ToLowerInvariant()
+          $sourceStatus = (& git -C $sourceRoot status --porcelain=v1 --untracked-files=all)
+          if ($sourceSha -ne $env:SOURCE_REVISION) {
+              throw "Realistic source checkout differs from the pinned commit."
+          }
+          if ($sourceTree -ne $env:SOURCE_TREE) {
+              throw "Realistic source subtree differs from the pinned tree."
+          }
+          if (($sourceStatus | Out-String).Trim() -ne "") {
+              throw "Realistic source checkout must start clean."
+          }
+
+      - name: Install source-smoke dependencies
+        shell: powershell
+        run: |
+          python -m pip install -e ".[dev]" -r .\integrations\onec_mcp\requirements.txt
+          if ($LASTEXITCODE -ne 0) {
+              throw "Realistic source-smoke dependency install failed."
+          }
+
+      - name: Load pinned source into fresh TEST and verify Designer
+        id: preflight
+        continue-on-error: true
+        shell: powershell
+        run: |
+          $ErrorActionPreference = "Continue"
+          $results = Join-Path $env:RUNNER_TEMP (
+              "realistic-source-smoke-{0}-{1}" -f $env:GITHUB_RUN_ID, $env:GITHUB_RUN_ATTEMPT
+          )
+          if (Test-Path -LiteralPath $results) {
+              throw "Refusing to reuse realistic source-smoke results."
+          }
+          New-Item -ItemType Directory -Path $results | Out-Null
+          "REALISTIC_SOURCE_SMOKE_RESULTS=$results" | Out-File -FilePath $env:GITHUB_ENV -Append
+          $output = Join-Path $results "run"
+          $sourceRoot = Join-Path $env:GITHUB_WORKSPACE "realistic-source"
+          & python .\scripts\ci\smoke-realistic-source.py `
+              --source-checkout $sourceRoot `
+              --output $output 2>&1 |
+              Tee-Object -FilePath (Join-Path $results "preflight.log")
+          $exitCode = $LASTEXITCODE
+          "exit_code=$exitCode" | Add-Content -Path (Join-Path $results "preflight.log") -Encoding UTF8
+          if ($exitCode -ne 0) {
+              throw "Realistic source smoke failed with exit code $exitCode."
+          }
+
+      - name: Upload realistic source diagnostics
+        if: always() && env.REALISTIC_SOURCE_SMOKE_RESULTS != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: realistic-source-smoke-results
+          path: ${{ env.REALISTIC_SOURCE_SMOKE_RESULTS }}
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Enforce realistic source smoke
+        if: always()
+        shell: powershell
+        env:
+          PREFLIGHT_OUTCOME: ${{ steps.preflight.outcome }}
+        run: |
+          if ($env:PREFLIGHT_OUTCOME -ne "success") {
+              throw "Pinned realistic source failed fresh-TEST/Designer verification."
+          }
