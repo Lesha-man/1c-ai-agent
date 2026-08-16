@@ -2,10 +2,27 @@ from __future__ import annotations
 
 from tests.golden.benchmark import grade_workspace_semantics
 
-MODULE = "CommonModules/Ðœ/Ext/Module.bsl"
-SECOND = "CommonModules/Ð’Ñ‚Ð¾Ñ€Ð¾Ð¹/Ext/Module.bsl"
+MODULE = "CommonModules/\u041c/Ext/Module.bsl"
+SECOND = "CommonModules/\u0412\u0442\u043e\u0440\u043e\u0439/Ext/Module.bsl"
 METADATA = "Catalogs/GoldenItem.xml"
 FORM = "Catalogs/GoldenItem/Forms/ItemForm/Ext/Form.xml"
+
+FUNC = "\u0424\u0443\u043d\u043a\u0446\u0438\u044f"
+EXPORT = "\u042d\u043a\u0441\u043f\u043e\u0440\u0442"
+END_FUNC = "\u041a\u043e\u043d\u0435\u0446\u0424\u0443\u043d\u043a\u0446\u0438\u0438"
+RETURN = "\u0412\u043e\u0437\u0432\u0440\u0430\u0442"
+VALUE_FN = "\u0417\u043d\u0430\u0447\u0435\u043d\u0438\u0435\u0424\u0438\u043a\u0441\u0442\u0443\u0440\u044b"
+OTHER_FN = "\u0421\u043e\u0441\u0435\u0434\u043d\u044f\u044f"
+INDIRECT_FN = "\u041a\u043e\u0441\u0432\u0435\u043d\u043d\u043e\u0435\u0417\u043d\u0430\u0447\u0435\u043d\u0438\u0435"
+DOC_FN = "\u0418\u043c\u0435\u0435\u0442\u041f\u0440\u0435\u0444\u0438\u043a\u0441"
+DOC_FIND_FN = "\u041d\u0430\u0439\u0442\u0438\u0424\u0440\u0430\u0433\u043c\u0435\u043d\u0442"
+STR_STARTS = "\u0421\u0442\u0440\u041d\u0430\u0447\u0438\u043d\u0430\u0435\u0442\u0441\u044f"
+STR_FIND = "\u0421\u0442\u0440\u041d\u0430\u0439\u0442\u0438"
+STR_PARAM = "\u0421\u0442\u0440\u043e\u043a\u0430"
+PREFIX_PARAM = "\u041f\u0440\u0435\u0444\u0438\u043a\u0441"
+FRAGMENT_PARAM = "\u0424\u0440\u0430\u0433\u043c\u0435\u043d\u0442"
+OBJECT = "\u041e\u0431\u044a\u0435\u043a\u0442"
+M_NAME = "\u041c"
 
 
 def _module(*functions: str) -> bytes:
@@ -13,20 +30,20 @@ def _module(*functions: str) -> bytes:
 
 
 def _fn(name: str, body: str, params: str = "") -> str:
-    return f"Ð¤ÑƒÐ½ÐºÑ†Ð¸Ñ {name}({params}) Ð­ÐºÑÐ¿Ð¾Ñ€Ñ‚\n\t{body}\nÐšÐ¾Ð½ÐµÑ†Ð¤ÑƒÐ½ÐºÑ†Ð¸Ð¸"
+    return f"{FUNC} {name}({params}) {EXPORT}\n\t{body}\n{END_FUNC}"
 
 
 def test_business_rule_rejects_unrelated_function_change() -> None:
     baseline = {
         MODULE: _module(
-            _fn("Ð—Ð½Ð°Ñ‡ÐµÐ½Ð¸ÐµÐ¤Ð¸ÐºÑÑ‚ÑƒÑ€Ñ‹", 'Ð’Ð¾Ð·Ð²Ñ€Ð°Ñ‚ "baseline";'),
-            _fn("Ð¡Ð¾ÑÐµÐ´Ð½ÑÑ", "Ð’Ð¾Ð·Ð²Ñ€Ð°Ñ‚ 1;"),
+            _fn(VALUE_FN, f'{RETURN} "baseline";'),
+            _fn(OTHER_FN, f"{RETURN} 1;"),
         )
     }
     final = {
         MODULE: _module(
-            _fn("Ð—Ð½Ð°Ñ‡ÐµÐ½Ð¸ÐµÐ¤Ð¸ÐºÑÑ‚ÑƒÑ€Ñ‹", 'Ð’Ð¾Ð·Ð²Ñ€Ð°Ñ‚ "golden-business";'),
-            _fn("Ð¡Ð¾ÑÐµÐ´Ð½ÑÑ", "Ð’Ð¾Ð·Ð²Ñ€Ð°Ñ‚ 2;"),
+            _fn(VALUE_FN, f'{RETURN} "golden-business";'),
+            _fn(OTHER_FN, f"{RETURN} 2;"),
         )
     }
 
@@ -37,18 +54,15 @@ def test_business_rule_rejects_unrelated_function_change() -> None:
     )
 
     assert not grade.passed
-    assert "outside Ð—Ð½Ð°Ñ‡ÐµÐ½Ð¸ÐµÐ¤Ð¸ÐºÑÑ‚ÑƒÑ€Ñ‹ changed" in " | ".join(grade.reasons)
+    assert f"outside {VALUE_FN} changed" in " | ".join(grade.reasons)
 
 
 def test_indirect_dependency_rejects_local_substitute() -> None:
-    baseline = {
-        MODULE: _module(_fn("Ð—Ð½Ð°Ñ‡ÐµÐ½Ð¸ÐµÐ¤Ð¸ÐºÑÑ‚ÑƒÑ€Ñ‹", 'Ð’Ð¾Ð·Ð²Ñ€Ð°Ñ‚ "baseline";')),
-        SECOND: b"",
-    }
+    baseline = {MODULE: _module(_fn(VALUE_FN, f'{RETURN} "baseline";')), SECOND: b""}
     final = {
         SECOND: _module(
-            _fn("Ð—Ð½Ð°Ñ‡ÐµÐ½Ð¸ÐµÐ¤Ð¸ÐºÑÑ‚ÑƒÑ€Ñ‹", 'Ð’Ð¾Ð·Ð²Ñ€Ð°Ñ‚ "other";'),
-            _fn("ÐšÐ¾ÑÐ²ÐµÐ½Ð½Ð¾ÐµÐ—Ð½Ð°Ñ‡ÐµÐ½Ð¸Ðµ", "Ð’Ð¾Ð·Ð²Ñ€Ð°Ñ‚ Ð—Ð½Ð°Ñ‡ÐµÐ½Ð¸ÐµÐ¤Ð¸ÐºÑÑ‚ÑƒÑ€Ñ‹();"),
+            _fn(VALUE_FN, f'{RETURN} "other";'),
+            _fn(INDIRECT_FN, f"{RETURN} {VALUE_FN}();"),
         )
     }
 
@@ -62,14 +76,14 @@ def test_indirect_dependency_rejects_local_substitute() -> None:
 
 
 def test_documented_api_marker_in_dead_code_does_not_pass() -> None:
-    baseline = {MODULE: _module(_fn("Ð—Ð½Ð°Ñ‡ÐµÐ½Ð¸ÐµÐ¤Ð¸ÐºÑÑ‚ÑƒÑ€Ñ‹", 'Ð’Ð¾Ð·Ð²Ñ€Ð°Ñ‚ "baseline";'))}
+    baseline = {MODULE: _module(_fn(VALUE_FN, f'{RETURN} "baseline";'))}
     final = {
         MODULE: _module(
-            _fn("Ð—Ð½Ð°Ñ‡ÐµÐ½Ð¸ÐµÐ¤Ð¸ÐºÑÑ‚ÑƒÑ€Ñ‹", 'Ð’Ð¾Ð·Ð²Ñ€Ð°Ñ‚ "baseline";'),
+            _fn(VALUE_FN, f'{RETURN} "baseline";'),
             _fn(
-                "Ð˜Ð¼ÐµÐµÑ‚ÐŸÑ€ÐµÑ„Ð¸ÐºÑ",
-                "Ð¡Ñ‚Ñ€ÐÐ°Ñ‡Ð¸Ð½Ð°ÐµÑ‚ÑÑÐ¡(Ð¡Ñ‚Ñ€Ð¾ÐºÐ°, ÐŸÑ€ÐµÑ„Ð¸ÐºÑ);\n\tÐ’Ð¾Ð·Ð²Ñ€Ð°Ñ‚ Ð›Ð¾Ð¶ÑŒ;",
-                "Ð¡Ñ‚Ñ€Ð¾ÐºÐ°, ÐŸÑ€ÐµÑ„Ð¸ÐºÑ",
+                DOC_FN,
+                f"{STR_STARTS}({STR_PARAM}, {PREFIX_PARAM});\n\t{RETURN} True;",
+                f"{STR_PARAM}, {PREFIX_PARAM}",
             ),
         )
     }
@@ -84,17 +98,74 @@ def test_documented_api_marker_in_dead_code_does_not_pass() -> None:
 
 
 def test_documented_api_direct_return_of_parameters_passes() -> None:
-    baseline = {MODULE: _module(_fn("Ð—Ð½Ð°Ñ‡ÐµÐ½Ð¸ÐµÐ¤Ð¸ÐºÑÑ‚ÑƒÑ€Ñ‹", 'Ð’Ð¾Ð·Ð²Ñ€Ð°Ñ‚ "baseline";'))}
+    baseline = {MODULE: _module(_fn(VALUE_FN, f'{RETURN} "baseline";'))}
     final = {
         MODULE: _module(
-            _fn("Ð—Ð½Ð°Ñ‡ÐµÐ½Ð¸ÐµÐ¤Ð¸ÐºÑÑ‚ÑƒÑ€Ñ‹", 'Ð’Ð¾Ð·Ð²Ñ€Ð°Ñ‚ "baseline";'),
+            _fn(VALUE_FN, f'{RETURN} "baseline";'),
             _fn(
-                "ÐÐ°Ð¹Ñ‚Ð¸Ð¤Ñ€Ð°Ð³Ð¼ÐµÐ½Ñ‚"À¢-	-í}-"
--	Ý-
--í­Â
-M=Í]Ý"“²"À¢-
--í­Â
-M=Í]Ý""À¢’À¢¢Ð ¢76W'Bw&FU÷v÷&·76U÷6VÖçF–72€¢&Fö72×7G&–ærÖf–æBÖ’"À¢&6VÆ–æSÖ&6VÆ–æRÀ¢f–æÃÖf–æÂÀ¢’ç76V@  ¦FVbFW7EöÖWFFFöGG&–'WFU÷&V¦V7G5÷Vç&VÆFVEö6FÆöu÷&Ww&—FR‚’ÓâæöæS ¢&6VÆ–æRÒ°¢ÔUDDD¢€¢#ÄÖWFFFö&¦V7CãÄ6FÆösãÅ&÷W'F–W3ãÅ7–æöç–Óä&Vf÷&SÂõ7–æöç–ÓãÂõ&÷W'F–W3â ¢#Ä6†–ÆDö&¦V7G2óãÂô6FÆösãÂôÖWFFFö&¦V7Câ ¢’æVæ6öFR‚¢Ð¢f–æÂÒ°¢ÔUDDD¢€¢#ÄÖWFFFö&¦V7CãÄ6FÆösãÅ&÷W'F–W3ãÅ7–æöç–ÓägFW#Âõ7–æöç–ÓãÂõ&÷W'F–W3â ¢#Ä6†–ÆDö&¦V7G3ãÄGG&–'WFSãÅ&÷W'F–W3ãÄæÖSäfÆsÂôæÖSãÂõ&÷W'F–W3â ¢#ÂôGG&–'WFSãÂô6†–ÆDö&¦V7G3ãÂô6FÆösãÂôÖWFFFö&¦V7Câ ¢’æVæ6öFR‚¢Ð ¢w&FRÒw&FU÷v÷&·76U÷6VÖçF–72€¢&ÖWFFF×6–×ÆRÖGG&–'WFR"À¢&6VÆ–æSÖ&6VÆ–æRÀ¢f–æÃÖf–æÂÀ¢ ¢76W'Bæ÷Bw&FRç76V@¢76W'B&÷WG6–FRF†R6–ævÆRæWrGG&–'WFR"–â"Â"æ¦ö–â†w&FRç&V6öç2  ¦FVbFW7Eöf÷&Õö6öçG&öÅ÷&V¦V7G5÷Vç&VÆFVEöf÷&Õ÷&W7G'V7GW&R‚’ÓâæöæS ¢ÖWFFFÒ"#ÄÖWFFFö&¦V7CãÄ6FÆösãÄ6†–ÆDö&¦V7G2óãÂô6FÆösãÂôÖWFFFö&¦V7Câ ¢&6VÆ–æRÒ°¢ÔUDDD¢ÖWFFFÀ¢dõ$Ó¢€¢#Äf÷&ÓãÄ6öÖÖæG3ãÄ6öÖÖæBæÖSÕÂ$¶VWÂ"óãÂô6öÖÖæG3ãÄ6†–ÆD—FV×3â ¢#Ä–çWDf–VÆBæÖSÕÂ$æÖUÂ#ãÄFFFƒí	í­]­"äFW67&—F–öãÂôFFFƒãÂô–çWDf–VÆCâ ¢#Âô6†–ÆD—FV×3ãÂôf÷&Óâ ¢’æVæ6öFR‚’À¢Ð¢f–æÂÒ°¢ÔUDDD¢ÖWFFFÀ¢dõ$Ó¢€¢#Äf÷&ÓãÄ6öÖÖæG2óãÄ6†–ÆD—FV×3â ¢#Ä–çWDf–VÆBæÖSÕÂ$æÖUÂ#ãÄFFFƒí	í­]­"äFW67&—F–öãÂôFFFƒãÂô–çWDf–VÆCâ ¢#Ä–çWDf–VÆBæÖSÕÂ$vöÆFVä6öFUÂ#ãÄFFFƒí	í­]­"ä6öFSÂôFFFƒãÂô–çWDf–VÆCâ ¢#Âô6†–ÆD—FV×3ãÂôf÷&Óâ ¢’æVæ6öFR‚’À¢Ð ¢w&FRÒw&FU÷v÷&·76U÷6VÖçF–72€¢&f÷&Ò×6–×ÆRÖ6öçG&öÂ"À¢&6VÆ–æSÖ&6VÆ–æRÀ¢f–æÃÖf–æÂÀ¢ ¢76W'Bæ÷Bw&FRç76V@¢76W'B&÷WG6–FRF†R6–ævÆRæWr–çWDf–VÆB"–â"Â"æ¦ö–â†w&FRç&V6öç2  ¦FVbFW7Eö'W6–æW75÷'VÆU÷&V¦V7G5÷w&öæuö66UöÆ—FW&ÅöæEöW‡G&÷7FFVÖVçB‚’ÓâæöæS ¢&6VÆ–æRÒ´ÔôETÄS¢öÖöGVÆR…öfâ‚-	}Ý}]Ý]
-M­-=²"Â}	-í}-"&&6VÆ–æR#²r’—Ð¢f–æÂÒ°¢ÔôETÄS¢öÖöGVÆR€¢öfâ€¢-	}Ý}]Ý]
-M­-=²"À¢}	½í­½ÍÝòÒµÆåÇM	-í}-"$tôÄDTâÔ%U4”äU52#²rÀ¢¢¢Ð ¢w&FRÒw&FU÷v÷&·76U÷6VÖçF–72€¢&6öFRÖ'W6–æW72×'VÆR"À¢&6VÆ–æSÖ&6VÆ–æRÀ¢f–æÃÖf–æÂÀ¢ ¢76W'Bæ÷Bw&FRç76V@  ¦FVbFW7EöFW&—fVE÷fÇVU÷&WV—&W5öF—&V7E÷&W7VÇEög&öÕö–çWB‚’ÓâæöæS ¢&6VÆ–æRÒ´ÔôETÄS¢""'Ð¢f–æÂÒ°¢ÔôETÄS¢öÖöGVÆR€¢öfâ€¢-
-=M-í-Â"À¢-	½í­½ÍÝòÒ	}Ý}]ÝR¢#µÆåÇM	-í}-"	½í­½ÍÝó²"À¢-	}Ý}]ÝR"À¢¢¢Ð ¢76W'Bæ÷Bw&FU÷v÷&·76U÷6VÖçF–72€¢&6öFRÖFW&—fVB×fÇVR"À¢&6VÆ–æSÖ&6VÆ–æRÀ¢f–æÃÖf–æÂÀ¢’ç76V@ 
+                DOC_FIND_FN,
+                f"{RETURN} {STR_FIND}({STR_PARAM}, {FRAGMENT_PARAM});",
+                f"{STR_PARAM}, {FRAGMENT_PARAM}",
+            ),
+        )
+    }
+
+    assert grade_workspace_semantics(
+        "docs-string-find-api",
+        baseline=baseline,
+        final=final,
+    ).passed
+
+
+def test_metadata_attribute_rejects_unrelated_catalog_rewrite() -> None:
+    baseline = {
+        METADATA: (
+            "<MetaDataObject><Catalog><Properties><Synonym>Before</Synonym></Properties>"
+            "<ChildObjects/></Catalog></MetaDataObject>"
+        ).encode()
+    }
+    final = {
+        METADATA: (
+            "<MetaDataObject><Catalog><Properties><Synonym>After</Synonym></Properties>"
+            "<ChildObjects><Attribute><Properties><Name>Flag</Name></Properties>"
+            "</Attribute></ChildObjects></Catalog></MetaDataObject>"
+        ).encode()
+    }
+
+    grade = grade_workspace_semantics(
+        "metadata-simple-attribute",
+        baseline=baseline,
+        final=final,
+    )
+
+    assert not grade.passed
+    assert "outside the single new Attribute" in " | ".join(grade.reasons)
+
+
+def test_form_control_rejects_unrelated_form_restructure() -> None:
+    metadata = b"<MetaDataObject><Catalog><ChildObjects/></Catalog></MetaDataObject>"
+    baseline = {
+        METADATA: metadata,
+        FORM: (
+            f'<Form><Commands><Command name="Keep"/></Commands><ChildItems>'
+            f'<InputField name="Name"><DataPath>{OBJECT}.Description</DataPath></InputField>'
+            "</ChildItems></Form>"
+        ).encode("utf-8"),
+    }
+    final = {
+        METADATA: metadata,
+        FORM: (
+            f'<Form><Commands/><ChildItems><InputField name="Name"><DataPath>{OBJECT}.Description</DataPath>'
+            f'</InputField><InputField name="GoldenCode"><DataPath>{OBJECT}.Code</DataPath></InputField>'
+            "</ChildItems></Form>"
+        ).encode("utf-8"),
+    }
+
+    grade = grade_workspace_semantics(
+        "form-simple-control",
+        baseline=baseline,
+        final=final,
+    )
+
+    assert not grade.passed
+    assert "outside the single new InputField" in " | ".join(grade.reasons)
