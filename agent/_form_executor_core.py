@@ -478,21 +478,27 @@ class FormExecutor:
             controls=controls,
         )
         working = policy.state
-        if (
-            policy.decision is not MutationUpdateDecision.SKIPPED
-            or policy.classification.mutation_class is not MutationClass.FORM_INTERFACE_ONLY
-            or policy.classification.database_update_required is not DatabaseUpdateRequirement.NO
-            or policy.update_called
-        ):
+        policy_shape_valid = (
+            policy.classification.mutation_class is MutationClass.FORM_INTERFACE_ONLY
+            and policy.classification.database_update_required is DatabaseUpdateRequirement.YES
+            and policy.update_called
+        )
+        if policy.decision is not MutationUpdateDecision.UPDATED or not policy_shape_valid:
+            blocked = policy.decision in {
+                MutationUpdateDecision.BLOCKED,
+                MutationUpdateDecision.UNKNOWN,
+                MutationUpdateDecision.SKIPPED,
+            } or not policy_shape_valid
             return await finish_failure(
                 self._workspace,
                 working,
                 attempt_id=attempt_id,
                 now=now,
                 reason=(
-                    "form database-update policy did not prove form-only/no-update completion: "
-                    f"{policy.decision.value}/"
-                    f"{policy.classification.mutation_class.value}/"
+                    "form database-update policy did not prove completion: "
+                    f"{policy.decision.value}: {policy.reason}; "
+                    f"class={policy.classification.mutation_class.value}; "
+                    f"database_update_required="
                     f"{policy.classification.database_update_required.value}; "
                     f"update_called={policy.update_called}"
                 ),
@@ -500,7 +506,8 @@ class FormExecutor:
                 attempt_snapshot=attempt_snapshot,
                 mutations=(mutation,),
                 rollback=False,
-                blocked=True,
+                unknown=policy.decision is MutationUpdateDecision.UNKNOWN,
+                blocked=blocked,
             )
 
         try:
@@ -691,7 +698,10 @@ class FormExecutor:
             ExecutionDecision.SUCCEEDED,
             working,
             attempt_id,
-            "semantic managed-form edit loaded, passed Designer, and was re-attested",
+            (
+                "semantic managed-form edit loaded, synchronized database configuration, "
+                "passed Designer, and was re-attested"
+            ),
             task_baseline,
             attempt_snapshot,
             final_diff,

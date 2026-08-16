@@ -83,6 +83,7 @@ class _FormExecutorTools:
                 mcp.require(CapabilityName.DUMP_OBJECTS),
                 mcp.require(CapabilityName.LOAD_CHANGES),
                 cli.require(CapabilityName.CHECK_CONFIGURATION),
+                cli.require(CapabilityName.UPDATE_DATABASE),
                 enterprise.require(CapabilityName.RUN_TEST),
             )
         )
@@ -326,7 +327,7 @@ async def test_real_onec_managed_form_semantic_edit_and_enterprise_attestation(
 
         assert execution.decision.value == "succeeded", execution.reason
         assert execution.state.status is TaskStatus.VERIFYING
-        assert tools.update_database_calls == 0
+        assert tools.update_database_calls == 1
         assert len(execution.source_mutations) == 1
         assert execution.source_mutations[0].path == FORM
         assert any(

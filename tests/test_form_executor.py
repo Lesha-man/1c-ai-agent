@@ -52,6 +52,7 @@ from tools.onec import (
     OperationResult,
     OperationScope,
     OperationStatus,
+    ResourceKind,
     ResourceRef,
     Retryability,
     SourcePath,
@@ -67,6 +68,7 @@ FORM_WS = form_source_path(TARGET, REQUEST.form_name)
 FORM = SourcePath(FORM_WS.value)
 OBJECT = SourcePath("Catalogs/GoldenItem.xml")
 OBJECT_WS = WorkspacePath(OBJECT.value)
+CONFIGURATION = ResourceRef(ResourceKind.CONFIGURATION, "infobase-configuration")
 BASE_FORM = (
     b"<Form><ChildItems><InputField name='Name'>"
     b"<DataPath>\xd0\x9e\xd0\xb1\xd1\x8a\xd0\xb5\xd0\xba\xd1\x82.Description</DataPath>"
@@ -233,6 +235,7 @@ class FakePlatformTools:
                 _cap(CapabilityName.DUMP_OBJECTS, MutationEffect.WORKSPACE, partial=True),
                 _cap(CapabilityName.LOAD_CHANGES, MutationEffect.INFOBASE, partial=True),
                 _cap(CapabilityName.CHECK_CONFIGURATION, MutationEffect.READ_ONLY),
+                _cap(CapabilityName.UPDATE_DATABASE, MutationEffect.INFOBASE),
                 _cap(CapabilityName.RUN_TEST, MutationEffect.INFOBASE),
             )
         )
@@ -316,7 +319,20 @@ class FakePlatformTools:
     async def update_database(self, controls: OperationControls) -> OperationResult[None]:
         del controls
         self.calls.append("update_database")
-        raise AssertionError("form-only executor must never call UpdateDBCfg")
+        return OperationResult(
+            CapabilityName.UPDATE_DATABASE,
+            OperationStatus.SUCCEEDED,
+            0.01,
+            OperationScope.full(),
+            affected_resources=(CONFIGURATION,),
+            evidence=(
+                ToolEvidenceRef(
+                    "update",
+                    ToolEvidenceKind.NATIVE_RESULT,
+                    "memory://database-update",
+                ),
+            ),
+        )
 
 
 def _cap(
@@ -420,7 +436,7 @@ def _state_and_plan() -> tuple[TaskState, Plan]:
 
 
 @pytest.mark.asyncio
-async def test_form_executor_loads_exact_form_scope_and_never_updates_database() -> None:
+async def test_form_executor_loads_exact_form_scope_and_updates_database_once() -> None:
     workspace = FormWorkspace()
     platform = FakePlatformTools(workspace)
     forms = FakeFormTools(workspace)
@@ -445,9 +461,9 @@ async def test_form_executor_loads_exact_form_scope_and_never_updates_database()
         "dump_objects",
         "load_changes",
         "check_configuration",
+        "update_database",
         "dump_objects",
     ]
-    assert "update_database" not in platform.calls
     assert forms.calls == [
         "analyze_form",
         "add_bound_input_field",

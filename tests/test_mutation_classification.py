@@ -148,7 +148,7 @@ class FakeUpdateTools:
         (
             ("Catalogs/Products/Forms/ItemForm/Ext/Form.xml",),
             MutationClass.FORM_INTERFACE_ONLY,
-            DatabaseUpdateRequirement.NO,
+            DatabaseUpdateRequirement.YES,
         ),
         (
             ("CommonModules/Calculation/Ext/Module.bsl", "Catalogs/Products.xml"),
@@ -271,6 +271,25 @@ async def test_structural_policy_updates_exactly_once_and_records_tool_outcome()
     assert attempt is not None
     assert attempt.tool_outcomes[-1].capability is CapabilityName.UPDATE_DATABASE
     assert attempt.tool_outcomes[-1].evidence_ids
+
+
+@pytest.mark.asyncio
+async def test_form_policy_updates_exactly_once_before_enterprise_acceptance() -> None:
+    tools = FakeUpdateTools()
+    result = await enforce_database_update_policy(
+        cast(OneCTools, tools),
+        _state(),
+        _diff("Catalogs/Products/Forms/ItemForm/Ext/Form.xml"),
+        attempt_id="attempt-26",
+        operation_id="attempt-26:update-form-database",
+        now=NOW,
+        planned_change_class=PlanChangeClass.FORM,
+    )
+    assert result.classification.mutation_class is MutationClass.FORM_INTERFACE_ONLY
+    assert result.classification.database_update_required is DatabaseUpdateRequirement.YES
+    assert result.decision is MutationUpdateDecision.UPDATED
+    assert result.update_called
+    assert tools.update_calls == 1
 
 
 @pytest.mark.asyncio
