@@ -16,7 +16,14 @@ from agent.discovery import (
     DiscoverySourceKind,
 )
 from tests.golden.instrumentation import instrument_local_session
-from tools.model import ModelFinishReason, ModelRequest, ModelTurnResult, ModelUsage
+from tests.golden.paid_budget import PaidBudgetLedger, PaidModelBudget, activate_paid_budget
+from tools.model import (
+    ModelFailureKind,
+    ModelFinishReason,
+    ModelRequest,
+    ModelTurnResult,
+    ModelUsage,
+)
 from tools.onec import (
     CapabilityName,
     OperationResult,
@@ -42,8 +49,12 @@ def _model_result(*, input_tokens: int = 10, output_tokens: int = 5) -> ModelTur
 
 
 class FakeModel:
+    def __init__(self) -> None:
+        self.calls = 0
+
     async def invoke(self, request: ModelRequest, controls: Any) -> ModelTurnResult:
         del request, controls
+        self.calls += 1
         return _model_result()
 
 
@@ -116,6 +127,18 @@ def _session() -> Any:
     )
 
 
+def _ledger(*, turns: int = 4) -> PaidBudgetLedger:
+    return PaidBudgetLedger(
+        PaidModelBudget(
+            max_model_turns=turns,
+            max_input_tokens=80,
+            max_output_tokens=40,
+            input_token_allowance_per_call=20,
+            output_token_allowance_per_call=10,
+        )
+    )
+
+
 def _discovery() -> DiscoveryBundle:
     provenance = DiscoveryProvenance(
         "official-docs:its.1c.ru",
@@ -149,19 +172,23 @@ def _discovery() -> DiscoveryBundle:
 @pytest.mark.asyncio
 async def test_instrumentation_records_model_tool_and_consumed_documentation() -> None:
     session = _session()
-    telemetry = instrument_local_session(session)
-
-    await session.model.invoke(cast(Any, None), cast(Any, None))
-    await session.recovery._tools.dump_objects()
-    await session.runner._planner.plan(
-        None,
-        _discovery(),
-        now="2026-08-16T00:00:00Z",
-        operation_controls=cast(Any, None),
-    )
+    ledger = _ledger()
+    with activate_paid_budget(ledger, "golden-test"):
+        telemetry = instrument_local_session(session)
+        await session.model.invoke(cast(Any, None), cast(Any, None))
+        await session.recovery._tools.dump_objects()
+        await session.runner._planner.plan(
+            None,
+            _discovery(),
+            now="2026-08-16T00:00:00Z",
+            operation_controls=cast(Any, None),
+        )
 
     assert telemetry.model.turns == 1
     assert telemetry.model.usage() == (10, 5, 15, None)
+    assert ledger.dispatched_calls == 1
+    assert ledger.charged_input_tokens == 10
+    assert ledger.charged_output_tokens == 5
     assert telemetry.tools.count(CapabilityName.DUMP_OBJECTS) == 1
     assert telemetry.tools.full_count(CapabilityName.DUMP_OBJECTS) == 1
     assert telemetry.tools.duration(CapabilityName.DUMP_OBJECTS) == 0.4
@@ -171,15 +198,47 @@ async def test_instrumentation_records_model_tool_and_consumed_documentation() -
 
 
 @pytest.mark.asyncio
+async def test_missing_paid_budget_fails_closed_before_provider_dispatch() -> None:
+    session = _session()
+    telemetry = instrument_local_session(session)
+
+    result = await session.model.invoke(cast(Any, None), cast(Any, None))
+
+    assert result.failure is not None
+    assert result.failure.kind is ModelFailureKind.CONFIGURATION
+    assert session.model.calls == 0
+    assert telemetry.model.turns == 0
+
+
+@pytest.mark.asyncio
+async def test_paid_budget_refusal_happens_before_provider_dispatch() -> None:
+    session = _session()
+    ledger = _ledger(turns=1)
+    with activate_paid_budget(ledger, "golden-test"):
+        telemetry = instrument_local_session(session)
+        first = await session.model.invoke(cast(Any, None), cast(Any, None))
+        second = await session.model.invoke(cast(Any, None), cast(Any, None))
+
+    assert first.succeeded
+    assert second.failure is not None
+    assert second.failure.kind is ModelFailureKind.CONFIGURATION
+    assert session.model.calls == 1
+    assert telemetry.model.turns == 1
+    assert ledger.dispatched_calls == 1
+    assert ledger.prevented_calls == 1
+    assert ledger.stop_reason == "max-model-turns"
+
+
+@pytest.mark.asyncio
 async def test_declared_designer_fault_corrupts_only_first_initial_authoring() -> None:
     session = _session()
-    telemetry = instrument_local_session(
-        session,
-        fault_profile="first-attempt-syntax-error",
-    )
-
-    first = await session.runner._authoring.author(None, None)
-    second = await session.runner._authoring.author(None, None)
+    with activate_paid_budget(_ledger(), "golden-test"):
+        telemetry = instrument_local_session(
+            session,
+            fault_profile="first-attempt-syntax-error",
+        )
+        first = await session.runner._authoring.author(None, None)
+        second = await session.runner._authoring.author(None, None)
 
     assert telemetry.fault_injected
     assert first.edits[0].content.endswith("Если Тогда\n")

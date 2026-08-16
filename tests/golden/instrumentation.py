@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 from typing import Any, cast
@@ -8,7 +9,13 @@ from agent._executor_types import SourceEdit
 from agent._planner_types import PlanningResult
 from agent.authoring import InitialAuthoringDecision, InitialAuthoringResult
 from agent.discovery import DiscoveryBundle, DiscoverySourceKind
-from tools.model import DEFAULT_MODEL_CONTROLS, ModelControls, ModelRequest, ModelTurnResult
+from tools.model import (
+    DEFAULT_MODEL_CONTROLS,
+    ModelControls,
+    ModelFailureKind,
+    ModelRequest,
+    ModelTurnResult,
+)
 from tools.onec import (
     DEFAULT_CONTROLS,
     CapabilityName,
@@ -21,6 +28,12 @@ from tools.onec import (
     OperationStatus,
     Retryability,
     ScopeKind,
+)
+
+from .paid_budget import (
+    _BUDGET_DENIAL_MESSAGE,
+    PaidBudgetContext,
+    current_paid_budget_context,
 )
 
 _TOOL_METHODS: Mapping[str, CapabilityName] = {
@@ -128,14 +141,16 @@ def instrument_local_session(
     *,
     fault_profile: str | None = None,
 ) -> SessionTelemetry:
-    """Observe one already-composed local session without changing its normal semantics.
+    """Observe one already-composed live session and enforce its paid-call allowance.
 
-    Declared Golden fault profiles are the only exception: they inject a deterministic
-    first-attempt failure before the product repair loop, never a repair or a success.
+    A live benchmark must activate an externally supplied paid-budget context before
+    instrumentation. Declared Golden fault profiles remain the only product-semantic
+    exception: they inject a deterministic first-attempt failure, never a repair or success.
     """
 
+    budget_context = current_paid_budget_context()
     telemetry = SessionTelemetry(fault_profile=fault_profile)
-    _instrument_model(session, telemetry)
+    _instrument_model(session, telemetry, budget_context)
     _instrument_planner(session, telemetry)
     _instrument_tools(session, telemetry)
     if fault_profile == _DESIGNER_FAULT:
@@ -145,7 +160,11 @@ def instrument_local_session(
     return telemetry
 
 
-def _instrument_model(session: object, telemetry: SessionTelemetry) -> None:
+def _instrument_model(
+    session: object,
+    telemetry: SessionTelemetry,
+    budget_context: PaidBudgetContext | None,
+) -> None:
     model = getattr(session, "model", None)
     original = getattr(model, "invoke", None)
     if model is None or original is None:
@@ -155,7 +174,28 @@ def _instrument_model(session: object, telemetry: SessionTelemetry) -> None:
         request: ModelRequest,
         controls: ModelControls = DEFAULT_MODEL_CONTROLS,
     ) -> ModelTurnResult:
-        result = cast(ModelTurnResult, await original(request, controls))
+        if budget_context is None:
+            return ModelTurnResult.failed(
+                kind=ModelFailureKind.CONFIGURATION,
+                message="live Golden model call refused because no paid budget was supplied",
+                duration_seconds=0.0,
+            )
+        reservation = budget_context.ledger.reserve(budget_context.task_id)
+        if reservation is None:
+            return ModelTurnResult.failed(
+                kind=ModelFailureKind.CONFIGURATION,
+                message=_BUDGET_DENIAL_MESSAGE,
+                duration_seconds=0.0,
+            )
+        try:
+            result = cast(ModelTurnResult, await original(request, controls))
+        except asyncio.CancelledError:
+            budget_context.ledger.settle_unknown(reservation)
+            raise
+        except Exception:
+            budget_context.ledger.settle_unknown(reservation)
+            raise
+        budget_context.ledger.settle(reservation, result)
         telemetry.model.record(result)
         return result
 

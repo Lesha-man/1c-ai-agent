@@ -1,0 +1,226 @@
+name: Targeted Golden Paid Benchmark
+
+on:
+  workflow_dispatch:
+    inputs:
+      product_ref:
+        description: Same-repository candidate branch to benchmark
+        required: true
+        default: main
+        type: string
+      config_path:
+        description: Runner-local Product Alpha runtime config (prefer outside checkout)
+        required: true
+        type: string
+      mode:
+        description: Paid benchmark scope
+        required: true
+        default: targeted
+        type: choice
+        options:
+          - targeted
+          - regression-subset
+          - full-pack
+      task_ids:
+        description: One task ID, or comma-separated regression task IDs
+        required: false
+        type: string
+      max_model_turns:
+        description: Hard dispatched-model-call limit
+        required: true
+        default: 4
+        type: number
+      max_paid_input_tokens:
+        description: Hard cumulative input-token allowance
+        required: true
+        default: 150000
+        type: number
+      max_paid_output_tokens:
+        description: Hard cumulative output-token allowance
+        required: true
+        default: 30000
+        type: number
+      input_token_allowance_per_call:
+        description: Conservative input reservation per provider dispatch
+        required: true
+        default: 75000
+        type: number
+      output_token_allowance_per_call:
+        description: Conservative output reservation per provider dispatch
+        required: true
+        default: 16000
+        type: number
+      confirm_paid_live_run:
+        description: I authorize paid model calls and disposable real-1C execution
+        required: true
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: golden-paid-${{ github.repository }}
+  cancel-in-progress: false
+
+jobs:
+  paid-golden:
+    runs-on: [self-hosted, Windows, X64, onec, integration]
+    timeout-minutes: 120
+    environment: live-benchmark
+    env:
+      MAX_WORKFLOW_TURNS: '40'
+      MAX_WORKFLOW_INPUT_TOKENS: '2000000'
+      MAX_WORKFLOW_OUTPUT_TOKENS: '400000'
+      MAX_WORKFLOW_INPUT_PER_CALL: '250000'
+      MAX_WORKFLOW_OUTPUT_PER_CALL: '64000'
+    steps:
+      - name: Require default-branch workflow definition
+        shell: powershell
+        run: |
+          if ("${{ github.ref }}" -ne "refs/heads/main") {
+              throw "Dispatch this protected workflow from main, then use product_ref for candidate code."
+          }
+
+      - name: Require explicit owner authorization
+        shell: powershell
+        run: |
+          if ("${{ inputs.confirm_paid_live_run }}" -ne "true") {
+              throw "Paid Golden run was not explicitly authorized."
+          }
+
+      - name: Enforce workflow-owned budget ceilings
+        shell: powershell
+        run: |
+          $ErrorActionPreference = "Stop"
+          $turns = [int64]"${{ inputs.max_model_turns }}"
+          $inputTokens = [int64]"${{ inputs.max_paid_input_tokens }}"
+          $outputTokens = [int64]"${{ inputs.max_paid_output_tokens }}"
+          $inputPerCall = [int64]"${{ inputs.input_token_allowance_per_call }}"
+          $outputPerCall = [int64]"${{ inputs.output_token_allowance_per_call }}"
+          if (
+              $turns -le 0 -or $turns -gt [int64]$env:MAX_WORKFLOW_TURNS -or
+              $inputTokens -le 0 -or
+              $inputTokens -gt [int64]$env:MAX_WORKFLOW_INPUT_TOKENS -or
+              $outputTokens -le 0 -or
+              $outputTokens -gt [int64]$env:MAX_WORKFLOW_OUTPUT_TOKENS -or
+              $inputPerCall -le 0 -or
+              $inputPerCall -gt [int64]$env:MAX_WORKFLOW_INPUT_PER_CALL -or
+              $outputPerCall -le 0 -or
+              $outputPerCall -gt [int64]$env:MAX_WORKFLOW_OUTPUT_PER_CALL -or
+              $inputPerCall -gt $inputTokens -or
+              $outputPerCall -gt $outputTokens
+          ) {
+              throw "Requested paid budget exceeds the owner-controlled workflow ceiling."
+          }
+
+      - name: Validate requested task scope
+        shell: powershell
+        run: |
+          $mode = "${{ inputs.mode }}"
+          $taskIds = "${{ inputs.task_ids }}".Trim()
+          if ($mode -eq "targeted" -and ($taskIds -eq "" -or $taskIds.Contains(","))) {
+              throw "Targeted mode requires exactly one task ID."
+          }
+          if ($mode -eq "regression-subset" -and $taskIds -eq "") {
+              throw "Regression-subset mode requires explicit task IDs."
+          }
+          if ($mode -eq "full-pack" -and $taskIds -ne "") {
+              throw "Full-pack mode must not declare task IDs."
+          }
+
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.product_ref }}
+
+      - name: Verify candidate is a same-repository branch
+        shell: powershell
+        env:
+          PRODUCT_REF: ${{ inputs.product_ref }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          & git check-ref-format --branch $env:PRODUCT_REF
+          if ($LASTEXITCODE -ne 0) {
+              throw "product_ref must be a valid branch name."
+          }
+          $remote = (& git ls-remote --heads origin "refs/heads/$env:PRODUCT_REF").Trim()
+          if ($LASTEXITCODE -ne 0 -or $remote -eq "") {
+              throw "product_ref must name a branch in this repository, not a fork/pull ref."
+          }
+          $remoteSha = ($remote -split "\s+")[0].ToLowerInvariant()
+          $headSha = (& git rev-parse HEAD).Trim().ToLowerInvariant()
+          if ($remoteSha -ne $headSha) {
+              throw "Checked-out HEAD does not match the same-repository branch tip."
+          }
+
+      - name: Install benchmark dependencies
+        shell: powershell
+        run: |
+          python -m pip install -e ".[dev]" -r .\integrations\onec_mcp\requirements.txt
+          if ($LASTEXITCODE -ne 0) {
+              throw "Benchmark dependency install failed."
+          }
+
+      - name: Run bounded paid benchmark
+        shell: powershell
+        env:
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
+          CONFIG_PATH: ${{ inputs.config_path }}
+          RUN_MODE: ${{ inputs.mode }}
+          TASK_IDS: ${{ inputs.task_ids }}
+          MAX_MODEL_TURNS: ${{ inputs.max_model_turns }}
+          MAX_PAID_INPUT: ${{ inputs.max_paid_input_tokens }}
+          MAX_PAID_OUTPUT: ${{ inputs.max_paid_output_tokens }}
+          INPUT_PER_CALL: ${{ inputs.input_token_allowance_per_call }}
+          OUTPUT_PER_CALL: ${{ inputs.output_token_allowance_per_call }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $commit = (git rev-parse HEAD).Trim()
+          $output = Join-Path $env:RUNNER_TEMP (
+              "golden-paid-{0}-{1}" -f $env:GITHUB_RUN_ID, $env:GITHUB_RUN_ATTEMPT
+          )
+          if (Test-Path -LiteralPath $output) {
+              throw "Refusing to reuse an existing paid benchmark output directory."
+          }
+          $args = @(
+              ".\scripts\run-product-alpha-benchmark.py",
+              "--config", $env:CONFIG_PATH,
+              "--output", $output,
+              "--product-commit", $commit,
+              "--max-model-turns", $env:MAX_MODEL_TURNS,
+              "--max-paid-input-tokens", $env:MAX_PAID_INPUT,
+              "--max-paid-output-tokens", $env:MAX_PAID_OUTPUT,
+              "--input-token-allowance-per-call", $env:INPUT_PER_CALL,
+              "--output-token-allowance-per-call", $env:OUTPUT_PER_CALL,
+              "--confirm-paid-live-run"
+          )
+          if ($env:RUN_MODE -eq "full-pack") {
+              $args += "--full-pack"
+          }
+          elseif ($env:RUN_MODE -eq "targeted") {
+              $args += @("--task", $env:TASK_IDS.Trim())
+          }
+          else {
+              foreach ($task in $env:TASK_IDS.Split(",")) {
+                  $normalized = $task.Trim()
+                  if ($normalized -ne "") {
+                      $args += @("--regression-task", $normalized)
+                  }
+              }
+          }
+          & python @args
+          $exitCode = $LASTEXITCODE
+          "GOLDEN_PAID_OUTPUT=$output" | Out-File -FilePath $env:GITHUB_ENV -Append
+          if ($exitCode -ne 0) {
+              throw "Paid Golden benchmark failed with exit code $exitCode."
+          }
+
+      - name: Upload paid benchmark evidence
+        if: always() && env.GOLDEN_PAID_OUTPUT != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: golden-paid-results-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ env.GOLDEN_PAID_OUTPUT }}
+          if-no-files-found: error
+          retention-days: 30
