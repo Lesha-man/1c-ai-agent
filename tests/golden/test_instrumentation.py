@@ -64,15 +64,11 @@ class FakeTools:
         del args, kwargs
         raise AssertionError("not called")
 
-    async def check_configuration(
-        self, *args: Any, **kwargs: Any
-    ) -> OperationResult[None]:
+    async def check_configuration(self, *args: Any, **kwargs: Any) -> OperationResult[None]:
         del args, kwargs
         raise AssertionError("not called")
 
-    async def update_database(
-        self, *args: Any, **kwargs: Any
-    ) -> OperationResult[None]:
+    async def update_database(self, *args: Any, **kwargs: Any) -> OperationResult[None]:
         del args, kwargs
         raise AssertionError("not called")
 
@@ -168,6 +164,7 @@ async def test_instrumentation_records_model_tool_and_consumed_documentation() -
     assert telemetry.model.usage() == (10, 5, 15, None)
     assert telemetry.tools.count(CapabilityName.DUMP_OBJECTS) == 1
     assert telemetry.tools.duration(CapabilityName.DUMP_OBJECTS) == 0.4
+    assert telemetry.tools.full_configuration_round_trips == 1
     assert telemetry.planner_model_turns == 2
     assert telemetry.documentation_consumption("b" * 64) == ("plan:plan-1",)
 

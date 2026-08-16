@@ -5,9 +5,9 @@ from dataclasses import dataclass, field, replace
 from typing import Any, cast
 
 from agent._executor_types import SourceEdit
+from agent._planner_types import PlanningResult
 from agent.authoring import InitialAuthoringDecision, InitialAuthoringResult
 from agent.discovery import DiscoveryBundle, DiscoverySourceKind
-from agent._planner_types import PlanningResult
 from tools.model import DEFAULT_MODEL_CONTROLS, ModelControls, ModelRequest, ModelTurnResult
 from tools.onec import (
     DEFAULT_CONTROLS,
@@ -19,6 +19,7 @@ from tools.onec import (
     OperationResult,
     OperationStatus,
     Retryability,
+    ScopeKind,
 )
 
 _TOOL_METHODS: Mapping[str, CapabilityName] = {
@@ -78,13 +79,17 @@ class ModelTelemetry:
 class ToolTelemetry:
     counts: dict[CapabilityName, int] = field(default_factory=dict)
     durations: dict[CapabilityName, float] = field(default_factory=dict)
+    full_configuration_round_trips: int = 0
 
     def record(self, result: OperationResult[Any]) -> None:
         capability = result.operation
         self.counts[capability] = self.counts.get(capability, 0) + 1
-        self.durations[capability] = (
-            self.durations.get(capability, 0.0) + result.duration_seconds
-        )
+        self.durations[capability] = self.durations.get(capability, 0.0) + result.duration_seconds
+        if (
+            capability in {CapabilityName.DUMP_OBJECTS, CapabilityName.LOAD_CHANGES}
+            and result.scope.kind is ScopeKind.FULL
+        ):
+            self.full_configuration_round_trips += 1
 
     def count(self, capability: CapabilityName) -> int:
         return self.counts.get(capability, 0)
@@ -139,11 +144,11 @@ def _instrument_model(session: object, telemetry: SessionTelemetry) -> None:
         request: ModelRequest,
         controls: ModelControls = DEFAULT_MODEL_CONTROLS,
     ) -> ModelTurnResult:
-        result = await original(request, controls)
+        result = cast(ModelTurnResult, await original(request, controls))
         telemetry.model.record(result)
         return result
 
-    setattr(model, "invoke", observed_invoke)
+    model.invoke = observed_invoke
 
 
 def _instrument_planner(session: object, telemetry: SessionTelemetry) -> None:
@@ -161,12 +166,15 @@ def _instrument_planner(session: object, telemetry: SessionTelemetry) -> None:
         model_controls: ModelControls = DEFAULT_MODEL_CONTROLS,
         operation_controls: OperationControls = DEFAULT_CONTROLS,
     ) -> PlanningResult:
-        result = await original(
-            state,
-            discovery,
-            now=now,
-            model_controls=model_controls,
-            operation_controls=operation_controls,
+        result = cast(
+            PlanningResult,
+            await original(
+                state,
+                discovery,
+                now=now,
+                model_controls=model_controls,
+                operation_controls=operation_controls,
+            ),
         )
         telemetry.planner_model_turns += result.model_turns
         if result.plan is not None:
@@ -182,7 +190,7 @@ def _instrument_planner(session: object, telemetry: SessionTelemetry) -> None:
                     ).add(f"plan:{result.plan.plan_id}")
         return result
 
-    setattr(planner, "plan", observed_plan)
+    planner.plan = observed_plan
 
 
 def _instrument_tools(session: object, telemetry: SessionTelemetry) -> None:
@@ -190,9 +198,7 @@ def _instrument_tools(session: object, telemetry: SessionTelemetry) -> None:
     for method_name, capability in _TOOL_METHODS.items():
         original = getattr(tools, method_name, None)
         if original is None:
-            raise TypeError(
-                f"local benchmark session misses semantic tool method {method_name}"
-            )
+            raise TypeError(f"local benchmark session misses semantic tool method {method_name}")
 
         async def observed_tool(
             *args: Any,
@@ -252,7 +258,7 @@ def _instrument_designer_fault(session: object, telemetry: SessionTelemetry) -> 
         telemetry.fault_injected = True
         return replace(result, edits=(corrupted, *rest))
 
-    setattr(authoring, "author", faulted_author)
+    authoring.author = faulted_author
 
 
 def _semantic_tools(session: object) -> object:
@@ -265,9 +271,7 @@ def _semantic_tools(session: object) -> object:
     return tools
 
 
-def _enterprise_failure(
-    result: OperationResult[Any],
-) -> OperationResult[Any]:
+def _enterprise_failure(result: OperationResult[Any]) -> OperationResult[Any]:
     return OperationResult(
         CapabilityName.RUN_TEST,
         OperationStatus.FAILED,
