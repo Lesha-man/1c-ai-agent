@@ -149,9 +149,7 @@ def _prepared_tree_digest(root: Path) -> str:
         if relative_path.as_posix() == _RUN_MANIFEST:
             continue
         if _is_link_or_reparse(path):
-            raise GoldenPackError(
-                f"prepared Golden baseline contains a link: {relative_path}"
-            )
+            raise GoldenPackError(f"prepared Golden baseline contains a link: {relative_path}")
         if path.is_file():
             files.append(path)
     for path in sorted(files, key=lambda item: item.relative_to(root).as_posix()):
