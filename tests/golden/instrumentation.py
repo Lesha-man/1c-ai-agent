@@ -1,0 +1,316 @@
+from __future__ import annotations
+
+from collections.abc import Mapping
+from dataclasses import dataclass, field, replace
+from typing import Any, cast
+
+from agent._executor_types import SourceEdit
+from agent._planner_types import PlanningResult
+from agent.authoring import InitialAuthoringDecision, InitialAuthoringResult
+from agent.discovery import DiscoveryBundle, DiscoverySourceKind
+from tools.model import DEFAULT_MODEL_CONTROLS, ModelControls, ModelRequest, ModelTurnResult
+from tools.onec import (
+    DEFAULT_CONTROLS,
+    CapabilityName,
+    Diagnostic,
+    FailureKind,
+    MutationState,
+    OperationControls,
+    OperationFailure,
+    OperationResult,
+    OperationStatus,
+    Retryability,
+    ScopeKind,
+)
+
+_TOOL_METHODS: Mapping[str, CapabilityName] = {
+    "dump_objects": CapabilityName.DUMP_OBJECTS,
+    "load_changes": CapabilityName.LOAD_CHANGES,
+    "check_configuration": CapabilityName.CHECK_CONFIGURATION,
+    "update_database": CapabilityName.UPDATE_DATABASE,
+    "run_test": CapabilityName.RUN_TEST,
+}
+_DESIGNER_FAULT = "first-attempt-syntax-error"
+_ENTERPRISE_FAULT = "first-attempt-enterprise-assertion-failure"
+_SYNTAX_FAULT_SUFFIX = "\nЕсли Тогда\n"
+_ENTERPRISE_FAULT_DIAGNOSTIC = "benchmark.injected-enterprise-assertion"
+
+
+@dataclass(slots=True)
+class ModelTelemetry:
+    turns: int = 0
+    input_tokens: int = 0
+    output_tokens: int = 0
+    total_tokens: int = 0
+    cost_usd: float = 0.0
+    input_tokens_observed: bool = False
+    output_tokens_observed: bool = False
+    total_tokens_observed: bool = False
+    cost_observed: bool = False
+    duration_seconds: float = 0.0
+
+    def record(self, result: ModelTurnResult) -> None:
+        self.turns += 1
+        self.duration_seconds += result.duration_seconds
+        usage = result.usage
+        if usage is None:
+            return
+        if usage.input_tokens is not None:
+            self.input_tokens += usage.input_tokens
+            self.input_tokens_observed = True
+        if usage.output_tokens is not None:
+            self.output_tokens += usage.output_tokens
+            self.output_tokens_observed = True
+        if usage.total_tokens is not None:
+            self.total_tokens += usage.total_tokens
+            self.total_tokens_observed = True
+        if usage.cost_usd is not None:
+            self.cost_usd += usage.cost_usd
+            self.cost_observed = True
+
+    def usage(self) -> tuple[int | None, int | None, int | None, float | None]:
+        return (
+            self.input_tokens if self.input_tokens_observed else None,
+            self.output_tokens if self.output_tokens_observed else None,
+            self.total_tokens if self.total_tokens_observed else None,
+            self.cost_usd if self.cost_observed else None,
+        )
+
+
+@dataclass(slots=True)
+class ToolTelemetry:
+    counts: dict[CapabilityName, int] = field(default_factory=dict)
+    full_counts: dict[CapabilityName, int] = field(default_factory=dict)
+    durations: dict[CapabilityName, float] = field(default_factory=dict)
+
+    def record(self, result: OperationResult[Any]) -> None:
+        capability = result.operation
+        self.counts[capability] = self.counts.get(capability, 0) + 1
+        self.durations[capability] = self.durations.get(capability, 0.0) + result.duration_seconds
+        if (
+            capability in {CapabilityName.DUMP_OBJECTS, CapabilityName.LOAD_CHANGES}
+            and result.scope.kind is ScopeKind.FULL
+        ):
+            self.full_counts[capability] = self.full_counts.get(capability, 0) + 1
+
+    def count(self, capability: CapabilityName) -> int:
+        return self.counts.get(capability, 0)
+
+    def full_count(self, capability: CapabilityName) -> int:
+        return self.full_counts.get(capability, 0)
+
+    def duration(self, capability: CapabilityName) -> float:
+        return self.durations.get(capability, 0.0)
+
+    @property
+    def full_configuration_round_trips(self) -> int:
+        return self.full_count(CapabilityName.DUMP_OBJECTS) + self.full_count(
+            CapabilityName.LOAD_CHANGES
+        )
+
+
+@dataclass(slots=True)
+class SessionTelemetry:
+    model: ModelTelemetry = field(default_factory=ModelTelemetry)
+    tools: ToolTelemetry = field(default_factory=ToolTelemetry)
+    planner_model_turns: int = 0
+    documentation_consumed_by_sha256: dict[str, set[str]] = field(default_factory=dict)
+    fault_profile: str | None = None
+    fault_injected: bool = False
+
+    def documentation_consumption(self, content_sha256: str) -> tuple[str, ...]:
+        values = self.documentation_consumed_by_sha256.get(content_sha256, set())
+        return tuple(sorted(values))
+
+
+def instrument_local_session(
+    session: object,
+    *,
+    fault_profile: str | None = None,
+) -> SessionTelemetry:
+    """Observe one already-composed local session without changing its normal semantics.
+
+    Declared Golden fault profiles are the only exception: they inject a deterministic
+    first-attempt failure before the product repair loop, never a repair or a success.
+    """
+
+    telemetry = SessionTelemetry(fault_profile=fault_profile)
+    _instrument_model(session, telemetry)
+    _instrument_planner(session, telemetry)
+    _instrument_tools(session, telemetry)
+    if fault_profile == _DESIGNER_FAULT:
+        _instrument_designer_fault(session, telemetry)
+    elif fault_profile not in {None, _ENTERPRISE_FAULT}:
+        raise ValueError(f"unsupported benchmark fault profile: {fault_profile}")
+    return telemetry
+
+
+def _instrument_model(session: object, telemetry: SessionTelemetry) -> None:
+    model = getattr(session, "model", None)
+    original = getattr(model, "invoke", None)
+    if model is None or original is None:
+        raise TypeError("local benchmark session does not expose a model gateway")
+
+    async def observed_invoke(
+        request: ModelRequest,
+        controls: ModelControls = DEFAULT_MODEL_CONTROLS,
+    ) -> ModelTurnResult:
+        result = cast(ModelTurnResult, await original(request, controls))
+        telemetry.model.record(result)
+        return result
+
+    cast(Any, model).invoke = observed_invoke
+
+
+def _instrument_planner(session: object, telemetry: SessionTelemetry) -> None:
+    runner = getattr(session, "runner", None)
+    planner = getattr(runner, "_planner", None)
+    original = getattr(planner, "plan", None)
+    if planner is None or original is None:
+        raise TypeError("local benchmark session does not expose the composed planner")
+
+    async def observed_plan(
+        state: Any,
+        discovery: DiscoveryBundle,
+        *,
+        now: str,
+        model_controls: ModelControls = DEFAULT_MODEL_CONTROLS,
+        operation_controls: OperationControls = DEFAULT_CONTROLS,
+    ) -> PlanningResult:
+        result = cast(
+            PlanningResult,
+            await original(
+                state,
+                discovery,
+                now=now,
+                model_controls=model_controls,
+                operation_controls=operation_controls,
+            ),
+        )
+        telemetry.planner_model_turns += result.model_turns
+        if result.plan is not None:
+            provenance_ids = set(result.plan.provenance_ids)
+            for snippet in discovery.snippets:
+                if (
+                    snippet.kind is DiscoverySourceKind.PLATFORM_HELP
+                    and snippet.provenance.sha256 is not None
+                    and snippet.snippet_id in provenance_ids
+                ):
+                    telemetry.documentation_consumed_by_sha256.setdefault(
+                        snippet.provenance.sha256, set()
+                    ).add(f"plan:{result.plan.plan_id}")
+        return result
+
+    cast(Any, planner).plan = observed_plan
+
+
+def _instrument_tools(session: object, telemetry: SessionTelemetry) -> None:
+    tools = _semantic_tools(session)
+    for method_name, capability in _TOOL_METHODS.items():
+        original = getattr(tools, method_name, None)
+        if original is None:
+            raise TypeError(f"local benchmark session misses semantic tool method {method_name}")
+
+        async def observed_tool(
+            *args: Any,
+            _original: Any = original,
+            _capability: CapabilityName = capability,
+            _method_name: str = method_name,
+            **kwargs: Any,
+        ) -> OperationResult[Any]:
+            result = cast(OperationResult[Any], await _original(*args, **kwargs))
+            if result.operation is not _capability:
+                raise RuntimeError(
+                    f"semantic tool {_method_name} returned {result.operation.value}"
+                )
+            if (
+                telemetry.fault_profile == _ENTERPRISE_FAULT
+                and _capability is CapabilityName.RUN_TEST
+                and not telemetry.fault_injected
+                and result.succeeded
+            ):
+                telemetry.fault_injected = True
+                result = _enterprise_failure(result)
+            telemetry.tools.record(result)
+            return result
+
+        setattr(tools, method_name, observed_tool)
+
+
+def _instrument_designer_fault(session: object, telemetry: SessionTelemetry) -> None:
+    runner = getattr(session, "runner", None)
+    authoring = getattr(runner, "_authoring", None)
+    original = getattr(authoring, "author", None)
+    if authoring is None or original is None:
+        raise TypeError("local benchmark session does not expose initial authoring")
+
+    async def faulted_author(
+        state: Any,
+        plan: Any,
+        *,
+        controls: ModelControls = DEFAULT_MODEL_CONTROLS,
+    ) -> InitialAuthoringResult:
+        result = cast(
+            InitialAuthoringResult,
+            await original(state, plan, controls=controls),
+        )
+        if (
+            telemetry.fault_injected
+            or result.decision is not InitialAuthoringDecision.SUCCEEDED
+            or not result.edits
+        ):
+            return result
+        first, *rest = result.edits
+        corrupted = SourceEdit(
+            first.path,
+            first.expected_sha256,
+            first.content + _SYNTAX_FAULT_SUFFIX,
+        )
+        telemetry.fault_injected = True
+        return replace(result, edits=(corrupted, *rest))
+
+    cast(Any, authoring).author = faulted_author
+
+
+def _semantic_tools(session: object) -> object:
+    recovery = getattr(session, "recovery", None)
+    tools = getattr(recovery, "_tools", None)
+    if tools is None:
+        tools = getattr(session, "semantic_tools", None)
+    if tools is None:
+        raise TypeError("local benchmark session does not expose composed semantic tools")
+    return tools
+
+
+def _enterprise_failure(result: OperationResult[Any]) -> OperationResult[Any]:
+    # This is synthetic benchmark evidence. Never retain a real successful
+    # TestObservation, success evidence, or success diagnostics on the injected
+    # failure because downstream reports must not mistake them for an actual
+    # Enterprise assertion failure.
+    return OperationResult(
+        CapabilityName.RUN_TEST,
+        OperationStatus.FAILED,
+        result.duration_seconds,
+        result.scope,
+        affected_resources=result.affected_resources,
+        diagnostics=(
+            Diagnostic.bounded(
+                _ENTERPRISE_FAULT_DIAGNOSTIC,
+                "declared benchmark fault: first Enterprise assertion fails",
+            ),
+        ),
+        failure=OperationFailure(
+            FailureKind.ACCEPTANCE_TEST,
+            "declared benchmark fault: first Enterprise assertion fails",
+            Retryability.NEVER,
+            MutationState.NOT_MUTATED,
+        ),
+    )
+
+
+__all__ = [
+    "ModelTelemetry",
+    "SessionTelemetry",
+    "ToolTelemetry",
+    "instrument_local_session",
+]
