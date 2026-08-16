@@ -196,6 +196,7 @@ async def run_budgeted_product_alpha_benchmark(
             selection=selection,
             requested_task_ids=requested_task_ids,
             ledger=ledger,
+            aggregate=report.aggregate,
             release_eligible=release_eligible,
         ),
     )
@@ -295,11 +296,22 @@ def _render_budgeted_text(
     selection: BenchmarkSelection,
     requested_task_ids: tuple[str, ...],
     ledger: PaidBudgetLedger,
+    aggregate: Mapping[str, object],
     release_eligible: bool,
 ) -> str:
     snapshot = ledger.snapshot()
     limits = cast(dict[str, int], snapshot["limits"])
     charged = cast(dict[str, int], snapshot["charged"])
+    observed = cast(dict[str, int | None], snapshot["observed"])
+    model_usage = aggregate.get("model_usage")
+    if not isinstance(model_usage, dict):
+        raise BenchmarkError("benchmark aggregate model_usage must be an object")
+    cost = model_usage.get("cost_usd")
+    if cost is not None and (
+        isinstance(cost, bool) or not isinstance(cost, (int, float))
+    ):
+        raise BenchmarkError("benchmark aggregate model cost must be numeric when present")
+    cost_text = "unknown" if cost is None else f"{float(cost):.6f}"
     lines = [
         "Paid benchmark execution policy",
         f"Run mode: {selection.mode.value}",
@@ -323,6 +335,13 @@ def _render_budgeted_text(
             f"charged-input={charged['input_tokens']}, "
             f"charged-output={charged['output_tokens']}"
         ),
+        (
+            "Observed model usage: "
+            f"input={_optional_count(observed['input_tokens'])}, "
+            f"output={_optional_count(observed['output_tokens'])}, "
+            f"total={_optional_count(observed['total_tokens'])}, "
+            f"cost-usd={cost_text}"
+        ),
         f"Budget exhausted: {'yes' if snapshot['exhausted'] else 'no'}",
     ]
     if snapshot["stop_reason"] is not None:
@@ -331,6 +350,10 @@ def _render_budgeted_text(
         )
     lines.extend(("", base))
     return "\n".join(lines)
+
+
+def _optional_count(value: int | None) -> str:
+    return "unknown" if value is None else str(value)
 
 
 def _replace_text_report(path: Path, content: str) -> None:
