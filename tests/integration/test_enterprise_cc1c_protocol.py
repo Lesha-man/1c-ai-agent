@@ -4,7 +4,10 @@ import json
 
 import pytest
 
-from integrations.enterprise._cc1c_execution import _complete_protocol_stdout
+from integrations.enterprise._cc1c_execution import (
+    _complete_protocol_stdout,
+    _with_outer_error,
+)
 from integrations.enterprise._cc1c_process import WindowsOwnedTreeRunner
 from integrations.enterprise._cc1c_protocol import _compile_scenario, _parse_web_test_output
 from integrations.enterprise.scenario import AcceptanceScenario, AcceptanceStep, AcceptanceStepKind
@@ -88,3 +91,21 @@ def test_protocol_payload_is_not_lost_to_diagnostic_tail_bound() -> None:
     assert protocol_stdout is not None
     assert protocol_stdout == stdout
     assert _parse_web_test_output(protocol_stdout) is not None
+
+
+def test_runtime_error_summary_preserves_specific_bounded_outer_error() -> None:
+    summary = _with_outer_error(
+        "application/runtime error",
+        "TypeError: Cannot read properties of undefined\n    at generated-scenario:1:2",
+    )
+
+    assert "TypeError: Cannot read properties of undefined" in summary
+    assert "\n" not in summary
+    assert len(summary) < 600
+
+
+def test_assertion_marker_does_not_duplicate_specific_step_summary() -> None:
+    assert (
+        _with_outer_error("required field not present", "ONEC_AI_ASSERTION:field")
+        == "required field not present"
+    )

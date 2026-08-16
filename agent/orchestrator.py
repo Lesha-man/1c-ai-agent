@@ -5,8 +5,15 @@ import math
 import time
 from collections.abc import Callable, Mapping
 
+from tools.forms import FormTools
 from tools.metadata import MetadataTools
-from tools.onec import DEFAULT_CONTROLS, CapabilityName, OneCTools, OperationControls
+from tools.onec import (
+    DEFAULT_CONTROLS,
+    CapabilityName,
+    OneCTools,
+    OperationControls,
+    Retryability,
+)
 from tools.workspace import Workspace
 
 from ._executor_types import ExecutionDecision, SourceEdit
@@ -27,6 +34,7 @@ from ._orchestrator_types import (
 )
 from ._planner_types import Plan, PlanChangeClass
 from .executor import CodeExecutor
+from .form_executor import FormExecutor
 from .metadata_plan_executor import MetadataPlanExecutor
 from .retry import (
     CorrectiveAction,
@@ -34,7 +42,15 @@ from .retry import (
     RetryController,
     has_unresolved_unknown_mutation,
 )
-from .state import Blocker, BlockerKind, TaskState, TaskStateError, TaskStatus
+from .state import (
+    Blocker,
+    BlockerKind,
+    EvidenceKind,
+    EvidenceRef,
+    TaskState,
+    TaskStateError,
+    TaskStatus,
+)
 from .verifier import (
     AcceptanceVerifier,
     VerificationAssertion,
@@ -45,6 +61,7 @@ from .verifier import (
 _MAX_REPAIR_MODEL_TURNS = 3
 _MAX_VERIFICATION_ONLY_RERUNS = 1
 _MAX_LOOP_SECONDS = 600.0
+_FORM_SEMANTIC_RETRY_SOURCE = "agent.orchestrator.form-semantic-retry"
 
 
 class RepairOrchestrator(_RepairStopMixin):
@@ -57,6 +74,7 @@ class RepairOrchestrator(_RepairStopMixin):
         retry: RetryController,
         *,
         metadata_tools: MetadataTools | None = None,
+        form_tools: FormTools | None = None,
         max_repair_model_turns: int = _MAX_REPAIR_MODEL_TURNS,
         max_loop_seconds: float = _MAX_LOOP_SECONDS,
         disposable_fixture_reconciler: DisposableFixtureReconciler | None = None,
@@ -71,6 +89,9 @@ class RepairOrchestrator(_RepairStopMixin):
             None
             if metadata_tools is None
             else MetadataPlanExecutor(metadata_tools, tools, workspace)
+        )
+        self._form_executor = (
+            None if form_tools is None else FormExecutor(form_tools, tools, workspace)
         )
         self._verifier = AcceptanceVerifier(tools)
         self._retry = retry
@@ -99,12 +120,30 @@ class RepairOrchestrator(_RepairStopMixin):
             now=initial_now,
         )
         metadata_plan = plan.change_class is PlanChangeClass.METADATA
+        form_plan = plan.change_class is PlanChangeClass.FORM
         if metadata_plan:
             reason: str | None = None
             if self._metadata_executor is None:
                 reason = "typed metadata repair loop requires an injected MetadataTools executor"
             elif edits:
                 reason = "typed metadata repair loop cannot accept generic SourceEdit mutations"
+            if reason is not None:
+                blocked_state = working.transition(
+                    TaskStatus.BLOCKED,
+                    updated_at=initial_now,
+                    blocker=Blocker(BlockerKind.SAFETY_BOUNDARY, reason),
+                )
+                return OrchestrationResult(
+                    OrchestrationDecision.BLOCKED,
+                    blocked_state,
+                    reason,
+                )
+        if form_plan:
+            reason = None
+            if self._form_executor is None:
+                reason = "semantic form repair loop requires an injected FormTools executor"
+            elif edits:
+                reason = "semantic form repair loop cannot accept generic SourceEdit mutations"
             if reason is not None:
                 blocked_state = working.transition(
                     TaskStatus.BLOCKED,
@@ -153,6 +192,15 @@ class RepairOrchestrator(_RepairStopMixin):
                 if metadata_plan:
                     assert self._metadata_executor is not None
                     execution = await self._metadata_executor.execute(
+                        working,
+                        plan,
+                        attempt_id=attempt_id,
+                        now=now(),
+                        controls=controls,
+                    )
+                elif form_plan:
+                    assert self._form_executor is not None
+                    execution = await self._form_executor.execute(
                         working,
                         plan,
                         attempt_id=attempt_id,
@@ -327,6 +375,36 @@ class RepairOrchestrator(_RepairStopMixin):
                         "all required acceptance criteria have current authoritative PASS evidence",
                         last_report,
                     )
+                form_retry_used = any(
+                    item.source == _FORM_SEMANTIC_RETRY_SOURCE for item in working.evidence
+                )
+                if (
+                    form_plan
+                    and execution.decision is ExecutionDecision.FAILED
+                    and execution.rolled_back
+                    and execution.retryability is Retryability.SAFE
+                    and len(working.attempts) < working.max_attempts
+                    and not form_retry_used
+                ):
+                    retry_now = now()
+                    working = working.add_evidence(
+                        EvidenceRef(
+                            evidence_id=f"{attempt_id}:form-semantic-retry",
+                            kind=EvidenceKind.IMPLEMENTATION,
+                            source=_FORM_SEMANTIC_RETRY_SOURCE,
+                            recorded_at=retry_now,
+                            summary=(
+                                "form executor restored a structured retryable=safe failure to its "
+                                "pre-edit source snapshot with no unresolved infobase mutation; "
+                                "replay the validated semantic form operation once"
+                            ),
+                            artifact_ref=f"form-semantic-retry:{attempt_id}",
+                        ),
+                        updated_at=retry_now,
+                    )
+                    working = working.transition(TaskStatus.RETRYING, updated_at=retry_now)
+                    working = working.transition(TaskStatus.EXECUTING, updated_at=retry_now)
+                    continue
 
                 while True:
                     if _deadline_exceeded(budget, started, now()):

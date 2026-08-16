@@ -78,6 +78,12 @@ class InitialEditAuthor:
                 (),
                 "typed metadata plans are authored by the injected MetadataTools executor",
             )
+        if plan.change_class is PlanChangeClass.FORM:
+            return InitialAuthoringResult(
+                InitialAuthoringDecision.SUCCEEDED,
+                (),
+                "semantic form plans are authored by the injected FormTools executor",
+            )
         if plan.change_class is not PlanChangeClass.CODE_ONLY:
             return _blocked(
                 f"initial source authoring does not support {plan.change_class.value} plans"

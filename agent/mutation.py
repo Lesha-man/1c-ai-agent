@@ -31,7 +31,7 @@ from .state import (
 )
 
 MUTATION_CLASSIFICATION_SCHEMA_VERSION = 1
-MUTATION_POLICY_VERSION = "onec-8.3.27.1644-v1"
+MUTATION_POLICY_VERSION = "onec-8.3.27.1644-v2"
 _MAX_CLASSIFIED_PATHS = 32
 _CLASSIFICATION_FACT_CHUNK_CHARS = min(1_600, MAX_EVIDENCE_SUMMARY_CHARS - 128)
 
@@ -117,7 +117,7 @@ _STRUCTURAL_ROOTS = frozenset(
 _POLICY = {
     MutationClass.CODE_ONLY: DatabaseUpdateRequirement.NO,
     MutationClass.METADATA_STRUCTURAL: DatabaseUpdateRequirement.YES,
-    MutationClass.FORM_INTERFACE_ONLY: DatabaseUpdateRequirement.NO,
+    MutationClass.FORM_INTERFACE_ONLY: DatabaseUpdateRequirement.YES,
     MutationClass.MIXED: DatabaseUpdateRequirement.UNKNOWN,
     MutationClass.NO_OP: DatabaseUpdateRequirement.NO,
     MutationClass.UNKNOWN: DatabaseUpdateRequirement.UNKNOWN,

@@ -37,6 +37,8 @@ def _compile_scenario(scenario: AcceptanceScenario) -> str:
             body = (
                 f"await navigateSection({target}); emit({sid},true,'section navigation completed');"
             )
+        elif step.kind is AcceptanceStepKind.NAVIGATE_LINK:
+            body = f"await navigateLink({target}); emit({sid},true,'navigation link opened');"
         elif step.kind is AcceptanceStepKind.ASSERT_COMMAND_PRESENT:
             body = (
                 f"{{const c=await getCommands();const t={target};"
@@ -45,6 +47,36 @@ def _compile_scenario(scenario: AcceptanceScenario) -> str:
             )
         elif step.kind is AcceptanceStepKind.OPEN_COMMAND:
             body = f"await openCommand({target}); emit({sid},true,'command opened');"
+        elif step.kind is AcceptanceStepKind.CLICK_ELEMENT:
+            body = f"await clickElement({target}); emit({sid},true,'element clicked');"
+        elif step.kind is AcceptanceStepKind.ASSERT_FIELD_USABLE:
+            body = (
+                f"{{const f=await getFormState();const t={target};"
+                "const fields=f&&Array.isArray(f.fields)?f.fields:[];"
+                "const field=fields.find(v=>v.name===t);"
+                "if(!field){const names=fields.slice(0,12)"
+                ".map(v=>String(v.name||'').slice(0,64)).filter(Boolean).join(',');"
+                "const state='form='+String(f?.form??'none')"
+                "+', formCount='+String(f?.formCount??'unknown')"
+                "+', message='+String(f?.message||'').slice(0,160)"
+                "+', fields='+names;"
+                f"assertion({sid},'required field not present; '+state);}}"
+                "const p=getPage();"
+                "const x=await p.evaluate(({form,name})=>{"
+                "if(!Number.isInteger(form)) return null;"
+                "const prefix='form'+form+'_';"
+                "const selector='input.editInput[id^=\"'+prefix+'\"],textarea[id^=\"'+prefix+'\"]';"
+                "const el=[...document.querySelectorAll(selector)].find(v=>"
+                "v.offsetWidth>0&&v.id.slice(prefix.length).replace(/_i\\d+$/,'')===name);"
+                "if(!el)return null;"
+                "return {disabled:Boolean(el.disabled),readonly:Boolean(el.readOnly)};"
+                "},{form:f.form,name:t});"
+                "if(!x||typeof x.disabled!=='boolean'||typeof x.readonly!=='boolean')"
+                f"assertion({sid},'required field usability could not be attested from DOM');"
+                f"if(x.disabled===true) assertion({sid},'required field is disabled');"
+                f"if(x.readonly===true) assertion({sid},'required field is read-only');"
+                f"emit({sid},true,'required field present and usable');}}"
+            )
         else:
             raise ValueError(f"unsupported Enterprise acceptance step: {step.kind.value}")
         chunks.append(

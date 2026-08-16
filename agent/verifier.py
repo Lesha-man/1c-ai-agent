@@ -7,6 +7,7 @@ from dataclasses import dataclass, replace
 from enum import StrEnum
 from typing import Any
 
+from tools.forms import managed_form_test_scenario_id
 from tools.onec import (
     DEFAULT_CONTROLS,
     CapabilityName,
@@ -25,6 +26,7 @@ from tools.onec import MutationState as ToolMutationState
 
 from ._executor_validate import validate_plan_identity
 from ._planner_types import Plan, VerificationStep
+from .form_intent import validate_form_plan
 from .state import (
     MAX_EVIDENCE_SUMMARY_CHARS,
     MAX_TOOL_DIAGNOSTIC_CHARS,
@@ -128,6 +130,10 @@ class AcceptanceVerifier:
         if not state.attempts:
             raise TaskStateError("acceptance verification requires an attempt")
         assertions = assertions or {}
+        form_intent = validate_form_plan(plan)
+        enterprise_scenario = (
+            None if form_intent is None else managed_form_test_scenario_id(form_intent.request)
+        )
 
         by_criterion: dict[str, list[VerificationStep]] = {}
         for step in plan.verification_steps:
@@ -167,6 +173,7 @@ class AcceptanceVerifier:
                             criterion_revision=criterion.revision,
                             now=now,
                             assertion=assertions.get(step.verification_id),
+                            enterprise_scenario=enterprise_scenario,
                             controls=controls,
                         )
                         step_cache[step.verification_id] = step_result
@@ -233,6 +240,7 @@ class AcceptanceVerifier:
         criterion_revision: int,
         now: str,
         assertion: VerificationAssertion | None,
+        enterprise_scenario: TestScenarioId | None,
         controls: OperationControls,
     ) -> tuple[CriterionVerificationResult, TaskState]:
         if step.kind in {VerificationKind.SOURCE, VerificationKind.STATIC}:
@@ -303,7 +311,7 @@ class AcceptanceVerifier:
                 return self._unsupported(state, step, criterion_id, criterion_revision, now)
             if not _capability_available(self._tools, CapabilityName.RUN_TEST):
                 return self._unsupported(state, step, criterion_id, criterion_revision, now)
-            scenario = TestScenarioId(step.verification_id)
+            scenario = enterprise_scenario or TestScenarioId(step.verification_id)
             expected_scope = OperationScope.partial(
                 (ResourceRef(ResourceKind.TEST_SCENARIO, scenario.value),)
             )

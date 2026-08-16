@@ -8,6 +8,8 @@ from ._cc1c_terminal import process_diagnostics, process_terminal
 from ._types import EnterpriseBackendResult, EnterpriseOutcome
 from .scenario import AcceptanceScenario
 
+_MAX_RUNTIME_ERROR_CHARS = 512
+
 
 def normalize_web_execution(
     settings: Cc1cWebTestSettings,
@@ -34,23 +36,24 @@ def normalize_web_execution(
             scenario,
             outcome,
             started,
-            steps[-1].summary,
+            _with_outer_error(steps[-1].summary, outer_error),
             steps,
             execution_started=True,
         )
     if not outer_ok or execution.exit_code != 0:
+        summary = _with_outer_error(
+            "1C web client reported an application/runtime error",
+            outer_error,
+        )
         return result_with_evidence(
             settings,
             scenario,
             EnterpriseOutcome.APPLICATION_ERROR,
             started,
-            "1C web client reported an application/runtime error",
+            summary,
             steps,
             execution_started=True,
-            diagnostics=process_diagnostics(
-                execution,
-                "1C web client reported an application/runtime error",
-            ),
+            diagnostics=process_diagnostics(execution, summary),
         )
     return result_with_evidence(
         settings,
@@ -61,6 +64,15 @@ def normalize_web_execution(
         steps,
         execution_started=True,
     )
+
+
+def _with_outer_error(summary: str, outer_error: str) -> str:
+    detail = " ".join(outer_error.split())
+    if not detail or detail.startswith("ONEC_AI_ASSERTION:"):
+        return summary
+    if len(detail) > _MAX_RUNTIME_ERROR_CHARS:
+        detail = detail[: _MAX_RUNTIME_ERROR_CHARS - 1] + "…"
+    return f"{summary}; runtime: {detail}"
 
 
 def _complete_protocol_stdout(execution: TreeProcessOutcome) -> str | None:

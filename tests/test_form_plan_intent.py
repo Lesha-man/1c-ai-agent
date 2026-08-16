@@ -1,0 +1,158 @@
+from __future__ import annotations
+
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+from agent._planner_context import _SYSTEM_POLICY
+from agent._planner_decode import _validate_provenance
+from agent._planner_types import (
+    ExpectedMutationClass,
+    PlanChangeClass,
+    PlannedResource,
+    PlannedResourceKind,
+    PlannerValidationError,
+    PlanStep,
+    PlanStepKind,
+)
+from agent.form_intent import (
+    parse_form_resource,
+    semantic_form_reference,
+    validate_form_plan,
+)
+from tools.forms import AddBoundInputFieldRequest
+from tools.onec import CapabilityName, ConfigurationTarget
+
+
+def _resource(
+    reference: str,
+    *,
+    kind: PlannedResourceKind = PlannedResourceKind.CONFIGURATION_TARGET,
+) -> PlannedResource:
+    return PlannedResource(
+        "form",
+        kind,
+        reference,
+        True,
+        "exact discovered managed form",
+        ("form-evidence",),
+    )
+
+
+def _valid_reference() -> str:
+    return semantic_form_reference(
+        AddBoundInputFieldRequest(
+            ConfigurationTarget("Catalog", "GoldenItem"),
+            "ItemForm",
+            "GoldenCode",
+            "Code",
+        )
+    )
+
+
+def _plan(
+    *,
+    resource: PlannedResource | None = None,
+    author_caps: tuple[CapabilityName, ...] = (CapabilityName.DUMP_OBJECTS,),
+    required: tuple[CapabilityName, ...] | None = None,
+) -> Any:
+    target = resource or _resource(_valid_reference())
+    author = PlanStep(
+        "author",
+        PlanStepKind.IMPLEMENTATION,
+        "Analyze and semantically edit the discovered form.",
+        (target.resource_id,),
+        author_caps,
+        (),
+        True,
+    )
+    load = PlanStep(
+        "load",
+        PlanStepKind.IMPLEMENTATION,
+        "Load the exact parent object scope containing the changed form.",
+        (target.resource_id,),
+        (CapabilityName.LOAD_CHANGES,),
+        ("author",),
+        True,
+    )
+    required_caps = required or tuple(dict.fromkeys((*author_caps, CapabilityName.LOAD_CHANGES)))
+    return SimpleNamespace(
+        change_class=PlanChangeClass.FORM,
+        expected_mutation=ExpectedMutationClass.CONFIGURATION_CHANGE,
+        resources=(target,),
+        implementation_steps=(author, load),
+        required_capabilities=required_caps,
+    )
+
+
+def test_planner_policy_exposes_semantic_form_encoding_and_safety_rules() -> None:
+    reference_syntax = "<type>.<object>.Form.<form>.InputField.<control>.Attribute.<attribute>"
+
+    assert reference_syntax in _SYSTEM_POLICY
+    assert "change_class=form" in _SYSTEM_POLICY
+    assert "expected_mutation=configuration-change" in _SYSTEM_POLICY
+    assert "never use generic write_text for Form.xml" in _SYSTEM_POLICY
+    assert "never pre-authorize update_database" in _SYSTEM_POLICY
+
+
+def test_semantic_form_reference_round_trips_to_typed_request() -> None:
+    resource = _resource(_valid_reference())
+
+    intent = parse_form_resource(resource)
+
+    assert intent.evidence_reference == "Catalog.GoldenItem.Form.ItemForm"
+    assert intent.request.target == ConfigurationTarget("Catalog", "GoldenItem")
+    assert intent.request.form_name == "ItemForm"
+    assert intent.request.control_name == "GoldenCode"
+    assert intent.request.attribute_name == "Code"
+    assert intent.request.data_path == "Объект.Code"
+
+
+def test_form_provenance_accepts_only_exact_discovered_parent_form() -> None:
+    resource = _resource(_valid_reference())
+
+    _validate_provenance(
+        (resource,),
+        ("form-evidence",),
+        {"form-evidence": frozenset({"Catalog.GoldenItem.Form.ItemForm"})},
+    )
+
+    with pytest.raises(PlannerValidationError, match="not linked"):
+        _validate_provenance(
+            (resource,),
+            ("form-evidence",),
+            {"form-evidence": frozenset({"Catalog.GoldenItem.Form.OtherForm"})},
+        )
+
+
+def test_form_plan_requires_dump_then_partial_load_and_forbids_raw_write() -> None:
+    intent = validate_form_plan(_plan())
+    assert intent is not None and intent.request.control_name == "GoldenCode"
+
+    with pytest.raises(PlannerValidationError, match="write_text"):
+        validate_form_plan(
+            _plan(
+                author_caps=(CapabilityName.DUMP_OBJECTS, CapabilityName.WRITE_TEXT),
+            )
+        )
+
+
+def test_form_plan_rejects_raw_form_source_resource_and_predetermined_update() -> None:
+    raw = _resource(
+        "Catalogs/GoldenItem/Forms/ItemForm/Ext/Form.xml",
+        kind=PlannedResourceKind.SOURCE_PATH,
+    )
+    with pytest.raises(PlannerValidationError, match="configuration-target"):
+        validate_form_plan(_plan(resource=raw))
+
+    with pytest.raises(PlannerValidationError, match="UpdateDBCfg"):
+        validate_form_plan(
+            _plan(
+                required=(
+                    CapabilityName.DUMP_OBJECTS,
+                    CapabilityName.LOAD_CHANGES,
+                    CapabilityName.UPDATE_DATABASE,
+                )
+            )
+        )

@@ -2,10 +2,12 @@ from __future__ import annotations
 
 import hashlib
 import json
+from dataclasses import replace
 from typing import cast
 
 import pytest
 
+from agent._planner_types import PlanChangeClass
 from agent.authoring import InitialAuthoringDecision, InitialEditAuthor
 from integrations.llm.scripted import ScriptedModel, ScriptedStep
 from tests.executor_test_support import (
@@ -60,6 +62,23 @@ async def test_initial_authoring_returns_hash_bound_authorized_edit() -> None:
         }
     ]
     assert OTHER.value not in state_segment.content
+
+
+@pytest.mark.asyncio
+async def test_initial_authoring_routes_form_plan_without_model_authored_source_edits() -> None:
+    state, plan = _state_and_plan()
+    form_plan = replace(plan, change_class=PlanChangeClass.FORM)
+    model = ScriptedModel(())
+
+    result = await InitialEditAuthor(model, cast(Workspace, FakeWorkspace())).author(
+        state,
+        form_plan,
+    )
+
+    assert result.decision is InitialAuthoringDecision.SUCCEEDED
+    assert result.edits == ()
+    assert "FormTools" in result.reason
+    assert model.received_requests == ()
 
 
 @pytest.mark.asyncio
