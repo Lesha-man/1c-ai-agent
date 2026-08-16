@@ -8,9 +8,28 @@ Issue #28 exposes the repository's autonomous loop as a durable local CLI. The s
 - A Windows 1C:Enterprise platform installation. Set `ONEC_EXE` to `1cv8.exe` or `ONEC_BIN` to its `bin` directory when it is not otherwise discoverable.
 - The pinned `1C_mcp` and `cc-1c-skills` revisions materialized in directories referenced by the config.
 - A mutable source workspace containing the 1C configuration files to inspect/change.
-- The OpenAI credential in the environment variable named by `api_key_env` (the checked-in example uses `OPENAI_API_KEY`). Never put the key in the JSON config.
+- The selected model-provider credential in the environment variable named by `api_key_env`. The checked-in OpenAI example uses `OPENAI_API_KEY`; DeepSeek defaults to `DEEPSEEK_API_KEY`. Never put a key in the JSON config.
 
 Copy `runtime.local.example.json` to the ignored `runtime.local.json` and update only non-secret paths/model policy. The default example stores durable tasks under the already ignored `onec-runs/` path.
+
+## Model providers
+
+The local runtime currently registers `openai` and `deepseek`. Provider selection is part of the durable runtime identity, and the provider factory owns provider-specific transport construction while the agent sees only the repository `ModelGateway` contract.
+
+The checked-in example remains OpenAI. A DeepSeek configuration can use:
+
+```json
+{
+  "provider": "deepseek",
+  "model": "deepseek-v4-pro",
+  "api_key_env": "DEEPSEEK_API_KEY",
+  "reasoning_effort": "high"
+}
+```
+
+`model` is configurable; the current DeepSeek defaults are `deepseek-v4-pro` for runtime configuration and `DEEPSEEK_API_KEY` for the credential environment variable. `reasoning_effort` may be `none`, `low`, `medium`, `high`, `xhigh`, or `max`. `none` (and an omitted value) explicitly disables DeepSeek thinking. Other supported values enable thinking; provider compatibility aliases are normalized by the adapter. DeepSeek reasoning content is transient provider data and is never copied into repository task state, evidence, normalized model output, or final reports.
+
+DeepSeek uses the provider's OpenAI-format Chat Completions endpoint through the repository-pinned SDK, but it has its own request/response/error adapter and application-side schema/tool validation. The runtime does not rely on provider JSON mode or generated tool arguments as an oracle.
 
 ## OpenAI-only proxy
 
@@ -29,7 +48,7 @@ $env:OPENAI_PROXY_URL="https://user:password@proxy.example.com:8443"
 
 No proxy field is required or accepted in `runtime.local.json`. Proxy authentication stays inside the environment-variable value; percent-encode reserved characters in the username/password before placing them in the URL. An unauthenticated URL such as `http://proxy.example.com:8080` is also valid.
 
-`OPENAI_PROXY_URL` is owned only by the OpenAI integration. It does not reconfigure process-wide `HTTP_PROXY`, `HTTPS_PROXY`, or `ALL_PROXY`, and it does not route `1C_mcp`, Designer, Enterprise, official-documentation traffic, or another model provider through the OpenAI proxy. Future direct providers must remain direct unless their own provider policy explicitly binds a proxy.
+`OPENAI_PROXY_URL` is owned only by the OpenAI integration. It does not reconfigure process-wide `HTTP_PROXY`, `HTTPS_PROXY`, or `ALL_PROXY`, and it does not route `1C_mcp`, Designer, Enterprise, official-documentation traffic, or DeepSeek through the OpenAI proxy. DeepSeek constructs a direct SDK HTTP client with ambient proxy discovery disabled and never reads or consumes `OPENAI_PROXY_URL`.
 
 If `OPENAI_PROXY_URL` is present but empty, malformed, uses a non-HTTP(S) scheme, or cannot be applied to the pinned OpenAI SDK client, runtime construction fails before the first OpenAI model request. The raw proxy URL and proxy credentials are not copied into runtime config, task state, runtime identity, evidence, model provenance, final reports, or normalized provider error messages. If the variable is absent, the existing OpenAI client construction path is unchanged.
 
@@ -45,6 +64,13 @@ Useful explicit overrides are available without changing the file:
 python cli.py "Fix the calculation" --config runtime.local.json --workspace-root .\workspace --task-root .\onec-runs --model gpt-5.1 --max-attempts 3 --model-timeout 120 --operation-timeout 180 --max-cycles 4
 ```
 
+Selecting DeepSeek from an OpenAI config also switches the provider-scoped model/API-key defaults instead of retaining OpenAI defaults:
+
+```powershell
+$env:DEEPSEEK_API_KEY="..."
+python cli.py "Fix the calculation" --config runtime.local.json --provider deepseek
+```
+
 Use `--json` when stdout must contain only the machine-readable final report. Concise lifecycle progress is written to stderr and never prints raw prompts, credentials, hidden reasoning, or unbounded native output. Invalid CLI syntax/typed values are configuration errors (`5`), not task failures (`2`).
 
 ## Resume
@@ -56,7 +82,7 @@ python cli.py --resume <task-id> --config runtime.local.json
 python cli.py --resume C:\path\to\onec-runs\<task-id> --config runtime.local.json
 ```
 
-Resume is fail-closed. Before any TEST infobase is created/reused, the runtime checks the persisted state/plan schemas, task ID, workspace identity, baseline/checkpoint bytes, source provenance and the non-secret runtime configuration fingerprint. Changing model/tool/path/attempt policy or editing source outside the durable lifecycle blocks resume without seeding a TEST from unapproved bytes.
+Resume is fail-closed. Before any TEST infobase is created/reused, the runtime checks the persisted state/plan schemas, task ID, workspace identity, baseline/checkpoint bytes, source provenance and the non-secret runtime configuration fingerprint. Changing provider/model/tool/path/attempt policy or editing source outside the durable lifecycle blocks resume without seeding a TEST from unapproved bytes.
 
 A disposable TEST root is reusable only after authoritative initial `UpdateDBCfg` and an atomically persisted readiness marker. A crash after `CREATEINFOBASE` or source load but before that marker leaves an owned but incomplete bootstrap; the next run deletes only that proven-owned tree and recreates it instead of treating `1Cv8.1CD` existence as completion.
 
@@ -98,7 +124,15 @@ python -m mypy .
 python -m pytest -m "not integration"
 ```
 
-The opt-in/self-hosted gate exercises the local semantic composition against a fresh repository fixture infobase:
+The opt-in paid DeepSeek structured-output smoke is excluded from ordinary CI and requires explicit environment opt-in:
+
+```powershell
+$env:DEEPSEEK_API_KEY="..."
+$env:RUN_LIVE_DEEPSEEK_SMOKE="1"
+python -m pytest tests/integration/test_deepseek_chat_live.py -m integration
+```
+
+The opt-in/self-hosted 1C gate exercises the local semantic composition against a fresh repository fixture infobase:
 
 ```powershell
 python -m pytest -m "integration and onec"
