@@ -292,7 +292,7 @@ class _ProxyHandler(BaseHTTPRequestHandler):
             payload = _bounded_read(exc, _MAX_RESPONSE_BYTES)
             headers = _response_headers(exc.headers)
             self._raw_response(exc.code, payload, headers)
-        except (OSError, urllib.error.URLError, TimeoutError):
+        except OSError:
             self._json_error(502, "provider-transport-failed")
 
     def _raw_response(
@@ -325,8 +325,12 @@ class _ProxyHandler(BaseHTTPRequestHandler):
 
 def _declared_output_limit(provider: str, body: bytes) -> int:
     try:
-        value = json.loads(body)
-    except (UnicodeDecodeError, json.JSONDecodeError):
+        value = json.loads(
+            body,
+            object_pairs_hook=_strict_json_object,
+            parse_constant=_reject_json_constant,
+        )
+    except (UnicodeDecodeError, ValueError):
         raise BudgetDenied("provider-request-json-invalid") from None
     if not isinstance(value, dict):
         raise BudgetDenied("provider-request-json-invalid")
@@ -335,6 +339,19 @@ def _declared_output_limit(provider: str, body: bytes) -> int:
     if isinstance(output, bool) or not isinstance(output, int) or output <= 0:
         raise BudgetDenied("provider-output-limit-missing")
     return output
+
+
+def _strict_json_object(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    result: dict[str, object] = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("duplicate JSON key is not allowed")
+        result[key] = value
+    return result
+
+
+def _reject_json_constant(value: str) -> None:
+    raise ValueError(f"non-standard JSON constant is not allowed: {value}")
 
 
 def _bounded_read(stream: Any, limit: int) -> bytes:
