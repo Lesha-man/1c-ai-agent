@@ -356,7 +356,7 @@ def _reject_json_constant(value: str) -> None:
 
 
 def _bounded_read(stream: Any, limit: int) -> bytes:
-    data = stream.read(limit + 1)
+    data: bytes = stream.read(limit + 1)
     if len(data) > limit:
         raise OSError("provider response exceeds bound")
     return data

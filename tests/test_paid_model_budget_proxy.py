@@ -114,10 +114,7 @@ def test_deepseek_output_limit_is_enforced_too() -> None:
 
 def test_trusted_budget_authority_rejects_duplicate_output_limit_keys() -> None:
     authority = BudgetAuthority(_limits())
-    body = (
-        b'{"model":"test","max_output_tokens":1000,'
-        b'"max_output_tokens":1,"input":"x"}'
-    )
+    body = b'{"model":"test","max_output_tokens":1000,"max_output_tokens":1,"input":"x"}'
 
     with pytest.raises(BudgetDenied, match="provider-request-json-invalid"):
         authority.authorize("openai", body)

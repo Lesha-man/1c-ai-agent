@@ -259,8 +259,9 @@ def test_paid_instrumentation_rejects_non_loopback_broker(
     session = _session()
     monkeypatch.setenv("ONEC_PAID_MODEL_BROKER_URL", "https://example.com/proxy")
 
-    with activate_paid_budget(_ledger(), "golden-test"), pytest.raises(
-        ValueError, match="loopback"
+    with (
+        activate_paid_budget(_ledger(), "golden-test"),
+        pytest.raises(ValueError, match="loopback"),
     ):
         instrument_local_session(session)
 

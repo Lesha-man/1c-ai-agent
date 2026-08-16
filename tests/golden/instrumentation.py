@@ -213,6 +213,8 @@ def _instrument_model(
 
 def _prepare_paid_transport(model: object) -> None:
     settings = getattr(model, "_settings", None)
+    if settings is None:
+        raise TypeError("paid benchmark model must expose integer transport retry settings")
     retries = getattr(settings, "max_transport_retries", None)
     if isinstance(retries, bool) or not isinstance(retries, int):
         raise TypeError("paid benchmark model must expose integer transport retry settings")
