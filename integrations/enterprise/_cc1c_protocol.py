@@ -51,10 +51,11 @@ def _compile_scenario(scenario: AcceptanceScenario) -> str:
             body = f"await clickElement({target}); emit({sid},true,'element clicked');"
         elif step.kind is AcceptanceStepKind.ASSERT_FIELD_USABLE:
             body = (
-                f"{{const f=await getFormState();const t={target};"
-                f"const x=f.fields.find(v=>v.name===t);"
+                f"{{const s=await getFormState();const f=s&&s.form;const t={target};"
+                "const x=f&&Array.isArray(f.fields)?f.fields.find(v=>v.name===t):null;"
                 f"if(!x) assertion({sid},'required field not present');"
                 f"if(x.disabled===true) assertion({sid},'required field is disabled');"
+                f"if(x.readonly===true) assertion({sid},'required field is read-only');"
                 f"emit({sid},true,'required field present and usable');}}"
             )
         else:

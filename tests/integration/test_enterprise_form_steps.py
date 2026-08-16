@@ -39,18 +39,22 @@ def test_compiler_uses_semantic_web_test_helpers_for_form_field() -> None:
     assert 'navigateLink("Catalog.GoldenItem")' in code
     assert "clickElement(" in code
     assert "getFormState()" in code
+    assert "const f=s&&s.form" in code
+    assert "Array.isArray(f.fields)" in code
     assert ".fields.find(v=>v.name===t)" in code
     assert "x.disabled===true" in code
+    assert "x.readonly===true" in code
     assert json.dumps('Field "quoted"\\name', ensure_ascii=False) in code
     assert "eval(" not in code
     assert "require(" not in code
 
 
-def test_field_assertion_reports_presence_and_disabled_state_separately() -> None:
+def test_field_assertion_reports_presence_disabled_and_readonly_separately() -> None:
     code = _compile_scenario(
         _scenario(AcceptanceStep("field", AcceptanceStepKind.ASSERT_FIELD_USABLE, "Комментарий"))
     )
 
     assert "required field not present" in code
     assert "required field is disabled" in code
+    assert "required field is read-only" in code
     assert "required field present and usable" in code
