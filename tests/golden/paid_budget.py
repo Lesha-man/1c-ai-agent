@@ -107,7 +107,7 @@ class PaidBudgetLedger:
         self.stop_task_id: str | None = None
         self.provider_usage_exceeded_reservation = False
         self._next_reservation_id = 1
-        self._open_reservations: set[int] = set()
+        self._open_reservations: dict[int, PaidBudgetReservation] = {}
 
     @property
     def budget(self) -> PaidModelBudget:
@@ -133,7 +133,7 @@ class PaidBudgetLedger:
             self.budget.output_token_allowance_per_call,
         )
         self._next_reservation_id += 1
-        self._open_reservations.add(reservation.reservation_id)
+        self._open_reservations[reservation.reservation_id] = reservation
         self.dispatched_calls += 1
         self.charged_input_tokens += reservation.input_tokens
         self.charged_output_tokens += reservation.output_tokens
@@ -224,9 +224,12 @@ class PaidBudgetLedger:
     def _finish_reservation(self, reservation: PaidBudgetReservation) -> None:
         if not isinstance(reservation, PaidBudgetReservation):
             raise TypeError("reservation must be a PaidBudgetReservation")
-        if reservation.reservation_id not in self._open_reservations:
+        active = self._open_reservations.get(reservation.reservation_id)
+        if active is None:
             raise RuntimeError("paid budget reservation is unknown or already settled")
-        self._open_reservations.remove(reservation.reservation_id)
+        if active is not reservation:
+            raise RuntimeError("paid budget reservation does not match the active reservation")
+        del self._open_reservations[reservation.reservation_id]
 
 
 _ACTIVE_PAID_BUDGET: ContextVar[PaidBudgetContext | None] = ContextVar(
