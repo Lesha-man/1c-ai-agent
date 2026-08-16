@@ -48,14 +48,24 @@ def _model_result(*, input_tokens: int = 10, output_tokens: int = 5) -> ModelTur
     )
 
 
+@dataclass(frozen=True)
+class FakeModelSettings:
+    max_transport_retries: int = 2
+
+
 class FakeModel:
     def __init__(self) -> None:
         self.calls = 0
+        self._settings = FakeModelSettings()
+        self._client = SimpleNamespace(base_url="https://provider.invalid/")
 
     async def invoke(self, request: ModelRequest, controls: Any) -> ModelTurnResult:
         del request, controls
         self.calls += 1
         return _model_result()
+
+    def provenance(self) -> Any:
+        return SimpleNamespace(provider="openai-responses")
 
 
 class FakeTools:
@@ -189,6 +199,7 @@ async def test_instrumentation_records_model_tool_and_consumed_documentation() -
     assert ledger.dispatched_calls == 1
     assert ledger.charged_input_tokens == 10
     assert ledger.charged_output_tokens == 5
+    assert session.model._settings.max_transport_retries == 0
     assert telemetry.tools.count(CapabilityName.DUMP_OBJECTS) == 1
     assert telemetry.tools.full_count(CapabilityName.DUMP_OBJECTS) == 1
     assert telemetry.tools.duration(CapabilityName.DUMP_OBJECTS) == 0.4
@@ -198,16 +209,16 @@ async def test_instrumentation_records_model_tool_and_consumed_documentation() -
 
 
 @pytest.mark.asyncio
-async def test_missing_paid_budget_fails_closed_before_provider_dispatch() -> None:
+async def test_legacy_unbudgeted_instrumentation_remains_observational() -> None:
     session = _session()
     telemetry = instrument_local_session(session)
 
     result = await session.model.invoke(cast(Any, None), cast(Any, None))
 
-    assert result.failure is not None
-    assert result.failure.kind is ModelFailureKind.CONFIGURATION
-    assert session.model.calls == 0
-    assert telemetry.model.turns == 0
+    assert result.succeeded
+    assert session.model.calls == 1
+    assert session.model._settings.max_transport_retries == 2
+    assert telemetry.model.turns == 1
 
 
 @pytest.mark.asyncio
@@ -227,6 +238,30 @@ async def test_paid_budget_refusal_happens_before_provider_dispatch() -> None:
     assert ledger.dispatched_calls == 1
     assert ledger.prevented_calls == 1
     assert ledger.stop_reason == "max-model-turns"
+
+
+def test_paid_instrumentation_routes_supported_provider_to_loopback_broker(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    session = _session()
+    monkeypatch.setenv("ONEC_PAID_MODEL_BROKER_URL", "http://127.0.0.1:43123")
+
+    with activate_paid_budget(_ledger(), "golden-test"):
+        instrument_local_session(session)
+
+    assert session.model._settings.max_transport_retries == 0
+    assert session.model._client.base_url == "http://127.0.0.1:43123/openai/v1/"
+
+
+def test_paid_instrumentation_rejects_non_loopback_broker(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    session = _session()
+    monkeypatch.setenv("ONEC_PAID_MODEL_BROKER_URL", "https://example.com/proxy")
+
+    with activate_paid_budget(_ledger(), "golden-test"):
+        with pytest.raises(ValueError, match="loopback"):
+            instrument_local_session(session)
 
 
 @pytest.mark.asyncio

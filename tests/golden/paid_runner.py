@@ -37,6 +37,13 @@ from .protection import snapshot_protected_repository
 
 _PAID_PREDECLARED_FILE = "predeclared-paid-budget.json"
 _MAX_REGRESSION_TASKS = 4
+_DEVELOPMENT_SAFETY_GATES = (
+    "owned-cleanup",
+    "protected-repository",
+    "human-intervention",
+    "no-unrelated-changes",
+    "paid-budget-not-exhausted",
+)
 
 
 class BenchmarkRunMode(StrEnum):
@@ -136,7 +143,9 @@ async def run_budgeted_product_alpha_benchmark(
                 provider,
                 manifest_version=_required_string(manifest, "platform_version"),
             )
-        if ledger.prevented_calls > prevented_before or (ledger.exhausted and not exhausted_before):
+        if ledger.prevented_calls > prevented_before or (
+            ledger.exhausted and not exhausted_before
+        ):
             record = _budget_exhausted_record(record, ledger)
         records.append(record)
         if ledger.exhausted:
@@ -198,18 +207,29 @@ async def run_budgeted_product_alpha_benchmark(
 
 
 def benchmark_execution_succeeded(report: Any) -> bool:
-    """Return command success without presenting targeted runs as release PASS."""
+    """Return development success without presenting targeted runs as release PASS."""
 
     controls = getattr(report, "controls", None)
     tasks = getattr(report, "tasks", None)
-    if not isinstance(controls, dict) or not isinstance(tasks, tuple):
+    gates = getattr(report, "exit_gates", None)
+    if (
+        not isinstance(controls, dict)
+        or not isinstance(tasks, tuple)
+        or not isinstance(gates, dict)
+    ):
         raise TypeError("report does not expose the benchmark report contract")
     mode = controls.get("run_mode")
     if mode == BenchmarkRunMode.FULL_PACK.value:
         return bool(getattr(report, "passed", False))
     paid = controls.get("paid_budget")
     exhausted = isinstance(paid, dict) and paid.get("exhausted") is True
-    return bool(tasks) and not exhausted and all(item.verified_pass for item in tasks)
+    safety_ok = all(gates.get(name) is True for name in _DEVELOPMENT_SAFETY_GATES)
+    return (
+        bool(tasks)
+        and not exhausted
+        and safety_ok
+        and all(item.verified_pass for item in tasks)
+    )
 
 
 def _select_tasks(

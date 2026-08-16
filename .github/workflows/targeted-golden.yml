@@ -26,27 +26,27 @@ on:
         required: false
         type: string
       max_model_turns:
-        description: Hard dispatched-model-call limit
+        description: Hard provider-transport dispatch limit
         required: true
         default: 4
         type: number
       max_paid_input_tokens:
-        description: Hard cumulative input-token allowance
+        description: Hard cumulative conservative input-token allowance
         required: true
         default: 150000
         type: number
       max_paid_output_tokens:
-        description: Hard cumulative output-token allowance
+        description: Hard cumulative conservative output-token allowance
         required: true
         default: 30000
         type: number
       input_token_allowance_per_call:
-        description: Conservative input reservation per provider dispatch
+        description: Conservative input reservation per provider transport
         required: true
         default: 75000
         type: number
       output_token_allowance_per_call:
-        description: Conservative output reservation per provider dispatch
+        description: Conservative output reservation per provider transport
         required: true
         default: 16000
         type: number
@@ -77,27 +77,37 @@ jobs:
     steps:
       - name: Require default-branch workflow definition
         shell: powershell
+        env:
+          DISPATCH_REF: ${{ github.ref }}
         run: |
-          if ("${{ github.ref }}" -ne "refs/heads/main") {
+          if ($env:DISPATCH_REF -ne "refs/heads/main") {
               throw "Dispatch this protected workflow from main, then use product_ref for candidate code."
           }
 
       - name: Require explicit owner authorization
         shell: powershell
+        env:
+          CONFIRM_PAID_RUN: ${{ inputs.confirm_paid_live_run }}
         run: |
-          if ("${{ inputs.confirm_paid_live_run }}" -ne "true") {
+          if ($env:CONFIRM_PAID_RUN -ne "true") {
               throw "Paid Golden run was not explicitly authorized."
           }
 
       - name: Enforce workflow-owned budget ceilings
         shell: powershell
+        env:
+          REQUESTED_TURNS: ${{ inputs.max_model_turns }}
+          REQUESTED_INPUT: ${{ inputs.max_paid_input_tokens }}
+          REQUESTED_OUTPUT: ${{ inputs.max_paid_output_tokens }}
+          REQUESTED_INPUT_PER_CALL: ${{ inputs.input_token_allowance_per_call }}
+          REQUESTED_OUTPUT_PER_CALL: ${{ inputs.output_token_allowance_per_call }}
         run: |
           $ErrorActionPreference = "Stop"
-          $turns = [int64]"${{ inputs.max_model_turns }}"
-          $inputTokens = [int64]"${{ inputs.max_paid_input_tokens }}"
-          $outputTokens = [int64]"${{ inputs.max_paid_output_tokens }}"
-          $inputPerCall = [int64]"${{ inputs.input_token_allowance_per_call }}"
-          $outputPerCall = [int64]"${{ inputs.output_token_allowance_per_call }}"
+          $turns = [int64]$env:REQUESTED_TURNS
+          $inputTokens = [int64]$env:REQUESTED_INPUT
+          $outputTokens = [int64]$env:REQUESTED_OUTPUT
+          $inputPerCall = [int64]$env:REQUESTED_INPUT_PER_CALL
+          $outputPerCall = [int64]$env:REQUESTED_OUTPUT_PER_CALL
           if (
               $turns -le 0 -or $turns -gt [int64]$env:MAX_WORKFLOW_TURNS -or
               $inputTokens -le 0 -or
@@ -116,9 +126,12 @@ jobs:
 
       - name: Validate requested task scope
         shell: powershell
+        env:
+          RUN_MODE: ${{ inputs.mode }}
+          TASK_IDS: ${{ inputs.task_ids }}
         run: |
-          $mode = "${{ inputs.mode }}"
-          $taskIds = "${{ inputs.task_ids }}".Trim()
+          $mode = $env:RUN_MODE
+          $taskIds = $env:TASK_IDS.Trim()
           if ($mode -eq "targeted" -and ($taskIds -eq "" -or $taskIds.Contains(","))) {
               throw "Targeted mode requires exactly one task ID."
           }
@@ -129,12 +142,17 @@ jobs:
               throw "Full-pack mode must not declare task IDs."
           }
 
-      - uses: actions/checkout@v4
+      - name: Checkout trusted workflow policy
+        uses: actions/checkout@v4
         with:
-          ref: ${{ inputs.product_ref }}
+          ref: ${{ github.sha }}
+          path: .trusted-policy
+          persist-credentials: false
 
-      - name: Verify candidate is a same-repository branch
+      - name: Resolve exact same-repository candidate
+        id: candidate
         shell: powershell
+        working-directory: .trusted-policy
         env:
           PRODUCT_REF: ${{ inputs.product_ref }}
         run: |
@@ -148,13 +166,93 @@ jobs:
               throw "product_ref must name a branch in this repository, not a fork/pull ref."
           }
           $remoteSha = ($remote -split "\s+")[0].ToLowerInvariant()
+          if ($remoteSha -notmatch "^[0-9a-f]{40}$") {
+              throw "Resolved candidate branch did not produce a commit SHA."
+          }
+          "sha=$remoteSha" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+
+      - name: Start trusted paid-model budget broker
+        id: broker
+        shell: powershell
+        env:
+          PAID_PROXY_OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          PAID_PROXY_DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
+          PAID_PROXY_MAX_MODEL_TURNS: ${{ inputs.max_model_turns }}
+          PAID_PROXY_MAX_INPUT_TOKENS: ${{ inputs.max_paid_input_tokens }}
+          PAID_PROXY_MAX_OUTPUT_TOKENS: ${{ inputs.max_paid_output_tokens }}
+          PAID_PROXY_INPUT_PER_CALL: ${{ inputs.input_token_allowance_per_call }}
+          PAID_PROXY_OUTPUT_PER_CALL: ${{ inputs.output_token_allowance_per_call }}
+          PAID_PROXY_MAX_LIFETIME_SECONDS: '7200'
+        run: |
+          $ErrorActionPreference = "Stop"
+          $token = [Guid]::NewGuid().ToString("N")
+          $ready = Join-Path $env:RUNNER_TEMP (
+              "paid-budget-broker-{0}-{1}.json" -f $env:GITHUB_RUN_ID, $env:GITHUB_RUN_ATTEMPT
+          )
+          if (Test-Path -LiteralPath $ready) {
+              throw "Refusing to reuse an existing paid-budget broker ready file."
+          }
+          $env:PAID_PROXY_TOKEN = $token
+          $env:PAID_PROXY_READY_FILE = $ready
+          $brokerScript = Join-Path $env:GITHUB_WORKSPACE (
+              ".trusted-policy\scripts\ci\paid_model_budget_proxy.py"
+          )
+          $broker = Start-Process -FilePath "python" -ArgumentList @($brokerScript) -PassThru
+          $env:PAID_PROXY_OPENAI_API_KEY = $null
+          $env:PAID_PROXY_DEEPSEEK_API_KEY = $null
+          try {
+              $deadline = [DateTime]::UtcNow.AddSeconds(20)
+              while (-not (Test-Path -LiteralPath $ready)) {
+                  if ($broker.HasExited) {
+                      throw "Trusted paid-budget broker exited during startup."
+                  }
+                  if ([DateTime]::UtcNow -ge $deadline) {
+                      throw "Timed out starting trusted paid-budget broker."
+                  }
+                  Start-Sleep -Milliseconds 200
+                  $broker.Refresh()
+              }
+              $readyPayload = Get-Content -LiteralPath $ready -Raw | ConvertFrom-Json
+              $baseUrl = [string]$readyPayload.base_url
+              if ($baseUrl -notmatch "^http://127\.0\.0\.1:[0-9]+$") {
+                  throw "Trusted broker returned an invalid loopback endpoint."
+              }
+              $startedTicks = $broker.StartTime.ToUniversalTime().Ticks
+              "pid=$($broker.Id)" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+              "started_ticks=$startedTicks" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+              "url=$baseUrl" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+              "token=$token" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          }
+          catch {
+              if (-not $broker.HasExited) {
+                  Stop-Process -Id $broker.Id -Force
+                  Wait-Process -Id $broker.Id -ErrorAction SilentlyContinue
+              }
+              throw
+          }
+
+      - name: Checkout exact candidate
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.candidate.outputs.sha }}
+          path: candidate
+          persist-credentials: false
+
+      - name: Verify exact candidate checkout
+        shell: powershell
+        working-directory: candidate
+        env:
+          EXPECTED_CANDIDATE_SHA: ${{ steps.candidate.outputs.sha }}
+        run: |
+          $ErrorActionPreference = "Stop"
           $headSha = (& git rev-parse HEAD).Trim().ToLowerInvariant()
-          if ($remoteSha -ne $headSha) {
-              throw "Checked-out HEAD does not match the same-repository branch tip."
+          if ($headSha -ne $env:EXPECTED_CANDIDATE_SHA.ToLowerInvariant()) {
+              throw "Checked-out HEAD does not match the resolved same-repository branch tip."
           }
 
       - name: Install benchmark dependencies
         shell: powershell
+        working-directory: candidate
         run: |
           python -m pip install -e ".[dev]" -r .\integrations\onec_mcp\requirements.txt
           if ($LASTEXITCODE -ne 0) {
@@ -162,10 +260,10 @@ jobs:
           }
 
       - name: Run bounded paid benchmark
+        id: run
         shell: powershell
+        working-directory: candidate
         env:
-          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
-          DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
           CONFIG_PATH: ${{ inputs.config_path }}
           RUN_MODE: ${{ inputs.mode }}
           TASK_IDS: ${{ inputs.task_ids }}
@@ -174,20 +272,28 @@ jobs:
           MAX_PAID_OUTPUT: ${{ inputs.max_paid_output_tokens }}
           INPUT_PER_CALL: ${{ inputs.input_token_allowance_per_call }}
           OUTPUT_PER_CALL: ${{ inputs.output_token_allowance_per_call }}
+          PAID_BROKER_URL: ${{ steps.broker.outputs.url }}
+          PAID_BROKER_TOKEN: ${{ steps.broker.outputs.token }}
+          EXPECTED_CANDIDATE_SHA: ${{ steps.candidate.outputs.sha }}
         run: |
           $ErrorActionPreference = "Stop"
-          $commit = (git rev-parse HEAD).Trim()
           $output = Join-Path $env:RUNNER_TEMP (
               "golden-paid-{0}-{1}" -f $env:GITHUB_RUN_ID, $env:GITHUB_RUN_ATTEMPT
           )
           if (Test-Path -LiteralPath $output) {
               throw "Refusing to reuse an existing paid benchmark output directory."
           }
+          $env:OPENAI_API_KEY = $env:PAID_BROKER_TOKEN
+          $env:DEEPSEEK_API_KEY = $env:PAID_BROKER_TOKEN
+          $env:OPENAI_PROXY_URL = $null
+          $env:NO_PROXY = "127.0.0.1,localhost"
+          $env:no_proxy = "127.0.0.1,localhost"
+          $env:ONEC_PAID_MODEL_BROKER_URL = $env:PAID_BROKER_URL
           $args = @(
               ".\scripts\run-product-alpha-benchmark.py",
               "--config", $env:CONFIG_PATH,
               "--output", $output,
-              "--product-commit", $commit,
+              "--product-commit", $env:EXPECTED_CANDIDATE_SHA,
               "--max-model-turns", $env:MAX_MODEL_TURNS,
               "--max-paid-input-tokens", $env:MAX_PAID_INPUT,
               "--max-paid-output-tokens", $env:MAX_PAID_OUTPUT,
@@ -214,6 +320,106 @@ jobs:
           "GOLDEN_PAID_OUTPUT=$output" | Out-File -FilePath $env:GITHUB_ENV -Append
           if ($exitCode -ne 0) {
               throw "Paid Golden benchmark failed with exit code $exitCode."
+          }
+
+      - name: Validate trusted paid-budget evidence and stop broker
+        if: always() && steps.broker.outputs.pid != ''
+        shell: powershell
+        env:
+          PAID_BROKER_PID: ${{ steps.broker.outputs.pid }}
+          PAID_BROKER_STARTED_TICKS: ${{ steps.broker.outputs.started_ticks }}
+          PAID_BROKER_URL: ${{ steps.broker.outputs.url }}
+          PAID_BROKER_TOKEN: ${{ steps.broker.outputs.token }}
+          MAX_MODEL_TURNS: ${{ inputs.max_model_turns }}
+          MAX_PAID_INPUT: ${{ inputs.max_paid_input_tokens }}
+          MAX_PAID_OUTPUT: ${{ inputs.max_paid_output_tokens }}
+          INPUT_PER_CALL: ${{ inputs.input_token_allowance_per_call }}
+          OUTPUT_PER_CALL: ${{ inputs.output_token_allowance_per_call }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $output = Join-Path $env:RUNNER_TEMP (
+              "golden-paid-{0}-{1}" -f $env:GITHUB_RUN_ID, $env:GITHUB_RUN_ATTEMPT
+          )
+          $proxyState = $null
+          try {
+              $process = Get-Process -Id ([int]$env:PAID_BROKER_PID) -ErrorAction Stop
+              if (
+                  $process.StartTime.ToUniversalTime().Ticks -ne
+                  [int64]$env:PAID_BROKER_STARTED_TICKS
+              ) {
+                  throw "Trusted paid-budget broker process identity changed."
+              }
+              $proxyState = Invoke-RestMethod `
+                  -Uri "$($env:PAID_BROKER_URL)/__budget" `
+                  -Method Get `
+                  -Headers @{ Authorization = "Bearer $($env:PAID_BROKER_TOKEN)" }
+          }
+          finally {
+              $process = Get-Process -Id ([int]$env:PAID_BROKER_PID) -ErrorAction SilentlyContinue
+              if (
+                  $null -ne $process -and
+                  $process.StartTime.ToUniversalTime().Ticks -eq
+                  [int64]$env:PAID_BROKER_STARTED_TICKS
+              ) {
+                  Stop-Process -Id $process.Id -Force
+                  Wait-Process -Id $process.Id -ErrorAction SilentlyContinue
+              }
+              if (-not (Test-Path -LiteralPath $output)) {
+                  New-Item -ItemType Directory -Path $output | Out-Null
+              }
+              $outputItem = Get-Item -LiteralPath $output -Force
+              if (
+                  -not $outputItem.PSIsContainer -or
+                  ($outputItem.Attributes -band [IO.FileAttributes]::ReparsePoint)
+              ) {
+                  throw "Paid benchmark output must be a real directory."
+              }
+              "GOLDEN_PAID_OUTPUT=$output" | Out-File -FilePath $env:GITHUB_ENV -Append
+          }
+          if ($null -eq $proxyState) {
+              throw "Trusted paid-budget broker did not return accounting evidence."
+          }
+          $proxyEvidence = Join-Path $output "trusted-paid-budget-proxy.json"
+          $proxyState | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $proxyEvidence -Encoding utf8
+
+          $expected = @{
+              max_model_turns = [int64]$env:MAX_MODEL_TURNS
+              max_input_tokens = [int64]$env:MAX_PAID_INPUT
+              max_output_tokens = [int64]$env:MAX_PAID_OUTPUT
+              input_token_allowance_per_call = [int64]$env:INPUT_PER_CALL
+              output_token_allowance_per_call = [int64]$env:OUTPUT_PER_CALL
+          }
+          foreach ($name in $expected.Keys) {
+              if ([int64]$proxyState.limits.$name -ne $expected[$name]) {
+                  throw "Trusted paid-budget broker limits differ from workflow inputs."
+              }
+          }
+          if ([int64]$proxyState.dispatched_calls -gt $expected.max_model_turns) {
+              throw "Trusted broker exceeded the workflow model-turn ceiling."
+          }
+          if ([int64]$proxyState.charged.input_tokens -gt $expected.max_input_tokens) {
+              throw "Trusted broker exceeded the workflow input-token ceiling."
+          }
+          if ([int64]$proxyState.charged.output_tokens -gt $expected.max_output_tokens) {
+              throw "Trusted broker exceeded the workflow output-token ceiling."
+          }
+
+          $reportPath = Join-Path $output "product-alpha-benchmark.json"
+          if (-not (Test-Path -LiteralPath $reportPath)) {
+              throw "Candidate benchmark did not produce its machine report."
+          }
+          $report = Get-Content -LiteralPath $reportPath -Raw | ConvertFrom-Json
+          $candidateBudget = $report.controls.paid_budget
+          foreach ($name in $expected.Keys) {
+              if ([int64]$candidateBudget.limits.$name -ne $expected[$name]) {
+                  throw "Candidate report paid limits differ from trusted workflow inputs."
+              }
+          }
+          if (
+              [int64]$candidateBudget.dispatched_calls -ne
+              [int64]$proxyState.dispatched_calls
+          ) {
+              throw "Candidate model dispatch count differs from trusted provider transport count."
           }
 
       - name: Upload paid benchmark evidence

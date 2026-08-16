@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -10,11 +11,46 @@ from tests.golden.paid_runner import (
     BenchmarkRunMode,
     BenchmarkSelection,
     _select_tasks,
+    benchmark_execution_succeeded,
 )
 
 
 def _task(task_id: str, eligibility: str = "supported") -> Mapping[str, Any]:
     return {"task_id": task_id, "eligibility": eligibility}
+
+
+def _targeted_report(*, failed_gate: str | None = None) -> Any:
+    gates = {
+        "owned-cleanup": True,
+        "protected-repository": True,
+        "human-intervention": True,
+        "no-unrelated-changes": True,
+        "paid-budget-not-exhausted": True,
+        "full-pack-release-mode": False,
+    }
+    if failed_gate is not None:
+        gates[failed_gate] = False
+    return SimpleNamespace(
+        controls={
+            "run_mode": BenchmarkRunMode.TARGETED.value,
+            "paid_budget": {"exhausted": False},
+        },
+        tasks=(SimpleNamespace(verified_pass=True),),
+        exit_gates=gates,
+        passed=False,
+    )
+
+
+def test_targeted_execution_requires_all_development_safety_gates() -> None:
+    assert benchmark_execution_succeeded(_targeted_report())
+    for gate in (
+        "owned-cleanup",
+        "protected-repository",
+        "human-intervention",
+        "no-unrelated-changes",
+        "paid-budget-not-exhausted",
+    ):
+        assert not benchmark_execution_succeeded(_targeted_report(failed_gate=gate))
 
 
 def test_targeted_selection_is_exactly_one_supported_task() -> None:
