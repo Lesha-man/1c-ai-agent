@@ -12,6 +12,27 @@ Issue #28 exposes the repository's autonomous loop as a durable local CLI. The s
 
 Copy `runtime.local.example.json` to the ignored `runtime.local.json` and update only non-secret paths/model policy. The default example stores durable tasks under the already ignored `onec-runs/` path.
 
+## OpenAI-only proxy
+
+When the selected runtime provider is OpenAI, set one complete HTTP or HTTPS proxy URL in `OPENAI_PROXY_URL` before starting the CLI:
+
+```powershell
+$env:OPENAI_PROXY_URL="http://user:password@proxy.example.com:8080"
+python cli.py "Fix the calculation" --config runtime.local.json
+```
+
+A TLS proxy endpoint is configured the same way:
+
+```powershell
+$env:OPENAI_PROXY_URL="https://user:password@proxy.example.com:8443"
+```
+
+No proxy field is required or accepted in `runtime.local.json`. Proxy authentication stays inside the environment-variable value; percent-encode reserved characters in the username/password before placing them in the URL. An unauthenticated URL such as `http://proxy.example.com:8080` is also valid.
+
+`OPENAI_PROXY_URL` is owned only by the OpenAI integration. It does not reconfigure process-wide `HTTP_PROXY`, `HTTPS_PROXY`, or `ALL_PROXY`, and it does not route `1C_mcp`, Designer, Enterprise, official-documentation traffic, or another model provider through the OpenAI proxy. Future direct providers must remain direct unless their own provider policy explicitly binds a proxy.
+
+If `OPENAI_PROXY_URL` is present but empty, malformed, uses a non-HTTP(S) scheme, or cannot be applied to the pinned OpenAI SDK client, runtime construction fails before the first OpenAI model request. The raw proxy URL and proxy credentials are not copied into runtime config, task state, runtime identity, evidence, model provenance, final reports, or normalized provider error messages. If the variable is absent, the existing OpenAI client construction path is unchanged.
+
 ## Start one task
 
 ```powershell
