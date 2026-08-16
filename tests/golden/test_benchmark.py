@@ -127,8 +127,16 @@ def test_workspace_grader_accepts_business_rule_and_rejects_wrong_literal() -> N
         ).encode(),
     }
 
-    assert grade_workspace_semantics("code-business-rule", baseline=bad, final=good).passed
-    assert not grade_workspace_semantics("code-business-rule", baseline=good, final=bad).passed
+    assert grade_workspace_semantics(
+        "code-business-rule",
+        baseline=bad,
+        final=good,
+    ).passed
+    assert not grade_workspace_semantics(
+        "code-business-rule",
+        baseline=good,
+        final=bad,
+    ).passed
 
 
 def test_workspace_grader_requires_indirect_call_without_literal_copy() -> None:
@@ -148,29 +156,37 @@ def test_workspace_grader_requires_indirect_call_without_literal_copy() -> None:
     }
 
     assert grade_workspace_semantics(
-        "discovery-indirect-module", baseline={}, final=final
+        "discovery-indirect-module",
+        baseline={},
+        final=final,
     ).passed
     assert not grade_workspace_semantics(
-        "discovery-indirect-module", baseline={}, final=duplicated
+        "discovery-indirect-module",
+        baseline={},
+        final=duplicated,
     ).passed
 
 
 def test_workspace_grader_detects_one_metadata_attribute() -> None:
     baseline = {
         "Catalogs/GoldenItem.xml": (
-            '<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses">'
-            "<Catalog><ChildObjects/></Catalog></MetaDataObject>"
-        ).encode()
+            b'<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses">'
+            b"<Catalog><ChildObjects/></Catalog></MetaDataObject>"
+        )
     }
     final = {
         "Catalogs/GoldenItem.xml": (
-            '<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses">'
-            "<Catalog><ChildObjects><Attribute><Properties><Name>Flag</Name>"
-            "</Properties></Attribute></ChildObjects></Catalog></MetaDataObject>"
-        ).encode()
+            b'<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses">'
+            b"<Catalog><ChildObjects><Attribute><Properties><Name>Flag</Name>"
+            b"</Properties></Attribute></ChildObjects></Catalog></MetaDataObject>"
+        )
     }
 
-    grade = grade_workspace_semantics("metadata-simple-attribute", baseline=baseline, final=final)
+    grade = grade_workspace_semantics(
+        "metadata-simple-attribute",
+        baseline=baseline,
+        final=final,
+    )
 
     assert grade.passed
 
@@ -178,24 +194,28 @@ def test_workspace_grader_detects_one_metadata_attribute() -> None:
 def test_workspace_grader_detects_one_bound_form_field() -> None:
     baseline = {
         "Catalogs/GoldenItem.xml": (
-            "<MetaDataObject><Catalog><ChildObjects/></Catalog></MetaDataObject>"
-        ).encode(),
+            b"<MetaDataObject><Catalog><ChildObjects/></Catalog></MetaDataObject>"
+        ),
         "Catalogs/GoldenItem/Forms/ItemForm/Ext/Form.xml": (
-            "<Form><ChildItems><InputField name=\"Name\">"
+            '<Form><ChildItems><InputField name="Name">'
             "<DataPath>Объект.Description</DataPath></InputField></ChildItems></Form>"
         ).encode(),
     }
     final = {
         **baseline,
         "Catalogs/GoldenItem/Forms/ItemForm/Ext/Form.xml": (
-            "<Form><ChildItems><InputField name=\"Name\">"
+            '<Form><ChildItems><InputField name="Name">'
             "<DataPath>Объект.Description</DataPath></InputField>"
-            "<InputField name=\"GoldenCode\"><DataPath>Объект.Code</DataPath>"
+            '<InputField name="GoldenCode"><DataPath>Объект.Code</DataPath>'
             "</InputField></ChildItems></Form>"
         ).encode(),
     }
 
-    grade = grade_workspace_semantics("form-simple-control", baseline=baseline, final=final)
+    grade = grade_workspace_semantics(
+        "form-simple-control",
+        baseline=baseline,
+        final=final,
+    )
 
     assert grade.passed
     assert grade.form_control_name == "GoldenCode"
