@@ -10,6 +10,7 @@
     "source_subdir": "src",
     "license": "MIT",
     "license_path": "LICENSE",
+    "license_blob": "11f5ca792fa1799bba03644613b37683b6444151",
     "configuration_name": "Gitter",
     "configuration_version": "1.1.0.8",
     "archived_upstream": true,

@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import os
+import shutil
 from dataclasses import replace
 from pathlib import Path
 from typing import Any, cast
@@ -13,6 +15,7 @@ from tests.realistic.pack import load_manifest, validate_pack
 from tests.realistic.runner import run_realistic_benchmark
 
 ROOT = Path(__file__).resolve().parents[1]
+_TRUSTED_PRODUCT_SHA_ENV = "ONEC_REALISTIC_TRUSTED_PRODUCT_SHA"
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -57,10 +60,25 @@ def _bind_pinned_source_identity(config: LocalRuntimeConfig) -> LocalRuntimeConf
     )
 
 
+def _attest_product_commit(expected_commit: str) -> str:
+    expected = expected_commit.strip().casefold()
+    if len(expected) != 40 or any(char not in "0123456789abcdef" for char in expected):
+        raise SystemExit("product commit must be a full lowercase Git SHA")
+    if (ROOT / ".git").exists() and shutil.which("git") is not None:
+        return attest_product_checkout(ROOT, expected_commit=expected)
+    trusted = os.environ.get(_TRUSTED_PRODUCT_SHA_ENV, "").strip().casefold()
+    if trusted != expected:
+        raise SystemExit(
+            "cannot attest Product Alpha checkout without Git; use the protected workflow "
+            "that supplies the trusted checkout SHA"
+        )
+    return expected
+
+
 async def _run(args: argparse.Namespace) -> int:
     if not args.confirm_paid_live_run:
         raise SystemExit("refusing realistic live benchmark without --confirm-paid-live-run")
-    commit = attest_product_checkout(ROOT, expected_commit=args.product_commit)
+    commit = _attest_product_commit(args.product_commit)
     config = _bind_pinned_source_identity(load_local_runtime_config(args.config))
     result = await run_realistic_benchmark(
         config,

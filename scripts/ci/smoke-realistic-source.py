@@ -72,7 +72,7 @@ async def _run(args: argparse.Namespace) -> int:
             if run_root.exists():
                 environment.cleanup()
             summary["cleanup"] = "success"
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             summary["cleanup"] = f"failed:{type(exc).__name__}"
             raise
         finally:

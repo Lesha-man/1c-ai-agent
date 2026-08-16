@@ -1,92 +1,102 @@
 from __future__ import annotations
 
-import re
-import subprocess
-from collections.abc import Callable, Mapping
+import hashlib
+import stat
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
-from .pack import RealisticPackError, load_manifest, validate_source_checkout
-
-_GIT_SHA = re.compile(r"^[0-9a-f]{40}$")
-ProcessRunner = Callable[[tuple[str, ...], Path], subprocess.CompletedProcess[str]]
+from .pack import RealisticPackError, load_manifest, safe_relative_path, validate_source_checkout
 
 
-def attest_source_checkout(
-    checkout_root: Path,
-    *,
-    process_runner: ProcessRunner | None = None,
-) -> Path:
+def git_blob_sha(path: Path) -> str:
+    try:
+        data = path.read_bytes()
+    except OSError as exc:
+        raise RealisticPackError(f"cannot hash realistic source file: {path}") from exc
+    return _git_object_sha(b"blob", data)
+
+
+def git_tree_sha(root: Path) -> str:
+    try:
+        root = root.resolve(strict=True)
+    except OSError as exc:
+        raise RealisticPackError(f"cannot resolve realistic source tree: {root}") from exc
+    if not root.is_dir() or root.is_symlink():
+        raise RealisticPackError("realistic Git tree root must be a real directory")
+
+    entries: list[tuple[bytes, bytes]] = []
+    try:
+        children = tuple(root.iterdir())
+    except OSError as exc:
+        raise RealisticPackError(f"cannot enumerate realistic source tree: {root}") from exc
+    for child in children:
+        if child.name == ".git":
+            continue
+        try:
+            info = child.lstat()
+        except OSError as exc:
+            raise RealisticPackError(f"cannot inspect realistic source entry: {child}") from exc
+        is_reparse = bool(getattr(info, "st_file_attributes", 0) & 0x400)
+        if child.is_symlink() or is_reparse:
+            raise RealisticPackError(f"realistic source tree must not contain links: {child}")
+        try:
+            name = child.name.encode("utf-8")
+        except UnicodeEncodeError as exc:
+            raise RealisticPackError(f"realistic source path is not UTF-8 encodable: {child}") from exc
+        if b"/" in name or b"\x00" in name:
+            raise RealisticPackError(f"realistic source path has an invalid Git name: {child}")
+        if stat.S_ISDIR(info.st_mode):
+            digest = bytes.fromhex(git_tree_sha(child))
+            entries.append((name + b"/", b"40000 " + name + b"\x00" + digest))
+        elif stat.S_ISREG(info.st_mode):
+            digest = bytes.fromhex(git_blob_sha(child))
+            # The pinned Gitter source contains only ordinary 100644 files. Forcing the
+            # Git mode makes REST-archive checkout verification stable on Windows, where
+            # POSIX executable bits are not represented by the filesystem.
+            entries.append((name, b"100644 " + name + b"\x00" + digest))
+        else:
+            raise RealisticPackError(f"unsupported realistic source filesystem entry: {child}")
+    payload = b"".join(entry for _, entry in sorted(entries, key=lambda item: item[0]))
+    return _git_object_sha(b"tree", payload)
+
+
+def attest_source_checkout(checkout_root: Path) -> Path:
     manifest = load_manifest()
     source = _mapping(manifest.get("source"), "source")
-    expected_revision = _sha(source.get("revision"), "source.revision")
     expected_tree = _sha(source.get("source_tree"), "source.source_tree")
-    source_subdir = _string(source.get("source_subdir"), "source.source_subdir")
-    root = Path(checkout_root).resolve()
-    if not root.is_dir():
-        raise RealisticPackError("realistic source checkout is unavailable")
-    runner = process_runner or _run_process
+    expected_license = _sha(source.get("license_blob"), "source.license_blob")
+    source_root = validate_source_checkout(checkout_root)
 
-    head = _git_sha(runner(("git", "rev-parse", "HEAD"), root), "source checkout HEAD")
-    if head != expected_revision:
-        raise RealisticPackError("realistic source checkout HEAD disagrees with pinned revision")
-    tree = _git_sha(
-        runner(("git", "rev-parse", f"HEAD:{source_subdir}"), root),
-        "source subtree",
+    actual_tree = git_tree_sha(source_root)
+    if actual_tree != expected_tree:
+        raise RealisticPackError("realistic source subtree disagrees with pinned Git tree")
+    license_path = Path(checkout_root).resolve() / safe_relative_path(
+        source.get("license_path"), "source.license_path"
     )
-    if tree != expected_tree:
-        raise RealisticPackError("realistic source subtree disagrees with pinned tree")
-    status = runner(("git", "status", "--porcelain=v1", "--untracked-files=all"), root)
-    if status.returncode != 0:
-        raise RealisticPackError("cannot attest realistic source checkout status")
-    if status.stdout.strip():
-        raise RealisticPackError("realistic source checkout must remain clean")
-    return validate_source_checkout(root)
+    actual_license = git_blob_sha(license_path)
+    if actual_license != expected_license:
+        raise RealisticPackError("realistic source license disagrees with pinned Git blob")
+    return source_root
 
 
-def _mapping(value: object, label: str) -> Mapping[str, Any]:
+def _git_object_sha(kind: bytes, payload: bytes) -> str:
+    header = kind + b" " + str(len(payload)).encode("ascii") + b"\x00"
+    return hashlib.sha1(header + payload, usedforsecurity=False).hexdigest()
+
+
+def _mapping(value: object, label: str) -> dict[str, Any]:
     if not isinstance(value, dict):
         raise RealisticPackError(f"{label} must be an object")
-    return value
-
-
-def _string(value: object, label: str) -> str:
-    if not isinstance(value, str) or not value.strip():
-        raise RealisticPackError(f"{label} must be a non-empty string")
-    return value.strip()
+    return cast(dict[str, Any], value)
 
 
 def _sha(value: object, label: str) -> str:
-    text = _string(value, label).casefold()
-    if _GIT_SHA.fullmatch(text) is None:
+    if not isinstance(value, str):
+        raise RealisticPackError(f"{label} must be a full lowercase Git SHA")
+    text = value.strip().casefold()
+    if len(text) != 40 or any(char not in "0123456789abcdef" for char in text):
         raise RealisticPackError(f"{label} must be a full lowercase Git SHA")
     return text
 
 
-def _git_sha(result: subprocess.CompletedProcess[str], label: str) -> str:
-    if result.returncode != 0:
-        raise RealisticPackError(f"cannot resolve {label}")
-    value = result.stdout.strip().casefold()
-    if _GIT_SHA.fullmatch(value) is None:
-        raise RealisticPackError(f"{label} is not a full lowercase Git SHA")
-    return value
-
-
-def _run_process(
-    command: tuple[str, ...],
-    cwd: Path,
-) -> subprocess.CompletedProcess[str]:
-    try:
-        return subprocess.run(
-            command,
-            cwd=cwd,
-            check=False,
-            capture_output=True,
-            text=True,
-            timeout=10,
-        )
-    except (OSError, subprocess.TimeoutExpired) as exc:
-        raise RealisticPackError("cannot execute git for realistic source attestation") from exc
-
-
-__all__ = ["ProcessRunner", "attest_source_checkout"]
+__all__ = ["attest_source_checkout", "git_blob_sha", "git_tree_sha"]

@@ -6,6 +6,7 @@ on:
     paths:
       - ".github/workflows/realistic-source-smoke.yml"
       - ".github/workflows/realistic-benchmark.yml"
+      - "scripts/ci/attest-realistic-source.py"
       - "scripts/ci/smoke-realistic-source.py"
       - "scripts/run-realistic-benchmark.py"
       - "tests/realistic/**"
@@ -14,6 +15,7 @@ on:
     paths:
       - ".github/workflows/realistic-source-smoke.yml"
       - ".github/workflows/realistic-benchmark.yml"
+      - "scripts/ci/attest-realistic-source.py"
       - "scripts/ci/smoke-realistic-source.py"
       - "scripts/run-realistic-benchmark.py"
       - "tests/realistic/**"
@@ -51,26 +53,13 @@ jobs:
           path: realistic-source
           persist-credentials: false
 
-      - name: Verify exact candidate and source pins
+      - name: Verify pinned realistic source content
         shell: powershell
         run: |
-          $ErrorActionPreference = "Stop"
-          $candidateSha = (& git rev-parse HEAD).Trim().ToLowerInvariant()
-          if ($candidateSha -ne $env:CANDIDATE_SHA.ToLowerInvariant()) {
-              throw "Checked-out candidate differs from exact PR/push head."
-          }
           $sourceRoot = Join-Path $env:GITHUB_WORKSPACE "realistic-source"
-          $sourceSha = (& git -C $sourceRoot rev-parse HEAD).Trim().ToLowerInvariant()
-          $sourceTree = (& git -C $sourceRoot rev-parse HEAD:src).Trim().ToLowerInvariant()
-          $sourceStatus = (& git -C $sourceRoot status --porcelain=v1 --untracked-files=all)
-          if ($sourceSha -ne $env:SOURCE_REVISION) {
-              throw "Realistic source checkout differs from the pinned commit."
-          }
-          if ($sourceTree -ne $env:SOURCE_TREE) {
-              throw "Realistic source subtree differs from the pinned tree."
-          }
-          if (($sourceStatus | Out-String).Trim() -ne "") {
-              throw "Realistic source checkout must start clean."
+          python .\scripts\ci\attest-realistic-source.py --source-checkout $sourceRoot
+          if ($LASTEXITCODE -ne 0) {
+              throw "Realistic source content differs from the pinned Git tree/blob."
           }
 
       - name: Install source-smoke dependencies

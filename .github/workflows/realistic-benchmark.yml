@@ -3,11 +3,6 @@ name: Realistic 1C Paid Benchmark
 on:
   workflow_dispatch:
     inputs:
-      product_ref:
-        description: Same-repository candidate branch to benchmark
-        required: true
-        default: main
-        type: string
       config_path:
         description: Runner-local Product Alpha runtime config (prefer outside checkout)
         required: true
@@ -71,7 +66,7 @@ jobs:
           DISPATCH_REF: ${{ github.ref }}
         run: |
           if ($env:DISPATCH_REF -ne "refs/heads/main") {
-              throw "Dispatch this protected workflow from main, then use product_ref for candidate code."
+              throw "Dispatch this protected paid workflow from main."
           }
 
       - name: Require explicit owner authorization
@@ -120,28 +115,6 @@ jobs:
           ref: ${{ github.sha }}
           path: .trusted-policy
           persist-credentials: false
-
-      - name: Resolve exact same-repository candidate
-        id: candidate
-        shell: powershell
-        working-directory: .trusted-policy
-        env:
-          PRODUCT_REF: ${{ inputs.product_ref }}
-        run: |
-          $ErrorActionPreference = "Stop"
-          & git check-ref-format --branch $env:PRODUCT_REF
-          if ($LASTEXITCODE -ne 0) {
-              throw "product_ref must be a valid branch name."
-          }
-          $remote = (& git ls-remote --heads origin "refs/heads/$env:PRODUCT_REF").Trim()
-          if ($LASTEXITCODE -ne 0 -or $remote -eq "") {
-              throw "product_ref must name a branch in this repository, not a fork/pull ref."
-          }
-          $remoteSha = ($remote -split "\s+")[0].ToLowerInvariant()
-          if ($remoteSha -notmatch "^[0-9a-f]{40}$") {
-              throw "Resolved candidate branch did not produce a commit SHA."
-          }
-          "sha=$remoteSha" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
 
       - name: Start trusted paid-model budget broker
         id: broker
@@ -204,10 +177,10 @@ jobs:
               throw
           }
 
-      - name: Checkout exact candidate
+      - name: Checkout exact main candidate
         uses: actions/checkout@v4
         with:
-          ref: ${{ steps.candidate.outputs.sha }}
+          ref: ${{ github.sha }}
           path: candidate
           persist-credentials: false
 
@@ -219,29 +192,13 @@ jobs:
           path: realistic-source
           persist-credentials: false
 
-      - name: Verify exact candidate and realistic source
+      - name: Verify pinned source with trusted policy
         shell: powershell
-        working-directory: candidate
-        env:
-          EXPECTED_CANDIDATE_SHA: ${{ steps.candidate.outputs.sha }}
         run: |
-          $ErrorActionPreference = "Stop"
-          $candidateSha = (& git rev-parse HEAD).Trim().ToLowerInvariant()
-          if ($candidateSha -ne $env:EXPECTED_CANDIDATE_SHA.ToLowerInvariant()) {
-              throw "Checked-out candidate HEAD differs from the resolved branch tip."
-          }
           $sourceRoot = Join-Path $env:GITHUB_WORKSPACE "realistic-source"
-          $sourceSha = (& git -C $sourceRoot rev-parse HEAD).Trim().ToLowerInvariant()
-          $sourceTree = (& git -C $sourceRoot rev-parse HEAD:src).Trim().ToLowerInvariant()
-          $sourceStatus = (& git -C $sourceRoot status --porcelain=v1 --untracked-files=all)
-          if ($sourceSha -ne $env:SOURCE_REVISION) {
-              throw "Realistic source checkout differs from the pinned commit."
-          }
-          if ($sourceTree -ne $env:SOURCE_TREE) {
-              throw "Realistic source subtree differs from the pinned tree."
-          }
-          if (($sourceStatus | Out-String).Trim() -ne "") {
-              throw "Realistic source checkout must start clean."
+          python .\.trusted-policy\scripts\ci\attest-realistic-source.py --source-checkout $sourceRoot
+          if ($LASTEXITCODE -ne 0) {
+              throw "Trusted source attestation failed."
           }
 
       - name: Install benchmark dependencies
@@ -266,7 +223,8 @@ jobs:
           OUTPUT_PER_CALL: ${{ inputs.output_token_allowance_per_call }}
           PAID_BROKER_URL: ${{ steps.broker.outputs.url }}
           PAID_BROKER_TOKEN: ${{ steps.broker.outputs.token }}
-          EXPECTED_CANDIDATE_SHA: ${{ steps.candidate.outputs.sha }}
+          EXPECTED_CANDIDATE_SHA: ${{ github.sha }}
+          ONEC_REALISTIC_TRUSTED_PRODUCT_SHA: ${{ github.sha }}
         run: |
           $ErrorActionPreference = "Stop"
           $output = Join-Path $env:RUNNER_TEMP (
@@ -312,7 +270,7 @@ jobs:
           MAX_PAID_OUTPUT: ${{ inputs.max_paid_output_tokens }}
           INPUT_PER_CALL: ${{ inputs.input_token_allowance_per_call }}
           OUTPUT_PER_CALL: ${{ inputs.output_token_allowance_per_call }}
-          EXPECTED_CANDIDATE_SHA: ${{ steps.candidate.outputs.sha }}
+          EXPECTED_CANDIDATE_SHA: ${{ github.sha }}
         run: |
           $ErrorActionPreference = "Stop"
           $output = Join-Path $env:RUNNER_TEMP (
@@ -360,6 +318,12 @@ jobs:
           $proxyEvidence = Join-Path $output "trusted-paid-budget-proxy.json"
           $proxyState | ConvertTo-Json -Depth 8 |
               Set-Content -LiteralPath $proxyEvidence -Encoding utf8
+
+          $sourceRoot = Join-Path $env:GITHUB_WORKSPACE "realistic-source"
+          python .\.trusted-policy\scripts\ci\attest-realistic-source.py --source-checkout $sourceRoot
+          if ($LASTEXITCODE -ne 0) {
+              throw "Candidate execution changed the pinned realistic source checkout."
+          }
 
           $expected = @{
               max_model_turns = [int64]$env:MAX_MODEL_TURNS

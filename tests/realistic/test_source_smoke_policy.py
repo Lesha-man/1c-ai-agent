@@ -14,8 +14,8 @@ def test_realistic_source_smoke_uses_exact_candidate_and_pinned_source() -> None
     assert "repository: Stepa86/1C-Gitter" in text
     assert "ref: ed18d14397db05526453acdbfcdc661359c4eb97" in text
     assert "SOURCE_TREE: d779930a7f302ca7e70580e0b35228c1b8125647" in text
-    assert "git -C $sourceRoot rev-parse HEAD:src" in text
-    assert "git -C $sourceRoot status --porcelain=v1 --untracked-files=all" in text
+    assert "attest-realistic-source.py" in text
+    assert "git rev-parse" not in text
 
 
 def test_realistic_source_smoke_is_unpaid_and_runs_fresh_test_verifier() -> None:
@@ -33,3 +33,4 @@ def test_paid_entrypoint_overrides_operator_source_identity_with_pinned_source()
     assert 'source_origin=f"github:{repository}"' in text
     assert "source_revision=revision" in text
     assert "_bind_pinned_source_identity(load_local_runtime_config(args.config))" in text
+    assert "ONEC_REALISTIC_TRUSTED_PRODUCT_SHA" in text

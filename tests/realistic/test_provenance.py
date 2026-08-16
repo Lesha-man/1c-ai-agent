@@ -1,16 +1,13 @@
 from __future__ import annotations
 
-import subprocess
 from pathlib import Path
 from typing import cast
 
 import pytest
 
+import tests.realistic.provenance as provenance
 from tests.realistic.pack import RealisticPackError, load_tasks
-from tests.realistic.provenance import attest_source_checkout
-
-_REVISION = "ed18d14397db05526453acdbfcdc661359c4eb97"
-_SOURCE_TREE = "d779930a7f302ca7e70580e0b35228c1b8125647"
+from tests.realistic.provenance import attest_source_checkout, git_blob_sha, git_tree_sha
 
 
 def _source_checkout(tmp_path: Path) -> Path:
@@ -33,53 +30,60 @@ def _source_checkout(tmp_path: Path) -> Path:
     return checkout
 
 
-def _runner(
-    command: tuple[str, ...],
-    cwd: Path,
-) -> subprocess.CompletedProcess[str]:
-    del cwd
-    if command == ("git", "rev-parse", "HEAD"):
-        return subprocess.CompletedProcess(command, 0, _REVISION + "\n", "")
-    if command == ("git", "rev-parse", "HEAD:src"):
-        return subprocess.CompletedProcess(command, 0, _SOURCE_TREE + "\n", "")
-    if command == ("git", "status", "--porcelain=v1", "--untracked-files=all"):
-        return subprocess.CompletedProcess(command, 0, "", "")
-    raise AssertionError(command)
+def _attestation_manifest(checkout: Path) -> dict[str, object]:
+    return {
+        "source": {
+            "source_tree": git_tree_sha(checkout / "src"),
+            "license_blob": git_blob_sha(checkout / "LICENSE"),
+            "license_path": "LICENSE",
+        }
+    }
 
 
-def test_attest_source_checkout_binds_revision_tree_and_clean_status(tmp_path: Path) -> None:
+def test_git_tree_sha_matches_git_object_fixture(tmp_path: Path) -> None:
+    root = tmp_path / "tree"
+    (root / "d").mkdir(parents=True)
+    (root / "a.txt").write_text("hello\n", encoding="utf-8")
+    (root / "d" / "b.txt").write_text("world\n", encoding="utf-8")
+
+    assert git_tree_sha(root) == "5b0cbd7da55124c8853654833fd9905a8836616d"
+
+
+def test_attest_source_checkout_binds_source_tree_and_license_blob(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     checkout = _source_checkout(tmp_path)
-    source = attest_source_checkout(checkout, process_runner=_runner)
+    manifest = _attestation_manifest(checkout)
+    monkeypatch.setattr(provenance, "load_manifest", lambda: manifest)
+
+    source = attest_source_checkout(checkout)
+
     assert source == (checkout / "src").resolve()
 
 
-def test_attest_source_checkout_rejects_wrong_subtree(tmp_path: Path) -> None:
+def test_attest_source_checkout_rejects_source_tree_tampering(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     checkout = _source_checkout(tmp_path)
-
-    def wrong_tree(
-        command: tuple[str, ...],
-        cwd: Path,
-    ) -> subprocess.CompletedProcess[str]:
-        result = _runner(command, cwd)
-        if command == ("git", "rev-parse", "HEAD:src"):
-            return subprocess.CompletedProcess(command, 0, "0" * 40 + "\n", "")
-        return result
+    manifest = _attestation_manifest(checkout)
+    monkeypatch.setattr(provenance, "load_manifest", lambda: manifest)
+    target = checkout / "src" / "Configuration.xml"
+    target.write_text(target.read_text(encoding="utf-8") + "<!-- tampered -->\n", encoding="utf-8")
 
     with pytest.raises(RealisticPackError, match="subtree"):
-        attest_source_checkout(checkout, process_runner=wrong_tree)
+        attest_source_checkout(checkout)
 
 
-def test_attest_source_checkout_rejects_dirty_source(tmp_path: Path) -> None:
+def test_attest_source_checkout_rejects_license_tampering(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     checkout = _source_checkout(tmp_path)
+    manifest = _attestation_manifest(checkout)
+    monkeypatch.setattr(provenance, "load_manifest", lambda: manifest)
+    (checkout / "LICENSE").write_text("MIT License\nchanged\n", encoding="utf-8")
 
-    def dirty(
-        command: tuple[str, ...],
-        cwd: Path,
-    ) -> subprocess.CompletedProcess[str]:
-        result = _runner(command, cwd)
-        if command[1] == "status":
-            return subprocess.CompletedProcess(command, 0, " M src/Configuration.xml\n", "")
-        return result
-
-    with pytest.raises(RealisticPackError, match="clean"):
-        attest_source_checkout(checkout, process_runner=dirty)
+    with pytest.raises(RealisticPackError, match="license"):
+        attest_source_checkout(checkout)
