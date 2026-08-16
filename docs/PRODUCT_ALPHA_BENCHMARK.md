@@ -1,57 +1,116 @@
 # Product Alpha Golden benchmark
 
-The Product Alpha Golden benchmark is the explicit paid/networked release-gate run for Issue #33. It runs every currently supported Golden task through the real local Product Alpha composition, a configured real model, official 1C documentation where required, and fresh disposable 1C TEST environments. Ordinary pull-request CI does not run the paid benchmark.
+The Product Alpha Golden benchmark is the explicit paid/networked release-gate run for Issue #33.
+It runs the real local Product Alpha composition with a configured real model, official 1C
+documentation where required, and fresh disposable 1C TEST environments. Ordinary pull-request CI
+does not run paid model calls.
+
+Issue #64 adds explicit task selection and hard pre-dispatch paid-model budgets. See
+`docs/PAID_GOLDEN_REPAIR.md` for the bounded development/repair loop and protected workflow.
 
 ## Prerequisites
 
-Run the benchmark on a Windows host with the repository's supported 1C 8.3.27 platform available. The local runtime configuration must point at the checked-out workspace dependencies used by Product Alpha, including the pinned `1C_mcp` and `cc-1c-skills` materializations, and must select the real model/provider configuration. Keep the provider API key in the environment variable named by the local runtime config; never put it in the checked-in config or benchmark output.
+Run the benchmark on a Windows host with the repository's supported 1C 8.3.27 platform available.
+The local runtime configuration must point at the checked-out workspace dependencies used by
+Product Alpha, including the pinned `1C_mcp` and `cc-1c-skills` materializations, and must select
+the real model/provider configuration.
 
-Install the normal development and `1C_mcp` requirements before the run. The tracked repository checkout must be clean so the recorded Git commit describes the code being executed. Ignored local configuration/secrets may remain outside the tracked tree. The output parent directory must already exist, while the output directory itself must be a new path outside the repository tree.
+Keep provider API keys in environment variables named by the local runtime config; never put keys,
+proxy credentials, or raw proxy URLs in checked-in config or benchmark output.
 
-## Command
+Install the normal development and `1C_mcp` requirements before the run. The tracked checkout must
+be clean so the recorded Git commit describes the executed code. The output parent directory must
+already exist, while the output directory itself must be a new path outside the repository tree.
 
-From the repository root in PowerShell, run:
+## Explicit release benchmark
 
-```powershell
-python .\scripts\run-product-alpha-benchmark.py `
-  --config .\local-runtime.json `
-  --output C:\temp\1c-ai-agent-product-alpha-run `
-  --confirm-paid-live-run
-```
-
-Use the actual local configuration path rather than `local-runtime.json` if it has another name. The command intentionally refuses to start without `--confirm-paid-live-run` because it performs real model/network calls and real local 1C execution.
-
-For a scored run expected to use a specific repository revision, add the full 40-character commit SHA:
+A complete scored Product Alpha release run must say `--full-pack` and must supply an externally
+authorized hard paid-model budget. Example:
 
 ```powershell
 python .\scripts\run-product-alpha-benchmark.py `
   --config .\local-runtime.json `
   --output C:\temp\1c-ai-agent-product-alpha-run `
-  --product-commit <40-character-expected-head-sha> `
+  --full-pack `
+  --max-model-turns 32 `
+  --max-paid-input-tokens 1200000 `
+  --max-paid-output-tokens 240000 `
+  --input-token-allowance-per-call 75000 `
+  --output-token-allowance-per-call 16000 `
   --confirm-paid-live-run
 ```
 
-`--product-commit` is an attestation, not an override: the command resolves the actual Git `HEAD`, verifies that tracked files are clean, and refuses the run if the supplied SHA differs. If the option is omitted, the same clean-checkout attestation is performed and the resolved `HEAD` is recorded automatically.
+The numbers above are examples, not repository-owned spending authority. The owner/workflow chooses
+the active allowance for the provider/model being evaluated. The per-call allowances must be
+conservative: they are reserved before every provider dispatch.
+
+For a scored run expected to use a specific repository revision, also pass the full SHA:
+
+```text
+--product-commit <40-character-expected-head-sha>
+```
+
+`--product-commit` is an attestation, not an override. The command resolves the actual `HEAD`,
+verifies the tracked checkout, and refuses the run if the supplied SHA differs.
+
+For development, prefer `--task <eligible-task-id>` rather than `--full-pack`. Targeted and small
+explicit regression-subset runs are not release benchmarks even when every selected task passes.
+
+## Paid budget invariant
+
+There is no unbounded fallback. The live model instrumentation requires an active external budget
+and checks it before every provider-neutral `ModelGateway.invoke`.
+
+Each call reserves one model turn plus the configured conservative input/output per-call
+allowances. If that reservation would exceed the cumulative turn/input/output limits, the provider
+method is not called. Missing provider usage after a dispatched request leaves the full reservation
+charged. If reported usage exceeds a declared conservative per-call reservation, the run fails
+closed and prevents further paid dispatches.
+
+The CLI prints the effective non-secret budget before the run. The benchmark writes
+`predeclared-paid-budget.json` before the first model call and records final budget consumption,
+prevented calls, stop task/reason, run mode, requested task IDs, and release eligibility in the
+machine report.
 
 ## Run invariants
 
-Each eligible task starts from a newly materialized Golden fixture and receives its own disposable infobase, runtime state, verifier evidence, and cleanup boundary. Do not edit task source, repair the TEST base, change the hidden oracle, or otherwise intervene between task start and its terminal result. A failed task is benchmark evidence and must remain visible rather than being manually repaired or silently retried until a favorable sample appears.
+Each selected task starts from a newly materialized Golden fixture and receives its own disposable
+infobase, runtime state, verifier evidence, and cleanup boundary. Do not edit task source, repair
+the TEST base, change the hidden oracle, or otherwise intervene between task start and its terminal
+result.
 
-The runner snapshots the protected Golden/fixture source before execution and verifies that it remains intact. Independent verification re-dumps the changed target from the disposable TEST base, checks hidden semantic acceptance, runs Designer validation, and runs Enterprise verification where the task requires it. Documentation-required tasks are additionally graded for accepted official exact-version evidence and structured consumption by the product plan/repair context.
+The runner snapshots protected Golden/fixture source and verifies that it remains intact.
+Independent verification re-dumps the changed target from the disposable TEST base, checks hidden
+semantic acceptance, runs Designer validation, and runs Enterprise verification where required.
+Documentation-required tasks are additionally graded for accepted exact-version evidence and
+structured consumption by the product plan/repair context.
 
 ## Output and interpretation
 
-The output root contains `predeclared-thresholds.json` before scored task execution begins, per-task runtime/verifier artifacts, and the final reports:
+The output root contains predeclared policy files, per-task runtime/verifier artifacts, and:
 
-- `product-alpha-benchmark.json` — machine-readable task records, provenance, metrics, failure categories, aggregate metrics, and every exit gate;
-- `product-alpha-benchmark.txt` — the corresponding human-readable summary.
+- `product-alpha-benchmark.json` — machine-readable provenance, selected run policy, paid budget,
+  task records, aggregate metrics, failure categories, and exit gates;
+- `product-alpha-benchmark.txt` — human-readable run mode/budget summary followed by task/gate
+  results.
 
-The report records the product commit, platform version, Golden pack/fixture version, non-secret model configuration, pinned skills revision, pinned `1C_mcp` revision, timeout/attempt controls, task outcomes, retries, model/tool usage, change surface, cleanup, and independent verification results.
+A targeted or regression-subset command can exit successfully when its selected tasks are
+independently verified and its paid budget is not exhausted, but the report remains ineligible for
+Product Alpha release PASS. Only an explicit, complete, non-budget-exhausted `full-pack` run can
+satisfy the release gate.
 
-A non-zero benchmark exit is a truthful release-gate result, not a harness failure by itself. Preserve the report and failed-task artifacts so unsupported capability, planning/discovery, integration/platform, verification, documentation, infrastructure, or cleanup failures can be diagnosed separately. The deliberately small Golden pack may expose a Product Alpha limitation even when the benchmark implementation and mandatory repository CI/real-1C checks are green.
+A non-zero result is evidence, not permission to weaken the oracle. Preserve the report and failed
+task artifacts so budget exhaustion, model/planning, discovery, integration/platform,
+verification, documentation, infrastructure, and cleanup failures remain distinguishable.
 
-## Repository gates versus the paid benchmark
+## Protected execution
 
-Pull-request Python CI remains deterministic and does not use a model API key. Changes to the benchmark implementation also trigger the existing Windows `1C Smoke` workflow so the disposable fixture/Designer/Enterprise integration path is verified on the exact PR head without invoking paid model calls.
+Use `.github/workflows/targeted-golden.yml` for owner-approved paid execution. Configure its
+`live-benchmark` Environment to permit deployments from `main` only and keep provider keys there.
+Dispatch the workflow definition from `main`, then select a same-repository candidate branch
+through its `product_ref` input. The workflow validates owner-controlled absolute budget ceilings
+before candidate checkout.
 
-Run the paid benchmark manually or from an explicitly scheduled environment only when a scored Product Alpha readiness result is desired.
+Pull-request Python CI remains deterministic and free of model API calls. Changes to benchmark code
+continue to trigger the existing Windows `1C Smoke` workflow so the fixture/Designer/Enterprise
+path is verified on the exact PR head without paying a model provider.

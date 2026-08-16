@@ -1,14 +1,23 @@
 from __future__ import annotations
 
+import asyncio
+import os
 from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 from typing import Any, cast
+from urllib.parse import urlsplit
 
 from agent._executor_types import SourceEdit
 from agent._planner_types import PlanningResult
 from agent.authoring import InitialAuthoringDecision, InitialAuthoringResult
 from agent.discovery import DiscoveryBundle, DiscoverySourceKind
-from tools.model import DEFAULT_MODEL_CONTROLS, ModelControls, ModelRequest, ModelTurnResult
+from tools.model import (
+    DEFAULT_MODEL_CONTROLS,
+    ModelControls,
+    ModelFailureKind,
+    ModelRequest,
+    ModelTurnResult,
+)
 from tools.onec import (
     DEFAULT_CONTROLS,
     CapabilityName,
@@ -23,6 +32,12 @@ from tools.onec import (
     ScopeKind,
 )
 
+from .paid_budget import (
+    _BUDGET_DENIAL_MESSAGE,
+    PaidBudgetContext,
+    current_paid_budget_context,
+)
+
 _TOOL_METHODS: Mapping[str, CapabilityName] = {
     "dump_objects": CapabilityName.DUMP_OBJECTS,
     "load_changes": CapabilityName.LOAD_CHANGES,
@@ -34,6 +49,11 @@ _DESIGNER_FAULT = "first-attempt-syntax-error"
 _ENTERPRISE_FAULT = "first-attempt-enterprise-assertion-failure"
 _SYNTAX_FAULT_SUFFIX = "\nЕсли Тогда\n"
 _ENTERPRISE_FAULT_DIAGNOSTIC = "benchmark.injected-enterprise-assertion"
+_PAID_BROKER_ENV = "ONEC_PAID_MODEL_BROKER_URL"
+_PAID_BROKER_PROVIDER_PATHS = {
+    "openai-responses": "/openai/v1/",
+    "deepseek-chat-completions": "/deepseek/",
+}
 
 
 @dataclass(slots=True)
@@ -128,14 +148,18 @@ def instrument_local_session(
     *,
     fault_profile: str | None = None,
 ) -> SessionTelemetry:
-    """Observe one already-composed local session without changing its normal semantics.
+    """Observe one already-composed live session and enforce paid-call allowance when active.
 
-    Declared Golden fault profiles are the only exception: they inject a deterministic
-    first-attempt failure before the product repair loop, never a repair or a success.
+    The legacy owner-controlled full benchmark remains observational when no paid-budget
+    context is active. The budgeted runner activates an external allowance before every
+    task; in that mode transport retries are disabled so one reservation covers exactly one
+    provider transport attempt. Declared Golden fault profiles remain the only
+    product-semantic exception.
     """
 
+    budget_context = current_paid_budget_context()
     telemetry = SessionTelemetry(fault_profile=fault_profile)
-    _instrument_model(session, telemetry)
+    _instrument_model(session, telemetry, budget_context)
     _instrument_planner(session, telemetry)
     _instrument_tools(session, telemetry)
     if fault_profile == _DESIGNER_FAULT:
@@ -145,21 +169,102 @@ def instrument_local_session(
     return telemetry
 
 
-def _instrument_model(session: object, telemetry: SessionTelemetry) -> None:
+def _instrument_model(
+    session: object,
+    telemetry: SessionTelemetry,
+    budget_context: PaidBudgetContext | None,
+) -> None:
     model = getattr(session, "model", None)
     original = getattr(model, "invoke", None)
     if model is None or original is None:
         raise TypeError("local benchmark session does not expose a model gateway")
+    if budget_context is not None:
+        _prepare_paid_transport(model)
 
     async def observed_invoke(
         request: ModelRequest,
         controls: ModelControls = DEFAULT_MODEL_CONTROLS,
     ) -> ModelTurnResult:
-        result = cast(ModelTurnResult, await original(request, controls))
+        if budget_context is None:
+            result = cast(ModelTurnResult, await original(request, controls))
+            telemetry.model.record(result)
+            return result
+        reservation = budget_context.ledger.reserve(budget_context.task_id)
+        if reservation is None:
+            return ModelTurnResult.failed(
+                kind=ModelFailureKind.CONFIGURATION,
+                message=_BUDGET_DENIAL_MESSAGE,
+                duration_seconds=0.0,
+            )
+        try:
+            result = cast(ModelTurnResult, await original(request, controls))
+        except asyncio.CancelledError:
+            budget_context.ledger.settle_unknown(reservation)
+            raise
+        except Exception:
+            budget_context.ledger.settle_unknown(reservation)
+            raise
+        budget_context.ledger.settle(reservation, result)
         telemetry.model.record(result)
         return result
 
     cast(Any, model).invoke = observed_invoke
+
+
+def _prepare_paid_transport(model: object) -> None:
+    settings = getattr(model, "_settings", None)
+    if settings is None:
+        raise TypeError("paid benchmark model must expose integer transport retry settings")
+    retries = getattr(settings, "max_transport_retries", None)
+    if isinstance(retries, bool) or not isinstance(retries, int):
+        raise TypeError("paid benchmark model must expose integer transport retry settings")
+    if retries:
+        try:
+            updated = replace(settings, max_transport_retries=0)
+        except (TypeError, ValueError):
+            raise TypeError(
+                "paid benchmark model transport retry policy is not replaceable"
+            ) from None
+        cast(Any, model)._settings = updated
+
+    broker = os.environ.get(_PAID_BROKER_ENV, "").strip()
+    if not broker:
+        return
+    base = _validated_loopback_broker_url(broker)
+    provenance_method = getattr(model, "provenance", None)
+    if provenance_method is None:
+        raise TypeError("paid benchmark model does not expose provider provenance")
+    provenance = provenance_method()
+    provider = getattr(provenance, "provider", None)
+    if not isinstance(provider, str):
+        raise TypeError("paid benchmark model provider provenance is invalid")
+    suffix = _PAID_BROKER_PROVIDER_PATHS.get(provider)
+    if suffix is None:
+        raise ValueError(f"paid budget broker does not support provider: {provider}")
+    client = getattr(model, "_client", None)
+    if client is None or not hasattr(client, "base_url"):
+        raise TypeError("paid benchmark model client does not expose a routable base URL")
+    cast(Any, client).base_url = base + suffix.lstrip("/")
+
+
+def _validated_loopback_broker_url(value: str) -> str:
+    parsed = urlsplit(value)
+    try:
+        port = parsed.port
+    except ValueError:
+        raise ValueError("paid budget broker URL contains an invalid port") from None
+    if (
+        parsed.scheme != "http"
+        or parsed.hostname != "127.0.0.1"
+        or port is None
+        or parsed.username is not None
+        or parsed.password is not None
+        or parsed.query
+        or parsed.fragment
+        or parsed.path not in {"", "/"}
+    ):
+        raise ValueError("paid budget broker must be an authenticated loopback HTTP endpoint")
+    return f"http://127.0.0.1:{port}/"
 
 
 def _instrument_planner(session: object, telemetry: SessionTelemetry) -> None:
