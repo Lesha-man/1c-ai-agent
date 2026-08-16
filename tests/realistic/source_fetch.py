@@ -51,7 +51,7 @@ def extract_source_archive(archive: Path, destination: Path) -> Path:
             f"realistic source destination already exists: {destination}"
         )
 
-    with zipfile.ZipFile(archive) as source_zip:
+    with zipfile.ZipFile(archive, metadata_encoding="utf-8") as source_zip:
         members = _validated_members(source_zip)
         destination.mkdir(parents=True)
         try:
