@@ -8,7 +8,7 @@ from collections.abc import Mapping
 from typing import Any, cast
 from urllib.parse import urlsplit
 
-from openai import OpenAIError
+from openai import APIConnectionError, OpenAIError
 
 from .adapter import (
     OPENAI_SDK_VERSION,
@@ -23,6 +23,7 @@ _MAX_PROXY_URL_CHARS = 4096
 _PROXY_SCHEMES = frozenset({"http", "https"})
 _HEX_DIGITS = frozenset("0123456789abcdefABCDEF")
 _PROXY_AUTH_STATUS = re.compile(r"(?<!\d)407(?!\d)")
+_TRANSPORT_MODULE_PREFIXES = ("httpx", "httpcore")
 
 
 class _ProxyAuthenticationError(OpenAIError):
@@ -155,11 +156,12 @@ def _is_proxy_authentication_failure(exc: OpenAIError) -> bool:
         response_status = getattr(response, "status_code", None)
         if status_code == 407 or response_status == 407:
             return True
-        try:
-            text = str(current)
-        except Exception:  # noqa: BLE001 - only a bounded status marker is inspected
-            text = ""
-        if _PROXY_AUTH_STATUS.search(text):
+        if (
+            status_code is None
+            and response_status is None
+            and _is_transport_exception(current)
+            and _contains_proxy_auth_status(current)
+        ):
             return True
         cause = current.__cause__
         context = current.__context__
@@ -168,6 +170,20 @@ def _is_proxy_authentication_failure(exc: OpenAIError) -> bool:
         if context is not None:
             pending.append(context)
     return False
+
+
+def _is_transport_exception(exc: BaseException) -> bool:
+    return isinstance(exc, APIConnectionError) or exc.__class__.__module__.startswith(
+        _TRANSPORT_MODULE_PREFIXES
+    )
+
+
+def _contains_proxy_auth_status(exc: BaseException) -> bool:
+    try:
+        text = str(exc)
+    except Exception:  # noqa: BLE001 - only a bounded status marker is inspected
+        return False
+    return _PROXY_AUTH_STATUS.search(text) is not None
 
 
 def _build_proxy_client(
