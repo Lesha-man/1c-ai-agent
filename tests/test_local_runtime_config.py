@@ -60,6 +60,53 @@ def test_runtime_config_resolves_safe_paths_and_identity_without_secret_values(
     assert paths.evidence_root == paths.task_dir / "evidence"
 
 
+def test_deepseek_config_uses_provider_scoped_defaults(tmp_path: Path) -> None:
+    payload = _config_payload(tmp_path)
+    payload["provider"] = "DeepSeek"
+    payload.pop("model")
+    payload.pop("api_key_env")
+    config_file = tmp_path / "runtime.json"
+    config_file.write_text(json.dumps(payload), encoding="utf-8")
+
+    config = load_local_runtime_config(config_file)
+
+    assert config.provider == "deepseek"
+    assert config.model == "deepseek-v4-pro"
+    assert config.api_key_env == "DEEPSEEK_API_KEY"
+    assert config.reasoning_effort is None
+    assert "DEEPSEEK_API_KEY" in repr(config.identity_payload())
+    assert "private" not in repr(config.identity_payload()).casefold()
+
+
+def test_provider_override_replaces_old_provider_defaults(tmp_path: Path) -> None:
+    payload = _config_payload(tmp_path)
+    payload["reasoning_effort"] = "minimal"
+    config_file = tmp_path / "runtime.json"
+    config_file.write_text(json.dumps(payload), encoding="utf-8")
+    config = load_local_runtime_config(config_file)
+
+    updated = config.with_overrides(provider="deepseek")
+
+    assert updated.provider == "deepseek"
+    assert updated.model == "deepseek-v4-pro"
+    assert updated.api_key_env == "DEEPSEEK_API_KEY"
+    assert updated.reasoning_effort is None
+    assert updated.runtime_identity != config.runtime_identity
+
+
+def test_deepseek_config_rejects_unsupported_reasoning_effort(tmp_path: Path) -> None:
+    payload = _config_payload(tmp_path)
+    payload["provider"] = "deepseek"
+    payload["model"] = "deepseek-v4-flash"
+    payload["api_key_env"] = "DEEPSEEK_API_KEY"
+    payload["reasoning_effort"] = "minimal"
+    config_file = tmp_path / "runtime.json"
+    config_file.write_text(json.dumps(payload), encoding="utf-8")
+
+    with pytest.raises(LocalRuntimeConfigError, match="deepseek reasoning_effort"):
+        load_local_runtime_config(config_file)
+
+
 def test_runtime_config_rejects_inline_secrets(tmp_path: Path) -> None:
     payload = _config_payload(tmp_path)
     payload["api_key"] = "should-never-be-here"

@@ -51,7 +51,7 @@ from .enterprise import (
     LocalCc1cWebTestBackend,
     resolve_managed_form_scenario,
 )
-from .llm.openai import OpenAIResponsesModel, OpenAIResponsesSettings
+from .llm import RuntimeModel, create_runtime_model
 from .local_runtime_config import LocalRuntimeConfig, LocalTaskPaths
 from .onec_cli import OneCCliAdapter, OneCCliSettings, resolve_onec_executable
 from .onec_cli.process import AsyncOwnedProcessRunner
@@ -199,7 +199,7 @@ class LocalRuntimeSession:
     request: DiscoveryRequest
     workspace: ResumableFilesystemWorkspace
     environment: DisposableOneCEnvironment
-    model: OpenAIResponsesModel
+    model: RuntimeModel
     recovery: _LocalRecovery
     initialized: bool
     enterprise: EnterpriseAcceptanceAdapter | None = None
@@ -468,12 +468,11 @@ def _build_session(
         workspace=workspace,
         enterprise=enterprise,
     )
-    model = OpenAIResponsesModel(
-        OpenAIResponsesSettings(
-            config.model,
-            api_key_env=config.api_key_env,
-            reasoning_effort=config.reasoning_effort,
-        )
+    model = create_runtime_model(
+        config.provider,
+        config.model,
+        api_key_env=config.api_key_env,
+        reasoning_effort=config.reasoning_effort,
     )
     retry = RetryController(model)
     recovery = _LocalRecovery(environment, tools, config, paths, workspace, bindings)
