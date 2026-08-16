@@ -42,7 +42,9 @@ def git_tree_sha(root: Path) -> str:
         try:
             name = child.name.encode("utf-8")
         except UnicodeEncodeError as exc:
-            raise RealisticPackError(f"realistic source path is not UTF-8 encodable: {child}") from exc
+            raise RealisticPackError(
+                f"realistic source path is not UTF-8 encodable: {child}"
+            ) from exc
         if b"/" in name or b"\x00" in name:
             raise RealisticPackError(f"realistic source path has an invalid Git name: {child}")
         if stat.S_ISDIR(info.st_mode):

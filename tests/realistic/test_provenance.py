@@ -5,7 +5,7 @@ from typing import cast
 
 import pytest
 
-import tests.realistic.provenance as provenance
+from tests.realistic import provenance
 from tests.realistic.pack import RealisticPackError, load_tasks
 from tests.realistic.provenance import attest_source_checkout, git_blob_sha, git_tree_sha
 
@@ -43,8 +43,8 @@ def _attestation_manifest(checkout: Path) -> dict[str, object]:
 def test_git_tree_sha_matches_git_object_fixture(tmp_path: Path) -> None:
     root = tmp_path / "tree"
     (root / "d").mkdir(parents=True)
-    (root / "a.txt").write_text("hello\n", encoding="utf-8")
-    (root / "d" / "b.txt").write_text("world\n", encoding="utf-8")
+    (root / "a.txt").write_bytes(b"hello\n")
+    (root / "d" / "b.txt").write_bytes(b"world\n")
 
     assert git_tree_sha(root) == "5b0cbd7da55124c8853654833fd9905a8836616d"
 

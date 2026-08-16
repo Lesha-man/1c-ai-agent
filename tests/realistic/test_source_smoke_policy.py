@@ -11,9 +11,15 @@ def test_realistic_source_smoke_uses_exact_candidate_and_pinned_source() -> None
     text = SOURCE_WORKFLOW.read_text(encoding="utf-8")
     assert "CANDIDATE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}" in text
     assert "ref: ${{ env.CANDIDATE_SHA }}" in text
-    assert "repository: Stepa86/1C-Gitter" in text
-    assert "ref: ed18d14397db05526453acdbfcdc661359c4eb97" in text
+    assert "SOURCE_REPOSITORY: Stepa86/1C-Gitter" in text
+    assert "SOURCE_REVISION: ed18d14397db05526453acdbfcdc661359c4eb97" in text
     assert "SOURCE_TREE: d779930a7f302ca7e70580e0b35228c1b8125647" in text
+    assert "fetch-realistic-source.py" in text
+    assert "--expected-repository \"$env:SOURCE_REPOSITORY\"" in text
+    assert "--expected-revision \"$env:SOURCE_REVISION\"" in text
+    assert text.index("Fetch pinned realistic source") < text.index(
+        "Verify pinned realistic source content"
+    )
     assert "attest-realistic-source.py" in text
     assert "git rev-parse" not in text
 

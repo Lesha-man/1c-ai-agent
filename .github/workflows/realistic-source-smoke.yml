@@ -7,6 +7,7 @@ on:
       - ".github/workflows/realistic-source-smoke.yml"
       - ".github/workflows/realistic-benchmark.yml"
       - "scripts/ci/attest-realistic-source.py"
+      - "scripts/ci/fetch-realistic-source.py"
       - "scripts/ci/smoke-realistic-source.py"
       - "scripts/run-realistic-benchmark.py"
       - "tests/realistic/**"
@@ -16,6 +17,7 @@ on:
       - ".github/workflows/realistic-source-smoke.yml"
       - ".github/workflows/realistic-benchmark.yml"
       - "scripts/ci/attest-realistic-source.py"
+      - "scripts/ci/fetch-realistic-source.py"
       - "scripts/ci/smoke-realistic-source.py"
       - "scripts/run-realistic-benchmark.py"
       - "tests/realistic/**"
@@ -35,6 +37,7 @@ jobs:
     timeout-minutes: 30
     env:
       ONEC_BIN: 'C:\Program Files\1cv8\8.3.27.1644\bin'
+      SOURCE_REPOSITORY: Stepa86/1C-Gitter
       SOURCE_REVISION: ed18d14397db05526453acdbfcdc661359c4eb97
       SOURCE_TREE: d779930a7f302ca7e70580e0b35228c1b8125647
       CANDIDATE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
@@ -45,13 +48,17 @@ jobs:
           ref: ${{ env.CANDIDATE_SHA }}
           persist-credentials: false
 
-      - name: Checkout pinned realistic source
-        uses: actions/checkout@v4
-        with:
-          repository: Stepa86/1C-Gitter
-          ref: ed18d14397db05526453acdbfcdc661359c4eb97
-          path: realistic-source
-          persist-credentials: false
+      - name: Fetch pinned realistic source
+        shell: powershell
+        run: |
+          $sourceRoot = Join-Path $env:GITHUB_WORKSPACE "realistic-source"
+          python .\scripts\ci\fetch-realistic-source.py `
+              --destination $sourceRoot `
+              --expected-repository "$env:SOURCE_REPOSITORY" `
+              --expected-revision "$env:SOURCE_REVISION"
+          if ($LASTEXITCODE -ne 0) {
+              throw "Pinned realistic source download or extraction failed."
+          }
 
       - name: Verify pinned realistic source content
         shell: powershell

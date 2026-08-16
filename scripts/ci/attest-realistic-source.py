@@ -9,8 +9,8 @@ ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from tests.realistic.pack import load_manifest  # noqa: E402
-from tests.realistic.provenance import attest_source_checkout, git_tree_sha  # noqa: E402
+from tests.realistic.pack import load_manifest
+from tests.realistic.provenance import attest_source_checkout, git_tree_sha
 
 
 def _parser() -> argparse.ArgumentParser:
