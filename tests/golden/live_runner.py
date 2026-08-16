@@ -20,9 +20,6 @@ from agent.runtime import RuntimeRunResult
 from agent.runtime_store import MutationWindowStatus
 from agent.state import AttemptStatus, TaskStatus
 from integrations.enterprise import (
-    AcceptanceScenario,
-    AcceptanceStep,
-    AcceptanceStepKind,
     EnterpriseAcceptanceAdapter,
     LocalCc1cWebTestBackend,
     resolve_managed_form_scenario,
@@ -39,7 +36,6 @@ from tools.onec import (
     OperationScope,
     OperationStatus,
     ResourceRef,
-    TestScenarioId,
 )
 from tools.onec_docs import DocumentationResult, DocumentationSearchRequest, DocumentationStatus
 
@@ -233,7 +229,6 @@ async def _run_task(
         finally:
             _cleanup_product_owned(session, workspace_root)
         raise BenchmarkError(f"Golden task {task_id} fault_profile is malformed")
-    _install_benchmark_enterprise_resolver(session, task_id)
     telemetry = instrument_local_session(session, fault_profile=fault_profile)
 
     timed_out = False
@@ -559,26 +554,23 @@ async def _verify_enterprise(
     verifier_root: Path,
     executable: Path,
 ) -> bool:
-    scenario: TestScenarioId
-    resolver = resolve_managed_form_scenario
-    if task_id == "form-simple-control":
-        if form_control_name is None or form_data_path is None:
-            return False
-        prefix = "Объект."
-        if not form_data_path.startswith(prefix):
-            return False
-        request = AddBoundInputFieldRequest(
-            ConfigurationTarget("Catalog", "GoldenItem"),
-            "ItemForm",
-            form_control_name,
-            form_data_path.removeprefix(prefix),
-        )
-        scenario = managed_form_test_scenario_id(request)
-    elif task_id == "retry-enterprise-failure":
-        scenario = TestScenarioId("fixture.enterprise.pass")
-        resolver = _benchmark_enterprise_resolver
-    else:
+    if task_id != "form-simple-control":
+        # The current Product Alpha Enterprise contract can verify managed-form behavior,
+        # but it has no generic step that invokes an arbitrary BSL function and asserts its
+        # returned value. Fail closed rather than substituting an unrelated UI smoke test.
         return False
+    if form_control_name is None or form_data_path is None:
+        return False
+    prefix = "Объект."
+    if not form_data_path.startswith(prefix):
+        return False
+    request = AddBoundInputFieldRequest(
+        ConfigurationTarget("Catalog", "GoldenItem"),
+        "ItemForm",
+        form_control_name,
+        form_data_path.removeprefix(prefix),
+    )
+    scenario = managed_form_test_scenario_id(request)
     evidence_root = verifier_root / "enterprise-evidence"
     enterprise = EnterpriseAcceptanceAdapter(
         (),
@@ -591,44 +583,13 @@ async def _verify_enterprise(
             prepare_script=ROOT / "scripts" / "ci" / "prepare-enterprise-web-test.ps1",
         ),
         evidence_root=evidence_root,
-        scenario_resolver=resolver,
+        scenario_resolver=resolve_managed_form_scenario,
     )
     try:
         result = await enterprise.run_test(scenario, config.runtime_controls.operation)
         return result.status is OperationStatus.SUCCEEDED
     finally:
         await enterprise.close()
-
-
-def _install_benchmark_enterprise_resolver(
-    session: LocalRuntimeSession,
-    task_id: str,
-) -> None:
-    if task_id != "retry-enterprise-failure" or session.enterprise is None:
-        return
-    # Test-harness wiring only: preserve managed-form scenarios while making the declared
-    # retry task's arbitrary verification id resolve to the real fixture smoke scenario.
-    session.enterprise._scenario_resolver = _benchmark_enterprise_resolver
-
-
-def _benchmark_enterprise_resolver(scenario: TestScenarioId) -> AcceptanceScenario | None:
-    managed = resolve_managed_form_scenario(scenario)
-    if managed is not None:
-        return managed
-    return AcceptanceScenario(
-        scenario_id=scenario,
-        name="Golden retry task real Enterprise smoke",
-        preconditions=("requested source state is loaded into the disposable TEST infobase",),
-        steps=(
-            AcceptanceStep("ready", AcceptanceStepKind.WEB_CLIENT_READY),
-            AcceptanceStep(
-                "section",
-                AcceptanceStepKind.ASSERT_SECTION_PRESENT,
-                target="КРЛФ ПС",
-            ),
-        ),
-        timeout_seconds=120.0,
-    )
 
 
 def _verification_targets(task: Mapping[str, Any]) -> tuple[ConfigurationTarget, ...]:
@@ -788,16 +749,55 @@ def _create_output_root(path: Path) -> Path:
     if target == repository or repository in target.parents or target in repository.parents:
         raise BenchmarkError("benchmark output must be outside the repository tree")
     target.mkdir()
-    resolved_target = target.resolve(strict=True)
+    try:
+        created_info = target.lstat()
+        resolved_target = target.resolve(strict=True)
+        current_info = target.lstat()
+    except OSError as exc:
+        raise BenchmarkError("benchmark output directory cannot be attested after creation") from exc
+    if (
+        not _real_directory_info(created_info)
+        or not _real_directory_info(current_info)
+        or not _same_directory_identity(created_info, current_info)
+    ):
+        raise BenchmarkError("benchmark output directory changed during creation")
     if (
         resolved_target == repository
         or repository in resolved_target.parents
         or resolved_target in repository.parents
     ):
-        shutil.rmtree(resolved_target, ignore_errors=True)
+        _remove_exact_created_output(target, created_info)
         raise BenchmarkError("benchmark output must be outside the repository tree")
     (resolved_target / _TASKS_DIR).mkdir()
     return resolved_target
+
+
+def _real_directory_info(info: os.stat_result) -> bool:
+    return stat.S_ISDIR(info.st_mode) and not stat.S_ISLNK(info.st_mode) and not bool(
+        getattr(info, "st_file_attributes", 0) & _REPARSE_POINT
+    )
+
+
+def _same_directory_identity(left: os.stat_result, right: os.stat_result) -> bool:
+    return (left.st_dev, left.st_ino) == (right.st_dev, right.st_ino)
+
+
+def _remove_exact_created_output(target: Path, created_info: os.stat_result) -> None:
+    """Best-effort removal of only the empty directory entry this function created."""
+
+    try:
+        current_info = target.lstat()
+    except OSError:
+        return
+    if not _real_directory_info(current_info) or not _same_directory_identity(
+        created_info,
+        current_info,
+    ):
+        return
+    try:
+        target.rmdir()
+    except OSError:
+        pass
 
 
 def _persist_predeclared(

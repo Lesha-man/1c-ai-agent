@@ -11,6 +11,25 @@ from tests.golden.benchmark.provenance import attest_product_checkout
 
 _HEAD = "a" * 40
 _STATUS = ("git", "status", "--porcelain=v1", "--untracked-files=all")
+_IGNORED = (
+    "git",
+    "ls-files",
+    "--others",
+    "--ignored",
+    "--exclude-standard",
+    "-z",
+    "--",
+    ":(top,glob)agent/**",
+    ":(top,glob)tools/**",
+    ":(top,glob)integrations/**",
+    ":(top,glob)tests/**",
+    ":(top,glob)scripts/**",
+    ":(top,glob)*.py",
+    ":(top,glob)*.pyc",
+    ":(top,glob)*.pyo",
+    ":(top,glob)*.pyd",
+    ":(top,glob)*.so",
+)
 
 
 def _runner(
@@ -32,6 +51,7 @@ def test_product_checkout_attestation_accepts_clean_matching_head(tmp_path: Path
             {
                 ("git", "rev-parse", "HEAD"): (0, _HEAD + "\n"),
                 _STATUS: (0, ""),
+                _IGNORED: (0, ""),
             }
         ),
     )
@@ -48,6 +68,7 @@ def test_product_checkout_attestation_rejects_expected_commit_mismatch(tmp_path:
                 {
                     ("git", "rev-parse", "HEAD"): (0, _HEAD + "\n"),
                     _STATUS: (0, ""),
+                    _IGNORED: (0, ""),
                 }
             ),
         )
@@ -83,6 +104,40 @@ def test_product_checkout_attestation_rejects_untracked_import_shadow(tmp_path: 
                 }
             ),
         )
+
+
+def test_product_checkout_attestation_rejects_ignored_bytecode(tmp_path: Path) -> None:
+    with pytest.raises(BenchmarkError, match="ignored executable or importable"):
+        attest_product_checkout(
+            tmp_path,
+            process_runner=_runner(
+                {
+                    ("git", "rev-parse", "HEAD"): (0, _HEAD + "\n"),
+                    _STATUS: (0, ""),
+                    _IGNORED: (
+                        0,
+                        "tests/golden/benchmark/__pycache__/grading.cpython-313.pyc\x00",
+                    ),
+                }
+            ),
+        )
+
+
+def test_product_checkout_attestation_allows_ignored_non_executable_config(
+    tmp_path: Path,
+) -> None:
+    commit = attest_product_checkout(
+        tmp_path,
+        process_runner=_runner(
+            {
+                ("git", "rev-parse", "HEAD"): (0, _HEAD + "\n"),
+                _STATUS: (0, ""),
+                _IGNORED: (0, "runtime.local.json\x00tests/golden/report.json\x00"),
+            }
+        ),
+    )
+
+    assert commit == _HEAD
 
 
 def test_product_checkout_attestation_rejects_malformed_git_head(tmp_path: Path) -> None:

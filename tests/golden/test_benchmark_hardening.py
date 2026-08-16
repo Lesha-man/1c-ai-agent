@@ -57,6 +57,32 @@ def test_business_rule_rejects_unrelated_function_change() -> None:
     assert f"outside {VALUE_FN} changed" in " | ".join(grade.reasons)
 
 
+def test_existing_literal_function_signature_must_be_preserved() -> None:
+    baseline = {MODULE: _module(_fn(VALUE_FN, f'{RETURN} "baseline";'))}
+
+    for task_id, expected in (
+        ("code-business-rule", "golden-business"),
+        ("retry-enterprise-failure", "golden-enterprise"),
+    ):
+        final = {
+            MODULE: _module(
+                _fn(
+                    VALUE_FN,
+                    f'{RETURN} "{expected}";',
+                    "ОбязательныйПараметр",
+                )
+            )
+        }
+        grade = grade_workspace_semantics(
+            task_id,
+            baseline=baseline,
+            final=final,
+        )
+
+        assert not grade.passed
+        assert f"{VALUE_FN} signature changed" in grade.reasons
+
+
 def test_indirect_dependency_rejects_local_substitute() -> None:
     baseline = {MODULE: _module(_fn(VALUE_FN, f'{RETURN} "baseline";')), SECOND: b""}
     final = {

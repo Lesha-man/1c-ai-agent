@@ -181,6 +181,13 @@ def _grade_return_literal(
         )
         if direct_return is None or direct_return.group("value") != expected:
             reasons.append(f"{function_name} does not directly return {expected!r}")
+    if not _function_signature_preserved(
+        baseline,
+        final,
+        _MODULE_PATH,
+        function_name,
+    ):
+        reasons.append(f"{function_name} signature changed")
     if not _module_preserved_except_function(
         baseline,
         final,
@@ -548,6 +555,25 @@ def _body_is_direct_documented_return(
         re.IGNORECASE | re.DOTALL,
     )
     return pattern.fullmatch(cleaned) is not None
+
+
+def _function_signature_preserved(
+    baseline: dict[str, bytes],
+    final: dict[str, bytes],
+    path: str,
+    function_name: str,
+) -> bool:
+    before, before_error = _utf8(baseline, path)
+    after, after_error = _utf8(final, path)
+    if before_error or after_error:
+        return False
+    before_match = _function_match(before, function_name)
+    after_match = _function_match(after, function_name)
+    if before_match is None or after_match is None:
+        return False
+    before_parameters = re.sub(r"\s+", "", before_match[0]).casefold()
+    after_parameters = re.sub(r"\s+", "", after_match[0]).casefold()
+    return before_parameters == after_parameters
 
 
 def _module_preserved_except_function(

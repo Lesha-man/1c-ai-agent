@@ -10,15 +10,15 @@ import pytest
 import tests.golden.benchmark.dependencies as dependency_attestation
 from integrations.cc_1c_skills import PINNED_REVISION as SKILL_PINNED_REVISION
 from integrations.local_runtime import LocalRuntimeSession
+from integrations.local_runtime_config import LocalRuntimeConfig
 from integrations.onec_mcp import UPSTREAM_REVISION as MCP_PINNED_REVISION
 from tests.golden.benchmark import BenchmarkError
 from tests.golden.instrumentation import _enterprise_failure
 from tests.golden.live_runner import (
-    _benchmark_enterprise_resolver,
     _cleanup_cancelled_task,
     _create_output_root,
-    _install_benchmark_enterprise_resolver,
     _required_string,
+    _verify_enterprise,
 )
 from tests.golden.pack import ROOT
 from tools.onec import (
@@ -119,6 +119,32 @@ def test_output_root_rejects_symlink_parent_that_resolves_into_repository(
         _create_output_root(alias / "benchmark-output")
 
 
+def test_output_root_containment_race_never_deletes_resolved_target(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    target = tmp_path / "race-output"
+    real_resolve = Path.resolve
+
+    def raced_resolve(path: Path, strict: bool = False) -> Path:
+        if path == target and path.exists():
+            return ROOT
+        return real_resolve(path, strict=strict)
+
+    def forbidden_rmtree(*args: object, **kwargs: object) -> None:
+        del args, kwargs
+        raise AssertionError("containment rejection must never recursively delete a resolved target")
+
+    monkeypatch.setattr(Path, "resolve", raced_resolve)
+    monkeypatch.setattr(shutil, "rmtree", forbidden_rmtree)
+
+    with pytest.raises(BenchmarkError, match="outside the repository"):
+        _create_output_root(target)
+
+    assert ROOT.is_dir()
+    assert not target.exists()
+
+
 def test_required_string_error_identifies_the_field() -> None:
     with pytest.raises(
         BenchmarkError,
@@ -173,32 +199,18 @@ async def test_cancelled_task_cleanup_closes_session_and_removes_owned_resources
     assert not workspace.exists()
 
 
-def test_retry_enterprise_resolver_preserves_requested_scenario_id() -> None:
-    scenario_id = TestScenarioId("model-generated-verification-id")
-
-    scenario = _benchmark_enterprise_resolver(scenario_id)
-
-    assert scenario is not None
-    assert scenario.scenario_id == scenario_id
-    assert [step.target for step in scenario.steps if step.target] == ["КРЛФ ПС"]
-
-
-def test_retry_enterprise_wiring_is_scoped_to_declared_task() -> None:
-    original = object()
-    enterprise = SimpleNamespace(_scenario_resolver=original)
-    session = cast(
-        LocalRuntimeSession,
-        SimpleNamespace(enterprise=enterprise),
-    )
-
-    _install_benchmark_enterprise_resolver(
-        session,
-        "code-business-rule",
-    )
-    assert enterprise._scenario_resolver is original
-
-    _install_benchmark_enterprise_resolver(
-        session,
+@pytest.mark.asyncio
+async def test_retry_enterprise_verification_fails_closed_without_behavior_scenario(
+    tmp_path: Path,
+) -> None:
+    verified = await _verify_enterprise(
         "retry-enterprise-failure",
+        None,
+        None,
+        cast(LocalRuntimeConfig, SimpleNamespace()),
+        cast(LocalRuntimeSession, SimpleNamespace()),
+        tmp_path,
+        tmp_path / "1cv8.exe",
     )
-    assert enterprise._scenario_resolver is _benchmark_enterprise_resolver
+
+    assert not verified
