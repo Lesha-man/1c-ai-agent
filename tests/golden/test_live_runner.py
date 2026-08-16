@@ -58,9 +58,7 @@ async def test_documentation_attachment_uses_only_public_task_request() -> None:
             (_snippet(),),
         )
     )
-    session = SimpleNamespace(
-        request=DiscoveryRequest(public_request, ("Добавь", "функцию"))
-    )
+    session = SimpleNamespace(request=DiscoveryRequest(public_request, ("Добавь", "функцию")))
 
     result = await _attach_documentation(
         cast(LocalRuntimeSession, session),
@@ -89,9 +87,7 @@ def test_verification_targets_are_derived_from_public_mutation_scope() -> None:
     form = _verification_targets(
         {
             "task_id": "form",
-            "mutation_scope": {
-                "allowed": ["Catalogs/GoldenItem/Forms/ItemForm/**"]
-            },
+            "mutation_scope": {"allowed": ["Catalogs/GoldenItem/Forms/ItemForm/**"]},
         }
     )
 

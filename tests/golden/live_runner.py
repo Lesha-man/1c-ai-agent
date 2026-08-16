@@ -412,9 +412,7 @@ def _grade_documentation(
             "text": snippet.text,
             "retrieved_at": snippet.retrieved_at,
             "content_sha256": snippet.content_sha256,
-            "consumed_by": list(
-                telemetry.documentation_consumption(snippet.content_sha256)
-            ),
+            "consumed_by": list(telemetry.documentation_consumption(snippet.content_sha256)),
         }
         for snippet in result.snippets
     ]

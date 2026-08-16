@@ -83,17 +83,13 @@ def aggregate_records(records: tuple[TaskBenchmarkRecord, ...]) -> dict[str, obj
                 "load_seconds",
                 full_count_field="full_load_operations",
             ),
-            "designer": _operation_total(
-                records, "designer_operations", "designer_seconds"
-            ),
+            "designer": _operation_total(records, "designer_operations", "designer_seconds"),
             "database_update": _operation_total(
                 records,
                 "database_update_operations",
                 "database_update_seconds",
             ),
-            "enterprise": _operation_total(
-                records, "enterprise_operations", "enterprise_seconds"
-            ),
+            "enterprise": _operation_total(records, "enterprise_operations", "enterprise_seconds"),
         },
         "failure_categories": dict(sorted(categories.items())),
     }
