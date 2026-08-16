@@ -484,11 +484,15 @@ class FormExecutor:
             and policy.update_called
         )
         if policy.decision is not MutationUpdateDecision.UPDATED or not policy_shape_valid:
-            blocked = policy.decision in {
-                MutationUpdateDecision.BLOCKED,
-                MutationUpdateDecision.UNKNOWN,
-                MutationUpdateDecision.SKIPPED,
-            } or not policy_shape_valid
+            blocked = (
+                policy.decision
+                in {
+                    MutationUpdateDecision.BLOCKED,
+                    MutationUpdateDecision.UNKNOWN,
+                    MutationUpdateDecision.SKIPPED,
+                }
+                or not policy_shape_valid
+            )
             return await finish_failure(
                 self._workspace,
                 working,
