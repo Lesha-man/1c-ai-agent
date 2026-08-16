@@ -78,8 +78,8 @@ class ModelTelemetry:
 @dataclass(slots=True)
 class ToolTelemetry:
     counts: dict[CapabilityName, int] = field(default_factory=dict)
+    full_counts: dict[CapabilityName, int] = field(default_factory=dict)
     durations: dict[CapabilityName, float] = field(default_factory=dict)
-    full_configuration_round_trips: int = 0
 
     def record(self, result: OperationResult[Any]) -> None:
         capability = result.operation
@@ -89,13 +89,22 @@ class ToolTelemetry:
             capability in {CapabilityName.DUMP_OBJECTS, CapabilityName.LOAD_CHANGES}
             and result.scope.kind is ScopeKind.FULL
         ):
-            self.full_configuration_round_trips += 1
+            self.full_counts[capability] = self.full_counts.get(capability, 0) + 1
 
     def count(self, capability: CapabilityName) -> int:
         return self.counts.get(capability, 0)
 
+    def full_count(self, capability: CapabilityName) -> int:
+        return self.full_counts.get(capability, 0)
+
     def duration(self, capability: CapabilityName) -> float:
         return self.durations.get(capability, 0.0)
+
+    @property
+    def full_configuration_round_trips(self) -> int:
+        return self.full_count(CapabilityName.DUMP_OBJECTS) + self.full_count(
+            CapabilityName.LOAD_CHANGES
+        )
 
 
 @dataclass(slots=True)
@@ -137,7 +146,7 @@ def instrument_local_session(
 def _instrument_model(session: object, telemetry: SessionTelemetry) -> None:
     model = getattr(session, "model", None)
     original = getattr(model, "invoke", None)
-    if original is None:
+    if model is None or original is None:
         raise TypeError("local benchmark session does not expose a model gateway")
 
     async def observed_invoke(
@@ -148,14 +157,14 @@ def _instrument_model(session: object, telemetry: SessionTelemetry) -> None:
         telemetry.model.record(result)
         return result
 
-    model.invoke = observed_invoke
+    cast(Any, model).invoke = observed_invoke
 
 
 def _instrument_planner(session: object, telemetry: SessionTelemetry) -> None:
     runner = getattr(session, "runner", None)
     planner = getattr(runner, "_planner", None)
     original = getattr(planner, "plan", None)
-    if original is None:
+    if planner is None or original is None:
         raise TypeError("local benchmark session does not expose the composed planner")
 
     async def observed_plan(
@@ -190,7 +199,7 @@ def _instrument_planner(session: object, telemetry: SessionTelemetry) -> None:
                     ).add(f"plan:{result.plan.plan_id}")
         return result
 
-    planner.plan = observed_plan
+    cast(Any, planner).plan = observed_plan
 
 
 def _instrument_tools(session: object, telemetry: SessionTelemetry) -> None:
@@ -230,7 +239,7 @@ def _instrument_designer_fault(session: object, telemetry: SessionTelemetry) -> 
     runner = getattr(session, "runner", None)
     authoring = getattr(runner, "_authoring", None)
     original = getattr(authoring, "author", None)
-    if original is None:
+    if authoring is None or original is None:
         raise TypeError("local benchmark session does not expose initial authoring")
 
     async def faulted_author(
@@ -258,7 +267,7 @@ def _instrument_designer_fault(session: object, telemetry: SessionTelemetry) -> 
         telemetry.fault_injected = True
         return replace(result, edits=(corrupted, *rest))
 
-    authoring.author = faulted_author
+    cast(Any, authoring).author = faulted_author
 
 
 def _semantic_tools(session: object) -> object:

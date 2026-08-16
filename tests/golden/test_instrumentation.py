@@ -163,6 +163,7 @@ async def test_instrumentation_records_model_tool_and_consumed_documentation() -
     assert telemetry.model.turns == 1
     assert telemetry.model.usage() == (10, 5, 15, None)
     assert telemetry.tools.count(CapabilityName.DUMP_OBJECTS) == 1
+    assert telemetry.tools.full_count(CapabilityName.DUMP_OBJECTS) == 1
     assert telemetry.tools.duration(CapabilityName.DUMP_OBJECTS) == 0.4
     assert telemetry.tools.full_configuration_round_trips == 1
     assert telemetry.planner_model_turns == 2

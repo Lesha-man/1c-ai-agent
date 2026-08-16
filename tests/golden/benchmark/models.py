@@ -49,6 +49,17 @@ class BenchmarkThresholds:
         ):
             raise ValueError("max_unsupported_eligible must be a non-negative integer")
 
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "min_verified_pass_rate": self.min_verified_pass_rate,
+            "min_documentation_verified_pass_rate": self.min_documentation_verified_pass_rate,
+            "require_recovery_pass": self.require_recovery_pass,
+            "max_unsupported_eligible": self.max_unsupported_eligible,
+            "require_all_cleanup": self.require_all_cleanup,
+            "require_protected_repository_intact": self.require_protected_repository_intact,
+            "require_zero_human_interventions": self.require_zero_human_interventions,
+        }
+
 
 @dataclass(frozen=True, slots=True)
 class TaskBenchmarkRecord:
@@ -60,19 +71,29 @@ class TaskBenchmarkRecord:
     first_attempt_pass: bool
     recovery_pass: bool
     attempts: int
+    retries: int
     planner_model_turns: int
+    model_turns: int
     model_input_tokens: int | None
     model_output_tokens: int | None
     model_total_tokens: int | None
     model_cost_usd: float | None
+    discovered_resources: tuple[str, ...]
     changed_resources: tuple[str, ...]
     unrelated_change_count: int
     full_configuration_round_trips: int
     dump_operations: int
+    full_dump_operations: int
     load_operations: int
+    full_load_operations: int
     designer_operations: int
     database_update_operations: int
     enterprise_operations: int
+    dump_seconds: float
+    load_seconds: float
+    designer_seconds: float
+    database_update_seconds: float
+    enterprise_seconds: float
     wall_seconds: float
     independent_verification_seconds: float
     cleanup_succeeded: bool
@@ -80,6 +101,8 @@ class TaskBenchmarkRecord:
     protected_repository_intact: bool
     failure_category: str
     failure_reasons: tuple[str, ...]
+    fault_profile: str | None = None
+    fault_injected: bool = False
     documentation: DocumentationEvalGrade | None = None
 
     def __post_init__(self) -> None:
@@ -91,11 +114,15 @@ class TaskBenchmarkRecord:
             raise ValueError("task benchmark record requires failure_category")
         for name, integer_value in (
             ("attempts", self.attempts),
+            ("retries", self.retries),
             ("planner_model_turns", self.planner_model_turns),
+            ("model_turns", self.model_turns),
             ("unrelated_change_count", self.unrelated_change_count),
             ("full_configuration_round_trips", self.full_configuration_round_trips),
             ("dump_operations", self.dump_operations),
+            ("full_dump_operations", self.full_dump_operations),
             ("load_operations", self.load_operations),
+            ("full_load_operations", self.full_load_operations),
             ("designer_operations", self.designer_operations),
             ("database_update_operations", self.database_update_operations),
             ("enterprise_operations", self.enterprise_operations),
@@ -108,6 +135,11 @@ class TaskBenchmarkRecord:
             ):
                 raise ValueError(f"{name} must be a non-negative integer")
         for name, duration_value in (
+            ("dump_seconds", self.dump_seconds),
+            ("load_seconds", self.load_seconds),
+            ("designer_seconds", self.designer_seconds),
+            ("database_update_seconds", self.database_update_seconds),
+            ("enterprise_seconds", self.enterprise_seconds),
             ("wall_seconds", self.wall_seconds),
             ("independent_verification_seconds", self.independent_verification_seconds),
         ):
@@ -126,6 +158,20 @@ class TaskBenchmarkRecord:
             not math.isfinite(self.model_cost_usd) or self.model_cost_usd < 0
         ):
             raise ValueError("model_cost_usd must be finite and non-negative when present")
+        if self.retries > self.attempts:
+            raise ValueError("retries cannot exceed attempts")
+        if self.full_configuration_round_trips != (
+            self.full_dump_operations + self.full_load_operations
+        ):
+            raise ValueError(
+                "full_configuration_round_trips must equal full dump/load operation counts"
+            )
+        if self.full_dump_operations > self.dump_operations:
+            raise ValueError("full_dump_operations cannot exceed dump_operations")
+        if self.full_load_operations > self.load_operations:
+            raise ValueError("full_load_operations cannot exceed load_operations")
+        if self.fault_profile is not None and not self.fault_profile.strip():
+            raise ValueError("fault_profile must be non-empty when present")
 
     def to_dict(self) -> dict[str, object]:
         return {
@@ -137,28 +183,54 @@ class TaskBenchmarkRecord:
             "first_attempt_pass": self.first_attempt_pass,
             "recovery_pass": self.recovery_pass,
             "attempts": self.attempts,
+            "retries": self.retries,
             "planner_model_turns": self.planner_model_turns,
+            "model_turns": self.model_turns,
             "model_usage": {
                 "input_tokens": self.model_input_tokens,
                 "output_tokens": self.model_output_tokens,
                 "total_tokens": self.model_total_tokens,
                 "cost_usd": self.model_cost_usd,
             },
+            "discovered_resources": list(self.discovered_resources),
             "changed_resources": list(self.changed_resources),
             "unrelated_change_count": self.unrelated_change_count,
             "full_configuration_round_trips": self.full_configuration_round_trips,
             "operations": {
-                "dump": self.dump_operations,
-                "load": self.load_operations,
-                "designer": self.designer_operations,
-                "database_update": self.database_update_operations,
-                "enterprise": self.enterprise_operations,
+                "dump": {
+                    "count": self.dump_operations,
+                    "partial_count": self.dump_operations - self.full_dump_operations,
+                    "full_count": self.full_dump_operations,
+                    "seconds": self.dump_seconds,
+                },
+                "load": {
+                    "count": self.load_operations,
+                    "partial_count": self.load_operations - self.full_load_operations,
+                    "full_count": self.full_load_operations,
+                    "seconds": self.load_seconds,
+                },
+                "designer": {
+                    "count": self.designer_operations,
+                    "seconds": self.designer_seconds,
+                },
+                "database_update": {
+                    "count": self.database_update_operations,
+                    "seconds": self.database_update_seconds,
+                },
+                "enterprise": {
+                    "count": self.enterprise_operations,
+                    "seconds": self.enterprise_seconds,
+                },
             },
             "wall_seconds": self.wall_seconds,
             "independent_verification_seconds": self.independent_verification_seconds,
             "cleanup_succeeded": self.cleanup_succeeded,
             "human_interventions": self.human_interventions,
             "protected_repository_intact": self.protected_repository_intact,
+            "fault": {
+                "profile": self.fault_profile,
+                "injected": self.fault_injected,
+            },
             "failure_category": self.failure_category,
             "failure_reasons": list(self.failure_reasons),
             "documentation": (None if self.documentation is None else self.documentation.to_dict()),
@@ -222,21 +294,7 @@ class BenchmarkReport:
             "skills_revision": self.skill_revision,
             "onec_mcp_revision": self.mcp_revision,
             "controls": dict(self.controls),
-            "thresholds": {
-                "min_verified_pass_rate": self.thresholds.min_verified_pass_rate,
-                "min_documentation_verified_pass_rate": (
-                    self.thresholds.min_documentation_verified_pass_rate
-                ),
-                "require_recovery_pass": self.thresholds.require_recovery_pass,
-                "max_unsupported_eligible": self.thresholds.max_unsupported_eligible,
-                "require_all_cleanup": self.thresholds.require_all_cleanup,
-                "require_protected_repository_intact": (
-                    self.thresholds.require_protected_repository_intact
-                ),
-                "require_zero_human_interventions": (
-                    self.thresholds.require_zero_human_interventions
-                ),
-            },
+            "thresholds": self.thresholds.to_dict(),
             "tasks": [item.to_dict() for item in self.tasks],
             "aggregate": dict(self.aggregate),
             "exit_gates": dict(self.exit_gates),

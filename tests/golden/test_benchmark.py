@@ -38,19 +38,29 @@ def _record(
         first_attempt_pass=verified and attempts == 1,
         recovery_pass=recovery,
         attempts=attempts,
+        retries=max(0, attempts - 1),
         planner_model_turns=2,
+        model_turns=3,
         model_input_tokens=100,
         model_output_tokens=50,
         model_total_tokens=150,
         model_cost_usd=None,
+        discovered_resources=("CommonModules/М/Ext/Module.bsl",),
         changed_resources=("CommonModules/М/Ext/Module.bsl",),
         unrelated_change_count=unrelated,
         full_configuration_round_trips=0,
         dump_operations=1,
+        full_dump_operations=0,
         load_operations=1,
+        full_load_operations=0,
         designer_operations=2,
         database_update_operations=0,
         enterprise_operations=0,
+        dump_seconds=0.4,
+        load_seconds=0.5,
+        designer_seconds=0.8,
+        database_update_seconds=0.0,
+        enterprise_seconds=0.0,
         wall_seconds=12.0,
         independent_verification_seconds=1.0,
         cleanup_succeeded=cleanup,
@@ -71,6 +81,21 @@ def test_predeclared_exit_gates_require_quality_safety_and_recovery() -> None:
 
     assert aggregate["verified_pass_rate"] == 1.0
     assert aggregate["recovery_pass_count"] == 1
+    assert aggregate["total_retries"] == 1
+    assert aggregate["total_model_turns"] == 6
+    assert aggregate["model_usage"] == {
+        "input_tokens": 200,
+        "output_tokens": 100,
+        "total_tokens": 300,
+        "cost_usd": None,
+    }
+    assert aggregate["operations"] == {
+        "dump": {"count": 2, "partial_count": 2, "full_count": 0, "seconds": 0.8},
+        "load": {"count": 2, "partial_count": 2, "full_count": 0, "seconds": 1.0},
+        "designer": {"count": 4, "seconds": 1.6},
+        "database_update": {"count": 0, "seconds": 0.0},
+        "enterprise": {"count": 0, "seconds": 0.0},
+    }
     assert all(gates.values())
 
 
@@ -107,7 +132,10 @@ def test_build_and_persist_report_is_machine_and_human_readable(tmp_path: Path) 
     json_path, text_path = persist_benchmark_report(tmp_path, report)
 
     assert report.passed
-    assert '"passed":true' in json_path.read_text(encoding="utf-8")
+    json_text = json_path.read_text(encoding="utf-8")
+    assert '"passed":true' in json_text
+    assert '"model_turns":3' in json_text
+    assert '"seconds":0.8' in json_text
     assert "Exit: PASS" in text_path.read_text(encoding="utf-8")
 
 
@@ -282,3 +310,4 @@ def test_thresholds_are_declared_independent_of_results() -> None:
     assert thresholds.min_verified_pass_rate == 0.90
     assert thresholds.min_documentation_verified_pass_rate == 1.0
     assert thresholds.require_recovery_pass
+    assert thresholds.to_dict()["max_unsupported_eligible"] == 0

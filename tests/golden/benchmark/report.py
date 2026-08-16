@@ -4,6 +4,7 @@ import math
 import os
 import stat
 from collections import Counter
+from collections.abc import Iterable
 from pathlib import Path
 from statistics import mean
 from typing import cast
@@ -34,6 +35,12 @@ def aggregate_records(records: tuple[TaskBenchmarkRecord, ...]) -> dict[str, obj
     wall = [item.wall_seconds for item in records]
     docs = tuple(item.documentation for item in records if item.documentation is not None)
     categories = Counter(item.failure_category for item in records if not item.verified_pass)
+    token_fields = {
+        "input_tokens": _sum_optional(item.model_input_tokens for item in records),
+        "output_tokens": _sum_optional(item.model_output_tokens for item in records),
+        "total_tokens": _sum_optional(item.model_total_tokens for item in records),
+        "cost_usd": _sum_optional_float(item.model_cost_usd for item in records),
+    }
     payload: dict[str, object] = {
         "eligible_count": total,
         "verified_pass_count": verified,
@@ -51,6 +58,11 @@ def aggregate_records(records: tuple[TaskBenchmarkRecord, ...]) -> dict[str, obj
         "average_attempts": mean(attempts),
         "p50_attempts": _percentile(attempts, 0.50),
         "p95_attempts": _percentile(attempts, 0.95),
+        "total_retries": sum(item.retries for item in records),
+        "average_planner_model_turns": mean(item.planner_model_turns for item in records),
+        "average_model_turns": mean(item.model_turns for item in records),
+        "total_model_turns": sum(item.model_turns for item in records),
+        "model_usage": token_fields,
         "average_wall_seconds": mean(wall),
         "p50_wall_seconds": _percentile(wall, 0.50),
         "p95_wall_seconds": _percentile(wall, 0.95),
@@ -58,6 +70,31 @@ def aggregate_records(records: tuple[TaskBenchmarkRecord, ...]) -> dict[str, obj
         "full_configuration_round_trips": sum(
             item.full_configuration_round_trips for item in records
         ),
+        "operations": {
+            "dump": _operation_total(
+                records,
+                "dump_operations",
+                "dump_seconds",
+                full_count_field="full_dump_operations",
+            ),
+            "load": _operation_total(
+                records,
+                "load_operations",
+                "load_seconds",
+                full_count_field="full_load_operations",
+            ),
+            "designer": _operation_total(
+                records, "designer_operations", "designer_seconds"
+            ),
+            "database_update": _operation_total(
+                records,
+                "database_update_operations",
+                "database_update_seconds",
+            ),
+            "enterprise": _operation_total(
+                records, "enterprise_operations", "enterprise_seconds"
+            ),
+        },
         "failure_categories": dict(sorted(categories.items())),
     }
     if docs:
@@ -145,6 +182,35 @@ def persist_benchmark_report(output_root: Path, report: BenchmarkReport) -> tupl
     json_path = _atomic_write(root, REPORT_FILE, json_data)
     text_path = _atomic_write(root, REPORT_TEXT_FILE, text_data)
     return json_path, text_path
+
+
+def _operation_total(
+    records: tuple[TaskBenchmarkRecord, ...],
+    count_field: str,
+    duration_field: str,
+    *,
+    full_count_field: str | None = None,
+) -> dict[str, object]:
+    count = sum(int(getattr(item, count_field)) for item in records)
+    payload: dict[str, object] = {
+        "count": count,
+        "seconds": sum(float(getattr(item, duration_field)) for item in records),
+    }
+    if full_count_field is not None:
+        full = sum(int(getattr(item, full_count_field)) for item in records)
+        payload["partial_count"] = count - full
+        payload["full_count"] = full
+    return payload
+
+
+def _sum_optional(values: Iterable[int | None]) -> int | None:
+    observed = [item for item in values if item is not None]
+    return None if not observed else sum(observed)
+
+
+def _sum_optional_float(values: Iterable[float | None]) -> float | None:
+    observed = [item for item in values if item is not None]
+    return None if not observed else sum(observed)
 
 
 def _percentile(values: list[int] | list[float], quantile: float) -> float:
