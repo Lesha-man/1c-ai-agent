@@ -92,9 +92,7 @@ def validate_pack() -> dict[str, object]:
         raise RealisticPackError(f"realistic benchmark requires {_MIN_TASKS}..{_MAX_TASKS} tasks")
     if manifest.get("task_count") != len(tasks):
         raise RealisticPackError("manifest task_count disagrees with tasks.json")
-    required_families = frozenset(
-        _strings(manifest.get("required_families"), "required_families")
-    )
+    required_families = frozenset(_strings(manifest.get("required_families"), "required_families"))
     seen_ids: set[str] = set()
     seen_families: set[str] = set()
     for task in tasks:
@@ -167,9 +165,7 @@ def _validate_task(task: Mapping[str, Any]) -> None:
     if float(seconds) > 3600.0:
         raise RealisticPackError(f"task {task_id}.budget.max_seconds cannot exceed 3600")
 
-    verification = frozenset(
-        _strings(task.get("verification"), f"task {task_id}.verification")
-    )
+    verification = frozenset(_strings(task.get("verification"), f"task {task_id}.verification"))
     if verification != _REQUIRED_VERIFICATION:
         raise RealisticPackError(
             f"task {task_id} must use pinned-source-exact and designer verification"
@@ -180,9 +176,7 @@ def validate_source_checkout(checkout_root: Path) -> Path:
     validate_pack()
     source = _mapping(load_manifest().get("source"), "source")
     checkout = _real_directory(checkout_root, "source checkout")
-    license_path = checkout / safe_relative_path(
-        source.get("license_path"), "source.license_path"
-    )
+    license_path = checkout / safe_relative_path(source.get("license_path"), "source.license_path")
     if not license_path.is_file() or license_path.is_symlink():
         raise RealisticPackError("pinned realistic source license is missing")
     try:
@@ -194,9 +188,7 @@ def validate_source_checkout(checkout_root: Path) -> Path:
             "pinned realistic source no longer contains the expected MIT license"
         )
 
-    source_root = checkout / safe_relative_path(
-        source.get("source_subdir"), "source.source_subdir"
-    )
+    source_root = checkout / safe_relative_path(source.get("source_subdir"), "source.source_subdir")
     source_root = _real_directory(source_root, "configuration source root")
     config = source_root / "Configuration.xml"
     if not config.is_file() or config.is_symlink():
@@ -391,11 +383,7 @@ def _positive_number(
         if not isinstance(value, int) or value <= 0:
             raise RealisticPackError(f"{label} must be a positive integer")
         return value
-    if (
-        not isinstance(value, (int, float))
-        or not math.isfinite(float(value))
-        or float(value) <= 0
-    ):
+    if not isinstance(value, (int, float)) or not math.isfinite(float(value)) or float(value) <= 0:
         raise RealisticPackError(f"{label} must be a positive finite number")
     return float(value)
 

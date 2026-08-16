@@ -248,10 +248,7 @@ async def _run_task(
         result = await _run_with_wall_budget(session, max_seconds)
     wall_seconds = max(0.0, perf_counter() - started)
 
-    try:
-        session.finalize(result)
-    except Exception:  # noqa: BLE001
-        pass
+    session.finalize(result)
     plan = session.store.load_plan()
     discovered_resources = (
         () if plan is None else tuple(sorted({item.reference for item in plan.resources}))
@@ -266,7 +263,7 @@ async def _run_task(
 
     verification_started = perf_counter()
     exact = compare_snapshot(pristine, workspace_root)
-    designer_passed, designer_seconds, designer_reason = await _independent_designer(
+    designer_passed, _designer_seconds, designer_reason = await _independent_designer(
         config,
         session,
         verifier_root,
@@ -433,7 +430,9 @@ def _replace_cleanup_failure(record: TaskBenchmarkRecord) -> TaskBenchmarkRecord
         verified_pass=False,
         outcome="failed",
         failure_category=(
-            record.failure_category if record.failure_category != "none" else "benchmark-environment"
+            record.failure_category
+            if record.failure_category != "none"
+            else "benchmark-environment"
         ),
         failure_reasons=reasons,
     )
@@ -485,11 +484,7 @@ def _failure_reasons(
 
 def _changed_paths(before: Mapping[str, str], after: Mapping[str, str]) -> tuple[str, ...]:
     return tuple(
-        sorted(
-            path
-            for path in set(before) | set(after)
-            if before.get(path) != after.get(path)
-        )
+        sorted(path for path in set(before) | set(after) if before.get(path) != after.get(path))
     )
 
 
