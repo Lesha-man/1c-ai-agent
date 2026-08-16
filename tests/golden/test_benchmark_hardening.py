@@ -120,16 +120,16 @@ def test_documented_api_direct_return_of_parameters_passes() -> None:
 def test_metadata_attribute_rejects_unrelated_catalog_rewrite() -> None:
     baseline = {
         METADATA: (
-            "<MetaDataObject><Catalog><Properties><Synonym>Before</Synonym></Properties>"
-            "<ChildObjects/></Catalog></MetaDataObject>"
-        ).encode()
+            b"<MetaDataObject><Catalog><Properties><Synonym>Before</Synonym></Properties>"
+            b"<ChildObjects/></Catalog></MetaDataObject>"
+        )
     }
     final = {
         METADATA: (
-            "<MetaDataObject><Catalog><Properties><Synonym>After</Synonym></Properties>"
-            "<ChildObjects><Attribute><Properties><Name>Flag</Name></Properties>"
-            "</Attribute></ChildObjects></Catalog></MetaDataObject>"
-        ).encode()
+            b"<MetaDataObject><Catalog><Properties><Synonym>After</Synonym></Properties>"
+            b"<ChildObjects><Attribute><Properties><Name>Flag</Name></Properties>"
+            b"</Attribute></ChildObjects></Catalog></MetaDataObject>"
+        )
     }
 
     grade = grade_workspace_semantics(
@@ -150,7 +150,7 @@ def test_form_control_rejects_unrelated_form_restructure() -> None:
             f'<Form><Commands><Command name="Keep"/></Commands><ChildItems>'
             f'<InputField name="Name"><DataPath>{OBJECT}.Description</DataPath></InputField>'
             "</ChildItems></Form>"
-        ).encode("utf-8"),
+        ).encode(),
     }
     final = {
         METADATA: metadata,
@@ -158,7 +158,7 @@ def test_form_control_rejects_unrelated_form_restructure() -> None:
             f'<Form><Commands/><ChildItems><InputField name="Name"><DataPath>{OBJECT}.Description</DataPath>'
             f'</InputField><InputField name="GoldenCode"><DataPath>{OBJECT}.Code</DataPath></InputField>'
             "</ChildItems></Form>"
-        ).encode("utf-8"),
+        ).encode(),
     }
 
     grade = grade_workspace_semantics(

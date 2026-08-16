@@ -608,7 +608,7 @@ def _install_benchmark_enterprise_resolver(
         return
     # Test-harness wiring only: preserve managed-form scenarios while making the declared
     # retry task's arbitrary verification id resolve to the real fixture smoke scenario.
-    session.enterprise._scenario_resolver = _benchmark_enterprise_resolver  # noqa: SLF001
+    session.enterprise._scenario_resolver = _benchmark_enterprise_resolver
 
 
 def _benchmark_enterprise_resolver(scenario: TestScenarioId) -> AcceptanceScenario | None:
@@ -618,9 +618,7 @@ def _benchmark_enterprise_resolver(scenario: TestScenarioId) -> AcceptanceScenar
     return AcceptanceScenario(
         scenario_id=scenario,
         name="Golden retry task real Enterprise smoke",
-        preconditions=(
-            "requested source state is loaded into the disposable TEST infobase",
-        ),
+        preconditions=("requested source state is loaded into the disposable TEST infobase",),
         steps=(
             AcceptanceStep("ready", AcceptanceStepKind.WEB_CLIENT_READY),
             AcceptanceStep(
@@ -904,7 +902,7 @@ def _required_mapping(value: Mapping[str, Any], key: str) -> Mapping[str, Any]:
 def _required_string(value: Mapping[str, Any], key: str) -> str:
     raw = value.get(key)
     if not isinstance(raw, str) or not raw.strip():
-        raise BenchmarkError('Golden field {key} must be a non-empty string')
+        raise BenchmarkError(f"Golden field {key} must be a non-empty string")
     return raw.strip()
 
 

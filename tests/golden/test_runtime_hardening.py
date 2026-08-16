@@ -3,10 +3,14 @@ from __future__ import annotations
 import shutil
 from pathlib import Path
 from types import SimpleNamespace
+from typing import cast
 
 import pytest
 
 import tests.golden.benchmark.dependencies as dependency_attestation
+from integrations.cc_1c_skills import PINNED_REVISION as SKILL_PINNED_REVISION
+from integrations.local_runtime import LocalRuntimeSession
+from integrations.onec_mcp import UPSTREAM_REVISION as MCP_PINNED_REVISION
 from tests.golden.benchmark import BenchmarkError
 from tests.golden.instrumentation import _enterprise_failure
 from tests.golden.live_runner import (
@@ -14,6 +18,7 @@ from tests.golden.live_runner import (
     _cleanup_cancelled_task,
     _create_output_root,
     _install_benchmark_enterprise_resolver,
+    _required_string,
 )
 from tests.golden.pack import ROOT
 from tools.onec import (
@@ -60,8 +65,8 @@ def test_dependency_attestation_compares_skill_bytes_to_fresh_pin(
         mcp_root=mcp,
     )
 
-    assert attested.skill_revision == dependency_attestation.PINNED_REVISION
-    assert attested.mcp_revision == dependency_attestation.MCP_REVISION
+    assert attested.skill_revision == SKILL_PINNED_REVISION
+    assert attested.mcp_revision == MCP_PINNED_REVISION
 
     (skills / "skill.md").write_text("locally edited", encoding="utf-8")
     with pytest.raises(BenchmarkError, match="does not match the pinned revision"):
@@ -114,6 +119,14 @@ def test_output_root_rejects_symlink_parent_that_resolves_into_repository(
         _create_output_root(alias / "benchmark-output")
 
 
+def test_required_string_error_identifies_the_field() -> None:
+    with pytest.raises(
+        BenchmarkError,
+        match="Golden field request must be a non-empty string",
+    ):
+        _required_string({"request": "   "}, "request")
+
+
 class _FakeSession:
     def __init__(self, run_root: Path) -> None:
         self.closed = False
@@ -148,8 +161,8 @@ async def test_cancelled_task_cleanup_closes_session_and_removes_owned_resources
     (workspace / "source.bsl").write_text("test", encoding="utf-8")
     session = _FakeSession(run_root)
 
-    await _cleanup_cancelled_task(  # type: ignore[arg-type]
-        session,
+    await _cleanup_cancelled_task(
+        cast(LocalRuntimeSession, session),
         workspace,
     )
 
@@ -173,15 +186,18 @@ def test_retry_enterprise_resolver_preserves_requested_scenario_id() -> None:
 def test_retry_enterprise_wiring_is_scoped_to_declared_task() -> None:
     original = object()
     enterprise = SimpleNamespace(_scenario_resolver=original)
-    session = SimpleNamespace(enterprise=enterprise)
+    session = cast(
+        LocalRuntimeSession,
+        SimpleNamespace(enterprise=enterprise),
+    )
 
-    _install_benchmark_enterprise_resolver(  # type: ignore[arg-type]
+    _install_benchmark_enterprise_resolver(
         session,
         "code-business-rule",
     )
     assert enterprise._scenario_resolver is original
 
-    _install_benchmark_enterprise_resolver(  # type: ignore[arg-type]
+    _install_benchmark_enterprise_resolver(
         session,
         "retry-enterprise-failure",
     )

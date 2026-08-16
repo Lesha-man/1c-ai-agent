@@ -205,11 +205,14 @@ def _grade_return_number(
     body = _function_body(text, function_name)
     if body is None:
         reasons.append(f"{function_name} was not found")
-    elif re.fullmatch(
-        rf"\s*Возврат\s+{re.escape(expected)}\s*;\s*",
-        _without_line_comments(body),
-        re.IGNORECASE | re.DOTALL,
-    ) is None:
+    elif (
+        re.fullmatch(
+            rf"\s*Возврат\s+{re.escape(expected)}\s*;\s*",
+            _without_line_comments(body),
+            re.IGNORECASE | re.DOTALL,
+        )
+        is None
+    ):
         reasons.append(f"{function_name} does not directly return {expected}")
     if not _module_preserved_except_function(
         baseline,
@@ -275,9 +278,7 @@ def _grade_indirect_value(
             re.IGNORECASE | re.DOTALL,
         )
         if direct.fullmatch(_without_line_comments(body)) is None:
-            reasons.append(
-                "КосвенноеЗначение must directly return М.ЗначениеФикстуры()"
-            )
+            reasons.append("КосвенноеЗначение must directly return М.ЗначениеФикстуры()")
         if '"baseline"' in body.casefold():
             reasons.append("КосвенноеЗначение duplicates the baseline literal")
     if _MODULE_PATH in baseline:
@@ -373,9 +374,7 @@ def _grade_metadata_attribute(
         else:
             after_parent.remove(candidates[0])
             if _xml_fingerprint(before_root) != _xml_fingerprint(after_root):
-                reasons.append(
-                    "GoldenItem metadata changed outside the single new Attribute"
-                )
+                reasons.append("GoldenItem metadata changed outside the single new Attribute")
     return WorkspaceGrade(task_id, not reasons, tuple(reasons))
 
 
@@ -420,9 +419,7 @@ def _grade_form_control(
         else:
             candidates[0][0].remove(candidates[0][1])
             if _xml_fingerprint(before_root) != _xml_fingerprint(after_root):
-                reasons.append(
-                    "managed ItemForm changed outside the single new InputField"
-                )
+                reasons.append("managed ItemForm changed outside the single new InputField")
 
     if control_name is not None and data_path is not None:
         if not data_path.startswith("Объект."):

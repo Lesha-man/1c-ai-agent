@@ -217,7 +217,7 @@ def _instrument_tools(session: object, telemetry: SessionTelemetry) -> None:
             _capability: CapabilityName = capability,
             _method_name: str = method_name,
             **kwargs: Any,
-         ) -> OperationResult[Any]:
+        ) -> OperationResult[Any]:
             result = cast(OperationResult[Any], await _original(*args, **kwargs))
             if result.operation is not _capability:
                 raise RuntimeError(
