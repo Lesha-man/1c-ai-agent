@@ -22,10 +22,10 @@ from tests.test_cc_1c_forms import (
     _source_root,
 )
 from tests.test_form_executor import (
+    REQUEST,
     FakeFormTools,
     FakePlatformTools,
     FormWorkspace,
-    REQUEST,
     _state_and_plan,
 )
 from tools.forms import FormFailureKind, FormTools, managed_form_test_scenario_id
@@ -173,9 +173,10 @@ class _BootstrapRunner:
     ) -> TreeProcessOutcome:
         del executable, arguments, controls, cwd, stdin, env
         self.calls += 1
-        self.saw_clean_state = not (self.run_root / "cc-1c-skills").exists() and not (
-            self.run_root / "enterprise-runtime"
-        ).exists()
+        self.saw_clean_state = (
+            not (self.run_root / "cc-1c-skills").exists()
+            and not (self.run_root / "enterprise-runtime").exists()
+        )
         (self.run_root / "cc-1c-skills").mkdir()
         runtime = self.run_root / "enterprise-runtime"
         (runtime / "web-test").mkdir(parents=True)
