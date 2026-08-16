@@ -754,7 +754,9 @@ def _create_output_root(path: Path) -> Path:
         resolved_target = target.resolve(strict=True)
         current_info = target.lstat()
     except OSError as exc:
-        raise BenchmarkError("benchmark output directory cannot be attested after creation") from exc
+        raise BenchmarkError(
+            "benchmark output directory cannot be attested after creation"
+        ) from exc
     if (
         not _real_directory_info(created_info)
         or not _real_directory_info(current_info)
@@ -773,8 +775,10 @@ def _create_output_root(path: Path) -> Path:
 
 
 def _real_directory_info(info: os.stat_result) -> bool:
-    return stat.S_ISDIR(info.st_mode) and not stat.S_ISLNK(info.st_mode) and not bool(
-        getattr(info, "st_file_attributes", 0) & _REPARSE_POINT
+    return (
+        stat.S_ISDIR(info.st_mode)
+        and not stat.S_ISLNK(info.st_mode)
+        and not bool(getattr(info, "st_file_attributes", 0) & _REPARSE_POINT)
     )
 
 
@@ -789,9 +793,8 @@ def _remove_exact_created_output(target: Path, created_info: os.stat_result) -> 
         current_info = target.lstat()
     except OSError:
         return
-    if (
-        not _real_directory_info(current_info)
-        or not _same_directory_identity(created_info, current_info)
+    if not _real_directory_info(current_info) or not _same_directory_identity(
+        created_info, current_info
     ):
         return
     try:
