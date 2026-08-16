@@ -14,6 +14,7 @@ from openai import OpenAIError
 
 from tools.model import (
     DEFAULT_MODEL_CONTROLS,
+    ContextSegment,
     ContextSegmentKind,
     JsonSchema,
     JsonType,
@@ -34,6 +35,7 @@ _MAX_MODEL_ID_CHARS = 256
 _MAX_API_KEY_ENV_CHARS = 128
 _MAX_PROVIDER_CHOICES = 4
 _MAX_PROVIDER_TOOL_CALLS = 64
+_MAX_PROVIDER_REASONING_CHARS = 262_144
 _STRUCTURED_VALUE_FIELD = "value"
 _ALLOWED_REASONING_EFFORTS = frozenset({"none", "low", "medium", "high", "xhigh", "max"})
 _RETRYABLE_FAILURES = frozenset(
@@ -123,6 +125,13 @@ class DeepSeekConfigurationProvenance:
     max_transport_retries: int
 
 
+@dataclass(frozen=True, slots=True)
+class _PendingToolContinuation:
+    request: ModelRequest
+    messages: tuple[dict[str, object], ...]
+    call_ids: tuple[str, ...]
+
+
 class DeepSeekChatModel:
     """DeepSeek OpenAI-format Chat Completions adapter behind ModelGateway."""
 
@@ -136,6 +145,8 @@ class DeepSeekChatModel:
         self._settings = settings
         self._closed = False
         self._owns_client = client is None
+        self._operation_lock = asyncio.Lock()
+        self._pending_continuation: _PendingToolContinuation | None = None
         if client is not None:
             self._client = client
             return
@@ -167,6 +178,14 @@ class DeepSeekChatModel:
             raise TypeError("DeepSeek request must be a ModelRequest")
         if not isinstance(controls, ModelControls):
             raise TypeError("DeepSeek controls must be ModelControls")
+        async with self._operation_lock:
+            return await self._invoke_locked(request, controls)
+
+    async def _invoke_locked(
+        self,
+        request: ModelRequest,
+        controls: ModelControls,
+    ) -> ModelTurnResult:
         started = monotonic()
         if self._closed:
             return ModelTurnResult.failed(
@@ -181,7 +200,17 @@ class DeepSeekChatModel:
                 message="DeepSeek model deadline elapsed before invocation",
                 duration_seconds=0.0,
             )
-        payload = _build_request_payload(request, self._settings)
+
+        continuation_messages = None
+        if self._pending_continuation is not None:
+            continuation_messages = _continuation_messages(self._pending_continuation, request)
+            if continuation_messages is None:
+                self._pending_continuation = None
+        payload = _build_request_payload(
+            request,
+            self._settings,
+            messages=continuation_messages,
+        )
         attempts = self._settings.max_transport_retries + 1
         for attempt in range(attempts):
             remaining = deadline - monotonic()
@@ -191,6 +220,7 @@ class DeepSeekChatModel:
                     message="DeepSeek model invocation exceeded its timeout/deadline",
                     duration_seconds=monotonic() - started,
                 )
+            response: object | None = None
             try:
                 async with asyncio.timeout(remaining):
                     response = await self._client.chat.completions.create(
@@ -216,6 +246,19 @@ class DeepSeekChatModel:
             except OpenAIError as exc:
                 result = _normalize_provider_exception(exc)
 
+            if result.succeeded and result.finish_reason is ModelFinishReason.TOOL_CALLS:
+                if response is None:
+                    raise AssertionError("successful DeepSeek tool turn lost provider response")
+                assistant_message = _validated_assistant_tool_message(response, result)
+                sent_messages = _payload_messages(payload)
+                self._pending_continuation = _PendingToolContinuation(
+                    request=request,
+                    messages=tuple([*sent_messages, assistant_message]),
+                    call_ids=tuple(call.call_id for call in result.tool_calls),
+                )
+            elif result.succeeded:
+                self._pending_continuation = None
+
             if (
                 result.failure is None
                 or result.failure.kind not in _RETRYABLE_FAILURES
@@ -234,11 +277,13 @@ class DeepSeekChatModel:
         raise AssertionError("DeepSeek retry loop exhausted without a result")
 
     async def close(self) -> None:
-        if self._closed:
-            return
-        if self._owns_client:
-            await self._client.close()
-        self._closed = True
+        async with self._operation_lock:
+            if self._closed:
+                return
+            self._pending_continuation = None
+            self._closed = True
+            if self._owns_client:
+                await self._client.close()
 
 
 def _build_client(api_key: str) -> _AsyncDeepSeekClient:
@@ -271,8 +316,48 @@ def _build_client(api_key: str) -> _AsyncDeepSeekClient:
 def _build_request_payload(
     request: ModelRequest,
     settings: DeepSeekChatSettings,
+    *,
+    messages: list[dict[str, object]] | None = None,
 ) -> dict[str, object]:
-    messages: list[dict[str, str]] = []
+    provider_messages = _base_messages(request) if messages is None else messages
+
+    tools: list[dict[str, object]] = []
+    for tool in request.tools:
+        tools.append(
+            {
+                "type": "function",
+                "function": {
+                    "name": tool.name.value,
+                    "description": tool.description,
+                    "parameters": tool.arguments.to_json_schema(
+                        max_expansion_chars=request.budget.max_tool_schema_chars
+                    ),
+                },
+            }
+        )
+
+    payload: dict[str, object] = {
+        "model": settings.model,
+        "messages": provider_messages,
+        "stream": False,
+        "max_tokens": settings.max_tokens,
+    }
+    if tools:
+        payload["tools"] = tools
+        payload["tool_choice"] = "auto"
+    if request.output_schema is not None:
+        payload["response_format"] = {"type": "json_object"}
+    effort = settings.reasoning_effort
+    if effort in {None, "none"}:
+        payload["extra_body"] = {"thinking": {"type": "disabled"}}
+    else:
+        payload["extra_body"] = {"thinking": {"type": "enabled"}}
+        payload["reasoning_effort"] = _provider_effort(effort)
+    return payload
+
+
+def _base_messages(request: ModelRequest) -> list[dict[str, object]]:
+    messages: list[dict[str, object]] = []
     if request.output_schema is not None:
         provider_schema = _provider_output_schema(request.output_schema, request)
         serialized = json.dumps(
@@ -302,44 +387,83 @@ def _build_request_payload(
                 ),
             }
         )
+    return messages
 
-    tools: list[dict[str, object]] = []
-    for tool in request.tools:
-        tools.append(
+
+def _continuation_messages(
+    pending: _PendingToolContinuation,
+    request: ModelRequest,
+) -> list[dict[str, object]] | None:
+    previous = pending.request
+    if (
+        request.tools != previous.tools
+        or request.output_schema != previous.output_schema
+        or request.budget != previous.budget
+        or request.schema_version != previous.schema_version
+    ):
+        return None
+    prefix_size = len(previous.segments)
+    if request.segments[:prefix_size] != previous.segments:
+        return None
+    followups = request.segments[prefix_size:]
+    if len(followups) != len(pending.call_ids):
+        return None
+    if any(segment.kind is not ContextSegmentKind.TOOL_EVIDENCE for segment in followups):
+        return None
+
+    messages = [dict(item) for item in pending.messages]
+    for call_id, segment in zip(pending.call_ids, followups, strict=True):
+        messages.append(
             {
-                "type": "function",
-                "function": {
-                    "name": tool.name.value,
-                    "description": tool.description,
-                    "parameters": tool.arguments.to_json_schema(
-                        max_expansion_chars=request.budget.max_tool_schema_chars
-                    ),
-                },
+                "role": "tool",
+                "tool_call_id": call_id,
+                "content": segment.content,
             }
         )
+    return messages
 
-    payload: dict[str, object] = {
-        "model": settings.model,
-        "messages": messages,
-        "stream": False,
-        "max_tokens": settings.max_tokens,
+
+def _payload_messages(payload: Mapping[str, object]) -> list[dict[str, object]]:
+    value = payload.get("messages")
+    if not isinstance(value, list) or any(not isinstance(item, dict) for item in value):
+        raise AssertionError("DeepSeek payload messages lost their internal shape")
+    return [dict(item) for item in value]
+
+
+def _validated_assistant_tool_message(
+    response: object,
+    result: ModelTurnResult,
+) -> dict[str, object]:
+    choices = _field(response, "choices", None)
+    if not isinstance(choices, list) or len(choices) != 1:
+        raise AssertionError("validated DeepSeek tool turn lost its single choice")
+    message = _field(choices[0], "message", None)
+    if message is None:
+        raise AssertionError("validated DeepSeek tool turn lost its assistant message")
+    content = _field(message, "content", None)
+    reasoning = _field(message, "reasoning_content", None)
+    assistant: dict[str, object] = {
+        "role": "assistant",
+        "content": content,
+        "tool_calls": [
+            {
+                "id": call.call_id,
+                "type": "function",
+                "function": {
+                    "name": call.name.value,
+                    "arguments": call.arguments_json,
+                },
+            }
+            for call in result.tool_calls
+        ],
     }
-    if tools:
-        payload["tools"] = tools
-        payload["tool_choice"] = "auto"
-    if request.output_schema is not None:
-        payload["response_format"] = {"type": "json_object"}
-    effort = settings.reasoning_effort
-    if effort in {None, "none"}:
-        payload["extra_body"] = {"thinking": {"type": "disabled"}}
-    else:
-        payload["extra_body"] = {"thinking": {"type": "enabled"}}
-        payload["reasoning_effort"] = _provider_effort(effort)
-    return payload
+    if reasoning is not None:
+        assistant["reasoning_content"] = reasoning
+    return assistant
 
 
 def _provider_effort(value: str) -> str:
-    if value == "medium":
+    if value in {"low", "medium"}:
         return "high"
     if value == "xhigh":
         return "max"
@@ -397,8 +521,11 @@ def _normalize_provider_response(request: ModelRequest, response: object) -> Mod
     if message is None or _string_field(message, "role") != "assistant":
         return _malformed(usage, provider_id, "DeepSeek response message role was invalid")
     reasoning = _field(message, "reasoning_content", None)
-    if reasoning is not None and not isinstance(reasoning, str):
-        return _malformed(usage, provider_id, "DeepSeek reasoning content shape was invalid")
+    if reasoning is not None:
+        if not isinstance(reasoning, str):
+            return _malformed(usage, provider_id, "DeepSeek reasoning content shape was invalid")
+        if len(reasoning) > _MAX_PROVIDER_REASONING_CHARS:
+            return _malformed(usage, provider_id, "DeepSeek reasoning content exceeded its bound")
 
     raw_calls = _field(message, "tool_calls", None)
     if raw_calls is None:
@@ -411,7 +538,9 @@ def _normalize_provider_response(request: ModelRequest, response: object) -> Mod
             return _malformed(usage, provider_id, "DeepSeek returned a non-function tool call")
         function = _field(raw, "function", None)
         if function is None:
-            return _malformed(usage, provider_id, "DeepSeek function call was missing function data")
+            return _malformed(
+                usage, provider_id, "DeepSeek function call was missing function data"
+            )
         try:
             tool_calls.append(
                 RawToolCall(
@@ -426,11 +555,16 @@ def _normalize_provider_response(request: ModelRequest, response: object) -> Mod
     if finish_reason is ModelFinishReason.TOOL_CALLS and not tool_calls:
         return _malformed(usage, provider_id, "DeepSeek tool-call finish had no tool calls")
     if finish_reason is not ModelFinishReason.TOOL_CALLS and tool_calls:
-        return _malformed(usage, provider_id, "DeepSeek emitted tool calls under another finish reason")
+        return _malformed(
+            usage, provider_id, "DeepSeek emitted tool calls under another finish reason"
+        )
 
     content = _field(message, "content", None)
-    if content is not None and not isinstance(content, str):
-        return _malformed(usage, provider_id, "DeepSeek message content shape was invalid")
+    if content is not None:
+        if not isinstance(content, str):
+            return _malformed(usage, provider_id, "DeepSeek message content shape was invalid")
+        if len(content) > request.budget.max_structured_output_chars:
+            return _malformed(usage, provider_id, "DeepSeek message content exceeded its bound")
     structured: str | None = None
     if finish_reason is ModelFinishReason.STOP:
         if request.output_schema is None:
@@ -441,8 +575,6 @@ def _normalize_provider_response(request: ModelRequest, response: object) -> Mod
             )
         if not isinstance(content, str) or not content.strip():
             return _malformed(usage, provider_id, "DeepSeek structured output was empty")
-        if len(content) > request.budget.max_structured_output_chars:
-            return _malformed(usage, provider_id, "DeepSeek structured output exceeded its bound")
         structured = content
         if request.output_schema.type is not JsonType.OBJECT:
             try:
@@ -468,7 +600,9 @@ def _normalize_provider_response(request: ModelRequest, response: object) -> Mod
 
 
 def _unwrap_structured_output(payload: str) -> str:
-    value = json.loads(payload, object_pairs_hook=_strict_json_object, parse_constant=_reject_constant)
+    value = json.loads(
+        payload, object_pairs_hook=_strict_json_object, parse_constant=_reject_constant
+    )
     if not isinstance(value, dict) or set(value) != {_STRUCTURED_VALUE_FIELD}:
         raise ValueError("wrapped output must contain exactly one value")
     return json.dumps(

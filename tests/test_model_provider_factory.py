@@ -1,12 +1,12 @@
 from __future__ import annotations
 
 from types import SimpleNamespace
-from typing import Any, cast
+from typing import Any
 
 import pytest
 
 import integrations.llm.deepseek.adapter as deepseek_adapter
-from integrations.llm import RuntimeModel, create_runtime_model, provider_spec
+from integrations.llm import create_runtime_model, provider_spec
 
 
 class _OwnedDeepSeekClient:
@@ -55,7 +55,7 @@ async def test_deepseek_factory_does_not_inspect_openai_proxy(
         },
     )
 
-    assert cast(RuntimeModel, model).provenance().provider == "deepseek-chat-completions"
+    assert model.provenance().provider == "deepseek-chat-completions"
     assert seen == ["deepseek-private"]
     await model.close()
     assert fake.closed == 1
