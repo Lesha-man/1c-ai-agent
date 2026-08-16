@@ -205,8 +205,9 @@ def test_current_pack_passes_hardened_contract_validation() -> None:
     assert report["coverage"]["retry"] == "active"
     assert report["coverage"]["metadata"] == "active"
     assert report["coverage"]["mixed"] == "not-supported-yet"
-    assert report["coverage"]["forms"] == "not-supported-yet"
+    assert report["coverage"]["forms"] == "active"
     assert "retry-enterprise-failure" in report["supported_task_ids"]
     assert "metadata-simple-attribute" in report["supported_task_ids"]
+    assert "form-simple-control" in report["supported_task_ids"]
     assert "mixed-code-metadata" not in report["supported_task_ids"]
     assert "mixed-code-metadata" in report["not_supported_task_ids"]

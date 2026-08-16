@@ -1,0 +1,186 @@
+from __future__ import annotations
+
+from dataclasses import dataclass
+from types import SimpleNamespace
+from typing import Any, cast
+
+import pytest
+
+from agent._executor_types import SourceEdit
+from agent.authoring import InitialAuthoringDecision, InitialAuthoringResult
+from agent.discovery import (
+    DISCOVERY_SCHEMA_VERSION,
+    DiscoveryBundle,
+    DiscoveryProvenance,
+    DiscoverySnippet,
+    DiscoverySourceKind,
+)
+from tests.golden.instrumentation import instrument_local_session
+from tools.model import ModelFinishReason, ModelRequest, ModelTurnResult, ModelUsage
+from tools.onec import (
+    CapabilityName,
+    OperationResult,
+    OperationScope,
+    OperationStatus,
+    SourcePath,
+)
+
+
+def _model_result(*, input_tokens: int = 10, output_tokens: int = 5) -> ModelTurnResult:
+    return ModelTurnResult._succeeded(
+        duration_seconds=0.25,
+        finish_reason=ModelFinishReason.STOP,
+        structured_output_json="{}",
+        tool_calls=(),
+        usage=ModelUsage(
+            input_tokens=input_tokens,
+            output_tokens=output_tokens,
+            total_tokens=input_tokens + output_tokens,
+        ),
+        provider_request_id="req-1",
+    )
+
+
+class FakeModel:
+    async def invoke(self, request: ModelRequest, controls: Any) -> ModelTurnResult:
+        del request, controls
+        return _model_result()
+
+
+class FakeTools:
+    async def dump_objects(
+        self, *args: Any, **kwargs: Any
+    ) -> OperationResult[tuple[SourcePath, ...]]:
+        del args, kwargs
+        return OperationResult(
+            CapabilityName.DUMP_OBJECTS,
+            OperationStatus.SUCCEEDED,
+            0.4,
+            OperationScope.full(),
+            value=(SourcePath("x.bsl"),),
+        )
+
+    async def load_changes(self, *args: Any, **kwargs: Any) -> OperationResult[None]:
+        del args, kwargs
+        raise AssertionError("not called")
+
+    async def check_configuration(self, *args: Any, **kwargs: Any) -> OperationResult[None]:
+        del args, kwargs
+        raise AssertionError("not called")
+
+    async def update_database(self, *args: Any, **kwargs: Any) -> OperationResult[None]:
+        del args, kwargs
+        raise AssertionError("not called")
+
+    async def run_test(self, *args: Any, **kwargs: Any) -> OperationResult[Any]:
+        del args, kwargs
+        raise AssertionError("not called")
+
+
+@dataclass
+class FakePlan:
+    plan_id: str
+    provenance_ids: tuple[str, ...]
+
+
+class FakePlanner:
+    async def plan(self, state: Any, discovery: DiscoveryBundle, **kwargs: Any) -> Any:
+        del state, kwargs
+        plan = FakePlan("plan-1", (discovery.snippets[0].snippet_id,))
+        return SimpleNamespace(model_turns=2, plan=plan)
+
+
+class FakeAuthor:
+    async def author(self, state: Any, plan: Any, **kwargs: Any) -> InitialAuthoringResult:
+        del state, plan, kwargs
+        return InitialAuthoringResult(
+            InitialAuthoringDecision.SUCCEEDED,
+            (
+                SourceEdit(
+                    SourcePath("CommonModules/М/Ext/Module.bsl"),
+                    "a" * 64,
+                    "Функция Тест() Экспорт\nКонецФункции\n",
+                ),
+            ),
+            "ok",
+        )
+
+
+def _session() -> Any:
+    tools = FakeTools()
+    runner = SimpleNamespace(_planner=FakePlanner(), _authoring=FakeAuthor())
+    return SimpleNamespace(
+        model=FakeModel(),
+        runner=runner,
+        recovery=SimpleNamespace(_tools=tools),
+    )
+
+
+def _discovery() -> DiscoveryBundle:
+    provenance = DiscoveryProvenance(
+        "official-docs:its.1c.ru",
+        "1c-platform-8.3.27",
+        "https://its.1c.ru/db/v8327doc/bookmark/dev#section",
+        "b" * 64,
+    )
+    snippet = DiscoverySnippet(
+        "doc-snippet",
+        DiscoverySourceKind.PLATFORM_HELP,
+        "СтрНайти",
+        provenance,
+        "official docs",
+    )
+    return DiscoveryBundle(
+        DISCOVERY_SCHEMA_VERSION,
+        "goal",
+        ("goal",),
+        (),
+        (snippet,),
+        (),
+        (),
+        (),
+        8,
+        2,
+        False,
+        (),
+    )
+
+
+@pytest.mark.asyncio
+async def test_instrumentation_records_model_tool_and_consumed_documentation() -> None:
+    session = _session()
+    telemetry = instrument_local_session(session)
+
+    await session.model.invoke(cast(Any, None), cast(Any, None))
+    await session.recovery._tools.dump_objects()
+    await session.runner._planner.plan(
+        None,
+        _discovery(),
+        now="2026-08-16T00:00:00Z",
+        operation_controls=cast(Any, None),
+    )
+
+    assert telemetry.model.turns == 1
+    assert telemetry.model.usage() == (10, 5, 15, None)
+    assert telemetry.tools.count(CapabilityName.DUMP_OBJECTS) == 1
+    assert telemetry.tools.full_count(CapabilityName.DUMP_OBJECTS) == 1
+    assert telemetry.tools.duration(CapabilityName.DUMP_OBJECTS) == 0.4
+    assert telemetry.tools.full_configuration_round_trips == 1
+    assert telemetry.planner_model_turns == 2
+    assert telemetry.documentation_consumption("b" * 64) == ("plan:plan-1",)
+
+
+@pytest.mark.asyncio
+async def test_declared_designer_fault_corrupts_only_first_initial_authoring() -> None:
+    session = _session()
+    telemetry = instrument_local_session(
+        session,
+        fault_profile="first-attempt-syntax-error",
+    )
+
+    first = await session.runner._authoring.author(None, None)
+    second = await session.runner._authoring.author(None, None)
+
+    assert telemetry.fault_injected
+    assert first.edits[0].content.endswith("Если Тогда\n")
+    assert not second.edits[0].content.endswith("Если Тогда\n")
