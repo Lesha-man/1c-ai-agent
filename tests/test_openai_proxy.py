@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import importlib
 from types import SimpleNamespace
 from typing import Any
 
@@ -157,7 +158,7 @@ async def test_proxy_builder_injects_sdk_http_client_and_disables_ambient_proxy_
         AsyncOpenAI=FakeOpenAIClient,
         DefaultAsyncHttpxClient=http_client_type,
     )
-    monkeypatch.setattr(proxy_module.importlib, "import_module", lambda name: fake_module)
+    monkeypatch.setattr(importlib, "import_module", lambda name: fake_module)
 
     proxy = "https://proxy.example.com:8443"
     client = proxy_module._build_proxy_client("private-key", proxy)
@@ -183,7 +184,7 @@ def test_proxy_builder_sanitizes_sdk_transport_constructor_error(
         AsyncOpenAI=object,
         DefaultAsyncHttpxClient=failing_http_client,
     )
-    monkeypatch.setattr(proxy_module.importlib, "import_module", lambda name: fake_module)
+    monkeypatch.setattr(importlib, "import_module", lambda name: fake_module)
 
     with pytest.raises(ValueError) as raised:
         proxy_module._build_proxy_client("private-key", proxy)

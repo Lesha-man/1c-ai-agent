@@ -8,8 +8,10 @@ from urllib.parse import urlsplit
 
 from .adapter import (
     OPENAI_SDK_VERSION,
-    OpenAIResponsesModel as _BaseOpenAIResponsesModel,
     OpenAIResponsesSettings,
+)
+from .adapter import (
+    OpenAIResponsesModel as _BaseOpenAIResponsesModel,
 )
 
 OPENAI_PROXY_ENV = "OPENAI_PROXY_URL"
