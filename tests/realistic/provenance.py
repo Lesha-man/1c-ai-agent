@@ -221,9 +221,7 @@ def _sanitization(
         before = _string(
             spec.get("before"), f"source.sanitization.text_replacements[{path}].before"
         )
-        after = _string(
-            spec.get("after"), f"source.sanitization.text_replacements[{path}].after"
-        )
+        after = _string(spec.get("after"), f"source.sanitization.text_replacements[{path}].after")
         if before == after:
             raise RealisticPackError(
                 f"source.sanitization text replacement must change content: {path}"
@@ -238,9 +236,7 @@ def _unique_path(raw_path: str, seen_casefold: set[str], label: str) -> str:
     path = safe_relative_path(raw_path, label)
     folded = path.casefold()
     if folded in seen_casefold:
-        raise RealisticPackError(
-            "source.sanitization paths must not collide case-insensitively"
-        )
+        raise RealisticPackError("source.sanitization paths must not collide case-insensitively")
     seen_casefold.add(folded)
     return path
 
