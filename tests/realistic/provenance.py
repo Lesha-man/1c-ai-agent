@@ -1,18 +1,24 @@
 from __future__ import annotations
 
+import errno
 import hashlib
+import os
 import stat
 from pathlib import Path
 from typing import Any, cast
 
 from .pack import RealisticPackError, load_manifest, safe_relative_path, validate_source_checkout
 
+_WINDOWS = os.name == "nt"
+
 
 def git_blob_sha(path: Path) -> str:
     try:
-        data = path.read_bytes()
+        data = _read_file_bytes(path)
     except OSError as exc:
-        raise RealisticPackError(f"cannot hash realistic source file: {path}") from exc
+        raise RealisticPackError(
+            f"cannot hash realistic source file: {os.fspath(path)!a}"
+        ) from exc
     return _git_object_sha(b"blob", data)
 
 
@@ -79,6 +85,31 @@ def attest_source_checkout(checkout_root: Path) -> Path:
     if actual_license != expected_license:
         raise RealisticPackError("realistic source license disagrees with pinned Git blob")
     return source_root
+
+
+def _read_file_bytes(path: Path) -> bytes:
+    try:
+        return path.read_bytes()
+    except OSError as exc:
+        if not _WINDOWS or exc.errno != errno.EINVAL:
+            raise
+        try:
+            return _extended_windows_path(path).read_bytes()
+        except OSError as extended_exc:
+            extended_exc.add_note(
+                "ordinary Win32 read returned EINVAL; "
+                f"extended-path retry also failed for {os.fspath(path)!a}"
+            )
+            raise extended_exc from exc
+
+
+def _extended_windows_path(path: Path) -> Path:
+    absolute = str(path.absolute())
+    if absolute.startswith("\\\\?\\"):
+        return Path(absolute)
+    if absolute.startswith("\\\\"):
+        return Path("\\\\?\\UNC\\" + absolute[2:])
+    return Path("\\\\?\\" + absolute)
 
 
 def _git_object_sha(kind: bytes, payload: bytes) -> str:
