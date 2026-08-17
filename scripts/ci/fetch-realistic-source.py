@@ -35,21 +35,24 @@ def main() -> int:
         raise ValueError("workflow source revision disagrees with realistic manifest")
 
     sanitization = _mapping(source.get("sanitization"), "source.sanitization")
-    omitted = _paths(
-        sanitization.get("omitted_source_paths"),
-        "source.sanitization.omitted_source_paths",
-    )
-    blobs = _blob_map(
-        sanitization.get("omitted_archive_blobs"),
-        "source.sanitization.omitted_archive_blobs",
+    if set(sanitization) != {"replacement_payload", "replaced_source_blobs", "reason"}:
+        raise ValueError("source.sanitization has unexpected keys")
+    _string(sanitization.get("reason"), "source.sanitization.reason")
+    payload = _string(
+        sanitization.get("replacement_payload"),
+        "source.sanitization.replacement_payload",
+    ).encode("utf-8")
+    replacements = _replacement_map(
+        sanitization.get("replaced_source_blobs"),
+        "source.sanitization.replaced_source_blobs",
     )
     checkout = fetch_pinned_source(
         repository,
         revision,
         args.destination,
         source_subdir=safe_relative_path(source.get("source_subdir"), "source.source_subdir"),
-        omitted_source_paths=omitted,
-        omitted_archive_blobs=blobs,
+        replaced_source_blobs=replacements,
+        replacement_payload=payload,
     )
     print(
         json.dumps(
@@ -57,7 +60,7 @@ def main() -> int:
                 "repository": repository,
                 "revision": revision,
                 "checkout": str(checkout),
-                "omitted_source_paths": list(omitted),
+                "replaced_source_blobs": sorted(replacements),
             },
             ensure_ascii=False,
             sort_keys=True,
@@ -78,20 +81,21 @@ def _string(value: object, label: str) -> str:
     return value
 
 
-def _paths(value: object, label: str) -> tuple[str, ...]:
-    if not isinstance(value, list) or not value:
-        raise ValueError(f"{label} must be a non-empty array")
-    return tuple(safe_relative_path(item, label) for item in value)
-
-
-def _blob_map(value: object, label: str) -> dict[str, str]:
+def _replacement_map(value: object, label: str) -> dict[str, tuple[str, str]]:
     mapping = _mapping(value, label)
     if not mapping:
         raise ValueError(f"{label} must not be empty")
-    return {
-        safe_relative_path(path, label): _string(sha, label)
-        for path, sha in mapping.items()
-    }
+    replacements: dict[str, tuple[str, str]] = {}
+    for raw_path, raw_spec in mapping.items():
+        path = safe_relative_path(raw_path, label)
+        spec = _mapping(raw_spec, f"{label}[{path}]")
+        if set(spec) != {"upstream_blob", "replacement_blob"}:
+            raise ValueError(f"{label}[{path}] has unexpected keys")
+        replacements[path] = (
+            _string(spec.get("upstream_blob"), f"{label}[{path}].upstream_blob"),
+            _string(spec.get("replacement_blob"), f"{label}[{path}].replacement_blob"),
+        )
+    return replacements
 
 
 if __name__ == "__main__":

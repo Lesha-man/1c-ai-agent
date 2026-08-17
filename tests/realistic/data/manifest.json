@@ -16,41 +16,18 @@
     "archived_upstream": true,
     "contains_business_data": false,
     "sanitization": {
-      "omitted_source_paths": [
-        "DataProcessors/ирПлатформа/Templates/DynamicWrapperX32.xml",
-        "DataProcessors/ирПлатформа/Templates/DynamicWrapperX32",
-        "DataProcessors/ирПлатформа/Templates/DynamicWrapperX64.xml",
-        "DataProcessors/ирПлатформа/Templates/DynamicWrapperX64"
-      ],
-      "omitted_archive_blobs": {
-        "DataProcessors/ирПлатформа/Templates/DynamicWrapperX32.xml": "f9cc8233854367ad7b2260c812e389e852c5ab87",
-        "DataProcessors/ирПлатформа/Templates/DynamicWrapperX32/Ext/Template.bin": "e14693723d3ea3ad2c090484a8ae2366b15f5b24",
-        "DataProcessors/ирПлатформа/Templates/DynamicWrapperX64.xml": "1577cc4ba0090e44b2df0290e1c7791cdbf39d1c",
-        "DataProcessors/ирПлатформа/Templates/DynamicWrapperX64/Ext/Template.bin": "21f65682a73d461c9602c7c4012b81fe517c91e3"
-      },
-      "virtual_git_entries": [
-        {
-          "path": "DataProcessors/ирПлатформа/Templates/DynamicWrapperX32.xml",
-          "mode": "100644",
-          "sha": "f9cc8233854367ad7b2260c812e389e852c5ab87"
+      "replacement_payload": "1c-ai-agent sanitized legacy BinaryData template; executable bytes removed.\n",
+      "replaced_source_blobs": {
+        "DataProcessors/ирПлатформа/Templates/DynamicWrapperX32/Ext/Template.bin": {
+          "upstream_blob": "e14693723d3ea3ad2c090484a8ae2366b15f5b24",
+          "replacement_blob": "5675fd1b0f22b0c9f57c141abc9eeb6b6dd32434"
         },
-        {
-          "path": "DataProcessors/ирПлатформа/Templates/DynamicWrapperX32",
-          "mode": "40000",
-          "sha": "33de806137512380ee440feb9af2cbd1cbd8bd53"
-        },
-        {
-          "path": "DataProcessors/ирПлатформа/Templates/DynamicWrapperX64.xml",
-          "mode": "100644",
-          "sha": "1577cc4ba0090e44b2df0290e1c7791cdbf39d1c"
-        },
-        {
-          "path": "DataProcessors/ирПлатформа/Templates/DynamicWrapperX64",
-          "mode": "40000",
-          "sha": "08207fe7591ea2ae061d58809dcb31b6bdabe86e"
+        "DataProcessors/ирПлатформа/Templates/DynamicWrapperX64/Ext/Template.bin": {
+          "upstream_blob": "21f65682a73d461c9602c7c4012b81fe517c91e3",
+          "replacement_blob": "5675fd1b0f22b0c9f57c141abc9eeb6b6dd32434"
         }
-      ],
-      "reason": "Omit archived DynamicWrapper executable templates from Windows materialization while preserving their exact Git identities in provenance attestation."
+      },
+      "reason": "Replace only archived DynamicWrapper executable BinaryData payloads with inert deterministic bytes while retaining their metadata descriptors and reconstructing the exact upstream Git tree during provenance attestation."
     }
   },
   "task_count": 6,

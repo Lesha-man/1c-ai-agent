@@ -5,7 +5,7 @@ import json
 from pathlib import Path
 
 from tests.realistic.pack import validate_pack
-from tests.realistic.provenance import attest_source_checkout
+from tests.realistic.provenance import attest_source_checkout, validate_sanitization_manifest
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -23,6 +23,7 @@ def _parser() -> argparse.ArgumentParser:
 def main() -> int:
     args = _parser().parse_args()
     report = validate_pack()
+    validate_sanitization_manifest()
     if args.source_checkout is not None:
         source_root = attest_source_checkout(args.source_checkout)
         report = {**report, "source_root": str(source_root)}

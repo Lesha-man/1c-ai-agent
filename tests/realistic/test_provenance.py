@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 from pathlib import Path
 from typing import cast
 
@@ -7,7 +8,14 @@ import pytest
 
 from tests.realistic import provenance
 from tests.realistic.pack import RealisticPackError, load_tasks
-from tests.realistic.provenance import attest_source_checkout, git_blob_sha, git_tree_sha
+from tests.realistic.provenance import (
+    attest_source_checkout,
+    git_blob_sha,
+    git_tree_sha,
+    validate_sanitization_manifest,
+)
+
+_REPLACEMENT = b"1c-ai-agent sanitized legacy BinaryData template; executable bytes removed.\n"
 
 
 def _source_checkout(tmp_path: Path) -> Path:
@@ -49,39 +57,72 @@ def test_git_tree_sha_matches_git_object_fixture(tmp_path: Path) -> None:
     assert git_tree_sha(root) == "5b0cbd7da55124c8853654833fd9905a8836616d"
 
 
-def test_git_tree_sha_reconstructs_omitted_git_entries(tmp_path: Path) -> None:
+def test_git_tree_sha_reconstructs_replaced_blob_identity(tmp_path: Path) -> None:
     root = tmp_path / "tree"
-    templates = root / "Templates"
-    templates.mkdir(parents=True)
+    target = root / "Templates" / "DynamicWrapperX64" / "Ext" / "Template.bin"
+    target.parent.mkdir(parents=True)
     (root / "Configuration.xml").write_bytes(b"<Configuration/>")
+    (root / "Templates" / "DynamicWrapperX64.xml").write_bytes(b"<Template/>")
+    target.write_bytes(_REPLACEMENT)
 
     assert git_tree_sha(
         root,
-        virtual_entries=(
+        blob_overrides=(
             (
-                "Templates/DynamicWrapperX64.xml",
-                "100644",
-                "1577cc4ba0090e44b2df0290e1c7791cdbf39d1c",
-            ),
-            (
-                "Templates/DynamicWrapperX64",
-                "40000",
-                "08207fe7591ea2ae061d58809dcb31b6bdabe86e",
+                "Templates/DynamicWrapperX64/Ext/Template.bin",
+                "cd908484fe833ef7489aa04f66721bafde70ba6d",
             ),
         ),
-    ) == _expected_overlay_tree(root)
+    ) == "2ac59a9461961f871acb27a2699a46f99cfde956"
 
 
-def test_git_tree_sha_rejects_virtual_materialized_collision(tmp_path: Path) -> None:
+def test_git_tree_sha_rejects_duplicate_blob_override(tmp_path: Path) -> None:
     root = tmp_path / "tree"
     root.mkdir()
-    (root / "blocked.xml").write_text("materialized", encoding="utf-8")
 
-    with pytest.raises(RealisticPackError, match="collides"):
+    with pytest.raises(RealisticPackError, match="must be unique"):
         git_tree_sha(
             root,
-            virtual_entries=(("blocked.xml", "100644", "1" * 40),),
+            blob_overrides=(
+                ("blocked.bin", "1" * 40),
+                ("blocked.bin", "2" * 40),
+            ),
         )
+
+
+def test_git_tree_sha_rejects_missing_blob_override(tmp_path: Path) -> None:
+    root = tmp_path / "tree"
+    root.mkdir()
+
+    with pytest.raises(RealisticPackError, match="override path is missing"):
+        git_tree_sha(root, blob_overrides=(("missing.bin", "1" * 40),))
+
+
+def test_sanitization_manifest_rejects_unexpected_schema_keys(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        provenance,
+        "load_manifest",
+        lambda: {
+            "source": {
+                "sanitization": {
+                    "replacement_payload": "sanitized\n",
+                    "replaced_source_blobs": {
+                        "Templates/Binary/Ext/Template.bin": {
+                            "upstream_blob": "1" * 40,
+                            "replacement_blob": "2" * 40,
+                        }
+                    },
+                    "reason": "test",
+                    "unexpected": True,
+                }
+            }
+        },
+    )
+
+    with pytest.raises(RealisticPackError, match="must contain only"):
+        validate_sanitization_manifest()
 
 
 def test_attest_source_checkout_binds_source_tree_and_license_blob(
@@ -95,6 +136,77 @@ def test_attest_source_checkout_binds_source_tree_and_license_blob(
     source = attest_source_checkout(checkout)
 
     assert source == (checkout / "src").resolve()
+
+
+def test_attest_source_checkout_accepts_declared_replacement(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    checkout = _source_checkout(tmp_path)
+    source = checkout / "src"
+    target = source / "Templates" / "DynamicWrapperX64" / "Ext" / "Template.bin"
+    target.parent.mkdir(parents=True)
+    target.write_bytes(b"legacy-binary")
+    upstream_tree = git_tree_sha(source)
+    upstream_blob = git_blob_sha(target)
+    target.write_bytes(_REPLACEMENT)
+    replacement_blob = git_blob_sha(target)
+    manifest = {
+        "source": {
+            "source_tree": upstream_tree,
+            "license_blob": git_blob_sha(checkout / "LICENSE"),
+            "license_path": "LICENSE",
+            "sanitization": {
+                "replacement_payload": _REPLACEMENT.decode("ascii"),
+                "replaced_source_blobs": {
+                    "Templates/DynamicWrapperX64/Ext/Template.bin": {
+                        "upstream_blob": upstream_blob,
+                        "replacement_blob": replacement_blob,
+                    }
+                },
+                "reason": "test replacement",
+            },
+        }
+    }
+    monkeypatch.setattr(provenance, "load_manifest", lambda: manifest)
+
+    assert attest_source_checkout(checkout) == source.resolve()
+
+
+def test_attest_source_checkout_rejects_replacement_tampering(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    checkout = _source_checkout(tmp_path)
+    source = checkout / "src"
+    target = source / "Templates" / "DynamicWrapperX64" / "Ext" / "Template.bin"
+    target.parent.mkdir(parents=True)
+    target.write_bytes(b"legacy-binary")
+    upstream_tree = git_tree_sha(source)
+    upstream_blob = git_blob_sha(target)
+    replacement_blob = git_blob_sha_bytes(_REPLACEMENT)
+    target.write_bytes(b"tampered-replacement")
+    manifest = {
+        "source": {
+            "source_tree": upstream_tree,
+            "license_blob": git_blob_sha(checkout / "LICENSE"),
+            "license_path": "LICENSE",
+            "sanitization": {
+                "replacement_payload": _REPLACEMENT.decode("ascii"),
+                "replaced_source_blobs": {
+                    "Templates/DynamicWrapperX64/Ext/Template.bin": {
+                        "upstream_blob": upstream_blob,
+                        "replacement_blob": replacement_blob,
+                    }
+                },
+                "reason": "test replacement",
+            },
+        }
+    }
+    monkeypatch.setattr(provenance, "load_manifest", lambda: manifest)
+
+    with pytest.raises(RealisticPackError, match="replacement disagrees"):
+        attest_source_checkout(checkout)
 
 
 def test_attest_source_checkout_rejects_source_tree_tampering(
@@ -124,6 +236,6 @@ def test_attest_source_checkout_rejects_license_tampering(
         attest_source_checkout(checkout)
 
 
-def _expected_overlay_tree(root: Path) -> str:
-    # Independently pinned by `git mktree` for Configuration.xml plus the two virtual entries.
-    return "243bdc13bf06257d198b7a4980a1963078e487eb"
+def git_blob_sha_bytes(data: bytes) -> str:
+    header = b"blob " + str(len(data)).encode("ascii") + b"\x00"
+    return hashlib.sha1(header + data, usedforsecurity=False).hexdigest()

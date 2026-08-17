@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import hashlib
 import stat
-from collections import defaultdict
 from pathlib import Path, PurePosixPath
 from typing import Any, cast
 
@@ -20,7 +19,7 @@ def git_blob_sha(path: Path) -> str:
 def git_tree_sha(
     root: Path,
     *,
-    virtual_entries: tuple[tuple[str, str, str], ...] = (),
+    blob_overrides: tuple[tuple[str, str], ...] = (),
 ) -> str:
     try:
         root = root.resolve(strict=True)
@@ -28,8 +27,15 @@ def git_tree_sha(
         raise RealisticPackError(f"cannot resolve realistic source tree: {root}") from exc
     if not root.is_dir() or root.is_symlink():
         raise RealisticPackError("realistic Git tree root must be a real directory")
-    virtual_by_parent = _virtual_entries_by_parent(virtual_entries)
-    return _git_tree_sha(root, (), virtual_by_parent)
+    overrides = _blob_overrides(blob_overrides)
+    consumed: set[str] = set()
+    digest = _git_tree_sha(root, (), overrides, consumed)
+    missing = sorted(set(overrides) - consumed)
+    if missing:
+        raise RealisticPackError(
+            "realistic Git blob override path is missing: " + ", ".join(missing)
+        )
+    return digest
 
 
 def attest_source_checkout(checkout_root: Path) -> Path:
@@ -38,17 +44,23 @@ def attest_source_checkout(checkout_root: Path) -> Path:
     expected_tree = _sha(source.get("source_tree"), "source.source_tree")
     expected_license = _sha(source.get("license_blob"), "source.license_blob")
     source_root = validate_source_checkout(checkout_root)
-    virtual_entries, omitted = _sanitization(source)
+    replacements = _sanitization(source)
 
-    actual_tree = git_tree_sha(source_root, virtual_entries=virtual_entries)
+    for path, _, replacement_sha in replacements:
+        candidate = source_root / path
+        if not candidate.is_file() or candidate.is_symlink():
+            raise RealisticPackError(f"realistic source replacement is missing: {path}")
+        if git_blob_sha(candidate) != replacement_sha:
+            raise RealisticPackError(
+                f"realistic source replacement disagrees with the manifest: {path}"
+            )
+
+    actual_tree = git_tree_sha(
+        source_root,
+        blob_overrides=tuple((path, upstream_sha) for path, upstream_sha, _ in replacements),
+    )
     if actual_tree != expected_tree:
         raise RealisticPackError("realistic source subtree disagrees with pinned Git tree")
-    for relative in omitted:
-        candidate = source_root / relative
-        if candidate.exists() or candidate.is_symlink():
-            raise RealisticPackError(
-                f"realistic source sanitization path was materialized: {relative}"
-            )
     license_path = Path(checkout_root).resolve() / safe_relative_path(
         source.get("license_path"), "source.license_path"
     )
@@ -58,13 +70,19 @@ def attest_source_checkout(checkout_root: Path) -> Path:
     return source_root
 
 
+def validate_sanitization_manifest() -> None:
+    manifest = load_manifest()
+    source = _mapping(manifest.get("source"), "source")
+    _sanitization(source)
+
+
 def _git_tree_sha(
     root: Path,
     relative: tuple[str, ...],
-    virtual_by_parent: dict[tuple[str, ...], tuple[tuple[str, str, bytes], ...]],
+    overrides: dict[str, bytes],
+    consumed: set[str],
 ) -> str:
     entries: list[tuple[bytes, bytes]] = []
-    actual_names: set[str] = set()
     try:
         children = tuple(root.iterdir())
     except OSError as exc:
@@ -72,7 +90,6 @@ def _git_tree_sha(
     for child in children:
         if child.name == ".git":
             continue
-        actual_names.add(child.name)
         try:
             info = child.lstat()
         except OSError as exc:
@@ -88,75 +105,88 @@ def _git_tree_sha(
             ) from exc
         if b"/" in name or b"\x00" in name:
             raise RealisticPackError(f"realistic source path has an invalid Git name: {child}")
+        child_relative = (*relative, child.name)
         if stat.S_ISDIR(info.st_mode):
             digest = bytes.fromhex(
-                _git_tree_sha(child, (*relative, child.name), virtual_by_parent)
+                _git_tree_sha(child, child_relative, overrides, consumed)
             )
             entries.append((name + b"/", b"40000 " + name + b"\x00" + digest))
         elif stat.S_ISREG(info.st_mode):
-            digest = bytes.fromhex(git_blob_sha(child))
+            path = PurePosixPath(*child_relative).as_posix()
+            digest = overrides.get(path)
+            if digest is None:
+                digest = bytes.fromhex(git_blob_sha(child))
+            else:
+                consumed.add(path)
             entries.append((name, b"100644 " + name + b"\x00" + digest))
         else:
             raise RealisticPackError(f"unsupported realistic source filesystem entry: {child}")
-
-    for name_text, mode, digest in virtual_by_parent.get(relative, ()):
-        if name_text in actual_names:
-            raise RealisticPackError(
-                f"realistic source virtual Git entry collides with materialized path: {name_text}"
-            )
-        name = name_text.encode("utf-8")
-        sort_name = name + b"/" if mode == "40000" else name
-        entries.append((sort_name, mode.encode("ascii") + b" " + name + b"\x00" + digest))
-
     payload = b"".join(entry for _, entry in sorted(entries, key=lambda item: item[0]))
     return _git_object_sha(b"tree", payload)
 
 
-def _sanitization(
-    source: dict[str, Any],
-) -> tuple[tuple[tuple[str, str, str], ...], tuple[str, ...]]:
+def _sanitization(source: dict[str, Any]) -> tuple[tuple[str, str, str], ...]:
     value = source.get("sanitization")
     if value is None:
-        return (), ()
+        return ()
     sanitization = _mapping(value, "source.sanitization")
-    omitted = _paths(
-        sanitization.get("omitted_source_paths"),
-        "source.sanitization.omitted_source_paths",
-    )
-    raw_entries = sanitization.get("virtual_git_entries")
-    if not isinstance(raw_entries, list) or not raw_entries:
+    expected_keys = {"replacement_payload", "replaced_source_blobs", "reason"}
+    if set(sanitization) != expected_keys:
         raise RealisticPackError(
-            "source.sanitization.virtual_git_entries must be a non-empty array"
+            "source.sanitization must contain only replacement_payload, "
+            "replaced_source_blobs and reason"
         )
-    entries: list[tuple[str, str, str]] = []
-    for index, raw in enumerate(raw_entries):
-        entry = _mapping(raw, f"source.sanitization.virtual_git_entries[{index}]")
-        path = safe_relative_path(
-            entry.get("path"), f"source.sanitization.virtual_git_entries[{index}].path"
+    _string(sanitization.get("reason"), "source.sanitization.reason")
+    payload_text = _string(
+        sanitization.get("replacement_payload"),
+        "source.sanitization.replacement_payload",
+    )
+    payload_sha = _git_object_sha(b"blob", payload_text.encode("utf-8"))
+    raw_replacements = _mapping(
+        sanitization.get("replaced_source_blobs"),
+        "source.sanitization.replaced_source_blobs",
+    )
+    if not raw_replacements:
+        raise RealisticPackError("source.sanitization.replaced_source_blobs must not be empty")
+    replacements: list[tuple[str, str, str]] = []
+    seen_casefold: set[str] = set()
+    for raw_path, raw_spec in raw_replacements.items():
+        path = safe_relative_path(raw_path, "source.sanitization replacement path")
+        folded = path.casefold()
+        if folded in seen_casefold:
+            raise RealisticPackError(
+                "source.sanitization replacement paths must not collide case-insensitively"
+            )
+        seen_casefold.add(folded)
+        spec = _mapping(raw_spec, f"source.sanitization.replaced_source_blobs[{path}]")
+        if set(spec) != {"upstream_blob", "replacement_blob"}:
+            raise RealisticPackError(
+                f"source.sanitization replacement spec has unexpected keys: {path}"
+            )
+        upstream = _sha(
+            spec.get("upstream_blob"),
+            f"source.sanitization.replaced_source_blobs[{path}].upstream_blob",
         )
-        mode = _string(
-            entry.get("mode"), f"source.sanitization.virtual_git_entries[{index}].mode"
+        replacement = _sha(
+            spec.get("replacement_blob"),
+            f"source.sanitization.replaced_source_blobs[{path}].replacement_blob",
         )
-        if mode not in {"100644", "40000"}:
-            raise RealisticPackError("realistic source virtual Git mode is unsupported")
-        sha = _sha(
-            entry.get("sha"), f"source.sanitization.virtual_git_entries[{index}].sha"
-        )
-        entries.append((path, mode, sha))
-    paths = tuple(path for path, _, _ in entries)
-    if len(set(paths)) != len(paths):
-        raise RealisticPackError("realistic source virtual Git paths must be unique")
-    return tuple(entries), omitted
+        if replacement != payload_sha:
+            raise RealisticPackError(
+                f"source.sanitization replacement payload disagrees with blob SHA: {path}"
+            )
+        replacements.append((path, upstream, replacement))
+    return tuple(replacements)
 
 
-def _virtual_entries_by_parent(
-    entries: tuple[tuple[str, str, str], ...],
-) -> dict[tuple[str, ...], tuple[tuple[str, str, bytes], ...]]:
-    grouped: dict[tuple[str, ...], list[tuple[str, str, bytes]]] = defaultdict(list)
-    for path, mode, sha in entries:
-        parts = PurePosixPath(path).parts
-        grouped[tuple(parts[:-1])].append((parts[-1], mode, bytes.fromhex(sha)))
-    return {parent: tuple(values) for parent, values in grouped.items()}
+def _blob_overrides(entries: tuple[tuple[str, str], ...]) -> dict[str, bytes]:
+    overrides: dict[str, bytes] = {}
+    for path, sha in entries:
+        normalized = safe_relative_path(path, "realistic Git blob override path")
+        if normalized in overrides:
+            raise RealisticPackError("realistic Git blob override paths must be unique")
+        overrides[normalized] = bytes.fromhex(_sha(sha, "realistic Git blob override SHA"))
+    return overrides
 
 
 def _git_object_sha(kind: bytes, payload: bytes) -> str:
@@ -176,15 +206,6 @@ def _string(value: object, label: str) -> str:
     return value
 
 
-def _paths(value: object, label: str) -> tuple[str, ...]:
-    if not isinstance(value, list) or not value:
-        raise RealisticPackError(f"{label} must be a non-empty array")
-    paths = tuple(safe_relative_path(item, label) for item in value)
-    if len(set(paths)) != len(paths):
-        raise RealisticPackError(f"{label} must contain unique paths")
-    return paths
-
-
 def _sha(value: object, label: str) -> str:
     if not isinstance(value, str):
         raise RealisticPackError(f"{label} must be a full lowercase Git SHA")
@@ -194,4 +215,9 @@ def _sha(value: object, label: str) -> str:
     return text
 
 
-__all__ = ["attest_source_checkout", "git_blob_sha", "git_tree_sha"]
+__all__ = [
+    "attest_source_checkout",
+    "git_blob_sha",
+    "git_tree_sha",
+    "validate_sanitization_manifest",
+]

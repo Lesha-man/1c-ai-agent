@@ -22,23 +22,25 @@ scheduled jobs, data processors and other legacy metadata. The benchmark never u
 upstream `.1CD`, production credentials, repository storage, or business data.
 
 The upstream source is deliberately **not vendored** into this repository. The fetcher downloads
-the exact commit archive and validates every manifest-declared omitted blob directly from ZIP
-member bytes before extraction. All non-omitted files are then materialized normally.
+the exact commit archive and validates the manifest-declared DynamicWrapper executable blobs
+directly from ZIP member bytes before extracting the source.
 
 The archived `ирПлатформа` data processor embeds legacy DynamicWrapper X32/X64 executable
-binary templates. Windows CI can reject the X64 payload after it is written to disk, so the
-manifest deterministically omits the `DynamicWrapperX32` and `DynamicWrapperX64` template
-metadata pairs from the materialized benchmark source. The fetcher does **not** disable or
-bypass endpoint protection. It verifies the exact Git blob identities of all skipped files and
-rejects unexpected files under the omitted paths.
+payloads as `BinaryData` templates. Windows endpoint protection can reject the X64 payload after
+it is written to disk. The benchmark therefore preserves both template XML descriptors and their
+normal metadata directories, but replaces only the two `Template.bin` executable payloads with
+one deterministic inert byte string. The fetcher does **not** disable or bypass endpoint
+protection. Before replacement it hashes the original ZIP bytes and requires the exact pinned Git
+blob IDs for both upstream binaries.
 
-For provenance, the manifest also pins the original Git object IDs for the four omitted template
-entries. The harness overlays those virtual Git entries while hashing the sanitized filesystem;
-the reconstructed tree must still equal the original pinned upstream `src` tree. This binds the
-sanitized checkout to the exact upstream snapshot without ever materializing the blocked binary.
-The same attestation runs before and after scored work and rejects source drift, materialized
-omissions, links/reparse points, extensions, missing MIT provenance, or ambiguous defect seeds
-before model/1C execution.
+The manifest also pins the Git blob ID of the inert replacement. Provenance attestation verifies
+the materialized replacement bytes, then substitutes the original upstream blob IDs only while
+reconstructing the Git tree hash. The reconstructed tree must still equal the pinned upstream
+`src` tree. This binds the sanitized checkout to the exact upstream snapshot while retaining the
+metadata shape that Designer requires and never materializing the blocked executable bytes. The
+same attestation runs before and after scored work and rejects source drift, replacement drift,
+links/reparse points, extensions, missing MIT provenance, or ambiguous defect seeds before
+model/1C execution.
 
 ## Task construction and oracle
 

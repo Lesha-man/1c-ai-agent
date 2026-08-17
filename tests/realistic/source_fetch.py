@@ -30,14 +30,13 @@ def fetch_pinned_source(
     destination: Path,
     *,
     source_subdir: str,
-    omitted_source_paths: tuple[str, ...],
-    omitted_archive_blobs: dict[str, str],
+    replaced_source_blobs: dict[str, tuple[str, str]],
+    replacement_payload: bytes,
 ) -> Path:
     repository = "/".join(_validated_repository(repository))
     revision = _validated_revision(revision)
     source_subdir = _validated_relative_path(source_subdir, "source subdirectory")
-    omitted_source_paths = _validated_omitted_paths(omitted_source_paths)
-    omitted_archive_blobs = _validated_blob_map(omitted_archive_blobs)
+    replacements = _validated_replacements(replaced_source_blobs, replacement_payload)
     destination = Path(destination)
     if destination.exists():
         raise RealisticSourceFetchError(
@@ -55,8 +54,8 @@ def fetch_pinned_source(
             archive,
             stage,
             source_subdir=source_subdir,
-            omitted_source_paths=omitted_source_paths,
-            omitted_archive_blobs=omitted_archive_blobs,
+            replaced_source_blobs=replacements,
+            replacement_payload=replacement_payload,
         )
         stage.replace(destination)
     return destination.resolve()
@@ -71,7 +70,7 @@ def extract_source_archive(archive: Path, destination: Path) -> Path:
         )
     with zipfile.ZipFile(archive, metadata_encoding="utf-8") as source_zip:
         members = _validated_members(source_zip)
-        _extract_members(source_zip, members, destination, ())
+        _extract_members(source_zip, members, destination, {}, b"")
     return destination
 
 
@@ -80,8 +79,8 @@ def extract_sanitized_source_archive(
     destination: Path,
     *,
     source_subdir: str,
-    omitted_source_paths: tuple[str, ...],
-    omitted_archive_blobs: dict[str, str],
+    replaced_source_blobs: dict[str, tuple[str, str]],
+    replacement_payload: bytes,
 ) -> Path:
     archive = Path(archive)
     destination = Path(destination)
@@ -90,49 +89,48 @@ def extract_sanitized_source_archive(
             f"realistic source destination already exists: {destination}"
         )
     source_subdir = _validated_relative_path(source_subdir, "source subdirectory")
-    omitted_source_paths = _validated_omitted_paths(omitted_source_paths)
-    omitted_archive_blobs = _validated_blob_map(omitted_archive_blobs)
+    replacements = _validated_replacements(replaced_source_blobs, replacement_payload)
     source_parts = PurePosixPath(source_subdir).parts
-    omitted_parts = tuple(PurePosixPath(path).parts for path in omitted_source_paths)
+    replacements_by_parts = {
+        (*source_parts, *PurePosixPath(path).parts): values
+        for path, values in replacements.items()
+    }
 
     with zipfile.ZipFile(archive, metadata_encoding="utf-8") as source_zip:
         members = _validated_members(source_zip)
-        _verify_omitted_blobs(
+        _verify_replaced_blobs(source_zip, members, source_parts, replacements)
+        _extract_members(
             source_zip,
             members,
-            source_parts,
-            omitted_parts,
-            omitted_archive_blobs,
+            destination,
+            replacements_by_parts,
+            replacement_payload,
         )
-        checkout_omissions = tuple((*source_parts, *path) for path in omitted_parts)
-        _extract_members(source_zip, members, destination, checkout_omissions)
     return destination
 
 
-def _verify_omitted_blobs(
+def _verify_replaced_blobs(
     source_zip: zipfile.ZipFile,
     members: tuple[tuple[zipfile.ZipInfo, tuple[str, ...]], ...],
     source_parts: tuple[str, ...],
-    omitted_parts: tuple[tuple[str, ...], ...],
-    expected_blobs: dict[str, str],
+    replacements: dict[str, tuple[str, str]],
 ) -> None:
     actual: dict[str, str] = {}
     for info, relative_parts in members:
         if info.is_dir() or relative_parts[: len(source_parts)] != source_parts:
             continue
         source_relative = relative_parts[len(source_parts) :]
-        if not _path_is_omitted(source_relative, omitted_parts):
-            continue
         path = PurePosixPath(*source_relative).as_posix()
-        actual[path] = _zip_blob_sha(source_zip, info)
-    if set(actual) != set(expected_blobs):
+        if path in replacements:
+            actual[path] = _zip_blob_sha(source_zip, info)
+    if set(actual) != set(replacements):
         raise RealisticSourceFetchError(
-            "source archive sanitization members disagree with the manifest"
+            "source archive replacement members disagree with the manifest"
         )
-    for path, expected in expected_blobs.items():
-        if actual[path] != expected:
+    for path, (expected_upstream, _) in replacements.items():
+        if actual[path] != expected_upstream:
             raise RealisticSourceFetchError(
-                f"source archive sanitization blob disagrees with the manifest: {path}"
+                f"source archive replacement blob disagrees with the manifest: {path}"
             )
 
 
@@ -145,9 +143,7 @@ def _zip_blob_sha(source_zip: zipfile.ZipFile, info: zipfile.ZipInfo) -> str:
             total += len(chunk)
             digest.update(chunk)
     if total != info.file_size:
-        raise RealisticSourceFetchError(
-            f"source archive member size changed: {info.filename}"
-        )
+        raise RealisticSourceFetchError(f"source archive member size changed: {info.filename}")
     return digest.hexdigest()
 
 
@@ -155,30 +151,28 @@ def _extract_members(
     source_zip: zipfile.ZipFile,
     members: tuple[tuple[zipfile.ZipInfo, tuple[str, ...]], ...],
     destination: Path,
-    omitted_paths: tuple[tuple[str, ...], ...],
+    replacements: dict[tuple[str, ...], tuple[str, str]],
+    replacement_payload: bytes,
 ) -> None:
     destination.mkdir(parents=True)
     try:
         for info, relative_parts in members:
-            if not relative_parts or _path_is_omitted(relative_parts, omitted_paths):
+            if not relative_parts:
                 continue
             target = destination.joinpath(*relative_parts)
             if info.is_dir():
                 target.mkdir(parents=True, exist_ok=True)
                 continue
             target.parent.mkdir(parents=True, exist_ok=True)
+            if relative_parts in replacements:
+                with target.open("xb") as sink:
+                    sink.write(replacement_payload)
+                continue
             with source_zip.open(info, "r") as source, target.open("xb") as sink:
                 shutil.copyfileobj(source, sink, length=_COPY_CHUNK_BYTES)
     except Exception:
         shutil.rmtree(destination, ignore_errors=True)
         raise
-
-
-def _path_is_omitted(
-    relative_parts: tuple[str, ...],
-    omitted_paths: tuple[tuple[str, ...], ...],
-) -> bool:
-    return any(relative_parts[: len(path)] == path for path in omitted_paths)
 
 
 def _validated_members(
@@ -233,24 +227,43 @@ def _validated_members(
     return tuple(validated)
 
 
-def _validated_omitted_paths(paths: tuple[str, ...]) -> tuple[str, ...]:
-    validated = tuple(
-        _validated_relative_path(path, "source sanitization path") for path in paths
-    )
-    if len(set(validated)) != len(validated):
-        raise RealisticSourceFetchError("source sanitization paths must be unique")
+def _validated_replacements(
+    replacements: dict[str, tuple[str, str]],
+    replacement_payload: bytes,
+) -> dict[str, tuple[str, str]]:
+    if not replacements:
+        raise RealisticSourceFetchError("source replacement blobs must not be empty")
+    if not replacement_payload:
+        raise RealisticSourceFetchError("source replacement payload must not be empty")
+    expected_replacement = _blob_sha(replacement_payload)
+    validated: dict[str, tuple[str, str]] = {}
+    seen_casefold: set[str] = set()
+    for path, values in replacements.items():
+        if not isinstance(values, tuple) or len(values) != 2:
+            raise RealisticSourceFetchError(
+                "source replacement blob identities must be upstream/replacement SHA pairs"
+            )
+        upstream, replacement = values
+        normalized = _validated_relative_path(path, "source replacement path")
+        folded = normalized.casefold()
+        if folded in seen_casefold:
+            raise RealisticSourceFetchError(
+                "source replacement paths must not collide case-insensitively"
+            )
+        seen_casefold.add(folded)
+        upstream = _validated_sha(upstream, "source upstream blob SHA")
+        replacement = _validated_sha(replacement, "source replacement blob SHA")
+        if replacement != expected_replacement:
+            raise RealisticSourceFetchError(
+                f"source replacement payload disagrees with the manifest: {normalized}"
+            )
+        validated[normalized] = (upstream, replacement)
     return validated
 
 
-def _validated_blob_map(blobs: dict[str, str]) -> dict[str, str]:
-    if not blobs:
-        raise RealisticSourceFetchError("source sanitization blobs must not be empty")
-    return {
-        _validated_relative_path(path, "source sanitization blob path"): _validated_sha(
-            sha, "source sanitization blob SHA"
-        )
-        for path, sha in blobs.items()
-    }
+def _blob_sha(data: bytes) -> str:
+    header = b"blob " + str(len(data)).encode("ascii") + b"\x00"
+    return hashlib.sha1(header + data, usedforsecurity=False).hexdigest()
 
 
 def _validated_relative_path(value: str, label: str) -> str:
@@ -304,9 +317,7 @@ def _safe_slug(value: str) -> bool:
 
 def _validated_revision(revision: str) -> str:
     if len(revision) != 40 or any(char not in "0123456789abcdef" for char in revision):
-        raise RealisticSourceFetchError(
-            "source revision must be a full lowercase Git commit SHA"
-        )
+        raise RealisticSourceFetchError("source revision must be a full lowercase Git commit SHA")
     return revision
 
 

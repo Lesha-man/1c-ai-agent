@@ -15,6 +15,7 @@ from tests.realistic.source_fetch import (
 )
 
 REVISION = "ed18d14397db05526453acdbfcdc661359c4eb97"
+_REPLACEMENT = b"1c-ai-agent sanitized legacy BinaryData template; executable bytes removed.\n"
 
 
 def test_source_archive_url_requires_exact_commit() -> None:
@@ -43,7 +44,7 @@ def test_extract_source_archive_preserves_unflagged_utf8_paths(tmp_path: Path) -
     ).read_bytes() == b"\x00\x01pinned"
 
 
-def test_sanitized_extraction_hashes_omitted_bytes_without_materializing(
+def test_sanitized_extraction_keeps_metadata_and_replaces_attested_binary(
     tmp_path: Path,
 ) -> None:
     archive = _sanitization_fixture(tmp_path, binary=b"legacy-binary")
@@ -53,19 +54,30 @@ def test_sanitized_extraction_hashes_omitted_bytes_without_materializing(
         archive,
         destination,
         source_subdir="src",
-        omitted_source_paths=("Templates/DynamicWrapperX64.xml", "Templates/DynamicWrapperX64"),
-        omitted_archive_blobs={
-            "Templates/DynamicWrapperX64.xml": _blob_sha(b"<Template/>"),
-            "Templates/DynamicWrapperX64/Ext/Template.bin": _blob_sha(b"legacy-binary"),
+        replaced_source_blobs={
+            "Templates/DynamicWrapperX64/Ext/Template.bin": (
+                _blob_sha(b"legacy-binary"),
+                _blob_sha(_REPLACEMENT),
+            )
         },
+        replacement_payload=_REPLACEMENT,
     )
 
     assert (destination / "src" / "Configuration.xml").is_file()
-    assert not (destination / "src" / "Templates" / "DynamicWrapperX64.xml").exists()
-    assert not (destination / "src" / "Templates" / "DynamicWrapperX64").exists()
+    assert (
+        destination / "src" / "Templates" / "DynamicWrapperX64.xml"
+    ).read_bytes() == b"<Template/>"
+    assert (
+        destination
+        / "src"
+        / "Templates"
+        / "DynamicWrapperX64"
+        / "Ext"
+        / "Template.bin"
+    ).read_bytes() == _REPLACEMENT
 
 
-def test_sanitized_extraction_rejects_tampered_omitted_blob(tmp_path: Path) -> None:
+def test_sanitized_extraction_rejects_tampered_upstream_blob(tmp_path: Path) -> None:
     archive = _sanitization_fixture(tmp_path, binary=b"tampered")
 
     with pytest.raises(RealisticSourceFetchError, match="blob disagrees"):
@@ -73,35 +85,79 @@ def test_sanitized_extraction_rejects_tampered_omitted_blob(tmp_path: Path) -> N
             archive,
             tmp_path / "source",
             source_subdir="src",
-            omitted_source_paths=(
-                "Templates/DynamicWrapperX64.xml",
-                "Templates/DynamicWrapperX64",
-            ),
-            omitted_archive_blobs={
-                "Templates/DynamicWrapperX64.xml": _blob_sha(b"<Template/>"),
-                "Templates/DynamicWrapperX64/Ext/Template.bin": _blob_sha(b"legacy-binary"),
+            replaced_source_blobs={
+                "Templates/DynamicWrapperX64/Ext/Template.bin": (
+                    _blob_sha(b"legacy-binary"),
+                    _blob_sha(_REPLACEMENT),
+                )
             },
+            replacement_payload=_REPLACEMENT,
         )
 
     assert not (tmp_path / "source").exists()
 
 
-def test_sanitized_extraction_rejects_unattested_omitted_member(tmp_path: Path) -> None:
-    archive = _sanitization_fixture(tmp_path, binary=b"legacy-binary", extra=b"unexpected")
+def test_sanitized_extraction_rejects_missing_replacement_member(tmp_path: Path) -> None:
+    archive = tmp_path / "source.zip"
+    with zipfile.ZipFile(archive, "w") as source_zip:
+        source_zip.writestr("source-pinned/src/Configuration.xml", b"<Configuration/>")
 
     with pytest.raises(RealisticSourceFetchError, match="members disagree"):
         extract_sanitized_source_archive(
             archive,
             tmp_path / "source",
             source_subdir="src",
-            omitted_source_paths=(
-                "Templates/DynamicWrapperX64.xml",
-                "Templates/DynamicWrapperX64",
-            ),
-            omitted_archive_blobs={
-                "Templates/DynamicWrapperX64.xml": _blob_sha(b"<Template/>"),
-                "Templates/DynamicWrapperX64/Ext/Template.bin": _blob_sha(b"legacy-binary"),
+            replaced_source_blobs={
+                "Templates/DynamicWrapperX64/Ext/Template.bin": (
+                    _blob_sha(b"legacy-binary"),
+                    _blob_sha(_REPLACEMENT),
+                )
             },
+            replacement_payload=_REPLACEMENT,
+        )
+
+
+def test_sanitized_extraction_rejects_manifest_payload_mismatch(tmp_path: Path) -> None:
+    archive = _sanitization_fixture(tmp_path, binary=b"legacy-binary")
+
+    with pytest.raises(RealisticSourceFetchError, match="payload disagrees"):
+        extract_sanitized_source_archive(
+            archive,
+            tmp_path / "source",
+            source_subdir="src",
+            replaced_source_blobs={
+                "Templates/DynamicWrapperX64/Ext/Template.bin": (
+                    _blob_sha(b"legacy-binary"),
+                    "1" * 40,
+                )
+            },
+            replacement_payload=_REPLACEMENT,
+        )
+
+
+def test_sanitized_extraction_rejects_casefold_replacement_collision(
+    tmp_path: Path,
+) -> None:
+    archive = _sanitization_fixture(tmp_path, binary=b"legacy-binary")
+    payload = b"sanitized\n"
+    replacement = _blob_sha(payload)
+
+    with pytest.raises(RealisticSourceFetchError, match="case-insensitively"):
+        extract_sanitized_source_archive(
+            archive,
+            tmp_path / "source",
+            source_subdir="src",
+            replaced_source_blobs={
+                "Templates/DynamicWrapperX64/Ext/Template.bin": (
+                    _blob_sha(b"legacy-binary"),
+                    replacement,
+                ),
+                "templates/dynamicwrapperx64/ext/template.bin": (
+                    _blob_sha(b"legacy-binary"),
+                    replacement,
+                ),
+            },
+            replacement_payload=payload,
         )
 
 
@@ -127,25 +183,14 @@ def test_extract_source_archive_rejects_symlinks(tmp_path: Path) -> None:
         extract_source_archive(archive, tmp_path / "source")
 
 
-def _sanitization_fixture(
-    tmp_path: Path,
-    *,
-    binary: bytes,
-    extra: bytes | None = None,
-) -> Path:
+def _sanitization_fixture(tmp_path: Path, *, binary: bytes) -> Path:
     archive = tmp_path / "sanitized.zip"
     with zipfile.ZipFile(archive, "w") as source_zip:
         source_zip.writestr("source-pinned/src/Configuration.xml", b"<Configuration/>")
-        source_zip.writestr(
-            "source-pinned/src/Templates/DynamicWrapperX64.xml", b"<Template/>"
-        )
+        source_zip.writestr("source-pinned/src/Templates/DynamicWrapperX64.xml", b"<Template/>")
         source_zip.writestr(
             "source-pinned/src/Templates/DynamicWrapperX64/Ext/Template.bin", binary
         )
-        if extra is not None:
-            source_zip.writestr(
-                "source-pinned/src/Templates/DynamicWrapperX64/Ext/extra.bin", extra
-            )
     return archive
 
 
