@@ -27,7 +27,14 @@
           "replacement_blob": "5675fd1b0f22b0c9f57c141abc9eeb6b6dd32434"
         }
       },
-      "reason": "Replace only archived DynamicWrapper executable BinaryData payloads with inert deterministic bytes while retaining their metadata descriptors and reconstructing the exact upstream Git tree during provenance attestation."
+      "reason": "Replace archived DynamicWrapper executable BinaryData payloads with inert deterministic bytes and apply one pinned compatibility rename in ирПортативныйСервер so the archived source passes current Designer validation; provenance reconstructs every sanitized blob back to its exact upstream Git identity.",
+      "text_replacements": {
+        "DataProcessors/ирПортативныйСервер/Ext/ObjectModule.bsl": {
+          "upstream_blob": "9e81658c8bde721da859b2c4eef3cba401a1764f",
+          "before": "Процедура ВыполнитьКоманду(ИдентификаторКоманды, ПараметрыКоманды) Экспорт",
+          "after": "Процедура ВыполнитьКомандуСанитизированную(ИдентификаторКоманды, ПараметрыКоманды) Экспорт"
+        }
+      }
     }
   },
   "task_count": 6,

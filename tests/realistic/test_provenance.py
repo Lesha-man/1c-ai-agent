@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 from pathlib import Path
 from typing import cast
 
@@ -65,15 +66,18 @@ def test_git_tree_sha_reconstructs_replaced_blob_identity(tmp_path: Path) -> Non
     (root / "Templates" / "DynamicWrapperX64.xml").write_bytes(b"<Template/>")
     target.write_bytes(_REPLACEMENT)
 
-    assert git_tree_sha(
-        root,
-        blob_overrides=(
-            (
-                "Templates/DynamicWrapperX64/Ext/Template.bin",
-                "cd908484fe833ef7489aa04f66721bafde70ba6d",
+    assert (
+        git_tree_sha(
+            root,
+            blob_overrides=(
+                (
+                    "Templates/DynamicWrapperX64/Ext/Template.bin",
+                    "cd908484fe833ef7489aa04f66721bafde70ba6d",
+                ),
             ),
-        ),
-    ) == "2ac59a9461961f871acb27a2699a46f99cfde956"
+        )
+        == "2ac59a9461961f871acb27a2699a46f99cfde956"
+    )
 
 
 def test_git_tree_sha_rejects_duplicate_blob_override(tmp_path: Path) -> None:
@@ -164,6 +168,7 @@ def test_attest_source_checkout_accepts_declared_replacement(
                         "replacement_blob": replacement_blob,
                     }
                 },
+                "text_replacements": {},
                 "reason": "test replacement",
             },
         }
@@ -199,6 +204,7 @@ def test_attest_source_checkout_rejects_replacement_tampering(
                         "replacement_blob": replacement_blob,
                     }
                 },
+                "text_replacements": {},
                 "reason": "test replacement",
             },
         }
@@ -239,3 +245,67 @@ def test_attest_source_checkout_rejects_license_tampering(
 def git_blob_sha_bytes(data: bytes) -> str:
     header = b"blob " + str(len(data)).encode("ascii") + b"\x00"
     return hashlib.sha1(header + data, usedforsecurity=False).hexdigest()
+
+
+def test_realistic_manifest_sanitization_is_valid(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    manifest = json.loads(
+        (Path(__file__).with_name("data") / "manifest.json").read_text(encoding="utf-8")
+    )
+    monkeypatch.setattr(provenance, "load_manifest", lambda: manifest)
+    validate_sanitization_manifest()
+
+
+def test_attest_source_checkout_reconstructs_text_replacement(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    checkout = _source_checkout(tmp_path)
+    source = checkout / "src"
+    binary = source / "Templates" / "DynamicWrapperX64" / "Ext" / "Template.bin"
+    binary.parent.mkdir(parents=True)
+    binary.write_bytes(b"legacy-binary")
+    module = source / "Modules" / "ObjectModule.bsl"
+    module.parent.mkdir(parents=True)
+    before = "Процедура ВыполнитьКоманду() Экспорт"
+    after = "Процедура ВыполнитьКомандуСанитизированную() Экспорт"
+    original_module = b"\xef\xbb\xbf" + (before + "\r\nКонецПроцедуры\r\n").encode("utf-8")
+    module.write_bytes(original_module)
+    upstream_tree = git_tree_sha(source)
+    upstream_binary = git_blob_sha(binary)
+    upstream_module = git_blob_sha(module)
+
+    binary.write_bytes(_REPLACEMENT)
+    module.write_bytes(original_module.replace(before.encode("utf-8"), after.encode("utf-8"), 1))
+    manifest = {
+        "source": {
+            "source_tree": upstream_tree,
+            "license_blob": git_blob_sha(checkout / "LICENSE"),
+            "license_path": "LICENSE",
+            "sanitization": {
+                "replacement_payload": _REPLACEMENT.decode("ascii"),
+                "replaced_source_blobs": {
+                    "Templates/DynamicWrapperX64/Ext/Template.bin": {
+                        "upstream_blob": upstream_binary,
+                        "replacement_blob": git_blob_sha_bytes(_REPLACEMENT),
+                    }
+                },
+                "text_replacements": {
+                    "Modules/ObjectModule.bsl": {
+                        "upstream_blob": upstream_module,
+                        "before": before,
+                        "after": after,
+                    }
+                },
+                "reason": "test source compatibility sanitization",
+            },
+        }
+    }
+    monkeypatch.setattr(provenance, "load_manifest", lambda: manifest)
+
+    assert attest_source_checkout(checkout) == source.resolve()
+
+    module.write_bytes(module.read_bytes() + b"// unrelated drift\r\n")
+    with pytest.raises(RealisticPackError, match="unrelated drift"):
+        attest_source_checkout(checkout)

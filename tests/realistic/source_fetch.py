@@ -32,11 +32,14 @@ def fetch_pinned_source(
     source_subdir: str,
     replaced_source_blobs: dict[str, tuple[str, str]],
     replacement_payload: bytes,
+    text_replacements: dict[str, tuple[str, str, str]] | None = None,
 ) -> Path:
     repository = "/".join(_validated_repository(repository))
     revision = _validated_revision(revision)
     source_subdir = _validated_relative_path(source_subdir, "source subdirectory")
-    replacements = _validated_replacements(replaced_source_blobs, replacement_payload)
+    binary_replacements = _validated_replacements(replaced_source_blobs, replacement_payload)
+    text_replacements = _validated_text_replacements(text_replacements or {})
+    _validate_disjoint_paths(binary_replacements, text_replacements)
     destination = Path(destination)
     if destination.exists():
         raise RealisticSourceFetchError(
@@ -54,8 +57,9 @@ def fetch_pinned_source(
             archive,
             stage,
             source_subdir=source_subdir,
-            replaced_source_blobs=replacements,
+            replaced_source_blobs=binary_replacements,
             replacement_payload=replacement_payload,
+            text_replacements=text_replacements,
         )
         stage.replace(destination)
     return destination.resolve()
@@ -70,7 +74,7 @@ def extract_source_archive(archive: Path, destination: Path) -> Path:
         )
     with zipfile.ZipFile(archive, metadata_encoding="utf-8") as source_zip:
         members = _validated_members(source_zip)
-        _extract_members(source_zip, members, destination, {}, b"")
+        _extract_members(source_zip, members, destination, {}, b"", {})
     return destination
 
 
@@ -81,6 +85,7 @@ def extract_sanitized_source_archive(
     source_subdir: str,
     replaced_source_blobs: dict[str, tuple[str, str]],
     replacement_payload: bytes,
+    text_replacements: dict[str, tuple[str, str, str]] | None = None,
 ) -> Path:
     archive = Path(archive)
     destination = Path(destination)
@@ -89,48 +94,66 @@ def extract_sanitized_source_archive(
             f"realistic source destination already exists: {destination}"
         )
     source_subdir = _validated_relative_path(source_subdir, "source subdirectory")
-    replacements = _validated_replacements(replaced_source_blobs, replacement_payload)
+    binary_replacements = _validated_replacements(replaced_source_blobs, replacement_payload)
+    text_replacements = _validated_text_replacements(text_replacements or {})
+    _validate_disjoint_paths(binary_replacements, text_replacements)
     source_parts = PurePosixPath(source_subdir).parts
-    replacements_by_parts = {
+    binary_by_parts = {
         (*source_parts, *PurePosixPath(path).parts): values
-        for path, values in replacements.items()
+        for path, values in binary_replacements.items()
+    }
+    text_by_parts = {
+        (*source_parts, *PurePosixPath(path).parts): values
+        for path, values in text_replacements.items()
     }
 
     with zipfile.ZipFile(archive, metadata_encoding="utf-8") as source_zip:
         members = _validated_members(source_zip)
-        _verify_replaced_blobs(source_zip, members, source_parts, replacements)
+        _verify_source_blobs(
+            source_zip,
+            members,
+            source_parts,
+            binary_replacements,
+            text_replacements,
+        )
         _extract_members(
             source_zip,
             members,
             destination,
-            replacements_by_parts,
+            binary_by_parts,
             replacement_payload,
+            text_by_parts,
         )
     return destination
 
 
-def _verify_replaced_blobs(
+def _verify_source_blobs(
     source_zip: zipfile.ZipFile,
     members: tuple[tuple[zipfile.ZipInfo, tuple[str, ...]], ...],
     source_parts: tuple[str, ...],
-    replacements: dict[str, tuple[str, str]],
+    binary_replacements: dict[str, tuple[str, str]],
+    text_replacements: dict[str, tuple[str, str, str]],
 ) -> None:
+    expected = {
+        **{path: values[0] for path, values in binary_replacements.items()},
+        **{path: values[0] for path, values in text_replacements.items()},
+    }
     actual: dict[str, str] = {}
     for info, relative_parts in members:
         if info.is_dir() or relative_parts[: len(source_parts)] != source_parts:
             continue
         source_relative = relative_parts[len(source_parts) :]
         path = PurePosixPath(*source_relative).as_posix()
-        if path in replacements:
+        if path in expected:
             actual[path] = _zip_blob_sha(source_zip, info)
-    if set(actual) != set(replacements):
+    if set(actual) != set(expected):
         raise RealisticSourceFetchError(
-            "source archive replacement members disagree with the manifest"
+            "source archive sanitization members disagree with the manifest"
         )
-    for path, (expected_upstream, _) in replacements.items():
+    for path, expected_upstream in expected.items():
         if actual[path] != expected_upstream:
             raise RealisticSourceFetchError(
-                f"source archive replacement blob disagrees with the manifest: {path}"
+                f"source archive sanitization blob disagrees with the manifest: {path}"
             )
 
 
@@ -151,8 +174,9 @@ def _extract_members(
     source_zip: zipfile.ZipFile,
     members: tuple[tuple[zipfile.ZipInfo, tuple[str, ...]], ...],
     destination: Path,
-    replacements: dict[tuple[str, ...], tuple[str, str]],
+    binary_replacements: dict[tuple[str, ...], tuple[str, str]],
     replacement_payload: bytes,
+    text_replacements: dict[tuple[str, ...], tuple[str, str, str]],
 ) -> None:
     destination.mkdir(parents=True)
     try:
@@ -164,9 +188,23 @@ def _extract_members(
                 target.mkdir(parents=True, exist_ok=True)
                 continue
             target.parent.mkdir(parents=True, exist_ok=True)
-            if relative_parts in replacements:
+            if relative_parts in binary_replacements:
                 with target.open("xb") as sink:
                     sink.write(replacement_payload)
+                continue
+            text_spec = text_replacements.get(relative_parts)
+            if text_spec is not None:
+                _, before, after = text_spec
+                original = source_zip.read(info)
+                before_bytes = before.encode("utf-8")
+                after_bytes = after.encode("utf-8")
+                if original.count(before_bytes) != 1 or after_bytes in original:
+                    raise RealisticSourceFetchError(
+                        f"source text sanitization seed is ambiguous: {info.filename}"
+                    )
+                sanitized = original.replace(before_bytes, after_bytes, 1)
+                with target.open("xb") as sink:
+                    sink.write(sanitized)
                 continue
             with source_zip.open(info, "r") as source, target.open("xb") as sink:
                 shutil.copyfileobj(source, sink, length=_COPY_CHUNK_BYTES)
@@ -259,6 +297,47 @@ def _validated_replacements(
             )
         validated[normalized] = (upstream, replacement)
     return validated
+
+
+def _validated_text_replacements(
+    replacements: dict[str, tuple[str, str, str]],
+) -> dict[str, tuple[str, str, str]]:
+    validated: dict[str, tuple[str, str, str]] = {}
+    seen_casefold: set[str] = set()
+    for path, values in replacements.items():
+        if not isinstance(values, tuple) or len(values) != 3:
+            raise RealisticSourceFetchError(
+                "source text replacement must be an upstream SHA/before/after triple"
+            )
+        upstream, before, after = values
+        normalized = _validated_relative_path(path, "source text replacement path")
+        folded = normalized.casefold()
+        if folded in seen_casefold:
+            raise RealisticSourceFetchError(
+                "source text replacement paths must not collide case-insensitively"
+            )
+        seen_casefold.add(folded)
+        upstream = _validated_sha(upstream, "source text upstream blob SHA")
+        if not before or not after or before == after:
+            raise RealisticSourceFetchError(
+                f"source text replacement must change a non-empty seed: {normalized}"
+            )
+        before.encode("utf-8")
+        after.encode("utf-8")
+        validated[normalized] = (upstream, before, after)
+    return validated
+
+
+def _validate_disjoint_paths(
+    binary_replacements: dict[str, tuple[str, str]],
+    text_replacements: dict[str, tuple[str, str, str]],
+) -> None:
+    binary = {path.casefold() for path in binary_replacements}
+    text = {path.casefold() for path in text_replacements}
+    if binary & text:
+        raise RealisticSourceFetchError(
+            "binary and text source sanitization paths must not overlap"
+        )
 
 
 def _blob_sha(data: bytes) -> str:

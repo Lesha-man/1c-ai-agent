@@ -35,11 +35,23 @@ blob IDs for both upstream binaries.
 
 The manifest also pins the Git blob ID of the inert replacement. Provenance attestation verifies
 the materialized replacement bytes, then substitutes the original upstream blob IDs only while
-reconstructing the Git tree hash. The reconstructed tree must still equal the pinned upstream
-`src` tree. This binds the sanitized checkout to the exact upstream snapshot while retaining the
-metadata shape that Designer requires and never materializing the blocked executable bytes. The
-same attestation runs before and after scored work and rejects source drift, replacement drift,
-links/reparse points, extensions, missing MIT provenance, or ambiguous defect seeds before
+reconstructing the Git tree hash.
+
+Current Designer also reports an archived-source compatibility error in
+`DataProcessors/ирПортативныйСервер/Ext/ObjectModule.bsl`: its exported `ВыполнитьКоманду`
+declaration conflicts during server-module validation. None of the curated scored tasks targets
+that data processor. Before preflight, the fetcher therefore applies one exact, manifest-pinned
+rename of that declaration to `ВыполнитьКомандуСанитизированную`. The original module blob is
+verified before the transform; later provenance reverses that one declaration in memory and
+requires the reconstructed bytes to hash to the exact upstream Git blob. Missing, repeated, or
+otherwise modified seeds fail closed. This is fixed benchmark-environment sanitization, not a
+manual repair during a scored task.
+
+After all declared sanitization is virtually reversed, the reconstructed tree must still equal the
+pinned upstream `src` tree. This binds the sanitized checkout to the exact upstream snapshot while
+retaining the metadata shape that Designer requires and never materializing the blocked executable
+bytes. The same attestation runs before and after scored work and rejects source drift, replacement
+drift, links/reparse points, extensions, missing MIT provenance, or ambiguous defect seeds before
 model/1C execution.
 
 ## Task construction and oracle

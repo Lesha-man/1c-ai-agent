@@ -44,9 +44,10 @@ def attest_source_checkout(checkout_root: Path) -> Path:
     expected_tree = _sha(source.get("source_tree"), "source.source_tree")
     expected_license = _sha(source.get("license_blob"), "source.license_blob")
     source_root = validate_source_checkout(checkout_root)
-    replacements = _sanitization(source)
+    binary_replacements, text_replacements = _sanitization(source)
 
-    for path, _, replacement_sha in replacements:
+    overrides: list[tuple[str, str]] = []
+    for path, upstream_sha, replacement_sha in binary_replacements:
         candidate = source_root / path
         if not candidate.is_file() or candidate.is_symlink():
             raise RealisticPackError(f"realistic source replacement is missing: {path}")
@@ -54,11 +55,32 @@ def attest_source_checkout(checkout_root: Path) -> Path:
             raise RealisticPackError(
                 f"realistic source replacement disagrees with the manifest: {path}"
             )
+        overrides.append((path, upstream_sha))
 
-    actual_tree = git_tree_sha(
-        source_root,
-        blob_overrides=tuple((path, upstream_sha) for path, upstream_sha, _ in replacements),
-    )
+    for path, upstream_sha, before, after in text_replacements:
+        candidate = source_root / path
+        if not candidate.is_file() or candidate.is_symlink():
+            raise RealisticPackError(f"realistic source text replacement is missing: {path}")
+        try:
+            sanitized = candidate.read_bytes()
+        except OSError as exc:
+            raise RealisticPackError(
+                f"realistic source text replacement is unreadable: {path}"
+            ) from exc
+        before_bytes = before.encode("utf-8")
+        after_bytes = after.encode("utf-8")
+        if sanitized.count(after_bytes) != 1 or before_bytes in sanitized:
+            raise RealisticPackError(
+                f"realistic source text replacement disagrees with the manifest: {path}"
+            )
+        reconstructed = sanitized.replace(after_bytes, before_bytes, 1)
+        if _git_object_sha(b"blob", reconstructed) != upstream_sha:
+            raise RealisticPackError(
+                f"realistic source text replacement contains unrelated drift: {path}"
+            )
+        overrides.append((path, upstream_sha))
+
+    actual_tree = git_tree_sha(source_root, blob_overrides=tuple(overrides))
     if actual_tree != expected_tree:
         raise RealisticPackError("realistic source subtree disagrees with pinned Git tree")
     license_path = Path(checkout_root).resolve() / safe_relative_path(
@@ -107,34 +129,42 @@ def _git_tree_sha(
             raise RealisticPackError(f"realistic source path has an invalid Git name: {child}")
         child_relative = (*relative, child.name)
         if stat.S_ISDIR(info.st_mode):
-            digest = bytes.fromhex(
-                _git_tree_sha(child, child_relative, overrides, consumed)
-            )
+            digest = bytes.fromhex(_git_tree_sha(child, child_relative, overrides, consumed))
             entries.append((name + b"/", b"40000 " + name + b"\x00" + digest))
         elif stat.S_ISREG(info.st_mode):
             path = PurePosixPath(*child_relative).as_posix()
-            digest = overrides.get(path)
-            if digest is None:
-                digest = bytes.fromhex(git_blob_sha(child))
+            blob_digest = overrides.get(path)
+            if blob_digest is None:
+                blob_digest = bytes.fromhex(git_blob_sha(child))
             else:
                 consumed.add(path)
-            entries.append((name, b"100644 " + name + b"\x00" + digest))
+            entries.append((name, b"100644 " + name + b"\x00" + blob_digest))
         else:
             raise RealisticPackError(f"unsupported realistic source filesystem entry: {child}")
     payload = b"".join(entry for _, entry in sorted(entries, key=lambda item: item[0]))
     return _git_object_sha(b"tree", payload)
 
 
-def _sanitization(source: dict[str, Any]) -> tuple[tuple[str, str, str], ...]:
+def _sanitization(
+    source: dict[str, Any],
+) -> tuple[
+    tuple[tuple[str, str, str], ...],
+    tuple[tuple[str, str, str, str], ...],
+]:
     value = source.get("sanitization")
     if value is None:
-        return ()
+        return (), ()
     sanitization = _mapping(value, "source.sanitization")
-    expected_keys = {"replacement_payload", "replaced_source_blobs", "reason"}
+    expected_keys = {
+        "replacement_payload",
+        "replaced_source_blobs",
+        "text_replacements",
+        "reason",
+    }
     if set(sanitization) != expected_keys:
         raise RealisticPackError(
-            "source.sanitization must contain only replacement_payload, "
-            "replaced_source_blobs and reason"
+            "source.sanitization must contain only replacement_payload, replaced_source_blobs, "
+            "text_replacements and reason"
         )
     _string(sanitization.get("reason"), "source.sanitization.reason")
     payload_text = _string(
@@ -142,22 +172,22 @@ def _sanitization(source: dict[str, Any]) -> tuple[tuple[str, str, str], ...]:
         "source.sanitization.replacement_payload",
     )
     payload_sha = _git_object_sha(b"blob", payload_text.encode("utf-8"))
-    raw_replacements = _mapping(
+    raw_binary = _mapping(
         sanitization.get("replaced_source_blobs"),
         "source.sanitization.replaced_source_blobs",
     )
-    if not raw_replacements:
+    raw_text = _mapping(
+        sanitization.get("text_replacements"),
+        "source.sanitization.text_replacements",
+    )
+    if not raw_binary:
         raise RealisticPackError("source.sanitization.replaced_source_blobs must not be empty")
-    replacements: list[tuple[str, str, str]] = []
+
+    binary: list[tuple[str, str, str]] = []
+    text: list[tuple[str, str, str, str]] = []
     seen_casefold: set[str] = set()
-    for raw_path, raw_spec in raw_replacements.items():
-        path = safe_relative_path(raw_path, "source.sanitization replacement path")
-        folded = path.casefold()
-        if folded in seen_casefold:
-            raise RealisticPackError(
-                "source.sanitization replacement paths must not collide case-insensitively"
-            )
-        seen_casefold.add(folded)
+    for raw_path, raw_spec in raw_binary.items():
+        path = _unique_path(raw_path, seen_casefold, "source.sanitization replacement path")
         spec = _mapping(raw_spec, f"source.sanitization.replaced_source_blobs[{path}]")
         if set(spec) != {"upstream_blob", "replacement_blob"}:
             raise RealisticPackError(
@@ -175,8 +205,44 @@ def _sanitization(source: dict[str, Any]) -> tuple[tuple[str, str, str], ...]:
             raise RealisticPackError(
                 f"source.sanitization replacement payload disagrees with blob SHA: {path}"
             )
-        replacements.append((path, upstream, replacement))
-    return tuple(replacements)
+        binary.append((path, upstream, replacement))
+
+    for raw_path, raw_spec in raw_text.items():
+        path = _unique_path(raw_path, seen_casefold, "source.sanitization text replacement path")
+        spec = _mapping(raw_spec, f"source.sanitization.text_replacements[{path}]")
+        if set(spec) != {"upstream_blob", "before", "after"}:
+            raise RealisticPackError(
+                f"source.sanitization text replacement spec has unexpected keys: {path}"
+            )
+        upstream = _sha(
+            spec.get("upstream_blob"),
+            f"source.sanitization.text_replacements[{path}].upstream_blob",
+        )
+        before = _string(
+            spec.get("before"), f"source.sanitization.text_replacements[{path}].before"
+        )
+        after = _string(
+            spec.get("after"), f"source.sanitization.text_replacements[{path}].after"
+        )
+        if before == after:
+            raise RealisticPackError(
+                f"source.sanitization text replacement must change content: {path}"
+            )
+        before.encode("utf-8")
+        after.encode("utf-8")
+        text.append((path, upstream, before, after))
+    return tuple(binary), tuple(text)
+
+
+def _unique_path(raw_path: str, seen_casefold: set[str], label: str) -> str:
+    path = safe_relative_path(raw_path, label)
+    folded = path.casefold()
+    if folded in seen_casefold:
+        raise RealisticPackError(
+            "source.sanitization paths must not collide case-insensitively"
+        )
+    seen_casefold.add(folded)
+    return path
 
 
 def _blob_overrides(entries: tuple[tuple[str, str], ...]) -> dict[str, bytes]:

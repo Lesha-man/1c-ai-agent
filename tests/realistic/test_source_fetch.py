@@ -68,12 +68,7 @@ def test_sanitized_extraction_keeps_metadata_and_replaces_attested_binary(
         destination / "src" / "Templates" / "DynamicWrapperX64.xml"
     ).read_bytes() == b"<Template/>"
     assert (
-        destination
-        / "src"
-        / "Templates"
-        / "DynamicWrapperX64"
-        / "Ext"
-        / "Template.bin"
+        destination / "src" / "Templates" / "DynamicWrapperX64" / "Ext" / "Template.bin"
     ).read_bytes() == _REPLACEMENT
 
 
@@ -208,3 +203,61 @@ def _clear_utf8_flags(archive: Path) -> None:
         flags = int.from_bytes(data[start : start + 2], "little") & ~0x0800
         data[start : start + 2] = flags.to_bytes(2, "little")
     archive.write_bytes(data)
+
+
+def test_sanitized_extraction_applies_attested_text_replacement(tmp_path: Path) -> None:
+    archive = _sanitization_fixture(tmp_path, binary=b"legacy-binary")
+    before = "Процедура ВыполнитьКоманду() Экспорт"
+    after = "Процедура ВыполнитьКомандуСанитизированную() Экспорт"
+    module = b"\xef\xbb\xbf" + (before + "\r\nКонецПроцедуры\r\n").encode("utf-8")
+    with zipfile.ZipFile(archive, "a") as source_zip:
+        source_zip.writestr("source-pinned/src/Modules/ObjectModule.bsl", module)
+
+    destination = tmp_path / "source"
+    extract_sanitized_source_archive(
+        archive,
+        destination,
+        source_subdir="src",
+        replaced_source_blobs={
+            "Templates/DynamicWrapperX64/Ext/Template.bin": (
+                _blob_sha(b"legacy-binary"),
+                _blob_sha(_REPLACEMENT),
+            )
+        },
+        replacement_payload=_REPLACEMENT,
+        text_replacements={
+            "Modules/ObjectModule.bsl": (_blob_sha(module), before, after),
+        },
+    )
+
+    materialized = (destination / "src" / "Modules" / "ObjectModule.bsl").read_bytes()
+    assert materialized.startswith(b"\xef\xbb\xbf")
+    assert materialized.count(after.encode("utf-8")) == 1
+    assert before.encode("utf-8") not in materialized
+    assert b"\r\n" in materialized
+
+
+def test_sanitized_extraction_rejects_ambiguous_text_seed(tmp_path: Path) -> None:
+    archive = _sanitization_fixture(tmp_path, binary=b"legacy-binary")
+    before = "Процедура ВыполнитьКоманду() Экспорт"
+    after = "Процедура ВыполнитьКомандуСанитизированную() Экспорт"
+    module = (before + "\n" + before + "\n").encode("utf-8")
+    with zipfile.ZipFile(archive, "a") as source_zip:
+        source_zip.writestr("source-pinned/src/Modules/ObjectModule.bsl", module)
+
+    with pytest.raises(RealisticSourceFetchError, match="seed is ambiguous"):
+        extract_sanitized_source_archive(
+            archive,
+            tmp_path / "source",
+            source_subdir="src",
+            replaced_source_blobs={
+                "Templates/DynamicWrapperX64/Ext/Template.bin": (
+                    _blob_sha(b"legacy-binary"),
+                    _blob_sha(_REPLACEMENT),
+                )
+            },
+            replacement_payload=_REPLACEMENT,
+            text_replacements={
+                "Modules/ObjectModule.bsl": (_blob_sha(module), before, after),
+            },
+        )
