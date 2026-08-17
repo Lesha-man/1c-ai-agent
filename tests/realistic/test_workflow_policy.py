@@ -26,13 +26,33 @@ def test_realistic_workflow_starts_trusted_broker_before_candidate_code() -> Non
 
 def test_realistic_workflow_pins_and_trusted_attests_external_source() -> None:
     text = _workflow_text()
-    assert text.count("repository: Stepa86/1C-Gitter") == 1
+    fetch = text.index("- name: Fetch pinned realistic source with trusted policy")
+    attest = text.index("- name: Verify pinned source with trusted policy")
+    broker = text.index("- name: Start trusted paid-model budget broker")
+    assert fetch < attest < broker
+    assert "SOURCE_REPOSITORY: Stepa86/1C-Gitter" in text
     assert "SOURCE_REVISION: ed18d14397db05526453acdbfcdc661359c4eb97" in text
     assert "SOURCE_TREE: d779930a7f302ca7e70580e0b35228c1b8125647" in text
-    assert "ref: ed18d14397db05526453acdbfcdc661359c4eb97" in text
+    assert ".trusted-policy\\scripts\\ci\\fetch-realistic-source.py" in text
+    assert '--expected-repository "$env:SOURCE_REPOSITORY"' in text
+    assert '--expected-revision "$env:SOURCE_REVISION"' in text
     assert text.count(".trusted-policy\\scripts\\ci\\attest-realistic-source.py") == 2
+    assert "repository: Stepa86/1C-Gitter" not in text
     assert "git rev-parse" not in text
     assert "git ls-remote" not in text
+
+
+def test_realistic_workflow_uses_short_run_owned_source_path() -> None:
+    text = _workflow_text()
+    assert 'Join-Path $env:RUNNER_TEMP (' in text
+    assert '"rs-{0}-{1}" -f $env:GITHUB_RUN_ID, $env:GITHUB_RUN_ATTEMPT' in text
+    assert '"REALISTIC_SOURCE_ROOT=$sourceRoot"' in text
+    assert text.count("--source-checkout $env:REALISTIC_SOURCE_ROOT") == 2
+    assert "$source = $env:REALISTIC_SOURCE_ROOT" in text
+    assert 'Join-Path $env:GITHUB_WORKSPACE "realistic-source"' not in text
+    assert "Cleanup pinned realistic source" in text
+    assert "$actualRoot.Equals($expectedRoot, [StringComparison]::OrdinalIgnoreCase)" in text
+    assert "[IO.FileAttributes]::ReparsePoint" in text
 
 
 def test_realistic_workflow_never_exposes_real_provider_keys_to_candidate() -> None:

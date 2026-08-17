@@ -116,6 +116,35 @@ jobs:
           path: .trusted-policy
           persist-credentials: false
 
+      - name: Fetch pinned realistic source with trusted policy
+        shell: powershell
+        run: |
+          $ErrorActionPreference = "Stop"
+          $sourceRoot = Join-Path $env:RUNNER_TEMP (
+              "rs-{0}-{1}" -f $env:GITHUB_RUN_ID, $env:GITHUB_RUN_ATTEMPT
+          )
+          if (Test-Path -LiteralPath $sourceRoot) {
+              throw "Refusing to reuse an existing realistic source directory."
+          }
+          "REALISTIC_SOURCE_ROOT=$sourceRoot" |
+              Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          python .\.trusted-policy\scripts\ci\fetch-realistic-source.py `
+              --destination $sourceRoot `
+              --expected-repository "$env:SOURCE_REPOSITORY" `
+              --expected-revision "$env:SOURCE_REVISION"
+          if ($LASTEXITCODE -ne 0) {
+              throw "Pinned realistic source download or extraction failed."
+          }
+
+      - name: Verify pinned source with trusted policy
+        shell: powershell
+        run: |
+          python .\.trusted-policy\scripts\ci\attest-realistic-source.py `
+              --source-checkout $env:REALISTIC_SOURCE_ROOT
+          if ($LASTEXITCODE -ne 0) {
+              throw "Trusted source attestation failed."
+          }
+
       - name: Start trusted paid-model budget broker
         id: broker
         shell: powershell
@@ -184,23 +213,6 @@ jobs:
           path: candidate
           persist-credentials: false
 
-      - name: Checkout pinned realistic source
-        uses: actions/checkout@v4
-        with:
-          repository: Stepa86/1C-Gitter
-          ref: ed18d14397db05526453acdbfcdc661359c4eb97
-          path: realistic-source
-          persist-credentials: false
-
-      - name: Verify pinned source with trusted policy
-        shell: powershell
-        run: |
-          $sourceRoot = Join-Path $env:GITHUB_WORKSPACE "realistic-source"
-          python .\.trusted-policy\scripts\ci\attest-realistic-source.py --source-checkout $sourceRoot
-          if ($LASTEXITCODE -ne 0) {
-              throw "Trusted source attestation failed."
-          }
-
       - name: Install benchmark dependencies
         shell: powershell
         working-directory: candidate
@@ -233,7 +245,7 @@ jobs:
           if (Test-Path -LiteralPath $output) {
               throw "Refusing to reuse an existing realistic benchmark output directory."
           }
-          $source = Join-Path $env:GITHUB_WORKSPACE "realistic-source"
+          $source = $env:REALISTIC_SOURCE_ROOT
           $env:OPENAI_API_KEY = $env:PAID_BROKER_TOKEN
           $env:DEEPSEEK_API_KEY = $env:PAID_BROKER_TOKEN
           $env:OPENAI_PROXY_URL = $null
@@ -319,8 +331,8 @@ jobs:
           $proxyState | ConvertTo-Json -Depth 8 |
               Set-Content -LiteralPath $proxyEvidence -Encoding utf8
 
-          $sourceRoot = Join-Path $env:GITHUB_WORKSPACE "realistic-source"
-          python .\.trusted-policy\scripts\ci\attest-realistic-source.py --source-checkout $sourceRoot
+          python .\.trusted-policy\scripts\ci\attest-realistic-source.py `
+              --source-checkout $env:REALISTIC_SOURCE_ROOT
           if ($LASTEXITCODE -ne 0) {
               throw "Candidate execution changed the pinned realistic source checkout."
           }
@@ -375,6 +387,29 @@ jobs:
               [int64]$proxyState.dispatched_calls
           ) {
               throw "Candidate model dispatch count differs from trusted provider transport count."
+          }
+
+      - name: Cleanup pinned realistic source
+        if: always() && env.REALISTIC_SOURCE_ROOT != ''
+        shell: powershell
+        run: |
+          $ErrorActionPreference = "Stop"
+          $expectedRoot = [IO.Path]::GetFullPath((Join-Path $env:RUNNER_TEMP (
+              "rs-{0}-{1}" -f $env:GITHUB_RUN_ID, $env:GITHUB_RUN_ATTEMPT
+          )))
+          $actualRoot = [IO.Path]::GetFullPath($env:REALISTIC_SOURCE_ROOT)
+          if (-not $actualRoot.Equals($expectedRoot, [StringComparison]::OrdinalIgnoreCase)) {
+              throw "Refusing to clean an unexpected realistic source path."
+          }
+          if (Test-Path -LiteralPath $expectedRoot) {
+              $item = Get-Item -LiteralPath $expectedRoot -Force
+              if (
+                  -not $item.PSIsContainer -or
+                  ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)
+              ) {
+                  throw "Refusing to clean a non-directory or reparse-point source root."
+              }
+              Remove-Item -LiteralPath $expectedRoot -Recurse -Force
           }
 
       - name: Upload realistic benchmark evidence

@@ -24,6 +24,18 @@ def test_realistic_source_smoke_uses_exact_candidate_and_pinned_source() -> None
     assert "git rev-parse" not in text
 
 
+def test_realistic_source_smoke_uses_short_run_owned_source_path() -> None:
+    text = SOURCE_WORKFLOW.read_text(encoding="utf-8")
+    assert 'Join-Path $env:RUNNER_TEMP (' in text
+    assert '"rs-{0}-{1}" -f $env:GITHUB_RUN_ID, $env:GITHUB_RUN_ATTEMPT' in text
+    assert '"REALISTIC_SOURCE_ROOT=$sourceRoot"' in text
+    assert text.count("--source-checkout $env:REALISTIC_SOURCE_ROOT") == 2
+    assert 'Join-Path $env:GITHUB_WORKSPACE "realistic-source"' not in text
+    assert "Cleanup pinned realistic source" in text
+    assert "$actualRoot.Equals($expectedRoot, [StringComparison]::OrdinalIgnoreCase)" in text
+    assert "[IO.FileAttributes]::ReparsePoint" in text
+
+
 def test_realistic_source_smoke_is_unpaid_and_runs_fresh_test_verifier() -> None:
     text = SOURCE_WORKFLOW.read_text(encoding="utf-8")
     assert "smoke-realistic-source.py" in text
