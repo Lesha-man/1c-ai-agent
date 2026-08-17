@@ -44,7 +44,7 @@ def test_realistic_workflow_pins_and_trusted_attests_external_source() -> None:
 
 def test_realistic_workflow_uses_short_run_owned_source_path() -> None:
     text = _workflow_text()
-    assert 'Join-Path $env:RUNNER_TEMP (' in text
+    assert "Join-Path $env:RUNNER_TEMP (" in text
     assert '"rs-{0}-{1}" -f $env:GITHUB_RUN_ID, $env:GITHUB_RUN_ATTEMPT' in text
     assert '"REALISTIC_SOURCE_ROOT=$sourceRoot"' in text
     assert text.count("--source-checkout $env:REALISTIC_SOURCE_ROOT") == 2

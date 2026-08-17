@@ -26,7 +26,7 @@ def test_realistic_source_smoke_uses_exact_candidate_and_pinned_source() -> None
 
 def test_realistic_source_smoke_uses_short_run_owned_source_path() -> None:
     text = SOURCE_WORKFLOW.read_text(encoding="utf-8")
-    assert 'Join-Path $env:RUNNER_TEMP (' in text
+    assert "Join-Path $env:RUNNER_TEMP (" in text
     assert '"rs-{0}-{1}" -f $env:GITHUB_RUN_ID, $env:GITHUB_RUN_ATTEMPT' in text
     assert '"REALISTIC_SOURCE_ROOT=$sourceRoot"' in text
     assert text.count("--source-checkout $env:REALISTIC_SOURCE_ROOT") == 2
