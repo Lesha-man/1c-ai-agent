@@ -10,13 +10,13 @@ ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from tests.realistic.pack import load_manifest
+from tests.realistic.pack import load_manifest, safe_relative_path
 from tests.realistic.source_fetch import fetch_pinned_source
 
 
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="Fetch the pinned realistic source with Unicode-safe ZIP extraction."
+        description="Fetch and sanitize the pinned realistic source archive."
     )
     parser.add_argument("--destination", type=Path, required=True)
     parser.add_argument("--expected-repository", required=True)
@@ -34,10 +34,31 @@ def main() -> int:
     if revision != args.expected_revision:
         raise ValueError("workflow source revision disagrees with realistic manifest")
 
-    checkout = fetch_pinned_source(repository, revision, args.destination)
+    sanitization = _mapping(source.get("sanitization"), "source.sanitization")
+    omitted = _paths(
+        sanitization.get("omitted_source_paths"),
+        "source.sanitization.omitted_source_paths",
+    )
+    blobs = _blob_map(
+        sanitization.get("omitted_archive_blobs"),
+        "source.sanitization.omitted_archive_blobs",
+    )
+    checkout = fetch_pinned_source(
+        repository,
+        revision,
+        args.destination,
+        source_subdir=safe_relative_path(source.get("source_subdir"), "source.source_subdir"),
+        omitted_source_paths=omitted,
+        omitted_archive_blobs=blobs,
+    )
     print(
         json.dumps(
-            {"repository": repository, "revision": revision, "checkout": str(checkout)},
+            {
+                "repository": repository,
+                "revision": revision,
+                "checkout": str(checkout),
+                "omitted_source_paths": list(omitted),
+            },
             ensure_ascii=False,
             sort_keys=True,
         )
@@ -55,6 +76,22 @@ def _string(value: object, label: str) -> str:
     if not isinstance(value, str) or not value:
         raise ValueError(f"{label} must be a non-empty string")
     return value
+
+
+def _paths(value: object, label: str) -> tuple[str, ...]:
+    if not isinstance(value, list) or not value:
+        raise ValueError(f"{label} must be a non-empty array")
+    return tuple(safe_relative_path(item, label) for item in value)
+
+
+def _blob_map(value: object, label: str) -> dict[str, str]:
+    mapping = _mapping(value, label)
+    if not mapping:
+        raise ValueError(f"{label} must not be empty")
+    return {
+        safe_relative_path(path, label): _string(sha, label)
+        for path, sha in mapping.items()
+    }
 
 
 if __name__ == "__main__":

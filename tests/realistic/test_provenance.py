@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import errno
 from pathlib import Path
 from typing import cast
 
@@ -50,52 +49,39 @@ def test_git_tree_sha_matches_git_object_fixture(tmp_path: Path) -> None:
     assert git_tree_sha(root) == "5b0cbd7da55124c8853654833fd9905a8836616d"
 
 
-def test_git_blob_sha_retries_windows_einval_with_extended_path(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    target = tmp_path / "Template.bin"
-    target.write_bytes(b"payload")
-    expected = git_blob_sha(target)
-    seen: list[str] = []
+def test_git_tree_sha_reconstructs_omitted_git_entries(tmp_path: Path) -> None:
+    root = tmp_path / "tree"
+    templates = root / "Templates"
+    templates.mkdir(parents=True)
+    (root / "Configuration.xml").write_bytes(b"<Configuration/>")
 
-    def read_bytes(path: Path) -> bytes:
-        text = str(path)
-        seen.append(text)
-        if text.startswith("\\\\?\\"):
-            return b"payload"
-        raise OSError(errno.EINVAL, "invalid argument")
+    assert git_tree_sha(
+        root,
+        virtual_entries=(
+            (
+                "Templates/DynamicWrapperX64.xml",
+                "100644",
+                "1577cc4ba0090e44b2df0290e1c7791cdbf39d1c",
+            ),
+            (
+                "Templates/DynamicWrapperX64",
+                "40000",
+                "08207fe7591ea2ae061d58809dcb31b6bdabe86e",
+            ),
+        ),
+    ) == _expected_overlay_tree(root)
 
-    monkeypatch.setattr(provenance, "_WINDOWS", True)
-    monkeypatch.setattr(Path, "read_bytes", read_bytes)
 
-    assert git_blob_sha(target) == expected
-    assert len(seen) == 2
-    assert seen[1].startswith("\\\\?\\")
+def test_git_tree_sha_rejects_virtual_materialized_collision(tmp_path: Path) -> None:
+    root = tmp_path / "tree"
+    root.mkdir()
+    (root / "blocked.xml").write_text("materialized", encoding="utf-8")
 
-
-def test_git_blob_sha_does_not_retry_other_windows_errors(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    target = tmp_path / "Template.bin"
-    fallback_called = False
-
-    def read_bytes(path: Path) -> bytes:
-        nonlocal fallback_called
-        if str(path).startswith("\\\\?\\"):
-            fallback_called = True
-        raise OSError(errno.EACCES, "access denied")
-
-    monkeypatch.setattr(provenance, "_WINDOWS", True)
-    monkeypatch.setattr(Path, "read_bytes", read_bytes)
-
-    with pytest.raises(RealisticPackError, match="cannot hash realistic source file") as caught:
-        git_blob_sha(target)
-
-    assert not fallback_called
-    assert isinstance(caught.value.__cause__, OSError)
-    assert caught.value.__cause__.errno == errno.EACCES
+    with pytest.raises(RealisticPackError, match="collides"):
+        git_tree_sha(
+            root,
+            virtual_entries=(("blocked.xml", "100644", "1" * 40),),
+        )
 
 
 def test_attest_source_checkout_binds_source_tree_and_license_blob(
@@ -136,3 +122,8 @@ def test_attest_source_checkout_rejects_license_tampering(
 
     with pytest.raises(RealisticPackError, match="license"):
         attest_source_checkout(checkout)
+
+
+def _expected_overlay_tree(root: Path) -> str:
+    # Independently pinned by `git mktree` for Configuration.xml plus the two virtual entries.
+    return "243bdc13bf06257d198b7a4980a1963078e487eb"

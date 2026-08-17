@@ -4,7 +4,8 @@ import argparse
 import json
 from pathlib import Path
 
-from tests.realistic.pack import validate_pack, validate_source_checkout
+from tests.realistic.pack import validate_pack
+from tests.realistic.provenance import attest_source_checkout
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -14,7 +15,7 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--source-checkout",
         type=Path,
-        help="optional checkout of the exact pinned upstream source repository",
+        help="optional fetched and attested sanitized realistic source checkout",
     )
     return parser
 
@@ -23,7 +24,7 @@ def main() -> int:
     args = _parser().parse_args()
     report = validate_pack()
     if args.source_checkout is not None:
-        source_root = validate_source_checkout(args.source_checkout)
+        source_root = attest_source_checkout(args.source_checkout)
         report = {**report, "source_root": str(source_root)}
     print(json.dumps(report, ensure_ascii=False, indent=2, sort_keys=True))
     return 0

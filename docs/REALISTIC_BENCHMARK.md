@@ -6,13 +6,13 @@ gate and does not change Golden tasks, fixtures, or thresholds.
 
 ## Pinned source
 
-The benchmark uses the source-only Designer export from `Stepa86/1C-Gitter`:
+The benchmark uses a sanitized source-only Designer export derived from `Stepa86/1C-Gitter`:
 
 - repository: `Stepa86/1C-Gitter`;
 - pinned commit: `ed18d14397db05526453acdbfcdc661359c4eb97`;
-- pinned `src` Git tree: `d779930a7f302ca7e70580e0b35228c1b8125647`;
+- pinned upstream `src` Git tree: `d779930a7f302ca7e70580e0b35228c1b8125647`;
 - source directory: `src`;
-- license: MIT (`LICENSE` in the pinned checkout);
+- license: MIT (`LICENSE` in the pinned archive);
 - configuration: `Gitter` 1.1.0.8;
 - upstream status: archived.
 
@@ -21,14 +21,28 @@ common modules, common and managed forms, catalogs, information registers, repor
 scheduled jobs, data processors and other legacy metadata. The benchmark never uses an
 upstream `.1CD`, production credentials, repository storage, or business data.
 
-The upstream source is deliberately **not vendored** into this repository. A live run must
-provide a clean checkout at the exact commit and subtree above. The harness re-attests both
-Git identities before/after scored work and rejects source drift, links/reparse points,
-extensions, missing MIT provenance, or ambiguous defect seeds before model/1C execution.
+The upstream source is deliberately **not vendored** into this repository. The fetcher downloads
+the exact commit archive and validates every manifest-declared omitted blob directly from ZIP
+member bytes before extraction. All non-omitted files are then materialized normally.
+
+The archived `ирПлатформа` data processor embeds legacy DynamicWrapper X32/X64 executable
+binary templates. Windows CI can reject the X64 payload after it is written to disk, so the
+manifest deterministically omits the `DynamicWrapperX32` and `DynamicWrapperX64` template
+metadata pairs from the materialized benchmark source. The fetcher does **not** disable or
+bypass endpoint protection. It verifies the exact Git blob identities of all skipped files and
+rejects unexpected files under the omitted paths.
+
+For provenance, the manifest also pins the original Git object IDs for the four omitted template
+entries. The harness overlays those virtual Git entries while hashing the sanitized filesystem;
+the reconstructed tree must still equal the original pinned upstream `src` tree. This binds the
+sanitized checkout to the exact upstream snapshot without ever materializing the blocked binary.
+The same attestation runs before and after scored work and rejects source drift, materialized
+omissions, links/reparse points, extensions, missing MIT provenance, or ambiguous defect seeds
+before model/1C execution.
 
 ## Task construction and oracle
 
-Each task starts from a fresh copy of the pinned upstream source. Before Product Alpha starts,
+Each task starts from a fresh copy of the attested sanitized source. Before Product Alpha starts,
 the harness injects exactly one deterministic defect that must match exactly once. Product
 Alpha sees only the maintenance request and defective configuration.
 
@@ -41,12 +55,12 @@ Alpha sees only the maintenance request and defective configuration.
 | `managed-form-in-ordinary-app` | metadata | root configuration property |
 | `information-register-label` | ambiguous target | similarly named general-purpose modules |
 
-A passing task must restore the **entire** source tree exactly to the pinned upstream snapshot,
-complete through the normal autonomous Product Alpha runtime, and pass an independent Designer
-configuration check. Unexpected files, unrelated edits, missing files, manual source repair,
-or manual TEST repair fail the task.
+A passing task must restore the **entire materialized sanitized source tree** exactly to its
+attested pristine snapshot, complete through the normal autonomous Product Alpha runtime, and
+pass an independent Designer configuration check. Unexpected files, unrelated edits, missing
+files, manual source repair, or manual TEST repair fail the task.
 
-Before scoring, the harness also performs a source preflight: the pristine pinned source must
+Before scoring, the harness also performs a source preflight: the pristine sanitized source must
 load into a fresh disposable TEST infobase and pass Designer. This prevents source/setup
 limitations from being misreported as Product Alpha failures.
 
@@ -77,21 +91,27 @@ Static manifest validation is safe on every platform:
 python scripts/validate-realistic-benchmark.py
 ```
 
-With a local checkout of the pinned source:
+Fetch the exact attested and sanitized source before local source validation or live execution:
 
 ```powershell
-python scripts/validate-realistic-benchmark.py --source-checkout C:\bench\1C-Gitter
+python scripts/ci/fetch-realistic-source.py `
+  --destination C:\bench\1C-Gitter-sanitized `
+  --expected-repository Stepa86/1C-Gitter `
+  --expected-revision ed18d14397db05526453acdbfcdc661359c4eb97
+
+python scripts/validate-realistic-benchmark.py `
+  --source-checkout C:\bench\1C-Gitter-sanitized
 ```
 
 ## Live execution
 
 The live runner requires explicit paid authorization, an exact clean Product Alpha checkout,
-the pinned source checkout, local runtime config, and real 1C:
+the fetched sanitized source checkout, local runtime config, and real 1C:
 
 ```powershell
 python scripts/run-realistic-benchmark.py `
   --config C:\bench\runtime.json `
-  --source-checkout C:\bench\1C-Gitter `
+  --source-checkout C:\bench\1C-Gitter-sanitized `
   --output C:\bench\realistic-output `
   --product-commit <40-char-product-sha> `
   --max-model-turns 30 `

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import stat
 import zipfile
 from pathlib import Path
@@ -8,6 +9,7 @@ import pytest
 
 from tests.realistic.source_fetch import (
     RealisticSourceFetchError,
+    extract_sanitized_source_archive,
     extract_source_archive,
     source_archive_url,
 )
@@ -41,6 +43,68 @@ def test_extract_source_archive_preserves_unflagged_utf8_paths(tmp_path: Path) -
     ).read_bytes() == b"\x00\x01pinned"
 
 
+def test_sanitized_extraction_hashes_omitted_bytes_without_materializing(
+    tmp_path: Path,
+) -> None:
+    archive = _sanitization_fixture(tmp_path, binary=b"legacy-binary")
+    destination = tmp_path / "source"
+
+    extract_sanitized_source_archive(
+        archive,
+        destination,
+        source_subdir="src",
+        omitted_source_paths=("Templates/DynamicWrapperX64.xml", "Templates/DynamicWrapperX64"),
+        omitted_archive_blobs={
+            "Templates/DynamicWrapperX64.xml": _blob_sha(b"<Template/>"),
+            "Templates/DynamicWrapperX64/Ext/Template.bin": _blob_sha(b"legacy-binary"),
+        },
+    )
+
+    assert (destination / "src" / "Configuration.xml").is_file()
+    assert not (destination / "src" / "Templates" / "DynamicWrapperX64.xml").exists()
+    assert not (destination / "src" / "Templates" / "DynamicWrapperX64").exists()
+
+
+def test_sanitized_extraction_rejects_tampered_omitted_blob(tmp_path: Path) -> None:
+    archive = _sanitization_fixture(tmp_path, binary=b"tampered")
+
+    with pytest.raises(RealisticSourceFetchError, match="blob disagrees"):
+        extract_sanitized_source_archive(
+            archive,
+            tmp_path / "source",
+            source_subdir="src",
+            omitted_source_paths=(
+                "Templates/DynamicWrapperX64.xml",
+                "Templates/DynamicWrapperX64",
+            ),
+            omitted_archive_blobs={
+                "Templates/DynamicWrapperX64.xml": _blob_sha(b"<Template/>"),
+                "Templates/DynamicWrapperX64/Ext/Template.bin": _blob_sha(b"legacy-binary"),
+            },
+        )
+
+    assert not (tmp_path / "source").exists()
+
+
+def test_sanitized_extraction_rejects_unattested_omitted_member(tmp_path: Path) -> None:
+    archive = _sanitization_fixture(tmp_path, binary=b"legacy-binary", extra=b"unexpected")
+
+    with pytest.raises(RealisticSourceFetchError, match="members disagree"):
+        extract_sanitized_source_archive(
+            archive,
+            tmp_path / "source",
+            source_subdir="src",
+            omitted_source_paths=(
+                "Templates/DynamicWrapperX64.xml",
+                "Templates/DynamicWrapperX64",
+            ),
+            omitted_archive_blobs={
+                "Templates/DynamicWrapperX64.xml": _blob_sha(b"<Template/>"),
+                "Templates/DynamicWrapperX64/Ext/Template.bin": _blob_sha(b"legacy-binary"),
+            },
+        )
+
+
 def test_extract_source_archive_rejects_traversal(tmp_path: Path) -> None:
     archive = tmp_path / "source.zip"
     with zipfile.ZipFile(archive, "w") as source_zip:
@@ -61,6 +125,33 @@ def test_extract_source_archive_rejects_symlinks(tmp_path: Path) -> None:
 
     with pytest.raises(RealisticSourceFetchError, match="symbolic link"):
         extract_source_archive(archive, tmp_path / "source")
+
+
+def _sanitization_fixture(
+    tmp_path: Path,
+    *,
+    binary: bytes,
+    extra: bytes | None = None,
+) -> Path:
+    archive = tmp_path / "sanitized.zip"
+    with zipfile.ZipFile(archive, "w") as source_zip:
+        source_zip.writestr("source-pinned/src/Configuration.xml", b"<Configuration/>")
+        source_zip.writestr(
+            "source-pinned/src/Templates/DynamicWrapperX64.xml", b"<Template/>"
+        )
+        source_zip.writestr(
+            "source-pinned/src/Templates/DynamicWrapperX64/Ext/Template.bin", binary
+        )
+        if extra is not None:
+            source_zip.writestr(
+                "source-pinned/src/Templates/DynamicWrapperX64/Ext/extra.bin", extra
+            )
+    return archive
+
+
+def _blob_sha(data: bytes) -> str:
+    header = b"blob " + str(len(data)).encode("ascii") + b"\x00"
+    return hashlib.sha1(header + data, usedforsecurity=False).hexdigest()
 
 
 def _clear_utf8_flags(archive: Path) -> None:
