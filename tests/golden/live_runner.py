@@ -14,6 +14,7 @@ from pathlib import Path
 from time import perf_counter
 from typing import Any, cast
 
+from agent.change_policy import ChangeMode
 from agent.discovery import DiscoveryRequest
 from agent.discovery.docs_context import documentation_external_context
 from agent.runtime import RuntimeRunResult
@@ -202,6 +203,7 @@ async def _run_task(
         workspace_root=workspace_root,
         task_root=runtime_root,
         max_attempts=max_attempts,
+        change_mode=ChangeMode.DIRECT,
     )
     session = create_new_local_session(
         task_config,

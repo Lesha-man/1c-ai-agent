@@ -21,6 +21,18 @@ BASE_FIXTURE = ROOT / "fixtures" / "onec" / "TestConfiguration"
 EXTENSION_FIXTURE = ROOT / "fixtures" / "onec" / "TestExtension"
 EXTENSION_NAME = "OneCAITestExtension"
 MODULE = SourcePath("CommonModules/М/Ext/Module.bsl")
+_BEHAVIOR_PREFIX = "ONEC_AI_BEHAVIOR="
+_BEHAVIOR_PROBE = """Процедура ПередНачаломРаботыСистемы(Отказ)
+\tПрефикс = \"ONEC_AI_BEHAVIOR=\";
+\tЕсли Лев(ПараметрЗапуска, СтрДлина(Префикс)) = Префикс Тогда
+\t\tПутьРезультата = Сред(ПараметрЗапуска, СтрДлина(Префикс) + 1);
+\t\tЗапись = Новый ЗаписьТекста(ПутьРезультата, КодировкаТекста.UTF8);
+\t\tЗапись.ЗаписатьСтроку(М.ЗначениеФикстуры());
+\t\tЗапись.Закрыть();
+\t\tОтказ = Истина;
+\tКонецЕсли;
+КонецПроцедуры
+"""
 
 
 def _require_windows_onec() -> Path:
@@ -41,10 +53,45 @@ def _tree_digest(root: Path) -> str:
     return digest.hexdigest()
 
 
+async def _execute_effective_behavior(
+    executable: Path,
+    infobase: Path,
+    result_path: Path,
+    controls: OperationControls,
+) -> None:
+    log_path = result_path.with_suffix(".log")
+    outcome = await AsyncOwnedProcessRunner().run(
+        ProcessRequest(
+            executable,
+            (
+                "ENTERPRISE",
+                "/F",
+                str(infobase),
+                "/C",
+                f"{_BEHAVIOR_PREFIX}{result_path}",
+                "/Out",
+                str(log_path),
+                "/DisableStartupDialogs",
+                "/DisableStartupMessages",
+            ),
+        ),
+        controls,
+    )
+    assert outcome.started
+    assert not outcome.timed_out
+    assert not outcome.cancelled
+    assert outcome.termination_confirmed
+    assert outcome.exit_code == 0
+    assert result_path.is_file(), (
+        "Enterprise startup probe did not execute; /Out tail: "
+        + (log_path.read_text(encoding="utf-8", errors="replace")[-4000:] if log_path.is_file() else "<missing>")
+    )
+
+
 @pytest.mark.integration
 @pytest.mark.onec
 @pytest.mark.asyncio
-async def test_extension_edit_diff_loads_into_fresh_test_without_mutating_base_source(
+async def test_extension_edit_executes_effective_behavior_without_mutating_base_source(
     tmp_path: Path,
 ) -> None:
     executable = _require_windows_onec()
@@ -52,6 +99,13 @@ async def test_extension_edit_diff_loads_into_fresh_test_without_mutating_base_s
     extension_source = tmp_path / "extension-source"
     shutil.copytree(BASE_FIXTURE, base_source)
     shutil.copytree(EXTENSION_FIXTURE, extension_source)
+    # Test-only startup probe: normal repository fixture behavior is unchanged. The probe calls
+    # the base common-module API through the effective runtime configuration, so an extension
+    # replacement must actually execute to produce the expected result.
+    (base_source / "ManagedApplicationModule.bsl").write_text(
+        _BEHAVIOR_PROBE,
+        encoding="utf-8",
+    )
     base_before = _tree_digest(base_source)
     workspace = ScopedRuntimeWorkspace(
         base_source,
@@ -98,6 +152,15 @@ async def test_extension_edit_diff_loads_into_fresh_test_without_mutating_base_s
         assert checked.status is OperationStatus.SUCCEEDED
         updated = await adapter.update_database(controls)
         assert updated.status is OperationStatus.SUCCEEDED
+
+        behavior_result = tmp_path / "evidence" / "effective-behavior.txt"
+        await _execute_effective_behavior(
+            executable,
+            environment.infobase_path,
+            behavior_result,
+            controls,
+        )
+        assert behavior_result.read_text(encoding="utf-8-sig").strip() == "extension-e2e"
 
         dump_root = tmp_path / "dumped-extension"
         result_path = tmp_path / "extension-dump.result"
