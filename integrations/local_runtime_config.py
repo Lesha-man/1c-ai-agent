@@ -18,7 +18,11 @@ from tools.onec import OperationControls
 
 from .llm import provider_spec
 
-_CONFIG_SCHEMA_VERSION = 1
+_LEGACY_CONFIG_SCHEMA_VERSION = 1
+_CONFIG_SCHEMA_VERSION = 2
+_SUPPORTED_CONFIG_SCHEMA_VERSIONS = frozenset(
+    {_LEGACY_CONFIG_SCHEMA_VERSION, _CONFIG_SCHEMA_VERSION}
+)
 _TASK_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{7,127}$")
 _SECRET_KEYS = ("password", "secret", "token", "api_key")
 _REPARSE_POINT = 0x400
@@ -88,8 +92,16 @@ class LocalRuntimeConfig:
     schema_version: int = _CONFIG_SCHEMA_VERSION
 
     def __post_init__(self) -> None:
-        if self.schema_version != _CONFIG_SCHEMA_VERSION:
+        if self.schema_version not in _SUPPORTED_CONFIG_SCHEMA_VERSIONS:
             raise LocalRuntimeConfigError("unsupported local runtime config schema version")
+        if self.schema_version == _LEGACY_CONFIG_SCHEMA_VERSION and (
+            self.change_mode is not ChangeMode.DIRECT
+            or self.allow_direct_fallback
+            or self.extension_source_root is not None
+        ):
+            raise LocalRuntimeConfigError(
+                "schema version 1 preserves legacy direct mode; use schema version 2 for change policy"
+            )
         for name in ("provider", "model", "api_key_env", "source_origin", "source_revision"):
             value = getattr(self, name)
             if not isinstance(value, str) or not value.strip():
@@ -136,9 +148,10 @@ class LocalRuntimeConfig:
             raise LocalRuntimeConfigError("task_root must not be inside the mutable workspace")
         if self.task_root in self.workspace_root.parents:
             raise LocalRuntimeConfigError("task_root must not contain the mutable workspace")
-        if self.extension_source_root is not None and _paths_overlap(
-            self.extension_source_root,
-            self.workspace_root,
+        if (
+            self.change_mode is not ChangeMode.DIRECT
+            and self.extension_source_root is not None
+            and _paths_overlap(self.extension_source_root, self.workspace_root)
         ):
             raise LocalRuntimeConfigError(
                 "extension_source_root template must be separate from the base mutable workspace"
@@ -161,7 +174,7 @@ class LocalRuntimeConfig:
         )
 
     def identity_payload(self) -> dict[str, object]:
-        return {
+        payload: dict[str, object] = {
             "schema_version": self.schema_version,
             "workspace_root": str(self.workspace_root),
             "task_root": str(self.task_root),
@@ -179,13 +192,21 @@ class LocalRuntimeConfig:
             "model_timeout_seconds": self.model_timeout_seconds,
             "operation_timeout_seconds": self.operation_timeout_seconds,
             "max_cycles": self.max_cycles,
-            "change_mode": self.change_mode.value,
-            "allow_direct_fallback": self.allow_direct_fallback,
-            "extension_source_root": (
-                None if self.extension_source_root is None else str(self.extension_source_root)
-            ),
-            "extension_name": self.extension_name,
         }
+        if self.schema_version >= _CONFIG_SCHEMA_VERSION:
+            payload.update(
+                {
+                    "change_mode": self.change_mode.value,
+                    "allow_direct_fallback": self.allow_direct_fallback,
+                    "extension_source_root": (
+                        None
+                        if self.extension_source_root is None
+                        else str(self.extension_source_root)
+                    ),
+                    "extension_name": self.extension_name,
+                }
+            )
+        return payload
 
     def with_overrides(
         self,
@@ -226,6 +247,24 @@ class LocalRuntimeConfig:
             if provider_changed and reasoning_effort is None
             else (self.reasoning_effort if reasoning_effort is None else reasoning_effort)
         )
+        selected_change_mode = self.change_mode if change_mode is None else change_mode
+        selected_fallback = (
+            self.allow_direct_fallback
+            if allow_direct_fallback is None
+            else allow_direct_fallback
+        )
+        selected_extension_source = (
+            self.extension_source_root
+            if extension_source_root is None
+            else Path(os.path.abspath(extension_source_root))
+        )
+        selected_schema = self.schema_version
+        if self.schema_version == _LEGACY_CONFIG_SCHEMA_VERSION and (
+            selected_change_mode is not ChangeMode.DIRECT
+            or selected_fallback
+            or selected_extension_source is not None
+        ):
+            selected_schema = _CONFIG_SCHEMA_VERSION
         updated = replace(
             self,
             workspace_root=(
@@ -250,18 +289,11 @@ class LocalRuntimeConfig:
                 else operation_timeout_seconds
             ),
             max_cycles=self.max_cycles if max_cycles is None else max_cycles,
-            change_mode=self.change_mode if change_mode is None else change_mode,
-            allow_direct_fallback=(
-                self.allow_direct_fallback
-                if allow_direct_fallback is None
-                else allow_direct_fallback
-            ),
-            extension_source_root=(
-                self.extension_source_root
-                if extension_source_root is None
-                else Path(os.path.abspath(extension_source_root))
-            ),
+            change_mode=selected_change_mode,
+            allow_direct_fallback=selected_fallback,
+            extension_source_root=selected_extension_source,
             extension_name=self.extension_name if extension_name is None else extension_name,
+            schema_version=selected_schema,
         )
         _validate_input_paths(updated)
         return updated
@@ -301,7 +333,9 @@ def load_local_runtime_config(path: Path) -> LocalRuntimeConfig:
     unknown = sorted(set(value) - _ALLOWED_KEYS)
     if unknown:
         raise LocalRuntimeConfigError(f"unknown local runtime config fields: {unknown}")
-    schema = _integer(value, "schema_version", default=_CONFIG_SCHEMA_VERSION)
+    schema = _integer(value, "schema_version", default=_LEGACY_CONFIG_SCHEMA_VERSION)
+    if schema not in _SUPPORTED_CONFIG_SCHEMA_VERSIONS:
+        raise LocalRuntimeConfigError("unsupported local runtime config schema version")
     base = config_path.parent
     workspace = _path(value, "workspace_root", base=base, required=True)
     task_root = _path(value, "task_root", base=base, required=True)
@@ -326,10 +360,13 @@ def load_local_runtime_config(path: Path) -> LocalRuntimeConfig:
         raise LocalRuntimeConfigError("reasoning_effort must be a string or null")
     source_origin = _string(value, "source_origin", default="local-workspace")
     source_revision = _string(value, "source_revision", default="local")
+    default_mode = (
+        ChangeMode.DIRECT
+        if schema == _LEGACY_CONFIG_SCHEMA_VERSION
+        else ChangeMode.EXTENSION_FIRST
+    )
     try:
-        change_mode = ChangeMode(
-            _string(value, "change_mode", default=ChangeMode.EXTENSION_FIRST.value)
-        )
+        change_mode = ChangeMode(_string(value, "change_mode", default=default_mode.value))
     except ValueError as exc:
         configured = value.get("change_mode")
         raise LocalRuntimeConfigError(f"unsupported change_mode: {configured}") from exc
@@ -371,12 +408,9 @@ def _validate_input_paths(config: LocalRuntimeConfig) -> None:
     ):
         if not _is_real_directory(path):
             raise LocalRuntimeConfigError(f"{label} must be an existing real directory: {path}")
-    if config.extension_source_root is not None and not _is_real_directory(
-        config.extension_source_root
-    ):
-        raise LocalRuntimeConfigError(
-            "extension_source_root must be an existing real directory when configured"
-        )
+    # The extension template is creation input, not durable task state. Validate/copy it only
+    # while creating a scoped task so an existing task can resume from its owned copy even if
+    # the original template was moved or removed.
     if not config.python_executable.is_file():
         raise LocalRuntimeConfigError("python_executable is unavailable")
     if config.onec_executable is not None and not config.onec_executable.is_file():
