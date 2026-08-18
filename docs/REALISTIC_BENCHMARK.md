@@ -52,7 +52,10 @@ Every scored task requires all of the following:
 
 - Product Alpha reaches `completed` without a runtime blocker;
 - the complete workspace tree exactly matches the pristine private-source oracle;
-- an independent Designer configuration check succeeds against the task TEST infobase;
+- an independent targeted dump from the task TEST infobase exactly matches the
+  corresponding pristine metadata object;
+- an independent Designer configuration check succeeds against that same task TEST
+  infobase;
 - protected repository paths remain unchanged;
 - provider/session and run-owned state cleanup succeed.
 

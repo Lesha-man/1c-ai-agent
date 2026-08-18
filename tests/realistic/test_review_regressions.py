@@ -5,15 +5,21 @@ from typing import Any, cast
 
 from agent.state import Blocker, BlockerKind, TaskStatus
 from tests.realistic.runner import _failure_category
+from tests.realistic.verification import TEST_ORACLE_MISMATCH_REASON
 
 
-def _result(status: TaskStatus, blocker: Blocker | None) -> Any:
+def _result(
+    status: TaskStatus,
+    blocker: Blocker | None,
+    *,
+    runtime_blocked: bool = True,
+) -> Any:
     return cast(
         Any,
         SimpleNamespace(
             state=SimpleNamespace(status=status, blocker=blocker),
             reason="stopped",
-            runtime_blocked=True,
+            runtime_blocked=runtime_blocked,
         ),
     )
 
@@ -43,3 +49,18 @@ def test_needs_human_requirement_is_its_own_category() -> None:
     )
 
     assert _failure_category(result, False, False, False) == "needs-human"
+
+
+def test_stale_test_infobase_is_a_product_bug_not_an_upstream_tool_failure() -> None:
+    result = _result(TaskStatus.COMPLETED, None, runtime_blocked=False)
+
+    assert (
+        _failure_category(
+            result,
+            False,
+            True,
+            False,
+            TEST_ORACLE_MISMATCH_REASON,
+        )
+        == "product-bug"
+    )

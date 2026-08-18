@@ -16,7 +16,7 @@ from agent.state import BlockerKind, TaskStatus
 from integrations.disposable_onec import DisposableOneCEnvironment, DisposableOneCSettings
 from integrations.local_runtime import LocalRuntimeSession, create_new_local_session
 from integrations.local_runtime_config import LocalRuntimeConfig
-from integrations.onec_cli import OneCCliAdapter, OneCCliSettings, resolve_onec_executable
+from integrations.onec_cli import OneCCliAdapter, OneCCliSettings
 from tests.golden.benchmark import TaskBenchmarkRecord
 from tests.golden.instrumentation import SessionTelemetry, instrument_local_session
 from tests.golden.live_runner import (
@@ -51,6 +51,11 @@ from .private_tasks import (
     materialize_seeded_task,
     snapshot_tree,
     validate_source_root,
+)
+from .verification import (
+    TEST_ORACLE_MISMATCH_REASON,
+    configuration_target,
+    verify_task_infobase,
 )
 
 _MIN_SCORED_TASKS = 5
@@ -212,6 +217,8 @@ async def _run_task(
     task_id = _required_string(task, "task_id")
     family = _required_string(task, "family")
     goal = _required_string(task, "request")
+    target_path = _required_string(task, "target_path")
+    target = configuration_target(source_root, target_path)
     task_root = output_root / "tasks" / task_id
     workspace_root = task_root / "workspace"
     runtime_root = task_root / "runtime"
@@ -250,6 +257,8 @@ async def _run_task(
             max_seconds,
             task_id,
             family,
+            target_path,
+            target,
             protected,
         )
     except BaseException as exc:
@@ -269,6 +278,8 @@ async def _execute_task_session(
     max_seconds: float,
     task_id: str,
     family: str,
+    target_path: str,
+    target: Any,
     protected: tuple[ProtectedRepositorySnapshot, ...],
 ) -> tuple[RealisticTaskRecord, bool]:
     started = perf_counter()
@@ -294,14 +305,17 @@ async def _execute_task_session(
     verification_started = perf_counter()
     exact = compare_snapshot(pristine, workspace_root)
     try:
-        designer_passed, designer_reason = await _independent_designer(
+        independent_passed, independent_reason = await verify_task_infobase(
             config,
             session,
             verifier_root,
+            pristine,
+            target_path,
+            target,
         )
     except Exception as exc:  # noqa: BLE001
-        designer_passed = False
-        designer_reason = f"independent Designer verifier failed: {type(exc).__name__}"
+        independent_passed = False
+        independent_reason = f"independent verifier failed: {type(exc).__name__}"
 
     protection_ok = True
     protection_error: str | None = None
@@ -317,7 +331,7 @@ async def _execute_task_session(
     verified = (
         product_completed
         and exact.exact
-        and designer_passed
+        and independent_passed
         and protection_ok
         and finalization_error is None
         and close_error is None
@@ -333,12 +347,18 @@ async def _execute_task_session(
         exact.changed,
         exact.missing,
         exact.unexpected,
-        designer_reason,
+        independent_reason,
         protection_error,
         finalization_error,
         close_error,
     )
-    category = _failure_category(result, verified, exact.exact, designer_passed)
+    category = _failure_category(
+        result,
+        verified,
+        exact.exact,
+        independent_passed,
+        independent_reason,
+    )
     input_tokens, output_tokens, total_tokens, cost_usd = telemetry.model.usage()
 
     base_record = TaskBenchmarkRecord(
@@ -435,30 +455,6 @@ async def _run_with_wall_budget(
         )
 
 
-async def _independent_designer(
-    config: LocalRuntimeConfig,
-    session: LocalRuntimeSession,
-    verifier_root: Path,
-) -> tuple[bool, str | None]:
-    executable, reason = resolve_onec_executable(config.onec_executable)
-    if executable is None:
-        return False, reason or "1C unavailable"
-    if not session.environment.infobase_path.exists():
-        return False, "task TEST infobase is unavailable"
-    cli = OneCCliAdapter(
-        OneCCliSettings(
-            infobase_path=session.environment.infobase_path,
-            evidence_root=verifier_root / "designer",
-            executable=executable,
-            disposable_test_infobase=True,
-        )
-    )
-    result = await cli.check_configuration(config.runtime_controls.operation)
-    if result.status is OperationStatus.SUCCEEDED:
-        return True, None
-    return False, "independent Designer check failed"
-
-
 async def _close_session(session: LocalRuntimeSession) -> str | None:
     try:
         await session.close()
@@ -514,7 +510,8 @@ def _failure_category(
     result: RuntimeRunResult,
     verified: bool,
     source_exact: bool,
-    designer_passed: bool,
+    independent_passed: bool,
+    independent_reason: str | None = None,
 ) -> str:
     if verified:
         return "none"
@@ -532,7 +529,9 @@ def _failure_category(
         return "benchmark-environment"
     if result.state.status is not TaskStatus.COMPLETED or result.runtime_blocked:
         return "product-bug"
-    if source_exact and not designer_passed:
+    if source_exact and independent_reason == TEST_ORACLE_MISMATCH_REASON:
+        return "product-bug"
+    if source_exact and not independent_passed:
         return "upstream-tool"
     return "product-bug"
 
@@ -542,7 +541,7 @@ def _failure_reasons(
     changed: tuple[str, ...],
     missing: tuple[str, ...],
     unexpected: tuple[str, ...],
-    designer_reason: str | None,
+    independent_reason: str | None,
     protection_error: str | None,
     finalization_error: str | None,
     close_error: str | None,
@@ -556,8 +555,8 @@ def _failure_reasons(
         reasons.append("source files missing: " + ", ".join(missing[:20]))
     if unexpected:
         reasons.append("unexpected source files: " + ", ".join(unexpected[:20]))
-    if designer_reason:
-        reasons.append(designer_reason)
+    if independent_reason:
+        reasons.append(independent_reason)
     if protection_error:
         reasons.append(protection_error)
     if finalization_error:
