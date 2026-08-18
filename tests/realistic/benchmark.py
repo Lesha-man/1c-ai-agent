@@ -123,9 +123,7 @@ class RealisticBenchmarkReport:
                 "tasks_run": len(self.tasks),
                 "verified_passes": sum(item.base.verified_pass for item in self.tasks),
                 "verified_pass_rate": self.verified_pass_rate,
-                "multi_attempt_successes": sum(
-                    item.multi_attempt_success for item in self.tasks
-                ),
+                "multi_attempt_successes": sum(item.multi_attempt_success for item in self.tasks),
                 "performance_cliffs": cliff_count,
             },
             "harness_gates": self.harness_gates,
