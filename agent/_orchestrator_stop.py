@@ -58,6 +58,7 @@ class _RepairStopMixin:
             )
         if action.decision in {
             CorrectiveDecision.BLOCKED,
+            CorrectiveDecision.EXTERNAL_DEPENDENCY,
             CorrectiveDecision.NEEDS_HUMAN,
             CorrectiveDecision.UNSUPPORTED,
         }:
@@ -72,14 +73,16 @@ class _RepairStopMixin:
                 return rollback
             target = {
                 CorrectiveDecision.BLOCKED: TaskStatus.BLOCKED,
+                CorrectiveDecision.EXTERNAL_DEPENDENCY: TaskStatus.BLOCKED,
                 CorrectiveDecision.NEEDS_HUMAN: TaskStatus.NEEDS_HUMAN,
                 CorrectiveDecision.UNSUPPORTED: TaskStatus.UNSUPPORTED,
             }[action.decision]
-            kind = (
-                BlockerKind.UNSUPPORTED_CAPABILITY
-                if action.decision is CorrectiveDecision.UNSUPPORTED
-                else BlockerKind.SAFETY_BOUNDARY
-            )
+            if action.decision is CorrectiveDecision.UNSUPPORTED:
+                kind = BlockerKind.UNSUPPORTED_CAPABILITY
+            elif action.decision is CorrectiveDecision.EXTERNAL_DEPENDENCY:
+                kind = BlockerKind.EXTERNAL_DEPENDENCY
+            else:
+                kind = BlockerKind.SAFETY_BOUNDARY
             state = state.transition(
                 target,
                 updated_at=now,
@@ -88,6 +91,7 @@ class _RepairStopMixin:
             return OrchestrationResult(
                 {
                     CorrectiveDecision.BLOCKED: OrchestrationDecision.BLOCKED,
+                    CorrectiveDecision.EXTERNAL_DEPENDENCY: OrchestrationDecision.BLOCKED,
                     CorrectiveDecision.NEEDS_HUMAN: OrchestrationDecision.NEEDS_HUMAN,
                     CorrectiveDecision.UNSUPPORTED: OrchestrationDecision.UNSUPPORTED,
                 }[action.decision],

@@ -5,8 +5,10 @@ from pathlib import Path
 from typing import cast
 
 from agent.change_policy import ChangeMode, MutationTarget
+from agent.orchestrator import RepairOrchestrator
 from agent.planner import Planner
 from agent.report import FinalReport, persist_final_report
+from agent.retry import RetryController
 from agent.runtime import RuntimeRunResult
 from tools.onec_docs import OfficialDocumentationProvider
 
@@ -18,6 +20,11 @@ from . import local_runtime_extension_mode as _extension
 from .local_runtime_base import LocalRuntimeError, LocalSessionFinalization
 from .local_runtime_config import LocalRuntimeConfig
 from .runtime_documentation import RuntimeDocumentationService
+from .runtime_repair_documentation import (
+    RuntimeDocumentationOrchestrator,
+    RuntimeRepairDocumentation,
+    repair_documentation_report_payload,
+)
 
 LocalRuntimeSession = _base.LocalRuntimeSession
 _LocalRecovery = _extension._LocalRecovery
@@ -198,6 +205,43 @@ def _attach_runtime_documentation(
         raise LocalRuntimeError("configured planner does not expose the documentation seam")
     cast(Planner, planner)._documentation = service
 
+    repair_documentation = RuntimeRepairDocumentation(
+        service,
+        task_dir=session.paths.task_dir,
+    )
+    orchestrator = session.runner._orchestrator
+    _bind_repair_documentation(orchestrator, repair_documentation)
+    if not isinstance(orchestrator, RuntimeDocumentationOrchestrator):
+        session.runner._orchestrator = RuntimeDocumentationOrchestrator(orchestrator)
+
+
+def _bind_repair_documentation(
+    orchestrator: object,
+    documentation: RuntimeRepairDocumentation,
+) -> None:
+    controllers: tuple[RetryController, ...]
+    if isinstance(orchestrator, RepairOrchestrator):
+        controllers = (orchestrator._retry,)
+    else:
+        base = getattr(orchestrator, "_base", None)
+        extension = getattr(orchestrator, "_extension", None)
+        if not isinstance(base, RepairOrchestrator) or not isinstance(
+            extension,
+            RepairOrchestrator,
+        ):
+            raise LocalRuntimeError("configured orchestrator does not expose the repair seam")
+        controllers = (base._retry, extension._retry)
+
+    seen: set[int] = set()
+    for controller in controllers:
+        if not isinstance(controller, RetryController):
+            raise LocalRuntimeError("configured retry controller does not expose documentation seam")
+        identity = id(controller)
+        if identity in seen:
+            continue
+        seen.add(identity)
+        controller.bind_documentation(documentation)
+
 
 def _attach_documentation_report(
     payload: dict[str, object],
@@ -206,10 +250,41 @@ def _attach_documentation_report(
 ) -> None:
     planner = session.runner._planner
     service = getattr(planner, "_documentation", None)
-    if isinstance(service, RuntimeDocumentationService):
-        documentation = service.report_payload(result.state)
-        if documentation is not None:
-            payload["official_documentation"] = documentation
+    if not isinstance(service, RuntimeDocumentationService):
+        return
+    documentation = service.report_payload(result.state)
+    repair = repair_documentation_report_payload(session.paths.task_dir)
+    if documentation is None:
+        if repair is None:
+            return
+        documentation = {
+            "schema_version": 1,
+            "requested_version": None,
+            "searches": 0,
+            "reads": 0,
+            "accepted_snippets": 0,
+            "accepted_context_bytes": 0,
+            "cache_hits": 0,
+            "wrong_version_rejections": 0,
+            "unavailable_no_result": 0,
+            "evidence": [],
+        }
+    if repair is not None:
+        documentation["repair"] = repair
+        raw_used = repair.get("materially_used_evidence_ids")
+        used = set(raw_used) if isinstance(raw_used, list) else set()
+        evidence = documentation.get("evidence")
+        if isinstance(evidence, list):
+            for item in evidence:
+                if not isinstance(item, dict):
+                    continue
+                evidence_id = item.get("evidence_id")
+                repair_used = isinstance(evidence_id, str) and evidence_id in used
+                item["materially_used_by_repair"] = repair_used
+                item["materially_used"] = bool(
+                    item.get("materially_used_by_plan") or repair_used
+                )
+    payload["official_documentation"] = documentation
 
 
 __all__ = [

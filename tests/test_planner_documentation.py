@@ -131,7 +131,7 @@ async def test_required_documentation_no_result_blocks_before_mutation() -> None
             message="no exact-version result",
         )
     )
-    model = ScriptedModel(ScriptedStep(response=_response(_documentation_request())),)
+    model = ScriptedModel((ScriptedStep(response=_response(_documentation_request())),))
 
     result = await Planner(model, tools, documentation=docs).plan(
         state,

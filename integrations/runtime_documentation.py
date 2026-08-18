@@ -385,8 +385,7 @@ def _load_state(path: Path) -> dict[str, object]:
         raise DocumentationEvidenceError("persisted documentation evidence contains duplicates")
     if (
         len(decoded) > _MAX_PERSISTED_SNIPPETS
-        or sum(len(item.text.encode("utf-8")) for item in decoded)
-        > _MAX_PERSISTED_CONTEXT_BYTES
+        or sum(len(item.text.encode("utf-8")) for item in decoded) > _MAX_PERSISTED_CONTEXT_BYTES
     ):
         raise DocumentationEvidenceError("persisted documentation evidence exceeds task budget")
     if any(
