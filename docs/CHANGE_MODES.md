@@ -1,0 +1,129 @@
+# 1C change modes
+
+The local Product Alpha runtime separates **where a task discovers the vendor/base
+configuration** from **where it is allowed to mutate source**. The base configuration remains the
+discovery source. In extension modes, a configured extension template is copied once into a
+task-owned extension source before the durable baseline is created, so base and extension files
+never share a mutable workspace.
+
+## Modes and config schema
+
+`change_mode` is a local-runtime policy, not a model hint.
+
+- `extension-first` — use the extension only when repository-owned eligibility accepts the
+  validated plan. If the plan is not extension-safe, the runtime blocks unless
+  `allow_direct_fallback` is explicitly `true`.
+- `extension-only` — never select base-configuration mutation. Unsupported plans are blocked with
+  the recorded policy reason. `allow_direct_fallback` cannot override this mode.
+- `direct` — preserve the historical single base-workspace mutation path; extension state/template
+  is not materialized for the task.
+
+Config schema versioning preserves existing durable behavior:
+
+- schema `1` is the legacy runtime contract. If `change_mode` is absent it means `direct`, and its
+  runtime identity payload remains compatible with tasks created before change modes existed;
+- schema `2` is the current contract. A newly created schema-2 config defaults to
+  `extension-first` when `change_mode` is omitted;
+- explicitly introducing extension policy through runtime overrides upgrades a legacy config to
+  schema `2` rather than silently reinterpreting schema `1`.
+
+The current repository-certified extension-safe subset is intentionally narrow: code-only/source-
+edit plans whose mutating resource is the task-owned `Ext/ManagedApplicationModule.bsl`. This is a
+managed-application client module and is exercised in the real-1C acceptance path while the
+extension remains in 1C safe attachment mode. Server common modules and every other BSL context are
+currently treated as unsupported even when the template owns the file: safe attachment does not
+execute every server-side extension method, and this runtime does not silently disable 1C safe
+mode. Metadata, form, mixed, new-object and base-dump plans are also not declared extension-safe.
+Planner/model confidence cannot expand this set. Missing certified extension paths may be treated
+as unsupported; filesystem, containment, link/reparse, corruption and other I/O errors fail closed
+and cannot authorize direct fallback.
+
+Example new local config:
+
+```json
+{
+  "schema_version": 2,
+  "change_mode": "extension-first",
+  "allow_direct_fallback": false,
+  "extension_source_root": "C:/work/my-extension-template",
+  "extension_name": "MyProjectPatch"
+}
+```
+
+`extension_source_root` is creation input, not durable task state. It must be a real directory
+separate from the mutable base workspace and task-owned destination when a new extension task is
+created. The runtime copies it into the task-owned extension scope; a task never writes the
+template itself. Resume reopens that task-owned copy and therefore does not require the original
+template to remain present. If no template is configured, an extension-first task is not silently
+converted to a direct edit.
+
+## Durable target, resume and rollback
+
+After the validated plan exists, repository policy records `change-target.json` beside durable task
+state. The record includes configured mode, effective target, accepted plan identity and reason.
+Once selected, a non-null mutation target cannot change in the same durable task. Accepted replans
+may update plan id/revision/reason while retaining that same target.
+
+The composite workspace checkpoint stores a canonical fingerprint of only the **immutable safety
+identity** (schema/task/mode/effective target), while `change-target.json` stores current accepted
+plan provenance. This permits provenance to advance without switching mutation scope. Normal resume
+requires sidecar provenance to match the latest persisted plan and the checkpoint fingerprint to
+match the immutable target.
+
+There is one deliberately narrow crash-recovery window: if `change-target.json` was durably written
+but the matching policy checkpoint was not yet saved, resume may continue only while task state is
+still pre-mutation (`EXECUTING` with no current attempt). Authoring then re-evaluates the persisted
+plan, selects the same immutable target and saves the policy checkpoint before any mutation window
+opens. Once an attempt/mutation has started, missing or mismatched checkpoint provenance fails
+closed.
+
+Legacy schema-1/direct tasks keep the historical single workspace identity and resume through the
+legacy runtime path; they are not forced through the composite `scoped-v1.*` identity parser.
+
+Base and extension sources have independent snapshot stores. Task/attempt snapshots combine both
+stores into one durable checkpoint, and rollback restores **both** scopes. Unknown 1C mutation
+state still follows the existing rule: recreate the disposable TEST before retry. If the effective
+target is the extension, reconciliation also reloads the task-owned extension into the fresh TEST,
+runs extension `CheckConfig`, then extension `UpdateDBCfg` before verification can continue. Source
+rollback never substitutes for infobase reconciliation.
+
+The public final report records `change_mode`, `mutation_target`, `change_policy_reason`,
+`change_policy_provenance` (schema version plus the current accepted plan id/revision), and
+`diff_scopes`. Base paths retain historical relative names for compatibility; extension changes are
+namespaced as `extension/...` in the public diff. Scope totals/provenance are computed structurally
+from the independent base/extension diffs, not inferred from that string prefix.
+
+## 1C verification
+
+Extension source is loaded through typed Designer operations using `-Extension <name>` only on a
+disposable TEST infobase. `LoadConfigFromFiles`, extension-scoped `CheckConfig`, and extension
+`UpdateDBCfg` require native result evidence. A timeout/cancellation/non-zero mutation result after
+the Designer process starts is treated as unknown mutation state and requires TEST recreation.
+
+The runtime does not automatically switch an attached extension out of 1C safe mode. The
+repository-owned eligibility rule therefore only selects the client module scope that is explicitly
+covered by safe-mode behavioral acceptance. Broader server-side extension support requires a
+separate trusted attachment/security policy rather than silently weakening the safe default.
+
+The real-1C acceptance path executes the same `/C` startup token twice: with only the base
+configuration the owned Enterprise process remains running until a short controlled timeout; after
+the exact task-owned extension token edit is loaded/check/updated, the extension handler terminates
+that process normally. This proves execution of the authored effective base+extension behavior; a
+successful Designer load/check/update or source dump alone is not treated as proof of the behavior
+change.
+
+This does not disable endpoint protection, kill unrelated 1C processes, or turn a successful file
+write/load exit code into completion without authoritative verification evidence.
+
+## Benchmark isolation
+
+Existing Product Alpha Golden tasks explicitly run in `direct` mode so a new runtime default cannot
+silently change the experiment they measure. Extension-first scalability/behavior belongs to
+separate extension-specific validation.
+
+## Vendor-update implications
+
+Extension-first keeps supported task edits out of the vendor/base source, which makes later vendor
+updates easier to compare and rebase operationally. It does **not** prove that an extension remains
+compatible with a newer vendor release. After a vendor update, validate the extension template
+against that exact base revision in a fresh disposable TEST before using it for new tasks.

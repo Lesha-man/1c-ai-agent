@@ -10,6 +10,7 @@ from math import isfinite
 from pathlib import Path
 from typing import Any
 
+from agent.change_policy import ChangeMode
 from agent.runtime import RuntimeControls, RuntimeIdentity
 from agent.runtime_store import config_fingerprint
 from tools.model import ModelControls
@@ -17,7 +18,11 @@ from tools.onec import OperationControls
 
 from .llm import provider_spec
 
-_CONFIG_SCHEMA_VERSION = 1
+_LEGACY_CONFIG_SCHEMA_VERSION = 1
+_CONFIG_SCHEMA_VERSION = 2
+_SUPPORTED_CONFIG_SCHEMA_VERSIONS = frozenset(
+    {_LEGACY_CONFIG_SCHEMA_VERSION, _CONFIG_SCHEMA_VERSION}
+)
 _TASK_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{7,127}$")
 _SECRET_KEYS = ("password", "secret", "token", "api_key")
 _REPARSE_POINT = 0x400
@@ -40,6 +45,10 @@ _ALLOWED_KEYS = frozenset(
         "model_timeout_seconds",
         "operation_timeout_seconds",
         "max_cycles",
+        "change_mode",
+        "allow_direct_fallback",
+        "extension_source_root",
+        "extension_name",
     }
 )
 
@@ -54,6 +63,8 @@ class LocalTaskPaths:
     workspace_state_root: Path
     onec_run_root: Path
     evidence_root: Path
+    extension_source_root: Path | None = None
+    extension_state_root: Path | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -74,15 +85,35 @@ class LocalRuntimeConfig:
     model_timeout_seconds: float = 120.0
     operation_timeout_seconds: float = 180.0
     max_cycles: int = 4
+    change_mode: ChangeMode = ChangeMode.EXTENSION_FIRST
+    allow_direct_fallback: bool = False
+    extension_source_root: Path | None = None
+    extension_name: str = "OneCAIAgent"
     schema_version: int = _CONFIG_SCHEMA_VERSION
 
     def __post_init__(self) -> None:
-        if self.schema_version != _CONFIG_SCHEMA_VERSION:
+        if self.schema_version not in _SUPPORTED_CONFIG_SCHEMA_VERSIONS:
             raise LocalRuntimeConfigError("unsupported local runtime config schema version")
+        if self.schema_version == _LEGACY_CONFIG_SCHEMA_VERSION and (
+            self.change_mode is not ChangeMode.DIRECT
+            or self.allow_direct_fallback
+            or self.extension_source_root is not None
+        ):
+            raise LocalRuntimeConfigError(
+                "schema version 1 preserves legacy direct mode; use schema version 2 for change policy"
+            )
         for name in ("provider", "model", "api_key_env", "source_origin", "source_revision"):
             value = getattr(self, name)
             if not isinstance(value, str) or not value.strip():
                 raise LocalRuntimeConfigError(f"{name} must be a non-empty string")
+        if not isinstance(self.change_mode, ChangeMode):
+            raise LocalRuntimeConfigError("change_mode must be a ChangeMode")
+        if not isinstance(self.allow_direct_fallback, bool):
+            raise LocalRuntimeConfigError("allow_direct_fallback must be a boolean")
+        extension_name = self.extension_name.strip()
+        if not re.fullmatch(r"[A-Za-zА-Яа-яЁё_][A-Za-zА-Яа-яЁё0-9_]{0,127}", extension_name):
+            raise LocalRuntimeConfigError("extension_name must be one safe 1C identifier")
+        object.__setattr__(self, "extension_name", extension_name)
         normalized_provider = self.provider.strip().casefold()
         try:
             spec = provider_spec(normalized_provider)
@@ -117,6 +148,14 @@ class LocalRuntimeConfig:
             raise LocalRuntimeConfigError("task_root must not be inside the mutable workspace")
         if self.task_root in self.workspace_root.parents:
             raise LocalRuntimeConfigError("task_root must not contain the mutable workspace")
+        if (
+            self.change_mode is not ChangeMode.DIRECT
+            and self.extension_source_root is not None
+            and _paths_overlap(self.extension_source_root, self.workspace_root)
+        ):
+            raise LocalRuntimeConfigError(
+                "extension_source_root template must be separate from the base mutable workspace"
+            )
 
     @property
     def runtime_identity(self) -> RuntimeIdentity:
@@ -135,7 +174,7 @@ class LocalRuntimeConfig:
         )
 
     def identity_payload(self) -> dict[str, object]:
-        return {
+        payload: dict[str, object] = {
             "schema_version": self.schema_version,
             "workspace_root": str(self.workspace_root),
             "task_root": str(self.task_root),
@@ -154,6 +193,20 @@ class LocalRuntimeConfig:
             "operation_timeout_seconds": self.operation_timeout_seconds,
             "max_cycles": self.max_cycles,
         }
+        if self.schema_version >= _CONFIG_SCHEMA_VERSION:
+            payload.update(
+                {
+                    "change_mode": self.change_mode.value,
+                    "allow_direct_fallback": self.allow_direct_fallback,
+                    "extension_source_root": (
+                        None
+                        if self.extension_source_root is None
+                        else str(self.extension_source_root)
+                    ),
+                    "extension_name": self.extension_name,
+                }
+            )
+        return payload
 
     def with_overrides(
         self,
@@ -168,6 +221,10 @@ class LocalRuntimeConfig:
         model_timeout_seconds: float | None = None,
         operation_timeout_seconds: float | None = None,
         max_cycles: int | None = None,
+        change_mode: ChangeMode | None = None,
+        allow_direct_fallback: bool | None = None,
+        extension_source_root: Path | None = None,
+        extension_name: str | None = None,
     ) -> LocalRuntimeConfig:
         selected_provider = self.provider if provider is None else provider.strip().casefold()
         try:
@@ -190,6 +247,22 @@ class LocalRuntimeConfig:
             if provider_changed and reasoning_effort is None
             else (self.reasoning_effort if reasoning_effort is None else reasoning_effort)
         )
+        selected_change_mode = self.change_mode if change_mode is None else change_mode
+        selected_fallback = (
+            self.allow_direct_fallback if allow_direct_fallback is None else allow_direct_fallback
+        )
+        selected_extension_source = (
+            self.extension_source_root
+            if extension_source_root is None
+            else Path(os.path.abspath(extension_source_root))
+        )
+        selected_schema = self.schema_version
+        if self.schema_version == _LEGACY_CONFIG_SCHEMA_VERSION and (
+            selected_change_mode is not ChangeMode.DIRECT
+            or selected_fallback
+            or selected_extension_source is not None
+        ):
+            selected_schema = _CONFIG_SCHEMA_VERSION
         updated = replace(
             self,
             workspace_root=(
@@ -214,6 +287,11 @@ class LocalRuntimeConfig:
                 else operation_timeout_seconds
             ),
             max_cycles=self.max_cycles if max_cycles is None else max_cycles,
+            change_mode=selected_change_mode,
+            allow_direct_fallback=selected_fallback,
+            extension_source_root=selected_extension_source,
+            extension_name=self.extension_name if extension_name is None else extension_name,
+            schema_version=selected_schema,
         )
         _validate_input_paths(updated)
         return updated
@@ -224,10 +302,12 @@ class LocalRuntimeConfig:
         root = self.task_root
         task_dir = root / task_id
         return LocalTaskPaths(
-            task_dir,
-            root / f".workspace-{task_id}",
-            root / f".onec-test-{task_id}",
-            task_dir / "evidence",
+            task_dir=task_dir,
+            workspace_state_root=root / f".workspace-{task_id}",
+            onec_run_root=root / f".onec-test-{task_id}",
+            evidence_root=task_dir / "evidence",
+            extension_source_root=root / f".extension-source-{task_id}",
+            extension_state_root=root / f".extension-workspace-{task_id}",
         )
 
 
@@ -251,7 +331,9 @@ def load_local_runtime_config(path: Path) -> LocalRuntimeConfig:
     unknown = sorted(set(value) - _ALLOWED_KEYS)
     if unknown:
         raise LocalRuntimeConfigError(f"unknown local runtime config fields: {unknown}")
-    schema = _integer(value, "schema_version", default=_CONFIG_SCHEMA_VERSION)
+    schema = _integer(value, "schema_version", default=_LEGACY_CONFIG_SCHEMA_VERSION)
+    if schema not in _SUPPORTED_CONFIG_SCHEMA_VERSIONS:
+        raise LocalRuntimeConfigError("unsupported local runtime config schema version")
     base = config_path.parent
     workspace = _path(value, "workspace_root", base=base, required=True)
     task_root = _path(value, "task_root", base=base, required=True)
@@ -276,6 +358,17 @@ def load_local_runtime_config(path: Path) -> LocalRuntimeConfig:
         raise LocalRuntimeConfigError("reasoning_effort must be a string or null")
     source_origin = _string(value, "source_origin", default="local-workspace")
     source_revision = _string(value, "source_revision", default="local")
+    default_mode = (
+        ChangeMode.DIRECT if schema == _LEGACY_CONFIG_SCHEMA_VERSION else ChangeMode.EXTENSION_FIRST
+    )
+    try:
+        change_mode = ChangeMode(_string(value, "change_mode", default=default_mode.value))
+    except ValueError as exc:
+        configured = value.get("change_mode")
+        raise LocalRuntimeConfigError(f"unsupported change_mode: {configured}") from exc
+    allow_direct_fallback = _boolean(value, "allow_direct_fallback", default=False)
+    extension_source_root = _optional_path(value, "extension_source_root", base=base)
+    extension_name = _string(value, "extension_name", default="OneCAIAgent")
     config = LocalRuntimeConfig(
         workspace_root=workspace,
         task_root=task_root,
@@ -293,6 +386,10 @@ def load_local_runtime_config(path: Path) -> LocalRuntimeConfig:
         model_timeout_seconds=_number(value, "model_timeout_seconds", default=120.0),
         operation_timeout_seconds=_number(value, "operation_timeout_seconds", default=180.0),
         max_cycles=_integer(value, "max_cycles", default=4),
+        change_mode=change_mode,
+        allow_direct_fallback=allow_direct_fallback,
+        extension_source_root=extension_source_root,
+        extension_name=extension_name,
         schema_version=schema,
     )
     _validate_input_paths(config)
@@ -307,6 +404,9 @@ def _validate_input_paths(config: LocalRuntimeConfig) -> None:
     ):
         if not _is_real_directory(path):
             raise LocalRuntimeConfigError(f"{label} must be an existing real directory: {path}")
+    # The extension template is creation input, not durable task state. Validate/copy it only
+    # while creating a scoped task so an existing task can resume from its owned copy even if
+    # the original template was moved or removed.
     if not config.python_executable.is_file():
         raise LocalRuntimeConfigError("python_executable is unavailable")
     if config.onec_executable is not None and not config.onec_executable.is_file():
@@ -328,6 +428,12 @@ def _is_real_directory(path: Path) -> bool:
         and not stat.S_ISLNK(info.st_mode)
         and not bool(getattr(info, "st_file_attributes", 0) & _REPARSE_POINT)
     )
+
+
+def _paths_overlap(left: Path, right: Path) -> bool:
+    left_abs = Path(os.path.abspath(left))
+    right_abs = Path(os.path.abspath(right))
+    return left_abs == right_abs or left_abs in right_abs.parents or right_abs in left_abs.parents
 
 
 def _path(
@@ -383,6 +489,13 @@ def _number(payload: dict[str, object], key: str, *, default: float) -> float:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise LocalRuntimeConfigError(f"{key} must be a number")
     return float(value)
+
+
+def _boolean(payload: dict[str, object], key: str, *, default: bool) -> bool:
+    value = payload.get(key, default)
+    if not isinstance(value, bool):
+        raise LocalRuntimeConfigError(f"{key} must be a boolean")
+    return value
 
 
 __all__ = [

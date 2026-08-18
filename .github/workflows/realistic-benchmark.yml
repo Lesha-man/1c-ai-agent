@@ -3,6 +3,10 @@ name: Realistic 1C Paid Benchmark
 on:
   workflow_dispatch:
     inputs:
+      product_ref:
+        description: Exact candidate full 40-hex commit SHA to validate
+        required: true
+        type: string
       config_path:
         description: Runner-local Product Alpha runtime config (prefer outside checkout)
         required: true
@@ -50,6 +54,8 @@ jobs:
     runs-on: [self-hosted, Windows, X64, onec, integration]
     timeout-minutes: 120
     environment: live-benchmark
+    permissions:
+      contents: read
     env:
       SOURCE_REPOSITORY: Stepa86/1C-Gitter
       SOURCE_REVISION: ed18d14397db05526453acdbfcdc661359c4eb97
@@ -60,13 +66,17 @@ jobs:
       MAX_WORKFLOW_INPUT_PER_CALL: '250000'
       MAX_WORKFLOW_OUTPUT_PER_CALL: '64000'
     steps:
-      - name: Require default-branch workflow definition
+      - name: Require trusted default-branch workflow and exact candidate SHA
         shell: powershell
         env:
           DISPATCH_REF: ${{ github.ref }}
+          CANDIDATE_SHA: ${{ inputs.product_ref }}
         run: |
           if ($env:DISPATCH_REF -ne "refs/heads/main") {
               throw "Dispatch this protected paid workflow from main."
+          }
+          if ($env:CANDIDATE_SHA -notmatch '^[0-9a-f]{40}$') {
+              throw "product_ref must be one full lowercase 40-hex commit SHA."
           }
 
       - name: Require explicit owner authorization
@@ -145,6 +155,33 @@ jobs:
               throw "Trusted source attestation failed."
           }
 
+      - name: Checkout exact candidate
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.product_ref }}
+          path: candidate
+          persist-credentials: false
+
+      - name: Attest exact candidate checkout
+        shell: powershell
+        working-directory: candidate
+        env:
+          EXPECTED_CANDIDATE_SHA: ${{ inputs.product_ref }}
+        run: |
+          $actual = (git rev-parse HEAD).Trim().ToLowerInvariant()
+          if ($LASTEXITCODE -ne 0 -or $actual -ne $env:EXPECTED_CANDIDATE_SHA) {
+              throw "Candidate checkout does not match exact product_ref."
+          }
+
+      - name: Install benchmark dependencies without paid credentials
+        shell: powershell
+        working-directory: candidate
+        run: |
+          python -m pip install -e ".[dev]" -r .\integrations\onec_mcp\requirements.txt
+          if ($LASTEXITCODE -ne 0) {
+              throw "Benchmark dependency install failed."
+          }
+
       - name: Start trusted paid-model budget broker
         id: broker
         shell: powershell
@@ -206,22 +243,6 @@ jobs:
               throw
           }
 
-      - name: Checkout exact main candidate
-        uses: actions/checkout@v4
-        with:
-          ref: ${{ github.sha }}
-          path: candidate
-          persist-credentials: false
-
-      - name: Install benchmark dependencies
-        shell: powershell
-        working-directory: candidate
-        run: |
-          python -m pip install -e ".[dev]" -r .\integrations\onec_mcp\requirements.txt
-          if ($LASTEXITCODE -ne 0) {
-              throw "Benchmark dependency install failed."
-          }
-
       - name: Run realistic paid benchmark
         id: run
         shell: powershell
@@ -235,8 +256,8 @@ jobs:
           OUTPUT_PER_CALL: ${{ inputs.output_token_allowance_per_call }}
           PAID_BROKER_URL: ${{ steps.broker.outputs.url }}
           PAID_BROKER_TOKEN: ${{ steps.broker.outputs.token }}
-          EXPECTED_CANDIDATE_SHA: ${{ github.sha }}
-          ONEC_REALISTIC_TRUSTED_PRODUCT_SHA: ${{ github.sha }}
+          EXPECTED_CANDIDATE_SHA: ${{ inputs.product_ref }}
+          ONEC_REALISTIC_TRUSTED_PRODUCT_SHA: ${{ inputs.product_ref }}
         run: |
           $ErrorActionPreference = "Stop"
           $output = Join-Path $env:RUNNER_TEMP (
@@ -245,7 +266,6 @@ jobs:
           if (Test-Path -LiteralPath $output) {
               throw "Refusing to reuse an existing realistic benchmark output directory."
           }
-          $source = $env:REALISTIC_SOURCE_ROOT
           $env:OPENAI_API_KEY = $env:PAID_BROKER_TOKEN
           $env:DEEPSEEK_API_KEY = $env:PAID_BROKER_TOKEN
           $env:OPENAI_PROXY_URL = $null
@@ -254,7 +274,7 @@ jobs:
           $env:ONEC_PAID_MODEL_BROKER_URL = $env:PAID_BROKER_URL
           & python .\scripts\run-realistic-benchmark.py `
               --config $env:CONFIG_PATH `
-              --source-checkout $source `
+              --source-checkout $env:REALISTIC_SOURCE_ROOT `
               --output $output `
               --product-commit $env:EXPECTED_CANDIDATE_SHA `
               --max-model-turns $env:MAX_MODEL_TURNS `
@@ -282,7 +302,7 @@ jobs:
           MAX_PAID_OUTPUT: ${{ inputs.max_paid_output_tokens }}
           INPUT_PER_CALL: ${{ inputs.input_token_allowance_per_call }}
           OUTPUT_PER_CALL: ${{ inputs.output_token_allowance_per_call }}
-          EXPECTED_CANDIDATE_SHA: ${{ github.sha }}
+          EXPECTED_CANDIDATE_SHA: ${{ inputs.product_ref }}
         run: |
           $ErrorActionPreference = "Stop"
           $output = Join-Path $env:RUNNER_TEMP (
@@ -420,3 +440,111 @@ jobs:
           path: ${{ env.REALISTIC_PAID_OUTPUT }}
           if-no-files-found: error
           retention-days: 30
+
+  follow-up-issues:
+    needs: realistic
+    if: ${{ needs.realistic.result == 'success' }}
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
+      issues: write
+    env:
+      EXPECTED_CANDIDATE_SHA: ${{ inputs.product_ref }}
+      SOURCE_REVISION: ed18d14397db05526453acdbfcdc661359c4eb97
+      SOURCE_TREE: d779930a7f302ca7e70580e0b35228c1b8125647
+    steps:
+      - name: Download attested realistic report
+        uses: actions/download-artifact@v4
+        with:
+          name: realistic-paid-results-${{ github.run_id }}-${{ github.run_attempt }}
+          path: trusted-report
+
+      - name: Create bounded deduplicated follow-up Issues
+        uses: actions/github-script@v7
+        env:
+          REPORT_PATH: trusted-report/realistic-benchmark.json
+        with:
+          script: |
+            const fs = require('fs');
+            const report = JSON.parse(fs.readFileSync(process.env.REPORT_PATH, 'utf8'));
+            const expectedSha = process.env.EXPECTED_CANDIDATE_SHA;
+            if (report.product_commit !== expectedSha) {
+              throw new Error('Downloaded report product_commit is not the trusted candidate SHA.');
+            }
+            if (report?.source?.revision !== process.env.SOURCE_REVISION ||
+                report?.source?.source_tree !== process.env.SOURCE_TREE) {
+              throw new Error('Downloaded report source provenance differs from trusted pins.');
+            }
+            if (report?.harness_passed !== true || Number(report?.aggregate?.tasks_run) < 5) {
+              throw new Error('Downloaded report did not satisfy trusted harness gates.');
+            }
+            const candidates = report.follow_up_candidates;
+            if (!Array.isArray(candidates)) {
+              throw new Error('follow_up_candidates must be an array.');
+            }
+            if (candidates.length > 10) {
+              throw new Error('follow_up_candidates exceeds the trusted task bound.');
+            }
+            const allowedCategories = new Set([
+              'product-bug',
+              'unsupported-breadth',
+              'safety-boundary',
+              'needs-human',
+              'upstream-tool',
+              'benchmark-environment',
+            ]);
+            const clean = (value, limit) => String(value ?? '')
+              .replace(/[\u0000-\u001f\u007f]+/g, ' ')
+              .replace(/\s+/g, ' ')
+              .trim()
+              .slice(0, limit);
+            const existing = await github.paginate(github.rest.issues.listForRepo, {
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              state: 'all',
+              per_page: 100,
+            });
+            for (const candidate of candidates) {
+              const taskId = clean(candidate?.task_id, 128);
+              const category = clean(candidate?.category, 64);
+              if (!/^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/.test(taskId)) {
+                throw new Error(`Unsafe follow-up task id: ${taskId}`);
+              }
+              if (!allowedCategories.has(category)) {
+                throw new Error(`Unsupported follow-up category: ${category}`);
+              }
+              if (!Array.isArray(candidate?.reasons) || candidate.reasons.length > 20) {
+                throw new Error(`Invalid follow-up reasons for ${taskId}.`);
+              }
+              const reasons = candidate.reasons.slice(0, 5)
+                .map(reason => clean(reason, 500))
+                .filter(Boolean);
+              const marker = `<!-- REALISTIC_FOLLOW_UP task=${taskId} category=${category} -->`;
+              const duplicate = existing.find(issue =>
+                !issue.pull_request && String(issue.body ?? '').includes(marker));
+              if (duplicate) {
+                continue;
+              }
+              const runUrl = `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`;
+              const body = [
+                marker,
+                'Created by the trusted realistic-benchmark post-processing job.',
+                '',
+                `Task: \`${taskId}\``,
+                `Category: \`${category}\``,
+                `Exact product commit: \`${expectedSha}\``,
+                `Workflow evidence: ${runUrl}`,
+                '',
+                'Observed reasons:',
+                ...(reasons.length ? reasons.map(reason => `- ${reason}`) : ['- No bounded reason was reported.']),
+                '',
+                'Reproduce against the exact product commit and classify the systemic gap before fixing.',
+              ].join('\n');
+              await github.rest.issues.create({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                title: `[realistic] ${taskId}: ${category}`,
+                body,
+              });
+            }

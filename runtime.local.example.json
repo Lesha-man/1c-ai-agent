@@ -1,5 +1,5 @@
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "workspace_root": "workspace",
   "task_root": "onec-runs",
   "mcp_root": "vendor/1C_mcp",
@@ -13,5 +13,7 @@
   "max_attempts": 3,
   "model_timeout_seconds": 120,
   "operation_timeout_seconds": 180,
-  "max_cycles": 4
+  "max_cycles": 4,
+  "change_mode": "extension-first",
+  "allow_direct_fallback": false
 }
