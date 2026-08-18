@@ -50,6 +50,7 @@ class RealisticTaskRecord:
     discovery: RealisticDiscoveryMetrics
     change_surface_count: int
     performance_cliffs: tuple[str, ...]
+    multi_attempt_success: bool = False
 
     def __post_init__(self) -> None:
         if (
@@ -58,12 +59,15 @@ class RealisticTaskRecord:
             or self.change_surface_count < 0
         ):
             raise ValueError("change_surface_count must be a non-negative integer")
+        if not isinstance(self.multi_attempt_success, bool):
+            raise TypeError("multi_attempt_success must be a boolean")
 
     def to_dict(self) -> dict[str, object]:
         result = dict(self.base.to_dict())
         result["discovery"] = self.discovery.to_dict()
         result["change_surface_count"] = self.change_surface_count
         result["performance_cliffs"] = list(self.performance_cliffs)
+        result["multi_attempt_success"] = self.multi_attempt_success
         return result
 
 
@@ -119,6 +123,9 @@ class RealisticBenchmarkReport:
                 "tasks_run": len(self.tasks),
                 "verified_passes": sum(item.base.verified_pass for item in self.tasks),
                 "verified_pass_rate": self.verified_pass_rate,
+                "multi_attempt_successes": sum(
+                    item.multi_attempt_success for item in self.tasks
+                ),
                 "performance_cliffs": cliff_count,
             },
             "harness_gates": self.harness_gates,
@@ -143,7 +150,8 @@ class RealisticBenchmarkReport:
             cliffs = ",".join(item.performance_cliffs) or "none"
             lines.append(
                 f"- {base.task_id}: {base.outcome}; category={base.failure_category}; "
-                f"attempts={base.attempts}; candidates={item.discovery.candidate_count}; "
+                f"attempts={base.attempts}; multi_attempt_success={item.multi_attempt_success}; "
+                f"candidates={item.discovery.candidate_count}; "
                 f"context_bytes={item.discovery.context_bytes}; changes={item.change_surface_count}; "
                 f"cliffs={cliffs}"
             )

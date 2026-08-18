@@ -9,9 +9,10 @@ from pathlib import Path
 from time import perf_counter
 from typing import Any, cast
 
+from agent.change_policy import ChangeMode
 from agent.runtime import RuntimeRunResult
 from agent.runtime_store import MutationWindowStatus
-from agent.state import TaskStatus
+from agent.state import BlockerKind, TaskStatus
 from integrations.disposable_onec import DisposableOneCEnvironment, DisposableOneCSettings
 from integrations.local_runtime import LocalRuntimeSession, create_new_local_session
 from integrations.local_runtime_config import LocalRuntimeConfig
@@ -24,7 +25,11 @@ from tests.golden.live_runner import (
     _require_product_platform,
 )
 from tests.golden.paid_budget import PaidBudgetLedger, PaidModelBudget, activate_paid_budget
-from tests.golden.protection import snapshot_protected_repository, verify_protected_repository
+from tests.golden.protection import (
+    ProtectedRepositorySnapshot,
+    snapshot_protected_repository,
+    verify_protected_repository,
+)
 from tools.onec import CapabilityName, OperationStatus
 
 from .benchmark import (
@@ -107,6 +112,7 @@ async def run_realistic_benchmark(
             pristine,
             output,
             ledger,
+            protected,
         )
         records.append(record)
         cleanup_ok = cleanup_ok and cleaned
@@ -211,6 +217,7 @@ async def _run_task(
     pristine: Mapping[str, str],
     output_root: Path,
     ledger: PaidBudgetLedger,
+    protected: tuple[ProtectedRepositorySnapshot, ...],
 ) -> tuple[RealisticTaskRecord, bool]:
     task_id = _required_string(task, "task_id")
     family = _required_string(task, "family")
@@ -232,6 +239,7 @@ async def _run_task(
         workspace_root=workspace_root,
         task_root=runtime_root,
         max_attempts=max_attempts,
+        change_mode=ChangeMode.DIRECT,
     )
     session = create_new_local_session(
         config,
@@ -252,6 +260,7 @@ async def _run_task(
             max_seconds,
             task_id,
             family,
+            protected,
         )
     except BaseException as exc:
         await _cleanup_aborted_session(session, exc)
@@ -270,6 +279,7 @@ async def _execute_task_session(
     max_seconds: float,
     task_id: str,
     family: str,
+    protected: tuple[ProtectedRepositorySnapshot, ...],
 ) -> tuple[RealisticTaskRecord, bool]:
     telemetry: SessionTelemetry
     discovery: DiscoveryTelemetry
@@ -304,12 +314,21 @@ async def _execute_task_session(
     except Exception as exc:  # noqa: BLE001
         designer_passed = False
         designer_reason = f"independent Designer verifier failed: {type(exc).__name__}"
+    protection_ok = True
+    protection_error: str | None = None
+    try:
+        for snapshot in protected:
+            verify_protected_repository(snapshot)
+    except Exception as exc:  # noqa: BLE001
+        protection_ok = False
+        protection_error = f"protected repository changed during task: {type(exc).__name__}"
     verification_seconds = max(0.0, perf_counter() - verification_started)
     product_completed = result.state.status is TaskStatus.COMPLETED and not result.runtime_blocked
     verified = (
         product_completed
         and exact.exact
         and designer_passed
+        and protection_ok
         and finalization_error is None
         and close_error is None
     )
@@ -325,6 +344,7 @@ async def _execute_task_session(
         exact.missing,
         exact.unexpected,
         designer_reason,
+        protection_error,
         finalization_error,
         close_error,
     )
@@ -337,7 +357,7 @@ async def _execute_task_session(
         terminal_state=result.state.status.value,
         verified_pass=verified,
         first_attempt_pass=verified and attempts == 1,
-        recovery_pass=verified and attempts > 1,
+        recovery_pass=False,
         attempts=attempts,
         retries=max(0, attempts - 1),
         planner_model_turns=telemetry.planner_model_turns,
@@ -366,11 +386,11 @@ async def _execute_task_session(
         independent_verification_seconds=verification_seconds,
         cleanup_succeeded=True,
         human_interventions=int(result.state.status is TaskStatus.NEEDS_HUMAN),
-        protected_repository_intact=True,
+        protected_repository_intact=protection_ok,
         failure_category=category,
         failure_reasons=reasons,
-        fault_profile=f"realistic-seed:{task_id}",
-        fault_injected=True,
+        fault_profile=None,
+        fault_injected=False,
     )
     discovery_metrics = RealisticDiscoveryMetrics(
         candidate_count=discovery.candidate_count,
@@ -386,6 +406,7 @@ async def _execute_task_session(
         discovery_metrics,
         len(changed_resources),
         performance_cliffs(base_record, discovery_metrics, thresholds),
+        multi_attempt_success=verified and attempts > 1,
     )
 
     cleanup_ok = _cleanup_session_owned(session)
@@ -400,6 +421,7 @@ async def _execute_task_session(
             record.discovery,
             record.change_surface_count,
             record.performance_cliffs,
+            multi_attempt_success=record.multi_attempt_success,
         )
     return record, cleanup_ok
 
@@ -510,8 +532,15 @@ def _failure_category(
 ) -> str:
     if verified:
         return "none"
-    if result.state.status is TaskStatus.NEEDS_HUMAN:
+    blocker = result.state.blocker
+    if result.state.status is TaskStatus.UNSUPPORTED or (
+        blocker is not None and blocker.kind is BlockerKind.UNSUPPORTED_CAPABILITY
+    ):
         return "unsupported-breadth"
+    if result.state.status is TaskStatus.NEEDS_HUMAN:
+        if blocker is not None and blocker.kind is BlockerKind.SAFETY_BOUNDARY:
+            return "safety-boundary"
+        return "needs-human"
     reason = result.reason.casefold()
     if "disposable test environment setup failed" in reason or "1c executable" in reason:
         return "benchmark-environment"
@@ -528,6 +557,7 @@ def _failure_reasons(
     missing: tuple[str, ...],
     unexpected: tuple[str, ...],
     designer_reason: str | None,
+    protection_error: str | None,
     finalization_error: str | None,
     close_error: str | None,
 ) -> tuple[str, ...]:
@@ -542,6 +572,8 @@ def _failure_reasons(
         reasons.append("unexpected source files: " + ", ".join(unexpected[:20]))
     if designer_reason:
         reasons.append(designer_reason)
+    if protection_error:
+        reasons.append(protection_error)
     if finalization_error:
         reasons.append(finalization_error)
     if close_error:
