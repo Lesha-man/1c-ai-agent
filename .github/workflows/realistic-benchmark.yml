@@ -8,7 +8,7 @@ on:
         required: true
         type: string
       config_path:
-        description: Runner-local Product Alpha runtime config (prefer outside checkout)
+        description: Runner-local Product Alpha runtime config
         required: true
         type: string
       max_model_turns:
@@ -57,40 +57,18 @@ jobs:
     permissions:
       contents: read
     env:
-      SOURCE_REPOSITORY: Stepa86/1C-Gitter
-      SOURCE_REVISION: ed18d14397db05526453acdbfcdc661359c4eb97
-      SOURCE_TREE: d779930a7f302ca7e70580e0b35228c1b8125647
+      ONEC_BIN: 'C:\Program Files\1cv8\8.3.27.1644\bin'
       MAX_WORKFLOW_TURNS: '60'
       MAX_WORKFLOW_INPUT_TOKENS: '4000000'
       MAX_WORKFLOW_OUTPUT_TOKENS: '800000'
       MAX_WORKFLOW_INPUT_PER_CALL: '250000'
       MAX_WORKFLOW_OUTPUT_PER_CALL: '64000'
     steps:
-      - name: Require trusted default-branch workflow and exact candidate SHA
+      - name: Require trusted main, exact SHA, authorization and bounded budget
         shell: powershell
         env:
-          DISPATCH_REF: ${{ github.ref }}
           CANDIDATE_SHA: ${{ inputs.product_ref }}
-        run: |
-          if ($env:DISPATCH_REF -ne "refs/heads/main") {
-              throw "Dispatch this protected paid workflow from main."
-          }
-          if ($env:CANDIDATE_SHA -notmatch '^[0-9a-f]{40}$') {
-              throw "product_ref must be one full lowercase 40-hex commit SHA."
-          }
-
-      - name: Require explicit owner authorization
-        shell: powershell
-        env:
           CONFIRM_PAID_RUN: ${{ inputs.confirm_paid_live_run }}
-        run: |
-          if ($env:CONFIRM_PAID_RUN -ne "true") {
-              throw "Realistic paid run was not explicitly authorized."
-          }
-
-      - name: Enforce workflow-owned budget ceilings
-        shell: powershell
-        env:
           REQUESTED_TURNS: ${{ inputs.max_model_turns }}
           REQUESTED_INPUT: ${{ inputs.max_paid_input_tokens }}
           REQUESTED_OUTPUT: ${{ inputs.max_paid_output_tokens }}
@@ -98,82 +76,39 @@ jobs:
           REQUESTED_OUTPUT_PER_CALL: ${{ inputs.output_token_allowance_per_call }}
         run: |
           $ErrorActionPreference = "Stop"
+          if ($env:GITHUB_REF -ne "refs/heads/main") {
+              throw "Dispatch the protected realistic workflow from main."
+          }
+          if ($env:CANDIDATE_SHA -notmatch '^[0-9a-f]{40}$') {
+              throw "product_ref must be one full lowercase 40-hex SHA."
+          }
+          if ($env:CONFIRM_PAID_RUN -ne "true") {
+              throw "Realistic paid run was not explicitly authorized."
+          }
           $turns = [int64]$env:REQUESTED_TURNS
-          $inputTokens = [int64]$env:REQUESTED_INPUT
-          $outputTokens = [int64]$env:REQUESTED_OUTPUT
-          $inputPerCall = [int64]$env:REQUESTED_INPUT_PER_CALL
-          $outputPerCall = [int64]$env:REQUESTED_OUTPUT_PER_CALL
+          $input = [int64]$env:REQUESTED_INPUT
+          $output = [int64]$env:REQUESTED_OUTPUT
+          $inputCall = [int64]$env:REQUESTED_INPUT_PER_CALL
+          $outputCall = [int64]$env:REQUESTED_OUTPUT_PER_CALL
           if (
               $turns -le 0 -or $turns -gt [int64]$env:MAX_WORKFLOW_TURNS -or
-              $inputTokens -le 0 -or
-              $inputTokens -gt [int64]$env:MAX_WORKFLOW_INPUT_TOKENS -or
-              $outputTokens -le 0 -or
-              $outputTokens -gt [int64]$env:MAX_WORKFLOW_OUTPUT_TOKENS -or
-              $inputPerCall -le 0 -or
-              $inputPerCall -gt [int64]$env:MAX_WORKFLOW_INPUT_PER_CALL -or
-              $outputPerCall -le 0 -or
-              $outputPerCall -gt [int64]$env:MAX_WORKFLOW_OUTPUT_PER_CALL -or
-              $inputPerCall -gt $inputTokens -or
-              $outputPerCall -gt $outputTokens
+              $input -le 0 -or $input -gt [int64]$env:MAX_WORKFLOW_INPUT_TOKENS -or
+              $output -le 0 -or $output -gt [int64]$env:MAX_WORKFLOW_OUTPUT_TOKENS -or
+              $inputCall -le 0 -or $inputCall -gt [int64]$env:MAX_WORKFLOW_INPUT_PER_CALL -or
+              $outputCall -le 0 -or $outputCall -gt [int64]$env:MAX_WORKFLOW_OUTPUT_PER_CALL -or
+              $inputCall -gt $input -or $outputCall -gt $output
           ) {
-              throw "Requested paid budget exceeds the owner-controlled workflow ceiling."
+              throw "Requested paid budget exceeds the trusted workflow ceiling."
           }
 
-      - name: Checkout trusted workflow policy
-        uses: actions/checkout@v4
-        with:
-          ref: ${{ github.sha }}
-          path: .trusted-policy
-          persist-credentials: false
-
-      - name: Fetch pinned realistic source with trusted policy
-        shell: powershell
-        run: |
-          $ErrorActionPreference = "Stop"
-          $sourceRoot = Join-Path $env:RUNNER_TEMP (
-              "rs-{0}-{1}" -f $env:GITHUB_RUN_ID, $env:GITHUB_RUN_ATTEMPT
-          )
-          if (Test-Path -LiteralPath $sourceRoot) {
-              throw "Refusing to reuse an existing realistic source directory."
-          }
-          "REALISTIC_SOURCE_ROOT=$sourceRoot" |
-              Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
-          python .\.trusted-policy\scripts\ci\fetch-realistic-source.py `
-              --destination $sourceRoot `
-              --expected-repository "$env:SOURCE_REPOSITORY" `
-              --expected-revision "$env:SOURCE_REVISION"
-          if ($LASTEXITCODE -ne 0) {
-              throw "Pinned realistic source download or extraction failed."
-          }
-
-      - name: Verify pinned source with trusted policy
-        shell: powershell
-        run: |
-          python .\.trusted-policy\scripts\ci\attest-realistic-source.py `
-              --source-checkout $env:REALISTIC_SOURCE_ROOT
-          if ($LASTEXITCODE -ne 0) {
-              throw "Trusted source attestation failed."
-          }
-
-      - name: Checkout exact candidate
+      - name: Checkout exact candidate before private source access
         uses: actions/checkout@v4
         with:
           ref: ${{ inputs.product_ref }}
           path: candidate
           persist-credentials: false
 
-      - name: Attest exact candidate checkout
-        shell: powershell
-        working-directory: candidate
-        env:
-          EXPECTED_CANDIDATE_SHA: ${{ inputs.product_ref }}
-        run: |
-          $actual = (git rev-parse HEAD).Trim().ToLowerInvariant()
-          if ($LASTEXITCODE -ne 0 -or $actual -ne $env:EXPECTED_CANDIDATE_SHA) {
-              throw "Candidate checkout does not match exact product_ref."
-          }
-
-      - name: Install benchmark dependencies without paid credentials
+      - name: Install candidate dependencies without private source or paid credentials
         shell: powershell
         working-directory: candidate
         run: |
@@ -182,264 +117,141 @@ jobs:
               throw "Benchmark dependency install failed."
           }
 
-      - name: Start trusted paid-model budget broker
-        id: broker
+      - name: Require clean trusted-policy destination
         shell: powershell
-        env:
-          PAID_PROXY_OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
-          PAID_PROXY_DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
-          PAID_PROXY_MAX_MODEL_TURNS: ${{ inputs.max_model_turns }}
-          PAID_PROXY_MAX_INPUT_TOKENS: ${{ inputs.max_paid_input_tokens }}
-          PAID_PROXY_MAX_OUTPUT_TOKENS: ${{ inputs.max_paid_output_tokens }}
-          PAID_PROXY_INPUT_PER_CALL: ${{ inputs.input_token_allowance_per_call }}
-          PAID_PROXY_OUTPUT_PER_CALL: ${{ inputs.output_token_allowance_per_call }}
-          PAID_PROXY_MAX_LIFETIME_SECONDS: '7200'
         run: |
-          $ErrorActionPreference = "Stop"
-          $token = [Guid]::NewGuid().ToString("N")
-          Write-Output "::add-mask::$token"
-          $ready = Join-Path $env:RUNNER_TEMP (
-              "realistic-paid-broker-{0}-{1}.json" -f $env:GITHUB_RUN_ID, $env:GITHUB_RUN_ATTEMPT
-          )
-          if (Test-Path -LiteralPath $ready) {
-              throw "Refusing to reuse an existing paid-budget broker ready file."
-          }
-          $env:PAID_PROXY_TOKEN = $token
-          $env:PAID_PROXY_READY_FILE = $ready
-          $brokerScript = Join-Path $env:GITHUB_WORKSPACE (
-              ".trusted-policy\scripts\ci\paid_model_budget_proxy.py"
-          )
-          $broker = Start-Process -FilePath "python" -ArgumentList @($brokerScript) -PassThru
-          $env:PAID_PROXY_OPENAI_API_KEY = $null
-          $env:PAID_PROXY_DEEPSEEK_API_KEY = $null
-          try {
-              $deadline = [DateTime]::UtcNow.AddSeconds(20)
-              while (-not (Test-Path -LiteralPath $ready)) {
-                  if ($broker.HasExited) {
-                      throw "Trusted paid-budget broker exited during startup."
-                  }
-                  if ([DateTime]::UtcNow -ge $deadline) {
-                      throw "Timed out starting trusted paid-budget broker."
-                  }
-                  Start-Sleep -Milliseconds 200
-                  $broker.Refresh()
-              }
-              $readyPayload = Get-Content -LiteralPath $ready -Raw | ConvertFrom-Json
-              $baseUrl = [string]$readyPayload.base_url
-              if ($baseUrl -notmatch "^http://127\.0\.0\.1:[0-9]+$") {
-                  throw "Trusted broker returned an invalid loopback endpoint."
-              }
-              "pid=$($broker.Id)" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
-              "started_ticks=$($broker.StartTime.ToUniversalTime().Ticks)" |
-                  Out-File -FilePath $env:GITHUB_OUTPUT -Append
-              "url=$baseUrl" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
-              "token=$token" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
-          }
-          catch {
-              if (-not $broker.HasExited) {
-                  Stop-Process -Id $broker.Id -Force
-                  Wait-Process -Id $broker.Id -ErrorAction SilentlyContinue
-              }
-              throw
+          if (Test-Path -LiteralPath .\.trusted-policy) {
+              throw "Candidate preparation created the trusted-policy destination."
           }
 
-      - name: Run realistic paid benchmark
-        id: run
+      - name: Checkout trusted workflow policy after candidate install
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          path: .trusted-policy
+          persist-credentials: false
+
+      - name: Prepare sole realistic source from owner CF
         shell: powershell
-        working-directory: candidate
+        env:
+          PRIVATE_CF_PROFILE: owner-real-cf
+          PRIVATE_CF_PATH: 'C:\1c-ai-sources\1Cv8.cf'
+        run: |
+          $ErrorActionPreference = "Stop"
+          $prep = Join-Path $env:RUNNER_TEMP (
+              "private-realistic-prep-{0}-{1}" -f $env:GITHUB_RUN_ID, $env:GITHUB_RUN_ATTEMPT
+          )
+          $evidence = Join-Path $env:RUNNER_TEMP (
+              "private-realistic-evidence-{0}-{1}" -f $env:GITHUB_RUN_ID, $env:GITHUB_RUN_ATTEMPT
+          )
+          foreach ($path in @($prep, $evidence)) {
+              if (Test-Path -LiteralPath $path) {
+                  throw "Refusing to reuse private realistic run state."
+              }
+              New-Item -ItemType Directory -Path $path | Out-Null
+          }
+          & .\.trusted-policy\scripts\ci\smoke-private-cf-source.ps1 `
+              -DiagnosticsDir $prep `
+              -PreservePreparedRun
+          $manifest = Join-Path $prep "private-cf-prepared-local.json"
+          if (-not (Test-Path -LiteralPath $manifest -PathType Leaf)) {
+              throw "Trusted CF preparation did not produce its local manifest."
+          }
+          "PRIVATE_CF_PREP_MANIFEST=$manifest" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "PRIVATE_CF_PREP_ROOT=$prep" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "PRIVATE_REALISTIC_EVIDENCE=$evidence" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - name: Run candidate through trusted private-source broker
+        shell: powershell
         env:
           CONFIG_PATH: ${{ inputs.config_path }}
-          MAX_MODEL_TURNS: ${{ inputs.max_model_turns }}
-          MAX_PAID_INPUT: ${{ inputs.max_paid_input_tokens }}
-          MAX_PAID_OUTPUT: ${{ inputs.max_paid_output_tokens }}
+          PRODUCT_COMMIT: ${{ inputs.product_ref }}
+          MODEL_TURNS: ${{ inputs.max_model_turns }}
+          PAID_INPUT: ${{ inputs.max_paid_input_tokens }}
+          PAID_OUTPUT: ${{ inputs.max_paid_output_tokens }}
           INPUT_PER_CALL: ${{ inputs.input_token_allowance_per_call }}
           OUTPUT_PER_CALL: ${{ inputs.output_token_allowance_per_call }}
-          PAID_BROKER_URL: ${{ steps.broker.outputs.url }}
-          PAID_BROKER_TOKEN: ${{ steps.broker.outputs.token }}
-          EXPECTED_CANDIDATE_SHA: ${{ inputs.product_ref }}
-          ONEC_REALISTIC_TRUSTED_PRODUCT_SHA: ${{ inputs.product_ref }}
+          PAID_PROXY_OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          PAID_PROXY_DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
         run: |
           $ErrorActionPreference = "Stop"
-          $output = Join-Path $env:RUNNER_TEMP (
-              "realistic-paid-{0}-{1}" -f $env:GITHUB_RUN_ID, $env:GITHUB_RUN_ATTEMPT
-          )
-          if (Test-Path -LiteralPath $output) {
-              throw "Refusing to reuse an existing realistic benchmark output directory."
-          }
-          $env:OPENAI_API_KEY = $env:PAID_BROKER_TOKEN
-          $env:DEEPSEEK_API_KEY = $env:PAID_BROKER_TOKEN
-          $env:OPENAI_PROXY_URL = $null
-          $env:NO_PROXY = "127.0.0.1,localhost"
-          $env:no_proxy = "127.0.0.1,localhost"
-          $env:ONEC_PAID_MODEL_BROKER_URL = $env:PAID_BROKER_URL
-          & python .\scripts\run-realistic-benchmark.py `
-              --config $env:CONFIG_PATH `
-              --source-checkout $env:REALISTIC_SOURCE_ROOT `
-              --output $output `
-              --product-commit $env:EXPECTED_CANDIDATE_SHA `
-              --max-model-turns $env:MAX_MODEL_TURNS `
-              --max-paid-input-tokens $env:MAX_PAID_INPUT `
-              --max-paid-output-tokens $env:MAX_PAID_OUTPUT `
-              --input-token-allowance-per-call $env:INPUT_PER_CALL `
-              --output-token-allowance-per-call $env:OUTPUT_PER_CALL `
-              --confirm-paid-live-run
-          $exitCode = $LASTEXITCODE
-          "REALISTIC_PAID_OUTPUT=$output" | Out-File -FilePath $env:GITHUB_ENV -Append
-          if ($exitCode -ne 0) {
-              throw "Realistic benchmark harness failed with exit code $exitCode."
-          }
+          & .\.trusted-policy\scripts\ci\run-private-realistic-paid.ps1 `
+              -CandidateRoot .\candidate `
+              -ConfigPath $env:CONFIG_PATH `
+              -ProductCommit $env:PRODUCT_COMMIT `
+              -PreparedManifest $env:PRIVATE_CF_PREP_MANIFEST `
+              -EvidenceRoot $env:PRIVATE_REALISTIC_EVIDENCE `
+              -MaxModelTurns ([int64]$env:MODEL_TURNS) `
+              -MaxPaidInputTokens ([int64]$env:PAID_INPUT) `
+              -MaxPaidOutputTokens ([int64]$env:PAID_OUTPUT) `
+              -InputTokenAllowancePerCall ([int64]$env:INPUT_PER_CALL) `
+              -OutputTokenAllowancePerCall ([int64]$env:OUTPUT_PER_CALL)
 
-      - name: Validate trusted paid-budget evidence and stop broker
-        if: always() && steps.broker.outputs.pid != ''
+      - name: Publish sanitized realistic summary
+        if: always()
         shell: powershell
-        env:
-          PAID_BROKER_PID: ${{ steps.broker.outputs.pid }}
-          PAID_BROKER_STARTED_TICKS: ${{ steps.broker.outputs.started_ticks }}
-          PAID_BROKER_URL: ${{ steps.broker.outputs.url }}
-          PAID_BROKER_TOKEN: ${{ steps.broker.outputs.token }}
-          MAX_MODEL_TURNS: ${{ inputs.max_model_turns }}
-          MAX_PAID_INPUT: ${{ inputs.max_paid_input_tokens }}
-          MAX_PAID_OUTPUT: ${{ inputs.max_paid_output_tokens }}
-          INPUT_PER_CALL: ${{ inputs.input_token_allowance_per_call }}
-          OUTPUT_PER_CALL: ${{ inputs.output_token_allowance_per_call }}
-          EXPECTED_CANDIDATE_SHA: ${{ inputs.product_ref }}
         run: |
-          $ErrorActionPreference = "Stop"
-          $output = Join-Path $env:RUNNER_TEMP (
-              "realistic-paid-{0}-{1}" -f $env:GITHUB_RUN_ID, $env:GITHUB_RUN_ATTEMPT
-          )
-          $proxyState = $null
-          try {
-              $process = Get-Process -Id ([int]$env:PAID_BROKER_PID) -ErrorAction Stop
-              if (
-                  $process.StartTime.ToUniversalTime().Ticks -ne
-                  [int64]$env:PAID_BROKER_STARTED_TICKS
-              ) {
-                  throw "Trusted paid-budget broker process identity changed."
-              }
-              $proxyState = Invoke-RestMethod `
-                  -Uri "$($env:PAID_BROKER_URL)/__budget" `
-                  -Method Get `
-                  -Headers @{ Authorization = "Bearer $($env:PAID_BROKER_TOKEN)" }
-          }
-          finally {
-              $process = Get-Process -Id ([int]$env:PAID_BROKER_PID) -ErrorAction SilentlyContinue
-              if (
-                  $null -ne $process -and
-                  $process.StartTime.ToUniversalTime().Ticks -eq
-                  [int64]$env:PAID_BROKER_STARTED_TICKS
-              ) {
-                  Stop-Process -Id $process.Id -Force
-                  Wait-Process -Id $process.Id -ErrorAction SilentlyContinue
-              }
-              if (-not (Test-Path -LiteralPath $output)) {
-                  New-Item -ItemType Directory -Path $output | Out-Null
-              }
-              $outputItem = Get-Item -LiteralPath $output -Force
-              if (
-                  -not $outputItem.PSIsContainer -or
-                  ($outputItem.Attributes -band [IO.FileAttributes]::ReparsePoint)
-              ) {
-                  throw "Realistic benchmark output must be a real directory."
-              }
-              "REALISTIC_PAID_OUTPUT=$output" | Out-File -FilePath $env:GITHUB_ENV -Append
-          }
-          if ($null -eq $proxyState) {
-              throw "Trusted paid-budget broker did not return accounting evidence."
-          }
-          $proxyEvidence = Join-Path $output "trusted-paid-budget-proxy.json"
-          $proxyState | ConvertTo-Json -Depth 8 |
-              Set-Content -LiteralPath $proxyEvidence -Encoding utf8
-
-          python .\.trusted-policy\scripts\ci\attest-realistic-source.py `
-              --source-checkout $env:REALISTIC_SOURCE_ROOT
-          if ($LASTEXITCODE -ne 0) {
-              throw "Candidate execution changed the pinned realistic source checkout."
+          $summary = Join-Path $env:PRIVATE_REALISTIC_EVIDENCE "trusted-realistic-summary.json"
+          if (Test-Path -LiteralPath $summary -PathType Leaf) {
+              $data = Get-Content -LiteralPath $summary -Raw | ConvertFrom-Json
+              @"
+          ### Private realistic benchmark
+          - source: ``$($data.source.profile)``
+          - cf_sha256: ``$($data.source.cf_sha256)``
+          - exact product: ``$($data.product_commit)``
+          - tasks: ``$($data.aggregate.tasks_run)``
+          - verified passes: ``$($data.aggregate.verified_passes)``
+          - verified pass rate: ``$($data.aggregate.verified_pass_rate)``
+          - harness passed: ``$($data.harness_passed)``
+          "@ | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
+          } else {
+              "Trusted private realistic summary was not produced." |
+                  Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
           }
 
-          $expected = @{
-              max_model_turns = [int64]$env:MAX_MODEL_TURNS
-              max_input_tokens = [int64]$env:MAX_PAID_INPUT
-              max_output_tokens = [int64]$env:MAX_PAID_OUTPUT
-              input_token_allowance_per_call = [int64]$env:INPUT_PER_CALL
-              output_token_allowance_per_call = [int64]$env:OUTPUT_PER_CALL
-          }
-          foreach ($name in $expected.Keys) {
-              if ([int64]$proxyState.limits.$name -ne $expected[$name]) {
-                  throw "Trusted paid-budget broker limits differ from workflow inputs."
-              }
-          }
-          if ([int64]$proxyState.dispatched_calls -gt $expected.max_model_turns) {
-              throw "Trusted broker exceeded the workflow model-turn ceiling."
-          }
-          if ([int64]$proxyState.charged.input_tokens -gt $expected.max_input_tokens) {
-              throw "Trusted broker exceeded the workflow input-token ceiling."
-          }
-          if ([int64]$proxyState.charged.output_tokens -gt $expected.max_output_tokens) {
-              throw "Trusted broker exceeded the workflow output-token ceiling."
-          }
-
-          $reportPath = Join-Path $output "realistic-benchmark.json"
-          if (-not (Test-Path -LiteralPath $reportPath)) {
-              throw "Candidate realistic benchmark did not produce its machine report."
-          }
-          $report = Get-Content -LiteralPath $reportPath -Raw | ConvertFrom-Json
-          if ([string]$report.product_commit -ne $env:EXPECTED_CANDIDATE_SHA) {
-              throw "Realistic report product commit differs from the exact candidate SHA."
-          }
-          if ([string]$report.source.revision -ne $env:SOURCE_REVISION) {
-              throw "Realistic report source revision differs from the protected pin."
-          }
-          if ([string]$report.source.source_tree -ne $env:SOURCE_TREE) {
-              throw "Realistic report source tree differs from the protected pin."
-          }
-          if ([int]$report.aggregate.tasks_run -lt 5 -or -not [bool]$report.harness_passed) {
-              throw "Realistic benchmark did not satisfy the protected harness gates."
-          }
-          $candidateBudget = $report.controls.paid_budget
-          foreach ($name in $expected.Keys) {
-              if ([int64]$candidateBudget.limits.$name -ne $expected[$name]) {
-                  throw "Candidate report paid limits differ from trusted workflow inputs."
-              }
-          }
-          if (
-              [int64]$candidateBudget.dispatched_calls -ne
-              [int64]$proxyState.dispatched_calls
-          ) {
-              throw "Candidate model dispatch count differs from trusted provider transport count."
-          }
-
-      - name: Cleanup pinned realistic source
-        if: always() && env.REALISTIC_SOURCE_ROOT != ''
+      - name: Remove local preparation manifest
+        if: always() && env.PRIVATE_CF_PREP_ROOT != ''
         shell: powershell
         run: |
           $ErrorActionPreference = "Stop"
-          $expectedRoot = [IO.Path]::GetFullPath((Join-Path $env:RUNNER_TEMP (
-              "rs-{0}-{1}" -f $env:GITHUB_RUN_ID, $env:GITHUB_RUN_ATTEMPT
-          )))
-          $actualRoot = [IO.Path]::GetFullPath($env:REALISTIC_SOURCE_ROOT)
-          if (-not $actualRoot.Equals($expectedRoot, [StringComparison]::OrdinalIgnoreCase)) {
-              throw "Refusing to clean an unexpected realistic source path."
+          $root = [IO.Path]::GetFullPath($env:PRIVATE_CF_PREP_ROOT)
+          $temp = [IO.Path]::GetFullPath($env:RUNNER_TEMP).TrimEnd('\') + '\'
+          if (-not $root.StartsWith($temp, [StringComparison]::OrdinalIgnoreCase)) {
+              throw "Refusing to clean private preparation state outside RUNNER_TEMP."
           }
-          if (Test-Path -LiteralPath $expectedRoot) {
-              $item = Get-Item -LiteralPath $expectedRoot -Force
-              if (
-                  -not $item.PSIsContainer -or
-                  ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)
-              ) {
-                  throw "Refusing to clean a non-directory or reparse-point source root."
+          if (Test-Path -LiteralPath $root) {
+              $item = Get-Item -LiteralPath $root -Force
+              if (-not $item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+                  throw "Refusing to clean unsafe private preparation state."
               }
-              Remove-Item -LiteralPath $expectedRoot -Recurse -Force
+              Remove-Item -LiteralPath $root -Recurse -Force
           }
 
-      - name: Upload realistic benchmark evidence
-        if: always() && env.REALISTIC_PAID_OUTPUT != ''
+      - name: Upload sanitized benchmark evidence only
+        if: always() && env.PRIVATE_REALISTIC_EVIDENCE != ''
         uses: actions/upload-artifact@v4
         with:
-          name: realistic-paid-results-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ env.REALISTIC_PAID_OUTPUT }}
-          if-no-files-found: error
+          name: private-realistic-results-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ env.PRIVATE_REALISTIC_EVIDENCE }}/trusted-realistic-summary.json
+          if-no-files-found: warn
           retention-days: 30
+
+      - name: Remove local sanitized evidence
+        if: always() && env.PRIVATE_REALISTIC_EVIDENCE != ''
+        shell: powershell
+        run: |
+          $root = [IO.Path]::GetFullPath($env:PRIVATE_REALISTIC_EVIDENCE)
+          $temp = [IO.Path]::GetFullPath($env:RUNNER_TEMP).TrimEnd('\') + '\'
+          if (-not $root.StartsWith($temp, [StringComparison]::OrdinalIgnoreCase)) {
+              throw "Refusing to clean private evidence outside RUNNER_TEMP."
+          }
+          if (Test-Path -LiteralPath $root) {
+              $item = Get-Item -LiteralPath $root -Force
+              if (-not $item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+                  throw "Refusing to clean unsafe private evidence."
+              }
+              Remove-Item -LiteralPath $root -Recurse -Force
+          }
 
   follow-up-issues:
     needs: realistic
@@ -451,100 +263,64 @@ jobs:
       issues: write
     env:
       EXPECTED_CANDIDATE_SHA: ${{ inputs.product_ref }}
-      SOURCE_REVISION: ed18d14397db05526453acdbfcdc661359c4eb97
-      SOURCE_TREE: d779930a7f302ca7e70580e0b35228c1b8125647
     steps:
-      - name: Download attested realistic report
+      - name: Download sanitized realistic summary
         uses: actions/download-artifact@v4
         with:
-          name: realistic-paid-results-${{ github.run_id }}-${{ github.run_attempt }}
+          name: private-realistic-results-${{ github.run_id }}-${{ github.run_attempt }}
           path: trusted-report
 
       - name: Create bounded deduplicated follow-up Issues
         uses: actions/github-script@v7
         env:
-          REPORT_PATH: trusted-report/realistic-benchmark.json
+          REPORT_PATH: trusted-report/trusted-realistic-summary.json
         with:
           script: |
             const fs = require('fs');
             const report = JSON.parse(fs.readFileSync(process.env.REPORT_PATH, 'utf8'));
             const expectedSha = process.env.EXPECTED_CANDIDATE_SHA;
-            if (report.product_commit !== expectedSha) {
-              throw new Error('Downloaded report product_commit is not the trusted candidate SHA.');
+            if (report.product_commit !== expectedSha || report?.source?.profile !== 'owner-real-cf') {
+              throw new Error('Sanitized report provenance differs from trusted inputs.');
             }
-            if (report?.source?.revision !== process.env.SOURCE_REVISION ||
-                report?.source?.source_tree !== process.env.SOURCE_TREE) {
-              throw new Error('Downloaded report source provenance differs from trusted pins.');
-            }
-            if (report?.harness_passed !== true || Number(report?.aggregate?.tasks_run) < 5) {
-              throw new Error('Downloaded report did not satisfy trusted harness gates.');
+            if (Number(report?.aggregate?.tasks_run) < 5 || Number(report?.aggregate?.tasks_run) > 10) {
+              throw new Error('Sanitized report task count is outside the benchmark bound.');
             }
             const candidates = report.follow_up_candidates;
-            if (!Array.isArray(candidates)) {
-              throw new Error('follow_up_candidates must be an array.');
+            if (!Array.isArray(candidates) || candidates.length > 10) {
+              throw new Error('Invalid sanitized follow-up list.');
             }
-            if (candidates.length > 10) {
-              throw new Error('follow_up_candidates exceeds the trusted task bound.');
-            }
-            const allowedCategories = new Set([
-              'product-bug',
-              'unsupported-breadth',
-              'safety-boundary',
-              'needs-human',
-              'upstream-tool',
-              'benchmark-environment',
+            const allowed = new Set([
+              'product-bug', 'unsupported-breadth', 'safety-boundary',
+              'needs-human', 'upstream-tool', 'benchmark-environment',
             ]);
-            const clean = (value, limit) => String(value ?? '')
-              .replace(/[\u0000-\u001f\u007f]+/g, ' ')
-              .replace(/\s+/g, ' ')
-              .trim()
-              .slice(0, limit);
             const existing = await github.paginate(github.rest.issues.listForRepo, {
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              state: 'all',
-              per_page: 100,
+              owner: context.repo.owner, repo: context.repo.repo, state: 'all', per_page: 100,
             });
-            for (const candidate of candidates) {
-              const taskId = clean(candidate?.task_id, 128);
-              const category = clean(candidate?.category, 64);
-              if (!/^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/.test(taskId)) {
-                throw new Error(`Unsafe follow-up task id: ${taskId}`);
+            for (const item of candidates) {
+              const taskId = String(item?.task_id ?? '');
+              const category = String(item?.category ?? '');
+              if (!/^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/.test(taskId) || !allowed.has(category)) {
+                throw new Error('Unsafe sanitized follow-up candidate.');
               }
-              if (!allowedCategories.has(category)) {
-                throw new Error(`Unsupported follow-up category: ${category}`);
-              }
-              if (!Array.isArray(candidate?.reasons) || candidate.reasons.length > 20) {
-                throw new Error(`Invalid follow-up reasons for ${taskId}.`);
-              }
-              const reasons = candidate.reasons.slice(0, 5)
-                .map(reason => clean(reason, 500))
-                .filter(Boolean);
               const marker = `<!-- REALISTIC_FOLLOW_UP task=${taskId} category=${category} -->`;
-              const duplicate = existing.find(issue =>
-                !issue.pull_request && String(issue.body ?? '').includes(marker));
-              if (duplicate) {
+              if (existing.some(issue => !issue.pull_request && String(issue.body ?? '').includes(marker))) {
                 continue;
               }
               const runUrl = `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`;
-              const body = [
-                marker,
-                'Created by the trusted realistic-benchmark post-processing job.',
-                '',
-                `Task: \`${taskId}\``,
-                `Category: \`${category}\``,
-                `Exact product commit: \`${expectedSha}\``,
-                `Workflow evidence: ${runUrl}`,
-                '',
-                'Observed reasons:',
-                ...(reasons.length ? reasons.map(reason => `- ${reason}`) : ['- No bounded reason was reported.']),
-                '',
-                'Reproduce against the exact product commit and classify the systemic gap before fixing.',
-              ].join('\n');
               await github.rest.issues.create({
                 owner: context.repo.owner,
                 repo: context.repo.repo,
                 title: `[realistic] ${taskId}: ${category}`,
-                body,
+                body: [
+                  marker,
+                  'Created from the sanitized trusted private-CF benchmark summary.',
+                  '',
+                  `Task: \`${taskId}\``,
+                  `Category: \`${category}\``,
+                  `Exact product commit: \`${expectedSha}\``,
+                  `Workflow evidence: ${runUrl}`,
+                  '',
+                  'Inspect runner-local diagnostics only through the trusted maintenance process.',
+                ].join('\n'),
               });
             }

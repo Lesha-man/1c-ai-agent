@@ -1,71 +1,76 @@
 # Private runner-local CF source
 
-This path validates a real owner-provided 1C configuration without committing the configuration or
-its file dump to GitHub.
-
-## Trusted profile
-
-The repository currently defines one trusted private source profile:
+The repository has exactly one realistic 1C configuration source:
 
 - profile: `owner-real-cf`
 - runner-local input: `C:\1c-ai-sources\1Cv8.cf`
 
-The path is owned by the trusted workflow. `workflow_dispatch` accepts no path input, and the private
-workflow never runs for `pull_request`. A candidate branch therefore cannot redirect the workflow to
-another runner-local file.
+`fixtures/onec` remains a small deterministic Golden regression fixture. It is not treated as a
+realistic configuration source.
 
-## Safety model
+The former public `1C-Gitter` source, fetch/provenance pipeline and source-specific task pack are
+removed. Realistic validation now starts from the owner CF only.
 
-`1Cv8.cf` is read-only input. Every run:
+## Trust boundary
+
+The CF path is fixed by trusted `main` code. No workflow input can select another filesystem path and
+no `pull_request` workflow reads the CF. Candidate code is checked out only after trusted code has
+created a disposable source copy.
+
+`1Cv8.cf` is read-only input. Trusted preparation:
 
 1. verifies the trusted root and CF are ordinary non-reparse filesystem objects;
 2. records SHA-256 of the CF;
-3. creates a new run-owned file infobase under `RUNNER_TEMP`;
+3. creates a fresh run-owned file infobase under `RUNNER_TEMP`;
 4. loads the CF with Designer `/LoadCfg`;
 5. runs `/UpdateDBCfg`;
-6. runs authoritative `/CheckConfig -ConfigLogIntegrity -Server`;
-7. dumps the effective configuration with `/DumpConfigToFiles -Format Hierarchical`;
-8. validates the dump contains real files and no reparse points;
-9. verifies the original CF SHA-256 is unchanged;
-10. deletes the entire run-owned infobase and source dump.
+6. runs `/CheckConfig -ConfigLogIntegrity -Server`;
+7. performs `/DumpConfigToFiles -Format Hierarchical` into a run-owned source directory;
+8. rejects links/reparse points and empty dumps;
+9. verifies the original CF SHA-256 did not change.
+
+The standalone `Private CF Source Smoke` always deletes the prepared TEST/source immediately. The
+protected realistic benchmark uses `-PreservePreparedRun` only long enough to run the exact candidate
+against copies derived from that source, then trusted cleanup deletes the prepared TEST/source.
 
 No production infobase is opened or modified.
 
-The workflow does **not** upload raw 1C logs, the CF, or the dumped configuration source. GitHub
-receives only a sanitized step summary containing the profile, CF hash, aggregate dumped file count
-and byte count, status, and cleanup result. Object names and source paths are intentionally omitted.
+## Confidentiality
 
-## Running
+The CF, its hierarchical dump, raw local benchmark output and local paths are never uploaded as
+GitHub artifacts. The paid realistic workflow uploads only a trusted sanitized summary containing:
 
-The workflow is `Private CF Source Smoke`.
+- source profile and CF SHA-256;
+- exact candidate commit;
+- aggregate task/pass/performance metrics;
+- aggregate paid-budget accounting;
+- bounded opaque task IDs/categories for follow-up work.
 
-It can be started manually only from trusted `main`. It also runs automatically when its own trusted
-implementation is merged to `main`, which provides one real-CF acceptance run without exposing the
-source to pull-request-controlled workflow code.
+Source object names, BSL/XML contents, changed/discovered resource paths and the local prepared-run
+manifest stay on the self-hosted runner.
 
-The self-hosted runner must have:
+## Workflows
 
-- the CF at `C:\1c-ai-sources\1Cv8.cf`;
-- 1C platform available through the repository's `ONEC_BIN` configuration;
-- enough free disk for a disposable infobase plus a full hierarchical source dump.
+`Private CF Source Smoke` validates the source ingestion path from trusted `main`.
 
-A missing local CF is an environment/setup failure, not evidence that the agent cannot solve a 1C
+`Realistic 1C Paid Benchmark` is also dispatched only from trusted `main`. It requires an exact
+candidate SHA, explicit paid-run authorization and bounded model/token limits. The trusted workflow
+prepares `owner-real-cf`, checks out the exact candidate, starts the trusted loopback paid-budget
+broker, runs the candidate against the disposable source and independently rechecks source/CF
+integrity before cleanup.
+
+A task failure is a benchmark result, not automatically an infrastructure failure. Trusted
+source/budget/provenance/cleanup failures fail the workflow. Scored task failures are recorded in the
+sanitized summary and may create bounded deduplicated follow-up Issues.
+
+## Runner requirements
+
+The self-hosted Windows runner must have:
+
+- `C:\1c-ai-sources\1Cv8.cf`;
+- the configured 1C platform installation;
+- a runner-local Product Alpha runtime config for the paid benchmark;
+- enough free disk for a disposable infobase, full hierarchical dump and per-task copies.
+
+A missing CF is a benchmark-environment/setup failure, not evidence that the agent cannot solve a 1C
 task.
-
-## Relationship to the realistic benchmark
-
-The public `1C-Gitter` benchmark remains the reproducible scored benchmark and is unchanged.
-
-The private CF smoke establishes a confidential source-ingestion path:
-
-`CF -> fresh TEST -> LoadCfg -> UpdateDBCfg -> CheckConfig -> DumpConfigToFiles -> disposable source`
-
-The script also supports a trusted `-PreservePreparedRun` mode for later private task execution.
-That mode is **not** used by the smoke workflow. It keeps the run-owned TEST/source only on the
-self-hosted runner and writes `private-cf-prepared-local.json` into a caller-owned local diagnostics
-directory with the temporary source/infobase paths. The caller must consume and clean that owned run;
-the manifest and prepared source must never be uploaded.
-
-A later private task pack or one-off disposable task should use this preparation mode rather than
-duplicating CF loading/dumping, and must add task-specific independent acceptance checks before it is
-considered a scored realistic task.
