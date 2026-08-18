@@ -32,6 +32,7 @@ from .scoped_workspace import ScopedRuntimeWorkspace
 
 _TARGET_SCHEMA_VERSION = 1
 _TARGET_FILE = "change-target.json"
+_SAFE_EXTENSION_SOURCE_PATHS = frozenset({"ext/managedapplicationmodule.bsl"})
 
 
 class ChangeModeError(RuntimeError):
@@ -359,6 +360,11 @@ def extension_eligibility(
             path = WorkspacePath(item.reference)
         except ValueError:
             return ExtensionEligibility(False, f"mutating source path is unsafe: {item.reference}")
+        if path.value.casefold() not in _SAFE_EXTENSION_SOURCE_PATHS:
+            return ExtensionEligibility(
+                False,
+                f"mutating source {item.reference} is not certified for safe extension attachment mode",
+            )
         if not workspace.extension_has(path):
             return ExtensionEligibility(
                 False,
@@ -372,7 +378,7 @@ def extension_eligibility(
         )
     return ExtensionEligibility(
         True,
-        "all mutating BSL paths already exist in the isolated task extension source",
+        "all mutating sources are repository-certified safe-mode client modules owned by the task extension",
     )
 
 

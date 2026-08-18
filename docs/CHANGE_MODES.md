@@ -27,12 +27,16 @@ Config schema versioning preserves existing durable behavior:
 - explicitly introducing extension policy through runtime overrides upgrades a legacy config to
   schema `2` rather than silently reinterpreting schema `1`.
 
-The current extension-safe subset is intentionally narrow: code-only/source-edit plans whose
-mutating resources are existing `.bsl` files in the task-owned extension source. Metadata, form,
-mixed, new-object and base-dump plans are not declared extension-safe. Planner/model confidence
-cannot expand this set. Missing extension paths may be treated as unsupported; filesystem,
-containment, link/reparse, corruption and other I/O errors fail closed and cannot authorize direct
-fallback.
+The current repository-certified extension-safe subset is intentionally narrow: code-only/source-
+edit plans whose mutating resource is the task-owned `Ext/ManagedApplicationModule.bsl`. This is a
+managed-application client module and is exercised in the real-1C acceptance path while the
+extension remains in 1C safe attachment mode. Server common modules and every other BSL context are
+currently treated as unsupported even when the template owns the file: safe attachment does not
+execute every server-side extension method, and this runtime does not silently disable 1C safe
+mode. Metadata, form, mixed, new-object and base-dump plans are also not declared extension-safe.
+Planner/model confidence cannot expand this set. Missing certified extension paths may be treated
+as unsupported; filesystem, containment, link/reparse, corruption and other I/O errors fail closed
+and cannot authorize direct fallback.
 
 Example new local config:
 
@@ -96,9 +100,17 @@ disposable TEST infobase. `LoadConfigFromFiles`, extension-scoped `CheckConfig`,
 `UpdateDBCfg` require native result evidence. A timeout/cancellation/non-zero mutation result after
 the Designer process starts is treated as unknown mutation state and requires TEST recreation.
 
-The real-1C acceptance path also executes behavior from the effective base+extension configuration
-in Enterprise; a successful load/check/update or source dump alone is not treated as proof of the
-required behavior change.
+The runtime does not automatically switch an attached extension out of 1C safe mode. The
+repository-owned eligibility rule therefore only selects the client module scope that is explicitly
+covered by safe-mode behavioral acceptance. Broader server-side extension support requires a
+separate trusted attachment/security policy rather than silently weakening the safe default.
+
+The real-1C acceptance path executes the same `/C` startup token twice: with only the base
+configuration the owned Enterprise process remains running until a short controlled timeout; after
+the exact task-owned extension token edit is loaded/check/updated, the extension handler terminates
+that process normally. This proves execution of the authored effective base+extension behavior; a
+successful Designer load/check/update or source dump alone is not treated as proof of the behavior
+change.
 
 This does not disable endpoint protection, kill unrelated 1C processes, or turn a successful file
 write/load exit code into completion without authoritative verification evidence.

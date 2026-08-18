@@ -22,6 +22,8 @@ from tests.executor_test_support import NOW, PATH, _state_and_plan
 from tools.model import DEFAULT_MODEL_CONTROLS, ModelControls
 from tools.workspace import WorkspacePath, WorkspaceSnapshot
 
+_SAFE_PATH = "Ext/ManagedApplicationModule.bsl"
+
 
 class _Author:
     async def author(
@@ -51,19 +53,38 @@ class _CheckpointStore:
         return object()
 
 
+def _safe_plan(plan: Plan) -> Plan:
+    return replace(
+        plan,
+        resources=tuple(
+            replace(item, reference=_SAFE_PATH) if item.mutating else item
+            for item in plan.resources
+        ),
+    )
+
+
 def _workspace(tmp_path: Path, *, include_source: bool = True) -> ScopedRuntimeWorkspace:
     tmp_path.mkdir(parents=True, exist_ok=True)
     base = tmp_path / "base"
     extension = tmp_path / "extension"
     base.mkdir()
     extension.mkdir()
-    target = base / PATH.value
-    target.parent.mkdir(parents=True)
-    target.write_bytes(b"base")
+
+    base_server = base / PATH.value
+    base_server.parent.mkdir(parents=True)
+    base_server.write_bytes(b"base")
+    extension_server = extension / PATH.value
+    extension_server.parent.mkdir(parents=True)
+    extension_server.write_bytes(b"extension")
+
+    base_safe = base / _SAFE_PATH
+    base_safe.parent.mkdir(parents=True, exist_ok=True)
+    base_safe.write_bytes(b"base-safe")
     if include_source:
-        ext_target = extension / PATH.value
-        ext_target.parent.mkdir(parents=True)
-        ext_target.write_bytes(b"extension")
+        extension_safe = extension / _SAFE_PATH
+        extension_safe.parent.mkdir(parents=True, exist_ok=True)
+        extension_safe.write_bytes(b"extension-safe")
+
     return ScopedRuntimeWorkspace(
         base,
         extension,
@@ -82,13 +103,29 @@ def _replanned_state(state: TaskState) -> TaskState:
     )
 
 
-def test_repository_eligibility_requires_existing_extension_owned_bsl(tmp_path: Path) -> None:
+def test_repository_eligibility_requires_certified_extension_owned_bsl(
+    tmp_path: Path,
+) -> None:
     _, plan = _state_and_plan()
-    supported = extension_eligibility(plan, _workspace(tmp_path / "yes"))
-    unsupported = extension_eligibility(plan, _workspace(tmp_path / "no", include_source=False))
+    safe_plan = _safe_plan(plan)
+    supported = extension_eligibility(safe_plan, _workspace(tmp_path / "yes"))
+    unsupported = extension_eligibility(
+        safe_plan,
+        _workspace(tmp_path / "no", include_source=False),
+    )
     assert supported.supported
     assert not unsupported.supported
+    assert _SAFE_PATH in unsupported.reason
+
+
+def test_repository_eligibility_rejects_server_common_module_even_when_owned(
+    tmp_path: Path,
+) -> None:
+    _, plan = _state_and_plan()
+    unsupported = extension_eligibility(plan, _workspace(tmp_path))
+    assert not unsupported.supported
     assert PATH.value in unsupported.reason
+    assert "safe extension attachment mode" in unsupported.reason
 
 
 @pytest.mark.asyncio
@@ -96,6 +133,7 @@ async def test_policy_author_checkpoints_extension_target_before_delegating(
     tmp_path: Path,
 ) -> None:
     state, plan = _state_and_plan()
+    plan = _safe_plan(plan)
     workspace = _workspace(tmp_path)
     workspace.create_task_baseline()
     task_dir = tmp_path / "task"
@@ -297,6 +335,7 @@ def test_resume_fails_closed_if_change_mode_changes(tmp_path: Path) -> None:
 @pytest.mark.asyncio
 async def test_resume_detects_change_target_sidecar_target_tampering(tmp_path: Path) -> None:
     state, plan = _state_and_plan()
+    plan = _safe_plan(plan)
     workspace = _workspace(tmp_path)
     workspace.create_task_baseline()
     task_dir = tmp_path / "task"
