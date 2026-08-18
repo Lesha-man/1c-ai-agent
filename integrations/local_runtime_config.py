@@ -249,9 +249,7 @@ class LocalRuntimeConfig:
         )
         selected_change_mode = self.change_mode if change_mode is None else change_mode
         selected_fallback = (
-            self.allow_direct_fallback
-            if allow_direct_fallback is None
-            else allow_direct_fallback
+            self.allow_direct_fallback if allow_direct_fallback is None else allow_direct_fallback
         )
         selected_extension_source = (
             self.extension_source_root
@@ -361,9 +359,7 @@ def load_local_runtime_config(path: Path) -> LocalRuntimeConfig:
     source_origin = _string(value, "source_origin", default="local-workspace")
     source_revision = _string(value, "source_revision", default="local")
     default_mode = (
-        ChangeMode.DIRECT
-        if schema == _LEGACY_CONFIG_SCHEMA_VERSION
-        else ChangeMode.EXTENSION_FIRST
+        ChangeMode.DIRECT if schema == _LEGACY_CONFIG_SCHEMA_VERSION else ChangeMode.EXTENSION_FIRST
     )
     try:
         change_mode = ChangeMode(_string(value, "change_mode", default=default_mode.value))
