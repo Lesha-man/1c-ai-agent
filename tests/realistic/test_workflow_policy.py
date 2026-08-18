@@ -49,7 +49,7 @@ def test_realistic_workflow_uses_short_run_owned_source_path() -> None:
     assert "Join-Path $env:RUNNER_TEMP (" in text
     assert '"rs-{0}-{1}" -f $env:GITHUB_RUN_ID, $env:GITHUB_RUN_ATTEMPT' in text
     assert '"REALISTIC_SOURCE_ROOT=$sourceRoot"' in text
-    assert text.count("--source-checkout $env:REALISTIC_SOURCE_ROOT") == 2
+    assert text.count("--source-checkout $env:REALISTIC_SOURCE_ROOT") == 3
     assert 'Join-Path $env:GITHUB_WORKSPACE "realistic-source"' not in text
     assert "Cleanup pinned realistic source" in text
     assert "$actualRoot.Equals($expectedRoot, [StringComparison]::OrdinalIgnoreCase)" in text
