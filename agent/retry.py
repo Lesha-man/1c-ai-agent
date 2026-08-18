@@ -238,9 +238,7 @@ class RetryController:
             base_chars = len(_REPAIR_POLICY) + len(context.content) + len(state.goal)
             remaining = max(
                 0,
-                _MAX_REPAIR_REQUEST_CHARS
-                - _REPAIR_CONTEXT_HEADROOM_CHARS
-                - base_chars,
+                _MAX_REPAIR_REQUEST_CHARS - _REPAIR_CONTEXT_HEADROOM_CHARS - base_chars,
             )
             documentation_budget = min(
                 _MAX_REPAIR_DOCUMENTATION_CONTEXT_CHARS,
@@ -281,9 +279,7 @@ class RetryController:
                 context = replace(
                     context,
                     evidence_ids=tuple(
-                        dict.fromkeys(
-                            (*context.evidence_ids, *documentation_context.evidence_ids)
-                        )
+                        dict.fromkeys((*context.evidence_ids, *documentation_context.evidence_ids))
                     ),
                 )
 
@@ -313,7 +309,7 @@ class RetryController:
             budget=ContextBudget(
                 max_total_chars=_MAX_REPAIR_REQUEST_CHARS,
                 max_segment_chars=26_000,
-                max_segments=8,
+                max_segments=11,
                 max_output_schema_chars=12_000,
                 max_structured_output_chars=32_768,
             ),

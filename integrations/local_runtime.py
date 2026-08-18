@@ -235,7 +235,9 @@ def _bind_repair_documentation(
     seen: set[int] = set()
     for controller in controllers:
         if not isinstance(controller, RetryController):
-            raise LocalRuntimeError("configured retry controller does not expose documentation seam")
+            raise LocalRuntimeError(
+                "configured retry controller does not expose documentation seam"
+            )
         identity = id(controller)
         if identity in seen:
             continue
@@ -281,9 +283,7 @@ def _attach_documentation_report(
                 evidence_id = item.get("evidence_id")
                 repair_used = isinstance(evidence_id, str) and evidence_id in used
                 item["materially_used_by_repair"] = repair_used
-                item["materially_used"] = bool(
-                    item.get("materially_used_by_plan") or repair_used
-                )
+                item["materially_used"] = bool(item.get("materially_used_by_plan") or repair_used)
     payload["official_documentation"] = documentation
 
 

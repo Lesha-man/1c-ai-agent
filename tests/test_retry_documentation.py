@@ -136,9 +136,7 @@ async def test_retry_preserves_plan_documentation_already_durable_in_state() -> 
 async def test_retry_documentation_safety_blocker_stops_before_model_turn() -> None:
     state, plan = _state_and_plan()
     documentation = FakeRepairDocumentation(
-        RepairDocumentationContext(
-            blocked_reason="repair documentation durable cache is malformed"
-        )
+        RepairDocumentationContext(blocked_reason="repair documentation durable cache is malformed")
     )
     model = ScriptedRepairModel([])
     controller = RetryController(model, documentation=documentation)

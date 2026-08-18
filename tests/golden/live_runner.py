@@ -391,12 +391,12 @@ def _grade_documentation(
     result = telemetry.results[-1] if telemetry.results else None
     if result is None:
         status = (
-            DocumentationStatus.SOURCE_UNAVAILABLE
-            if requested
-            else DocumentationStatus.NO_RESULT
+            DocumentationStatus.SOURCE_UNAVAILABLE if requested else DocumentationStatus.NO_RESULT
         )
         requested_version = manifest_version
-        message = telemetry.last_exception or "normal runtime did not request official documentation"
+        message = (
+            telemetry.last_exception or "normal runtime did not request official documentation"
+        )
     else:
         status = result.status
         requested_version = result.requested_version

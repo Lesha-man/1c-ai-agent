@@ -37,7 +37,7 @@ _REPAIR_SCHEMA_VERSION = 1
 _REPARSE_POINT = 0x400
 _MAX_QUERY_CHARS = 512
 _MAX_MESSAGE_CHARS = 1024
-_MAX_REPAIR_SNIPPETS = 5
+_MAX_REPAIR_SNIPPETS = 8
 _EXTERNAL_LOOKUP_STATUSES = frozenset(
     item.value for item in DocumentationStatus if item is not DocumentationStatus.SUCCEEDED
 )
@@ -89,9 +89,7 @@ class RuntimeRepairDocumentation:
             raise ValueError("repair documentation context budget cannot be negative")
 
         documentation_ids = {
-            item.evidence_id
-            for item in state.evidence
-            if item.source.startswith("official-docs:")
+            item.evidence_id for item in state.evidence if item.source.startswith("official-docs:")
         }
         plan_ids = set(plan.provenance_ids).intersection(documentation_ids)
         sidecar = _load_or_new_state(self._path)
@@ -161,9 +159,7 @@ class RuntimeRepairDocumentation:
                 query = _semantic_query(labels)
                 sidecar["lookup_used"] = True
                 sidecar["lookup_labels"] = list(labels)
-                sidecar["lookup_query_sha256"] = hashlib.sha256(
-                    query.encode("utf-8")
-                ).hexdigest()
+                sidecar["lookup_query_sha256"] = hashlib.sha256(query.encode("utf-8")).hexdigest()
                 sidecar["lookup_status"] = "in-progress"
                 sidecar["lookup_message"] = None
                 _persist_state(self._path, sidecar)
@@ -306,9 +302,7 @@ def _semantic_labels(
         if latest.failure_diagnosis:
             texts.append(latest.failure_diagnosis)
         texts.extend(
-            outcome.diagnostic or ""
-            for outcome in latest.tool_outcomes
-            if outcome.diagnostic
+            outcome.diagnostic or "" for outcome in latest.tool_outcomes if outcome.diagnostic
         )
     folded = "\n".join(texts).casefold()
     labels: list[str] = []
