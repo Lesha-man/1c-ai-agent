@@ -35,6 +35,7 @@ def test_private_cf_workflow_never_uploads_private_source_or_diagnostics() -> No
     assert "Publish sanitized private CF summary" in text
     assert "Remove local sanitized evidence" in text
     assert "persist-credentials: false" in text
+    assert "-PreservePreparedRun" not in text
 
 
 def test_private_cf_script_is_fixed_profile_fail_closed_and_read_only() -> None:
@@ -62,6 +63,8 @@ def test_private_cf_script_uses_fresh_test_and_authoritative_designer_phases() -
     assert "1Cv8.1CD" in text
     assert "Configuration.xml" in text
     assert "Remove-OwnedRunRoot" in text
+    assert "[switch]$PreservePreparedRun" in text
+    assert "private-cf-prepared-local.json" in text
 
 
 def test_private_cf_summary_excludes_source_path_and_object_names() -> None:

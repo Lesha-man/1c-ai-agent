@@ -3,7 +3,8 @@ param(
     [string]$CfPath = $env:PRIVATE_CF_PATH,
     [string]$Profile = $env:PRIVATE_CF_PROFILE,
     [string]$DiagnosticsDir = "",
-    [int]$PhaseTimeoutMilliseconds = 1800000
+    [int]$PhaseTimeoutMilliseconds = 1800000,
+    [switch]$PreservePreparedRun
 )
 
 $ErrorActionPreference = "Stop"
@@ -254,9 +255,27 @@ try {
         throw "Private CF source changed during validation."
     }
 
-    $phase = "cleanup"
-    Remove-OwnedRunRoot
-    $cleanup = "success"
+    if ($PreservePreparedRun) {
+        if ([string]::IsNullOrWhiteSpace($DiagnosticsDir)) {
+            throw "PreservePreparedRun requires a local diagnostics directory."
+        }
+        [ordered]@{
+            schema_version = 1
+            profile = $ExpectedProfile
+            cf_sha256 = $afterHash
+            run_root = $RunRoot
+            source_root = $dumpDir
+            infobase_path = $infobaseDir
+        } | ConvertTo-Json -Depth 3 |
+            Set-Content -LiteralPath (
+                Join-Path $DiagnosticsDir "private-cf-prepared-local.json"
+            ) -Encoding UTF8
+        $cleanup = "deferred"
+    } else {
+        $phase = "cleanup"
+        Remove-OwnedRunRoot
+        $cleanup = "success"
+    }
 }
 catch {
     $failure = $_
@@ -292,7 +311,11 @@ finally {
 if ($null -ne $failure) {
     throw "Private CF source smoke failed in phase '$phase'."
 }
-if ($cleanup -ne "success") {
+if ($cleanup -notin @("success", "deferred")) {
     throw "Private CF source cleanup failed."
 }
-Write-Host "Private CF source smoke passed for trusted profile '$ExpectedProfile'."
+if ($PreservePreparedRun) {
+    Write-Host "Private CF source preparation passed for trusted profile '$ExpectedProfile'."
+} else {
+    Write-Host "Private CF source smoke passed for trusted profile '$ExpectedProfile'."
+}

@@ -60,5 +60,12 @@ The private CF smoke establishes a confidential source-ingestion path:
 
 `CF -> fresh TEST -> LoadCfg -> UpdateDBCfg -> CheckConfig -> DumpConfigToFiles -> disposable source`
 
-A later private task pack or one-off disposable task should reuse this preparation sequence, but must
-add task-specific independent acceptance checks before it is considered a scored realistic task.
+The script also supports a trusted `-PreservePreparedRun` mode for later private task execution.
+That mode is **not** used by the smoke workflow. It keeps the run-owned TEST/source only on the
+self-hosted runner and writes `private-cf-prepared-local.json` into a caller-owned local diagnostics
+directory with the temporary source/infobase paths. The caller must consume and clean that owned run;
+the manifest and prepared source must never be uploaded.
+
+A later private task pack or one-off disposable task should use this preparation mode rather than
+duplicating CF loading/dumping, and must add task-specific independent acceptance checks before it is
+considered a scored realistic task.
