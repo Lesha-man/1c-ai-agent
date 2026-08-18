@@ -20,17 +20,31 @@ ROOT = Path(__file__).resolve().parents[2]
 BASE_FIXTURE = ROOT / "fixtures" / "onec" / "TestConfiguration"
 EXTENSION_FIXTURE = ROOT / "fixtures" / "onec" / "TestExtension"
 EXTENSION_NAME = "OneCAITestExtension"
-MODULE = SourcePath("CommonModules/М/Ext/Module.bsl")
+MODULE = SourcePath("Ext/ManagedApplicationModule.bsl")
 _BEHAVIOR_PREFIX = "ONEC_AI_BEHAVIOR="
-_BEHAVIOR_PROBE = """Процедура ПередНачаломРаботыСистемы(Отказ)
+_BASE_BEHAVIOR_PROBE = """Процедура ПередНачаломРаботыСистемы(Отказ)
 \tПрефикс = \"ONEC_AI_BEHAVIOR=\";
 \tЕсли Лев(ПараметрЗапуска, СтрДлина(Префикс)) = Префикс Тогда
 \t\tПутьРезультата = Сред(ПараметрЗапуска, СтрДлина(Префикс) + 1);
 \t\tЗапись = Новый ЗаписьТекста(ПутьРезультата, КодировкаТекста.UTF8);
-\t\tЗапись.ЗаписатьСтроку(М.ЗначениеФикстуры());
+\t\tЗапись.ЗаписатьСтроку(\"baseline\");
 \t\tЗапись.Закрыть();
 \t\tЗавершитьРаботуСистемы();
 \tКонецЕсли;
+КонецПроцедуры
+"""
+_EXTENSION_BEHAVIOR_PROBE = """&Вместо(\"ПередНачаломРаботыСистемы\")
+Процедура OneCAITest_ПередНачаломРаботыСистемы(Отказ)
+\tПрефикс = \"ONEC_AI_BEHAVIOR=\";
+\tЕсли Лев(ПараметрЗапуска, СтрДлина(Префикс)) = Префикс Тогда
+\t\tПутьРезультата = Сред(ПараметрЗапуска, СтрДлина(Префикс) + 1);
+\t\tЗапись = Новый ЗаписьТекста(ПутьРезультата, КодировкаТекста.UTF8);
+\t\tЗапись.ЗаписатьСтроку(\"extension\");
+\t\tЗапись.Закрыть();
+\t\tЗавершитьРаботуСистемы();
+\t\tВозврат;
+\tКонецЕсли;
+\tПродолжитьВызов(Отказ);
 КонецПроцедуры
 """
 
@@ -81,10 +95,6 @@ async def _execute_effective_behavior(
     assert not outcome.timed_out
     assert not outcome.cancelled
     assert outcome.termination_confirmed
-    # The startup probe writes the executed extension result and explicitly terminates the
-    # Enterprise client. The authoritative behavior assertion is the evidence file produced by
-    # the effective base+extension configuration; a process exit-code convention is not used as
-    # a substitute for that behavioral evidence.
     assert result_path.is_file(), "Enterprise startup probe did not execute; /Out tail: " + (
         log_path.read_text(encoding="utf-8", errors="replace")[-4000:]
         if log_path.is_file()
@@ -103,14 +113,23 @@ async def test_extension_edit_executes_effective_behavior_without_mutating_base_
     extension_source = tmp_path / "extension-source"
     shutil.copytree(BASE_FIXTURE, base_source)
     shutil.copytree(EXTENSION_FIXTURE, extension_source)
-    # Root configuration modules live under Ext/ in a hierarchical source dump. Keep this probe
-    # test-only, but place it where Designer actually loads the managed application module.
-    ext_root = base_source / "Ext"
-    ext_root.mkdir()
-    (ext_root / "ManagedApplicationModule.bsl").write_text(
-        _BEHAVIOR_PROBE,
+
+    # Root modules are external properties under Ext/ in a hierarchical source dump. Use a
+    # managed-application method for the behavior probe because client methods remain eligible
+    # for module extension in safe attachment mode; server common-module interception does not.
+    base_ext = base_source / "Ext"
+    extension_ext = extension_source / "Ext"
+    base_ext.mkdir()
+    extension_ext.mkdir()
+    (base_ext / "ManagedApplicationModule.bsl").write_text(
+        _BASE_BEHAVIOR_PROBE,
         encoding="utf-8",
     )
+    (extension_ext / "ManagedApplicationModule.bsl").write_text(
+        _EXTENSION_BEHAVIOR_PROBE,
+        encoding="utf-8",
+    )
+
     base_before = _tree_digest(base_source)
     workspace = ScopedRuntimeWorkspace(
         base_source,
@@ -194,10 +213,10 @@ async def test_extension_edit_executes_effective_behavior_without_mutating_base_
         )
         assert outcome.exit_code == 0
         assert result_path.read_text(encoding="utf-8-sig").strip() == "0"
-        dumped_module = dump_root / "CommonModules" / "М" / "Ext" / "Module.bsl"
+        dumped_module = dump_root / "Ext" / "ManagedApplicationModule.bsl"
         dumped = dumped_module.read_text(encoding="utf-8-sig")
-        assert "OneCAITest_ЗначениеФикстуры" in dumped
-        assert 'Возврат "extension-e2e";' in dumped
+        assert 'Вместо("ПередНачаломРаботыСистемы")' in dumped
+        assert 'Запись.ЗаписатьСтроку("extension-e2e");' in dumped
         assert _tree_digest(base_source) == base_before
     finally:
         if environment.settings.run_root.exists():
