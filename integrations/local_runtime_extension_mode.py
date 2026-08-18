@@ -15,6 +15,7 @@ from agent.runtime import RuntimeRunResult
 from agent.runtime_store import TaskRunStore
 from agent.state import TaskState
 from tools.onec import DEFAULT_CONTROLS, OneCTools, OperationControls
+from tools.workspace import Workspace
 
 from . import local_runtime_base as _base
 from .change_mode import ChangeModeError, ChangeTargetStore, PolicyAwareInitialAuthor
@@ -38,10 +39,10 @@ class _LocalRecovery(_base._LocalRecovery):
     def __init__(
         self,
         environment: DisposableOneCEnvironment,
-        tools: ChangeModeOneCTools,
+        tools: ProductOneCTools | ChangeModeOneCTools,
         config: LocalRuntimeConfig,
         paths: LocalTaskPaths,
-        workspace: ScopedRuntimeWorkspace,
+        workspace: Workspace,
         bindings: _base._EnvironmentBindings,
     ) -> None:
         # The base recovery only requires replace_test_environment from _tools; the
@@ -282,7 +283,7 @@ def _upgrade_session(
     workspace: ScopedRuntimeWorkspace,
 ) -> LocalRuntimeSession:
     base_recovery = session.recovery
-    base_tools = cast(ProductOneCTools, base_recovery._tools)
+    base_tools = base_recovery._tools
     extension = _extension_adapter(
         session.config,
         session.paths,
