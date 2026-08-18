@@ -68,9 +68,9 @@ def test_private_cf_script_uses_fresh_test_and_authoritative_designer_phases() -
     assert "private-cf-prepared-local.json" in text
 
 
-def test_private_cf_summary_excludes_source_path_and_object_names() -> None:
+def test_private_cf_published_summary_excludes_source_path_and_object_names() -> None:
     text = _script_text()
-    summary = text[text.index("[ordered]@{") :]
+    summary = text[text.rindex("[ordered]@{") :]
     assert "cf_path" not in summary
     assert "source_root" not in summary
     assert "object_names" not in summary
