@@ -166,8 +166,12 @@ class ScopedRuntimeWorkspace:
     def extension_has(self, path: WorkspacePath) -> bool:
         try:
             self._extension.read_bytes(path)
-        except WorkspaceError:
-            return False
+        except WorkspaceError as exc:
+            if exc.kind is WorkspaceErrorKind.READ_FAILED and isinstance(
+                exc.__cause__, FileNotFoundError
+            ):
+                return False
+            raise
         return True
 
     def create_task_baseline(self) -> WorkspaceSnapshot:
@@ -232,6 +236,29 @@ class ScopedRuntimeWorkspace:
         if len(patch) > max_patch_chars:
             patch = patch[:max_patch_chars]
         return WorkspaceDiff(snapshot.snapshot_id, stats, patch, truncated)
+
+    def diff_scope_summary(self, snapshot: WorkspaceSnapshot) -> dict[str, object]:
+        """Report scope provenance structurally, never by parsing namespaced path strings."""
+
+        base_snapshot, extension_snapshot, _ = _split_snapshot(
+            snapshot,
+            self._base.workspace_id,
+            self._extension.workspace_id,
+        )
+        base = self._base.diff(base_snapshot, max_patch_chars=1)
+        extension = self._extension.diff(extension_snapshot, max_patch_chars=1)
+        base_paths = [item.path.value for item in base.stats]
+        extension_paths = [f"{_EXTENSION_PREFIX}/{item.path.value}" for item in extension.stats]
+        return {
+            MutationTarget.BASE_CONFIGURATION.value: {
+                "changed_files": len(base_paths),
+                "paths": base_paths,
+            },
+            MutationTarget.EXTENSION.value: {
+                "changed_files": len(extension_paths),
+                "paths": extension_paths,
+            },
+        }
 
     def rollback_attempt(self, snapshot: WorkspaceSnapshot) -> None:
         base_snapshot, extension_snapshot, _ = _split_snapshot(
@@ -317,16 +344,25 @@ def copy_extension_source(template_root: Path | None, destination: Path) -> None
             WorkspaceErrorKind.INVALID_PATH,
             f"task extension parent is unavailable: {parent}",
         )
+
+    source: Path | None = None
+    if template_root is not None:
+        source = Path(os.path.abspath(template_root))
+        if not _real_directory(source):
+            raise WorkspaceError(
+                WorkspaceErrorKind.INVALID_PATH,
+                f"extension template must be a real directory: {source}",
+            )
+        if _paths_overlap(source, destination):
+            raise WorkspaceError(
+                WorkspaceErrorKind.INVALID_PATH,
+                "extension template must not overlap the task-owned destination",
+            )
+
     destination.mkdir()
-    if template_root is None:
+    if source is None:
         return
 
-    source = Path(os.path.abspath(template_root))
-    if not _real_directory(source):
-        raise WorkspaceError(
-            WorkspaceErrorKind.INVALID_PATH,
-            f"extension template must be a real directory: {source}",
-        )
     try:
         for current, directories, filenames in os.walk(source, followlinks=False):
             current_path = Path(current)
@@ -529,6 +565,12 @@ def _real_directory(path: Path) -> bool:
     except OSError:
         return False
     return stat.S_ISDIR(info.st_mode) and not _link_like(info)
+
+
+def _paths_overlap(left: Path, right: Path) -> bool:
+    left_abs = Path(os.path.abspath(left))
+    right_abs = Path(os.path.abspath(right))
+    return left_abs == right_abs or left_abs in right_abs.parents or right_abs in left_abs.parents
 
 
 def _link_like(info: os.stat_result) -> bool:

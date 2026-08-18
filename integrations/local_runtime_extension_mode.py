@@ -14,7 +14,7 @@ from agent.report import FinalReport, ToolReportProvenance, persist_final_report
 from agent.runtime import RuntimeRunResult
 from agent.runtime_store import TaskRunStore
 from agent.state import TaskState
-from tools.onec import DEFAULT_CONTROLS, OneCTools, OperationControls
+from tools.onec import DEFAULT_CONTROLS, OneCTools, OperationControls, OperationStatus
 from tools.workspace import Workspace
 
 from . import local_runtime_base as _base
@@ -44,6 +44,7 @@ class _LocalRecovery(_base._LocalRecovery):
         paths: LocalTaskPaths,
         workspace: Workspace,
         bindings: _base._EnvironmentBindings,
+        extension: OneCExtensionAdapter | None = None,
     ) -> None:
         # The base recovery only requires replace_test_environment from _tools; the
         # change-mode router intentionally preserves that exact semantic surface.
@@ -55,6 +56,7 @@ class _LocalRecovery(_base._LocalRecovery):
             workspace,
             bindings,
         )
+        self._extension = extension
 
     async def _recreate_test_environment(self, controls: OperationControls) -> None:
         await self._bindings.mcp.close()
@@ -70,6 +72,30 @@ class _LocalRecovery(_base._LocalRecovery):
         )
         self._tools.replace_test_environment(mcp=bindings.mcp, cli=bindings.cli)
         self._bindings = bindings
+
+        if (
+            isinstance(self._workspace, ScopedRuntimeWorkspace)
+            and self._workspace.mutation_target is MutationTarget.EXTENSION
+        ):
+            if self._extension is None:
+                raise _base.LocalRuntimeError(
+                    "cannot reconcile extension mutation without the task-owned extension adapter"
+                )
+            loaded = await self._extension.reload_source(controls)
+            if loaded.status is not OperationStatus.SUCCEEDED:
+                raise _base.LocalRuntimeError(
+                    "failed reloading the task-owned extension after TEST recreation"
+                )
+            checked = await self._extension.check_configuration(controls)
+            if checked.status is not OperationStatus.SUCCEEDED:
+                raise _base.LocalRuntimeError(
+                    "reloaded extension failed CheckConfig after TEST recreation"
+                )
+            updated = await self._extension.update_database(controls)
+            if updated.status is not OperationStatus.SUCCEEDED:
+                raise _base.LocalRuntimeError(
+                    "reloaded extension failed UpdateDBCfg after TEST recreation"
+                )
 
 
 class _RoutingOrchestrator:
@@ -142,6 +168,13 @@ class LocalRuntimeSession(_base.LocalRuntimeSession):
             for attempt in attempts:
                 if isinstance(attempt, dict):
                     attempt["mutation_target"] = mutation_target
+        if isinstance(self.workspace, ScopedRuntimeWorkspace):
+            diff_scopes = self.workspace.diff_scope_summary(self.store.load_manifest().baseline)
+        else:
+            diff_scopes = {
+                MutationTarget.BASE_CONFIGURATION.value: {"changed_files": 0, "paths": []},
+                MutationTarget.EXTENSION.value: {"changed_files": 0, "paths": []},
+            }
         payload.update(
             {
                 "change_mode": mode.value,
@@ -156,7 +189,7 @@ class LocalRuntimeSession(_base.LocalRuntimeSession):
                         "plan_revision": target.plan_revision,
                     }
                 ),
-                "diff_scopes": _diff_scope_summary(payload.get("diff", {})),
+                "diff_scopes": diff_scopes,
             }
         )
         report = FinalReport(payload)
@@ -298,6 +331,7 @@ def _upgrade_session(
         session.paths,
         workspace,
         base_recovery._bindings,
+        extension,
     )
 
     runner = session.runner
@@ -367,39 +401,6 @@ def _extension_task_paths(paths: LocalTaskPaths) -> tuple[Path, Path]:
     if paths.extension_source_root is None or paths.extension_state_root is None:
         raise _base.LocalRuntimeError("local task paths do not define isolated extension scopes")
     return paths.extension_source_root, paths.extension_state_root
-
-
-def _diff_scope_summary(diff: object) -> dict[str, object]:
-    if not isinstance(diff, dict):
-        return {
-            MutationTarget.BASE_CONFIGURATION.value: {"changed_files": 0, "paths": []},
-            MutationTarget.EXTENSION.value: {"changed_files": 0, "paths": []},
-        }
-    stats = diff.get("stats")
-    if not isinstance(stats, list):
-        stats = []
-    base: list[str] = []
-    extension: list[str] = []
-    for item in stats:
-        if not isinstance(item, dict):
-            continue
-        path = item.get("path")
-        if not isinstance(path, str):
-            continue
-        if path.startswith("extension/"):
-            extension.append(path)
-        else:
-            base.append(path)
-    return {
-        MutationTarget.BASE_CONFIGURATION.value: {
-            "changed_files": len(base),
-            "paths": base,
-        },
-        MutationTarget.EXTENSION.value: {
-            "changed_files": len(extension),
-            "paths": extension,
-        },
-    }
 
 
 __all__ = [

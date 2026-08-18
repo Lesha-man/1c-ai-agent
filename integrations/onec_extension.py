@@ -160,6 +160,29 @@ class OneCExtensionAdapter:
                 )
         return await self._execute(CapabilityName.LOAD_CHANGES, scope, controls)
 
+    async def reload_source(
+        self,
+        controls: OperationControls = DEFAULT_CONTROLS,
+    ) -> OperationResult[None]:
+        """Reload the complete task-owned extension after a fresh TEST recreation."""
+
+        if not self.settings.disposable_test_infobase:
+            return _failure(
+                CapabilityName.LOAD_CHANGES,
+                OperationScope.full(),
+                OperationStatus.FAILED,
+                FailureKind.INVALID_INPUT,
+                Retryability.NEVER,
+                MutationState.NOT_MUTATED,
+                "extension reload is restricted to disposable TEST infobases",
+                0.0,
+            )
+        return await self._execute(
+            CapabilityName.LOAD_CHANGES,
+            OperationScope.full(),
+            controls,
+        )
+
     async def check_configuration(
         self,
         controls: OperationControls = DEFAULT_CONTROLS,
