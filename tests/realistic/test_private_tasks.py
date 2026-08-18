@@ -13,7 +13,7 @@ from tests.realistic.private_tasks import (
 
 def _write(path: Path, text: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(text, encoding="utf-8")
+    path.write_bytes(text.replace("\n", "\r\n").encode("utf-8"))
 
 
 def _source(tmp_path: Path) -> Path:
@@ -68,7 +68,7 @@ def _source(tmp_path: Path) -> Path:
     _write(
         root / "Catalogs" / "Items.xml",
         """<?xml version="1.0" encoding="UTF-8"?>
-<MetaDataObject><Catalog><Properties><Name>Items</Name></Properties></Catalog></MetaDataObject>
+<MetaDataObject><Catalog><Properties><Name>Items</Name><Synonym><v8:content>Товары</v8:content></Synonym></Properties></Catalog></MetaDataObject>
 """,
     )
     return root
@@ -96,6 +96,9 @@ def test_private_source_derives_required_six_task_families(tmp_path: Path) -> No
         "rt-05-metadata",
         "rt-06-ambiguous",
     ]
+    metadata = next(task for task in tasks if task["family"] == "metadata")
+    assert "<Name>" not in metadata["mutation"]["before"]
+    assert "BenchmarkBroken" in metadata["mutation"]["after"]
 
 
 def test_each_derived_task_is_seeded_in_fresh_copy_without_mutating_source(

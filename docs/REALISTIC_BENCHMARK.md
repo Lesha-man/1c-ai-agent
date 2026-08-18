@@ -29,20 +29,22 @@ No configuration object names, source manifest, or task pack are committed for t
 private source. `tests/realistic/private_tasks.py` derives six deterministic repairs
 from the prepared hierarchical tree at run time:
 
-- localized BSL syntax defect;
+- localized user-facing BSL text corruption;
 - inverted boundary/business-rule comparison;
 - premature return in a shared common module;
 - premature return in a managed-form module;
-- metadata identifier corruption;
+- metadata synonym corruption;
 - ambiguous duplicate-procedure target.
 
 The task IDs are stable opaque IDs. Object names and paths exist only inside
 runner-local task state/raw reports and are never copied to the GitHub artifact.
 
 Each task starts from a fresh copy of the pristine prepared source. The harness applies
-one deterministic seed mutation, runs Product Alpha in `ChangeMode.DIRECT`, and grades
-the result against the byte-hash oracle of the complete pristine source tree. A
-successful edit/load exit code is not sufficient.
+one deterministic, syntactically loadable seed mutation, runs Product Alpha in
+`ChangeMode.DIRECT`, and grades the result against the byte-hash oracle of the complete
+pristine source tree. The task bootstrap itself must create and update a fresh TEST
+infobase before Product Alpha can act. A successful edit/load exit code is not
+sufficient.
 
 ## Verification
 
