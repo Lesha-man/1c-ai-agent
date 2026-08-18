@@ -23,7 +23,7 @@ from agent.change_policy import (
     select_change_target,
 )
 from agent.runtime_store import RuntimeStoreError
-from agent.state import TaskState
+from agent.state import TaskState, TaskStatus
 from tools.model import DEFAULT_MODEL_CONTROLS, ModelControls
 from tools.onec import CapabilityName
 from tools.workspace import WorkspaceError, WorkspacePath, WorkspaceSnapshot
@@ -153,7 +153,13 @@ class ChangeTargetStore:
                     raise ChangeModeError(
                         "resume/change policy would select a different durable mutation target"
                     )
-                return current
+                if current.plan_id == plan.plan_id and current.plan_revision > plan.revision:
+                    raise ChangeModeError("change-target state is ahead of the persisted plan")
+                # Target identity is immutable, but every accepted replan owns fresh durable
+                # provenance. Rewriting this sidecar is safe because the checkpoint fingerprint
+                # intentionally binds only the immutable target identity.
+                self._write(requested)
+                return requested
             if current.plan_id == plan.plan_id and current.plan_revision > plan.revision:
                 raise ChangeModeError("change-target state is ahead of the persisted plan")
         self._write(requested)
@@ -173,28 +179,29 @@ class ChangeTargetStore:
             return None
         if current.task_id != state.task_id or current.change_mode is not mode:
             raise ChangeModeError("change mode changed since the durable task selected its target")
+        if not state.plan_revisions:
+            raise ChangeModeError("durable change target exists without persisted plan provenance")
+        latest = state.plan_revisions[-1]
+        latest_identity = (latest.plan_id, latest.revision)
+        current_identity = (current.plan_id, current.plan_revision)
         if current.mutation_target is None:
             if workspace.policy_fingerprint is not None:
                 raise ChangeModeError("blocked change target cannot own a mutation checkpoint")
-            if not state.plan_revisions:
-                raise ChangeModeError(
-                    "durable blocked target exists without persisted plan provenance"
-                )
-            latest = state.plan_revisions[-1]
-            if (current.plan_id, current.plan_revision) != (latest.plan_id, latest.revision):
+            if current_identity != latest_identity:
                 raise ChangeModeError(
                     "durable blocked target does not match the latest persisted plan provenance"
                 )
             return current
+
         if not any(
             item.plan_id == current.plan_id and item.revision == current.plan_revision
             for item in state.plan_revisions
         ):
             raise ChangeModeError("selected mutation target has no durable plan provenance")
-        fingerprint = change_target_fingerprint(current)
-        if workspace.policy_fingerprint != fingerprint:
+        safe_pre_mutation = _safe_pre_mutation_state(state)
+        if current_identity != latest_identity and not safe_pre_mutation:
             raise ChangeModeError(
-                "durable change target disagrees with checkpointed policy provenance"
+                "selected mutation target does not match the latest persisted plan provenance"
             )
         if mode is ChangeMode.DIRECT and (
             current.mutation_target is not MutationTarget.BASE_CONFIGURATION
@@ -204,6 +211,22 @@ class ChangeTargetStore:
             current.mutation_target is not MutationTarget.EXTENSION
         ):
             raise ChangeModeError("extension-only mode cannot resume a base mutation target")
+
+        fingerprint = change_target_fingerprint(current)
+        if workspace.policy_fingerprint is None:
+            # Crash window: change-target.json was durably replaced but the corresponding
+            # checkpoint was not. Only the pre-mutation authoring phase may continue here.
+            # Leave the old checkpoint untouched; authoring will re-evaluate the latest plan,
+            # bind the same immutable target and save the policy checkpoint before mutation.
+            if not safe_pre_mutation:
+                raise ChangeModeError(
+                    "durable change target is missing checkpointed policy provenance"
+                )
+            return current
+        if workspace.policy_fingerprint != fingerprint:
+            raise ChangeModeError(
+                "durable change target disagrees with checkpointed policy provenance"
+            )
         try:
             workspace.bind_policy(fingerprint, current.mutation_target)
         except WorkspaceError as exc:
@@ -266,13 +289,13 @@ class PolicyAwareInitialAuthor:
         *,
         controls: ModelControls = DEFAULT_MODEL_CONTROLS,
     ) -> InitialAuthoringResult:
-        eligibility = extension_eligibility(plan, self._workspace)
-        decision = select_change_target(
-            self._mode,
-            eligibility,
-            allow_direct_fallback=self._allow_direct_fallback,
-        )
         try:
+            eligibility = extension_eligibility(plan, self._workspace)
+            decision = select_change_target(
+                self._mode,
+                eligibility,
+                allow_direct_fallback=self._allow_direct_fallback,
+            )
             record = self._store.record_decision(
                 task_id=state.task_id,
                 mode=self._mode,
@@ -354,13 +377,28 @@ def extension_eligibility(
 
 
 def change_target_fingerprint(record: ChangeTargetRecord) -> str:
+    # Plan provenance and explanatory text legitimately change on every accepted replan.
+    # Checkpoints bind only the immutable safety identity so provenance can advance without
+    # changing or switching the already-selected mutation scope.
+    payload = {
+        "schema_version": record.schema_version,
+        "task_id": record.task_id,
+        "change_mode": record.change_mode.value,
+        "mutation_target": (
+            None if record.mutation_target is None else record.mutation_target.value
+        ),
+    }
     encoded = json.dumps(
-        _record_payload(record),
+        payload,
         ensure_ascii=False,
         sort_keys=True,
         separators=(",", ":"),
     ).encode("utf-8")
     return hashlib.sha256(encoded).hexdigest()
+
+
+def _safe_pre_mutation_state(state: TaskState) -> bool:
+    return state.status is TaskStatus.EXECUTING and state.current_attempt is None
 
 
 def _record_payload(record: ChangeTargetRecord) -> dict[str, object]:

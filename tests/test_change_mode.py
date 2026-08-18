@@ -9,7 +9,7 @@ import pytest
 from agent._planner_types import Plan
 from agent.authoring import InitialAuthoringDecision, InitialAuthoringResult
 from agent.change_policy import ChangeMode, MutationTarget
-from agent.state import TaskState
+from agent.state import PlanRevision, TaskState
 from integrations.change_mode import (
     ChangeModeError,
     ChangeTargetStore,
@@ -18,7 +18,7 @@ from integrations.change_mode import (
     extension_eligibility,
 )
 from integrations.scoped_workspace import ScopedRuntimeWorkspace
-from tests.executor_test_support import PATH, _state_and_plan
+from tests.executor_test_support import NOW, PATH, _state_and_plan
 from tools.model import DEFAULT_MODEL_CONTROLS, ModelControls
 from tools.workspace import WorkspacePath, WorkspaceSnapshot
 
@@ -69,6 +69,16 @@ def _workspace(tmp_path: Path, *, include_source: bool = True) -> ScopedRuntimeW
         extension,
         base_state_root=tmp_path / "base-state",
         extension_state_root=tmp_path / "extension-state",
+    )
+
+
+def _replanned_state(state: TaskState) -> TaskState:
+    return replace(
+        state,
+        plan_revisions=(
+            *state.plan_revisions,
+            PlanRevision(2, "plan-26", NOW, "accepted replan"),
+        ),
     )
 
 
@@ -145,7 +155,7 @@ def test_blocked_decision_is_durable_and_can_be_replanned(tmp_path: Path) -> Non
     assert selected is not None and selected.mutation_target is MutationTarget.EXTENSION
 
 
-def test_selected_target_survives_replan_but_cannot_switch_scope(tmp_path: Path) -> None:
+def test_selected_target_survives_replan_and_updates_latest_provenance(tmp_path: Path) -> None:
     _, plan = _state_and_plan()
     task_dir = tmp_path / "task"
     task_dir.mkdir()
@@ -159,16 +169,18 @@ def test_selected_target_survives_replan_but_cannot_switch_scope(tmp_path: Path)
     )
     replanned = replace(plan, plan_id="plan-26", revision=2)
 
-    assert (
-        store.record_decision(
-            task_id=plan.task_id,
-            mode=ChangeMode.EXTENSION_FIRST,
-            target=MutationTarget.EXTENSION,
-            plan=replanned,
-            reason="still safe",
-        )
-        == selected
+    updated = store.record_decision(
+        task_id=plan.task_id,
+        mode=ChangeMode.EXTENSION_FIRST,
+        target=MutationTarget.EXTENSION,
+        plan=replanned,
+        reason="still safe",
     )
+
+    assert updated.mutation_target is selected.mutation_target
+    assert (updated.plan_id, updated.plan_revision) == ("plan-26", 2)
+    assert change_target_fingerprint(updated) == change_target_fingerprint(selected)
+    assert store.load() == updated
     with pytest.raises(ChangeModeError, match="different durable mutation target"):
         store.record_decision(
             task_id=plan.task_id,
@@ -176,6 +188,84 @@ def test_selected_target_survives_replan_but_cannot_switch_scope(tmp_path: Path)
             target=MutationTarget.BASE_CONFIGURATION,
             plan=replanned,
             reason="fallback requested",
+        )
+
+
+def test_resume_allows_stale_replan_provenance_only_before_mutation(tmp_path: Path) -> None:
+    state, plan = _state_and_plan()
+    workspace = _workspace(tmp_path)
+    workspace.create_task_baseline()
+    task_dir = tmp_path / "task"
+    task_dir.mkdir()
+    store = ChangeTargetStore(task_dir)
+    selected = store.record_decision(
+        task_id=plan.task_id,
+        mode=ChangeMode.EXTENSION_FIRST,
+        target=MutationTarget.EXTENSION,
+        plan=plan,
+        reason="safe",
+    )
+    workspace.bind_policy(change_target_fingerprint(selected), MutationTarget.EXTENSION)
+    replanned_state = _replanned_state(state)
+
+    assert (
+        store.assert_resume(
+            state=replanned_state,
+            mode=ChangeMode.EXTENSION_FIRST,
+            workspace=workspace,
+        )
+        == selected
+    )
+
+    in_progress = replanned_state.start_attempt(
+        attempt_id="attempt-2",
+        plan_revision=2,
+        started_at=NOW,
+    )
+    with pytest.raises(ChangeModeError, match="latest persisted plan provenance"):
+        store.assert_resume(
+            state=in_progress,
+            mode=ChangeMode.EXTENSION_FIRST,
+            workspace=workspace,
+        )
+
+
+def test_sidecar_before_checkpoint_crash_resumes_only_pre_mutation(tmp_path: Path) -> None:
+    state, plan = _state_and_plan()
+    workspace = _workspace(tmp_path)
+    workspace.create_task_baseline()
+    task_dir = tmp_path / "task"
+    task_dir.mkdir()
+    store = ChangeTargetStore(task_dir)
+    selected = store.record_decision(
+        task_id=plan.task_id,
+        mode=ChangeMode.EXTENSION_FIRST,
+        target=MutationTarget.EXTENSION,
+        plan=plan,
+        reason="safe",
+    )
+
+    assert workspace.policy_fingerprint is None
+    assert (
+        store.assert_resume(
+            state=state,
+            mode=ChangeMode.EXTENSION_FIRST,
+            workspace=workspace,
+        )
+        == selected
+    )
+    assert workspace.policy_fingerprint is None
+
+    in_progress = state.start_attempt(
+        attempt_id="attempt-1",
+        plan_revision=1,
+        started_at=NOW,
+    )
+    with pytest.raises(ChangeModeError, match="missing checkpointed policy provenance"):
+        store.assert_resume(
+            state=in_progress,
+            mode=ChangeMode.EXTENSION_FIRST,
+            workspace=workspace,
         )
 
 
@@ -205,7 +295,7 @@ def test_resume_fails_closed_if_change_mode_changes(tmp_path: Path) -> None:
 
 
 @pytest.mark.asyncio
-async def test_resume_detects_change_target_sidecar_tampering(tmp_path: Path) -> None:
+async def test_resume_detects_change_target_sidecar_target_tampering(tmp_path: Path) -> None:
     state, plan = _state_and_plan()
     workspace = _workspace(tmp_path)
     workspace.create_task_baseline()
@@ -225,7 +315,7 @@ async def test_resume_detects_change_target_sidecar_tampering(tmp_path: Path) ->
 
     path = task_dir / "change-target.json"
     payload = json.loads(path.read_text(encoding="utf-8"))
-    payload["reason"] = "tampered"
+    payload["mutation_target"] = MutationTarget.BASE_CONFIGURATION.value
     path.write_text(json.dumps(payload), encoding="utf-8")
 
     with pytest.raises(ChangeModeError, match="checkpointed policy provenance"):
