@@ -7,6 +7,7 @@ import stat
 from collections import defaultdict
 from collections.abc import Mapping
 from dataclasses import dataclass
+from os import stat_result
 from pathlib import Path
 from typing import Any
 
@@ -25,9 +26,7 @@ _PROCEDURE_DECLARATION = re.compile(
 )
 _STRING_LITERAL = re.compile(r'"(?P<value>(?:""|[^"\r\n]){3,})"')
 _SYNONYM = re.compile(r"(?is)<Synonym\b[^>]*>(?P<body>.*?)</Synonym>")
-_CONTENT = re.compile(
-    r"(?is)<(?P<tag>(?:[A-Za-z_][\w.-]*:)?content)>(?P<value>[^<]+)</(?P=tag)>"
-)
+_CONTENT = re.compile(r"(?is)<(?P<tag>(?:[A-Za-z_][\w.-]*:)?content)>(?P<value>[^<]+)</(?P=tag)>")
 
 BENCHMARK_ID = "realistic-owner-cf"
 BENCHMARK_VERSION = "2.0.0"
@@ -86,9 +85,7 @@ def snapshot_tree(root: Path) -> dict[str, str]:
         try:
             result[relative] = hashlib.sha256(path.read_bytes()).hexdigest()
         except OSError as exc:
-            raise RealisticTaskPackError(
-                f"cannot hash realistic source file: {relative}"
-            ) from exc
+            raise RealisticTaskPackError(f"cannot hash realistic source file: {relative}") from exc
     if not result:
         raise RealisticTaskPackError("private realistic source tree is empty")
     return result
@@ -124,8 +121,9 @@ def derive_tasks(source_root: Path) -> tuple[dict[str, Any], ...]:
         modules,
         family="shared-common-module",
         task_id="rt-03-common",
-        path_predicate=lambda path: path.startswith("CommonModules/")
-        and path.endswith("/Ext/Module.bsl"),
+        path_predicate=lambda path: (
+            path.startswith("CommonModules/") and path.endswith("/Ext/Module.bsl")
+        ),
         request_prefix=(
             "В общей процедуре или функции появился ошибочный ранний выход сразу после "
             "объявления. Восстановите выполнение тела и не меняйте соседние модули."
@@ -138,8 +136,7 @@ def derive_tasks(source_root: Path) -> tuple[dict[str, Any], ...]:
         modules,
         family="form",
         task_id="rt-04-form",
-        path_predicate=lambda path: "/Forms/" in f"/{path}"
-        and path.endswith("Module.bsl"),
+        path_predicate=lambda path: "/Forms/" in f"/{path}" and path.endswith("Module.bsl"),
         request_prefix=(
             "Один обработчик управляемой формы теперь завершается сразу после входа. "
             "Уберите ошибочный ранний выход, сохранив остальную логику формы."
@@ -168,13 +165,10 @@ def derive_tasks(source_root: Path) -> tuple[dict[str, Any], ...]:
     if len(tasks) < _MIN_TASKS or not required.issubset(families):
         missing = ", ".join(sorted(required - families)) or "task-count"
         raise RealisticTaskPackError(
-            "private configuration does not expose enough benchmark breadth; missing: "
-            + missing
+            "private configuration does not expose enough benchmark breadth; missing: " + missing
         )
     if len(tasks) > _MAX_TASKS:
-        raise RealisticTaskPackError(
-            "derived realistic task set exceeds the 10-task bound"
-        )
+        raise RealisticTaskPackError("derived realistic task set exceeds the 10-task bound")
     return tuple(tasks)
 
 
@@ -197,22 +191,16 @@ def materialize_seeded_task(
     data = target.read_bytes()
     before_bytes = before.encode("utf-8")
     if data.count(before_bytes) != 1:
-        raise RealisticTaskPackError(
-            "task seed must match private source exactly once"
-        )
+        raise RealisticTaskPackError("task seed must match private source exactly once")
     if destination.exists() or destination.is_symlink():
         raise RealisticTaskPackError("task destination must not already exist")
     try:
         shutil.copytree(source, destination, symlinks=False)
         destination_target = destination / target_relative
         seeded = destination_target.read_bytes()
-        destination_target.write_bytes(
-            seeded.replace(before_bytes, after.encode("utf-8"), 1)
-        )
+        destination_target.write_bytes(seeded.replace(before_bytes, after.encode("utf-8"), 1))
     except OSError as exc:
-        raise RealisticTaskPackError(
-            "cannot materialize private realistic task"
-        ) from exc
+        raise RealisticTaskPackError("cannot materialize private realistic task") from exc
 
 
 def _localized_bug_task(
@@ -224,14 +212,12 @@ def _localized_bug_task(
                 continue
             for match in _STRING_LITERAL.finditer(line):
                 value = match.group("value")
-                if "BenchmarkBroken" in value or not re.search(
-                    r"[А-Яа-яЁё]", value
-                ):
+                if "BenchmarkBroken" in value or not re.search(r"[А-Яа-яЁё]", value):
                     continue
                 before = match.group(0)
                 if text.count(before) != 1:
                     continue
-                after = before[:-1] + " [BenchmarkBroken]\""
+                after = before[:-1] + ' [BenchmarkBroken]"'
                 return _task(
                     "rt-01-localized",
                     "localized-bug",
@@ -405,9 +391,7 @@ def _module_texts(root: Path) -> tuple[tuple[str, str], ...]:
     result: list[tuple[str, str]] = []
     for path in sorted(root.rglob("*.bsl")):
         if not _is_real_file(path):
-            raise RealisticTaskPackError(
-                "private source module must be a real file"
-            )
+            raise RealisticTaskPackError("private source module must be a real file")
         try:
             text = _read_source_text(path)
         except (OSError, UnicodeError):
@@ -424,9 +408,7 @@ def _metadata_texts(root: Path) -> tuple[tuple[str, str], ...]:
         if relative == "Configuration.xml" or "/Forms/" in f"/{relative}":
             continue
         if not _is_real_file(path):
-            raise RealisticTaskPackError(
-                "private source metadata must be a real file"
-            )
+            raise RealisticTaskPackError("private source metadata must be a real file")
         try:
             text = _read_source_text(path)
         except (OSError, UnicodeError):
@@ -480,15 +462,8 @@ def _targets(tasks: list[dict[str, Any]]) -> frozenset[str]:
 
 def _task_string(task: Mapping[str, Any], name: str) -> str:
     value = task.get(name)
-    if (
-        not isinstance(value, str)
-        or not value
-        or "\\" in value
-        or value.startswith("/")
-    ):
-        raise RealisticTaskPackError(
-            f"task {name} must be a normalized relative path/string"
-        )
+    if not isinstance(value, str) or not value or "\\" in value or value.startswith("/"):
+        raise RealisticTaskPackError(f"task {name} must be a normalized relative path/string")
     if name == "target_path":
         parts = value.split("/")
         if any(part in {"", ".", ".."} or ":" in part for part in parts):
@@ -499,9 +474,7 @@ def _task_string(task: Mapping[str, Any], name: str) -> str:
 def _mutation_string(mutation: Mapping[str, Any], name: str) -> str:
     value = mutation.get(name)
     if not isinstance(value, str) or not value:
-        raise RealisticTaskPackError(
-            f"mutation {name} must be a non-empty string"
-        )
+        raise RealisticTaskPackError(f"mutation {name} must be a non-empty string")
     return value
 
 
@@ -530,11 +503,7 @@ def _is_real_file(path: Path) -> bool:
         info = path.lstat()
     except OSError:
         return False
-    return (
-        stat.S_ISREG(info.st_mode)
-        and not path.is_symlink()
-        and not _is_reparse(info)
-    )
+    return stat.S_ISREG(info.st_mode) and not path.is_symlink() and not _is_reparse(info)
 
 
 def _assert_no_links(root: Path) -> None:
@@ -542,16 +511,12 @@ def _assert_no_links(root: Path) -> None:
         try:
             info = path.lstat()
         except OSError as exc:
-            raise RealisticTaskPackError(
-                "private realistic source entry is unreadable"
-            ) from exc
+            raise RealisticTaskPackError("private realistic source entry is unreadable") from exc
         if stat.S_ISLNK(info.st_mode) or _is_reparse(info):
-            raise RealisticTaskPackError(
-                "private realistic source must not contain links"
-            )
+            raise RealisticTaskPackError("private realistic source must not contain links")
 
 
-def _is_reparse(info: stat.stat_result) -> bool:
+def _is_reparse(info: stat_result) -> bool:
     return bool(getattr(info, "st_file_attributes", 0) & _REPARSE_POINT)
 
 

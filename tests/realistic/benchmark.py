@@ -128,9 +128,7 @@ class RealisticBenchmarkReport:
                 "tasks_run": len(self.tasks),
                 "verified_passes": sum(item.base.verified_pass for item in self.tasks),
                 "verified_pass_rate": self.verified_pass_rate,
-                "multi_attempt_successes": sum(
-                    item.multi_attempt_success for item in self.tasks
-                ),
+                "multi_attempt_successes": sum(item.multi_attempt_success for item in self.tasks),
                 "performance_cliffs": cliff_count,
             },
             "harness_gates": self.harness_gates,
@@ -164,8 +162,7 @@ class RealisticBenchmarkReport:
             lines.extend(("", "Focused follow-up candidates:"))
             for candidate in self.follow_up_candidates:
                 lines.append(
-                    f"- {candidate['task_id']}: {candidate['category']} - "
-                    f"{candidate['title']}"
+                    f"- {candidate['task_id']}: {candidate['category']} - {candidate['title']}"
                 )
         lines.extend(("", "Harness gates:"))
         for name, passed in sorted(self.harness_gates.items()):
@@ -253,11 +250,9 @@ def _private_source_identity(source: Mapping[str, object]) -> tuple[str, str]:
     if profile != "owner-real-cf":
         raise ValueError("realistic report requires the trusted owner-real-cf profile")
     if not isinstance(digest, str):
-        raise ValueError("realistic report requires a private CF SHA-256")
+        raise TypeError("realistic report requires a private CF SHA-256")
     normalized = digest.strip().casefold()
-    if len(normalized) != 64 or any(
-        char not in "0123456789abcdef" for char in normalized
-    ):
+    if len(normalized) != 64 or any(char not in "0123456789abcdef" for char in normalized):
         raise ValueError("realistic report private CF hash must be lowercase SHA-256")
     return profile, normalized
 

@@ -40,6 +40,7 @@ from .benchmark import (
     performance_cliffs,
     persist_report,
 )
+from .instrumentation import DiscoveryTelemetry, instrument_realistic_discovery
 from .private_tasks import (
     BENCHMARK_ID,
     BENCHMARK_VERSION,
@@ -51,7 +52,6 @@ from .private_tasks import (
     snapshot_tree,
     validate_source_root,
 )
-from .instrumentation import DiscoveryTelemetry, instrument_realistic_discovery
 
 _MIN_SCORED_TASKS = 5
 _PRODUCT_TASK_PREFIX = "realistic-"
@@ -181,9 +181,7 @@ async def _preflight_source(
     try:
         created = await environment.ensure(base_config.runtime_controls.operation)
         if not created:
-            raise RealisticTaskPackError(
-                "source preflight did not create a fresh TEST infobase"
-            )
+            raise RealisticTaskPackError("source preflight did not create a fresh TEST infobase")
         cli = OneCCliAdapter(
             OneCCliSettings(
                 infobase_path=environment.infobase_path,
