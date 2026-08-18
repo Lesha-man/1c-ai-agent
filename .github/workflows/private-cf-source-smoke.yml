@@ -1,0 +1,84 @@
+name: Private CF Source Smoke
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/private-cf-source-smoke.yml"
+      - "scripts/ci/smoke-private-cf-source.ps1"
+      - "tests/realistic/test_private_cf_workflow_policy.py"
+      - "docs/PRIVATE_CF_SOURCE.md"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: private-cf-source-${{ github.repository }}
+  cancel-in-progress: false
+
+jobs:
+  private-cf-source:
+    if: github.ref == 'refs/heads/main'
+    runs-on: [self-hosted, Windows, X64, onec, integration]
+    timeout-minutes: 90
+    env:
+      ONEC_BIN: 'C:\Program Files\1cv8\8.3.27.1644\bin'
+      PRIVATE_CF_PROFILE: owner-real-cf
+      PRIVATE_CF_PATH: 'C:\1c-ai-sources\1Cv8.cf'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Prepare private CF diagnostics location
+        shell: powershell
+        run: |
+          $root = Join-Path $env:RUNNER_TEMP (
+              "private-cf-evidence-{0}-{1}" -f $env:GITHUB_RUN_ID, $env:GITHUB_RUN_ATTEMPT
+          )
+          if (Test-Path -LiteralPath $root) {
+              throw "Refusing to reuse private CF evidence directory."
+          }
+          New-Item -ItemType Directory -Path $root | Out-Null
+          "PRIVATE_CF_EVIDENCE_ROOT=$root" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - name: Validate runner-local CF through disposable 1C
+        id: smoke
+        shell: powershell
+        run: |
+          $ErrorActionPreference = "Stop"
+          & .\scripts\ci\smoke-private-cf-source.ps1 `
+              -DiagnosticsDir $env:PRIVATE_CF_EVIDENCE_ROOT
+
+      - name: Publish sanitized private CF summary
+        if: always()
+        shell: powershell
+        run: |
+          $summary = Join-Path $env:PRIVATE_CF_EVIDENCE_ROOT "private-cf-summary.json"
+          if (Test-Path -LiteralPath $summary -PathType Leaf) {
+              $data = Get-Content -LiteralPath $summary -Raw | ConvertFrom-Json
+              @"
+          ### Private CF source smoke
+          - profile: ``$($data.profile)``
+          - status: ``$($data.status)``
+          - cf_sha256: ``$($data.cf_sha256)``
+          - dumped_file_count: ``$($data.dumped_file_count)``
+          - dumped_total_bytes: ``$($data.dumped_total_bytes)``
+          - cleanup: ``$($data.cleanup)``
+          "@ | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
+          } else {
+              "Private CF smoke did not produce sanitized summary evidence." |
+                  Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
+          }
+
+      - name: Remove local sanitized evidence
+        if: always()
+        shell: powershell
+        run: |
+          if (
+              -not [string]::IsNullOrWhiteSpace($env:PRIVATE_CF_EVIDENCE_ROOT) -and
+              (Test-Path -LiteralPath $env:PRIVATE_CF_EVIDENCE_ROOT)
+          ) {
+              Remove-Item -LiteralPath $env:PRIVATE_CF_EVIDENCE_ROOT -Recurse -Force
+          }

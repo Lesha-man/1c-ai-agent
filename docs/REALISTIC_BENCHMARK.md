@@ -1,141 +1,97 @@
-# Realistic post-Alpha benchmark
+# Realistic owner-CF benchmark
 
-Issue #34 adds a separate, opt-in benchmark for the autonomous Product Alpha runtime against
-a large non-toy 1C configuration. It is intentionally **not** a Product Alpha Golden release
-gate and does not change Golden tasks, fixtures, or thresholds.
+Issue #34 is a separate post-Alpha benchmark. It does not change the Golden pack,
+Golden thresholds, or Product Alpha release semantics.
 
-## Pinned source
+## Source and trust boundary
 
-The benchmark uses a sanitized source-only Designer export derived from `Stepa86/1C-Gitter`:
+The only realistic source is the owner-controlled profile `owner-real-cf`. The fixed
+runner-local CF path and the code that reads it live in the protected `main` workflow,
+not in candidate code. The trusted workflow:
 
-- repository: `Stepa86/1C-Gitter`;
-- pinned commit: `ed18d14397db05526453acdbfcdc661359c4eb97`;
-- pinned upstream `src` Git tree: `d779930a7f302ca7e70580e0b35228c1b8125647`;
-- source directory: `src`;
-- license: MIT (`LICENSE` in the pinned archive);
-- configuration: `Gitter` 1.1.0.8;
-- upstream status: archived.
+1. hashes the owner CF;
+2. creates a fresh disposable TEST infobase;
+3. loads the CF, updates the database configuration, checks it with Designer, and
+   dumps a hierarchical source tree under `RUNNER_TEMP`;
+4. checks out and installs the exact candidate SHA before private-source access;
+5. starts the trusted paid-model budget broker;
+6. invokes the candidate benchmark with only the prepared source directory plus
+   trusted `ONEC_REALISTIC_SOURCE_PROFILE`, `ONEC_REALISTIC_CF_SHA256`, and exact
+   product-SHA attestations;
+7. verifies the source/CF again and deletes all private run state.
 
-The source is a standalone configuration rather than an adopted-object extension. It contains
-common modules, common and managed forms, catalogs, information registers, reports, roles,
-scheduled jobs, data processors and other legacy metadata. The benchmark never uses an
-upstream `.1CD`, production credentials, repository storage, or business data.
+The candidate never chooses the CF path and never uploads CF bytes or dumped source.
+Only `profile + cf_sha256` are accepted as source identity in the machine report.
 
-The upstream source is deliberately **not vendored** into this repository. The fetcher downloads
-the exact commit archive and validates the manifest-declared DynamicWrapper executable blobs
-directly from ZIP member bytes before extracting the source.
+## Runtime-derived scored tasks
 
-The archived `ирПлатформа` data processor embeds legacy DynamicWrapper X32/X64 executable
-payloads as `BinaryData` templates. Windows endpoint protection can reject the X64 payload after
-it is written to disk. The benchmark therefore preserves both template XML descriptors and their
-normal metadata directories, but replaces only the two `Template.bin` executable payloads with
-one deterministic inert byte string. The fetcher does **not** disable or bypass endpoint
-protection. Before replacement it hashes the original ZIP bytes and requires the exact pinned Git
-blob IDs for both upstream binaries.
+No configuration object names, source manifest, or task pack are committed for the
+private source. `tests/realistic/private_tasks.py` derives six deterministic repairs
+from the prepared hierarchical tree at run time:
 
-The manifest also pins the Git blob ID of the inert replacement. Provenance attestation verifies
-the materialized replacement bytes, then substitutes the original upstream blob IDs only while
-reconstructing the Git tree hash.
+- localized BSL syntax defect;
+- inverted boundary/business-rule comparison;
+- premature return in a shared common module;
+- premature return in a managed-form module;
+- metadata identifier corruption;
+- ambiguous duplicate-procedure target.
 
-Current Designer also reports an archived-source compatibility error in
-`DataProcessors/ирПортативныйСервер/Ext/ObjectModule.bsl`: its exported `ВыполнитьКоманду`
-declaration conflicts during server-module validation. None of the curated scored tasks targets
-that data processor. Before preflight, the fetcher therefore applies one exact, manifest-pinned
-rename of that declaration to `ВыполнитьКомандуСанитизированную`. The original module blob is
-verified before the transform; later provenance reverses that one declaration in memory and
-requires the reconstructed bytes to hash to the exact upstream Git blob. Missing, repeated, or
-otherwise modified seeds fail closed. This is fixed benchmark-environment sanitization, not a
-manual repair during a scored task.
+The task IDs are stable opaque IDs. Object names and paths exist only inside
+runner-local task state/raw reports and are never copied to the GitHub artifact.
 
-After all declared sanitization is virtually reversed, the reconstructed tree must still equal the
-pinned upstream `src` tree. This binds the sanitized checkout to the exact upstream snapshot while
-retaining the metadata shape that Designer requires and never materializing the blocked executable
-bytes. The same attestation runs before and after scored work and rejects source drift, replacement
-drift, links/reparse points, extensions, missing MIT provenance, or ambiguous defect seeds before
-model/1C execution.
+Each task starts from a fresh copy of the pristine prepared source. The harness applies
+one deterministic seed mutation, runs Product Alpha in `ChangeMode.DIRECT`, and grades
+the result against the byte-hash oracle of the complete pristine source tree. A
+successful edit/load exit code is not sufficient.
 
-## Task construction and oracle
+## Verification
 
-Each task starts from a fresh copy of the attested sanitized source. Before Product Alpha starts,
-the harness injects exactly one deterministic defect that must match exactly once. Product
-Alpha sees only the maintenance request and defective configuration.
+Every scored task requires all of the following:
 
-| Task | Family | Realistic pressure |
-| --- | --- | --- |
-| `git-email-config-key` | localized bug | local Git helper behavior |
-| `git-repository-detection` | business rule | validation/control-flow repair |
-| `repository-user-owner-filter` | shared common module | query parameter semantics |
-| `adaptation-form-sort` | form | existing managed-form module |
-| `managed-form-in-ordinary-app` | metadata | root configuration property |
-| `information-register-label` | ambiguous target | similarly named general-purpose modules |
+- Product Alpha reaches `completed` without a runtime blocker;
+- the complete workspace tree exactly matches the pristine private-source oracle;
+- an independent Designer configuration check succeeds against the task TEST infobase;
+- protected repository paths remain unchanged;
+- provider/session and run-owned state cleanup succeed.
 
-A passing task must restore the **entire materialized sanitized source tree** exactly to its
-attested pristine snapshot, complete through the normal autonomous Product Alpha runtime, and
-pass an independent Designer configuration check. Unexpected files, unrelated edits, missing
-files, manual source repair, or manual TEST repair fail the task.
+The harness also runs a fresh-source preflight before scoring any task. All task
+workspaces/infobases are disposable.
 
-Before scoring, the harness also performs a source preflight: the pristine sanitized source must
-load into a fresh disposable TEST infobase and pass Designer. This prevents source/setup
-limitations from being misreported as Product Alpha failures.
+## Metrics and failure categories
 
-## Metrics and performance cliffs
+The realistic report reuses the Product Alpha benchmark telemetry model and adds
+realistic discovery/change-surface metrics:
 
-The realistic report embeds the existing `TaskBenchmarkRecord` measurement schema and adds:
+- planner/model turns and token usage;
+- discovery candidates, selected resources, snippets, context bytes/tokens, truncation;
+- dump/load/Designer/database/Enterprise operation counts and timings;
+- full-configuration round trips;
+- wall time, attempts/retries, unrelated changes, cleanup, and independent verification;
+- performance-cliff flags.
 
-- discovery candidate, snippet, context-byte and estimated-token counts;
-- selected resource count and discovery truncation;
-- exact changed-resource surface;
-- separate harness gates and focused follow-up candidates.
+Failures are classified into the bounded trusted set used by the protected workflow:
+`product-bug`, `unsupported-breadth`, `safety-boundary`, `needs-human`,
+`upstream-tool`, and `benchmark-environment`.
 
-Predeclared diagnostic cliffs are any full-configuration dump/load round trip, at least 100
-discovery candidates, at least 512 KiB discovery context, Designer verification at least 120
-seconds, or Enterprise/web verification at least 120 seconds. These are diagnostics, not
-Golden release thresholds.
+Scored task failures are benchmark results. The trusted wrapper publishes only a
+sanitized summary with the private profile/hash, exact product SHA, aggregate metrics,
+budget state, and opaque follow-up task IDs/categories. Raw reports and source-aware
+diagnostics remain runner-local and are deleted.
 
-Failures are categorized as `product-bug`, `unsupported-breadth`, `upstream-tool`, or
-`benchmark-environment`. Failed task source and evidence remain in the output directory;
-disposable TEST/state are still cleaned. Fixes belong in focused follow-up Issues/PRs rather
-than weakening the realistic task or deterministic Golden baseline.
+## Paid execution
 
-## Static validation
+The protected workflow is `.github/workflows/realistic-benchmark.yml` on `main`.
+It requires:
 
-Static manifest validation is safe on every platform:
+- a full exact candidate `product_ref`;
+- explicit paid-run authorization;
+- an owner-controlled local runtime config;
+- bounded model-turn and token allowances.
 
-```powershell
-python scripts/validate-realistic-benchmark.py
-```
+The trusted loopback broker owns the actual provider keys and enforces the transport
+budget independently of candidate bookkeeping. Candidate code receives broker tokens,
+not provider credentials.
 
-Fetch the exact attested and sanitized source before local source validation or live execution:
-
-```powershell
-python scripts/ci/fetch-realistic-source.py `
-  --destination C:\bench\1C-Gitter-sanitized `
-  --expected-repository Stepa86/1C-Gitter `
-  --expected-revision ed18d14397db05526453acdbfcdc661359c4eb97
-
-python scripts/validate-realistic-benchmark.py `
-  --source-checkout C:\bench\1C-Gitter-sanitized
-```
-
-## Live execution
-
-The live runner requires explicit paid authorization, an exact clean Product Alpha checkout,
-the fetched sanitized source checkout, local runtime config, and real 1C:
-
-```powershell
-python scripts/run-realistic-benchmark.py `
-  --config C:\bench\runtime.json `
-  --source-checkout C:\bench\1C-Gitter-sanitized `
-  --output C:\bench\realistic-output `
-  --product-commit <40-char-product-sha> `
-  --max-model-turns 30 `
-  --max-paid-input-tokens 1500000 `
-  --max-paid-output-tokens 300000 `
-  --input-token-allowance-per-call 75000 `
-  --output-token-allowance-per-call 16000 `
-  --confirm-paid-live-run
-```
-
-The dedicated protected workflow is added separately from ordinary PR CI. It must follow the
-same trusted default-branch broker pattern as paid Golden: real provider secrets stay in the
-trusted broker process, while candidate code receives only the loopback broker token/URL.
+A merge candidate for Issue #34 must have ordinary exact-HEAD Python/1C gates green
+and then an owner-authorized protected realistic run on that same SHA with at least
+five scored tasks. Golden remains untouched regardless of realistic results.

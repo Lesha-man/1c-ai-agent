@@ -8,7 +8,7 @@ from pathlib import Path
 
 from tests.golden.benchmark import TaskBenchmarkRecord
 
-REALISTIC_SCHEMA_VERSION = 1
+REALISTIC_SCHEMA_VERSION = 2
 REPORT_FILE = "realistic-benchmark.json"
 REPORT_TEXT_FILE = "realistic-benchmark.txt"
 
@@ -99,6 +99,7 @@ class RealisticBenchmarkReport:
             not isinstance(value, bool) for value in self.harness_gates.values()
         ):
             raise ValueError("realistic report requires boolean harness gates")
+        _private_source_identity(self.source)
 
     @property
     def harness_passed(self) -> bool:
@@ -110,20 +111,26 @@ class RealisticBenchmarkReport:
 
     def to_dict(self) -> dict[str, object]:
         cliff_count = sum(len(item.performance_cliffs) for item in self.tasks)
+        profile, cf_sha256 = _private_source_identity(self.source)
         return {
             "schema_version": REALISTIC_SCHEMA_VERSION,
             "benchmark_id": self.benchmark_id,
             "benchmark_version": self.benchmark_version,
             "product_commit": self.product_commit,
             "platform_version": self.platform_version,
-            "source": self.source,
+            "source": {
+                "profile": profile,
+                "cf_sha256": cf_sha256,
+            },
             "model": self.model,
             "controls": self.controls,
             "aggregate": {
                 "tasks_run": len(self.tasks),
                 "verified_passes": sum(item.base.verified_pass for item in self.tasks),
                 "verified_pass_rate": self.verified_pass_rate,
-                "multi_attempt_successes": sum(item.multi_attempt_success for item in self.tasks),
+                "multi_attempt_successes": sum(
+                    item.multi_attempt_success for item in self.tasks
+                ),
                 "performance_cliffs": cliff_count,
             },
             "harness_gates": self.harness_gates,
@@ -150,14 +157,15 @@ class RealisticBenchmarkReport:
                 f"- {base.task_id}: {base.outcome}; category={base.failure_category}; "
                 f"attempts={base.attempts}; multi_attempt_success={item.multi_attempt_success}; "
                 f"candidates={item.discovery.candidate_count}; "
-                f"context_bytes={item.discovery.context_bytes}; changes={item.change_surface_count}; "
-                f"cliffs={cliffs}"
+                f"context_bytes={item.discovery.context_bytes}; "
+                f"changes={item.change_surface_count}; cliffs={cliffs}"
             )
         if self.follow_up_candidates:
             lines.extend(("", "Focused follow-up candidates:"))
             for candidate in self.follow_up_candidates:
                 lines.append(
-                    f"- {candidate['task_id']}: {candidate['category']} - {candidate['title']}"
+                    f"- {candidate['task_id']}: {candidate['category']} - "
+                    f"{candidate['title']}"
                 )
         lines.extend(("", "Harness gates:"))
         for name, passed in sorted(self.harness_gates.items()):
@@ -182,9 +190,13 @@ def performance_cliffs(
         thresholds.get("discovery_context_bytes"),
         "discovery_context_bytes",
     )
-    designer_seconds = _positive_number(thresholds.get("designer_seconds"), "designer_seconds")
+    designer_seconds = _positive_number(
+        thresholds.get("designer_seconds"),
+        "designer_seconds",
+    )
     enterprise_seconds = _positive_number(
-        thresholds.get("enterprise_seconds"), "enterprise_seconds"
+        thresholds.get("enterprise_seconds"),
+        "enterprise_seconds",
     )
     result: list[str] = []
     if record.full_configuration_round_trips >= full_round_trips:
@@ -202,7 +214,9 @@ def performance_cliffs(
     return tuple(result)
 
 
-def follow_up_candidates(records: Sequence[RealisticTaskRecord]) -> tuple[dict[str, object], ...]:
+def follow_up_candidates(
+    records: Sequence[RealisticTaskRecord],
+) -> tuple[dict[str, object], ...]:
     result: list[dict[str, object]] = []
     for record in records:
         base = record.base
@@ -220,7 +234,10 @@ def follow_up_candidates(records: Sequence[RealisticTaskRecord]) -> tuple[dict[s
     return tuple(result)
 
 
-def persist_report(output_root: Path, report: RealisticBenchmarkReport) -> tuple[Path, Path]:
+def persist_report(
+    output_root: Path,
+    report: RealisticBenchmarkReport,
+) -> tuple[Path, Path]:
     output_root.mkdir(parents=True, exist_ok=True)
     json_path = output_root / REPORT_FILE
     text_path = output_root / REPORT_TEXT_FILE
@@ -228,6 +245,21 @@ def persist_report(output_root: Path, report: RealisticBenchmarkReport) -> tuple
     json_path.write_text(payload, encoding="utf-8")
     text_path.write_text(report.render_text(), encoding="utf-8")
     return json_path, text_path
+
+
+def _private_source_identity(source: Mapping[str, object]) -> tuple[str, str]:
+    profile = source.get("repository")
+    digest = source.get("revision")
+    if profile != "owner-real-cf":
+        raise ValueError("realistic report requires the trusted owner-real-cf profile")
+    if not isinstance(digest, str):
+        raise ValueError("realistic report requires a private CF SHA-256")
+    normalized = digest.strip().casefold()
+    if len(normalized) != 64 or any(
+        char not in "0123456789abcdef" for char in normalized
+    ):
+        raise ValueError("realistic report private CF hash must be lowercase SHA-256")
+    return profile, normalized
 
 
 def _positive_number(value: object, label: str) -> float:

@@ -6,23 +6,23 @@ import os
 import shutil
 from dataclasses import replace
 from pathlib import Path
-from typing import Any, cast
 
 from integrations.local_runtime_config import LocalRuntimeConfig, load_local_runtime_config
 from tests.golden.benchmark.provenance import attest_product_checkout
 from tests.golden.paid_budget import PaidModelBudget
-from tests.realistic.pack import load_manifest, validate_pack
 from tests.realistic.runner import run_realistic_benchmark
 
 ROOT = Path(__file__).resolve().parents[1]
 _TRUSTED_PRODUCT_SHA_ENV = "ONEC_REALISTIC_TRUSTED_PRODUCT_SHA"
+_SOURCE_PROFILE_ENV = "ONEC_REALISTIC_SOURCE_PROFILE"
+_SOURCE_CF_SHA256_ENV = "ONEC_REALISTIC_CF_SHA256"
 
 
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description=(
-            "Run the separate post-Alpha realistic benchmark against the exact pinned "
-            "sanitized 1C source checkout. This performs paid model calls and real local 1C work."
+            "Run the separate post-Alpha realistic benchmark against a trusted runner-local "
+            "private 1C source prepared by the protected main workflow."
         )
     )
     parser.add_argument("--config", type=Path, required=True)
@@ -48,15 +48,25 @@ def _budget(args: argparse.Namespace) -> PaidModelBudget:
     )
 
 
-def _bind_pinned_source_identity(config: LocalRuntimeConfig) -> LocalRuntimeConfig:
-    validate_pack()
-    source = cast(dict[str, Any], load_manifest()["source"])
-    repository = cast(str, source["repository"])
-    revision = cast(str, source["revision"])
+def _trusted_source_identity() -> tuple[str, str]:
+    profile = os.environ.get(_SOURCE_PROFILE_ENV, "").strip()
+    cf_sha256 = os.environ.get(_SOURCE_CF_SHA256_ENV, "").strip().casefold()
+    if profile != "owner-real-cf":
+        raise SystemExit("trusted realistic source profile is unavailable")
+    if len(cf_sha256) != 64 or any(char not in "0123456789abcdef" for char in cf_sha256):
+        raise SystemExit("trusted realistic CF SHA-256 is unavailable")
+    return profile, cf_sha256
+
+
+def _bind_source_identity(
+    config: LocalRuntimeConfig,
+    profile: str,
+    cf_sha256: str,
+) -> LocalRuntimeConfig:
     return replace(
         config,
-        source_origin=f"github:{repository}",
-        source_revision=revision,
+        source_origin=f"private-profile:{profile}",
+        source_revision=cf_sha256,
     )
 
 
@@ -79,7 +89,12 @@ async def _run(args: argparse.Namespace) -> int:
     if not args.confirm_paid_live_run:
         raise SystemExit("refusing realistic live benchmark without --confirm-paid-live-run")
     commit = _attest_product_commit(args.product_commit)
-    config = _bind_pinned_source_identity(load_local_runtime_config(args.config))
+    profile, cf_sha256 = _trusted_source_identity()
+    config = _bind_source_identity(
+        load_local_runtime_config(args.config),
+        profile,
+        cf_sha256,
+    )
     result = await run_realistic_benchmark(
         config,
         args.source_checkout,
