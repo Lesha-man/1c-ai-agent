@@ -10,7 +10,7 @@ import pytest
 from agent.change_policy import MutationTarget
 from integrations.disposable_onec import DisposableOneCEnvironment, DisposableOneCSettings
 from integrations.onec_cli import resolve_onec_executable
-from integrations.onec_cli.process import AsyncOwnedProcessRunner, ProcessRequest
+from integrations.onec_cli.process import AsyncOwnedProcessRunner, ProcessOutcome, ProcessRequest
 from integrations.onec_extension import OneCExtensionAdapter, OneCExtensionSettings
 from integrations.scoped_workspace import ScopedRuntimeWorkspace
 from tools.onec import OperationControls, OperationScope, OperationStatus, SourcePath
@@ -21,26 +21,18 @@ BASE_FIXTURE = ROOT / "fixtures" / "onec" / "TestConfiguration"
 EXTENSION_FIXTURE = ROOT / "fixtures" / "onec" / "TestExtension"
 EXTENSION_NAME = "OneCAITestExtension"
 MODULE = SourcePath("Ext/ManagedApplicationModule.bsl")
-_BEHAVIOR_PREFIX = "ONEC_AI_BEHAVIOR="
-_BASE_BEHAVIOR_PROBE = """Процедура ПередНачаломРаботыСистемы(Отказ)
-\tПрефикс = \"ONEC_AI_BEHAVIOR=\";
-\tЕсли Лев(ПараметрЗапуска, СтрДлина(Префикс)) = Префикс Тогда
-\t\tПутьРезультата = Сред(ПараметрЗапуска, СтрДлина(Префикс) + 1);
-\t\tЗапись = Новый ЗаписьТекста(ПутьРезультата, КодировкаТекста.UTF8);
-\t\tЗапись.ЗаписатьСтроку(\"baseline\");
-\t\tЗапись.Закрыть();
-\t\tЗавершитьРаботуСистемы();
+_BEHAVIOR_TOKEN = "ONEC_AI_EXTENSION_E2E"
+_DISABLED_TOKEN = "ONEC_AI_EXTENSION_DISABLED"
+_BASE_BEHAVIOR_PROBE = f"""Процедура ПередНачаломРаботыСистемы(Отказ)
+\tЕсли ПараметрЗапуска = \"{_BEHAVIOR_TOKEN}\" Тогда
+\t\t// Control path deliberately leaves Enterprise running.
+\t\tВозврат;
 \tКонецЕсли;
 КонецПроцедуры
 """
-_EXTENSION_BEHAVIOR_PROBE = """&Вместо(\"ПередНачаломРаботыСистемы\")
+_EXTENSION_BEHAVIOR_PROBE = f"""&Вместо(\"ПередНачаломРаботыСистемы\")
 Процедура OneCAITest_ПередНачаломРаботыСистемы(Отказ)
-\tПрефикс = \"ONEC_AI_BEHAVIOR=\";
-\tЕсли Лев(ПараметрЗапуска, СтрДлина(Префикс)) = Префикс Тогда
-\t\tПутьРезультата = Сред(ПараметрЗапуска, СтрДлина(Префикс) + 1);
-\t\tЗапись = Новый ЗаписьТекста(ПутьРезультата, КодировкаТекста.UTF8);
-\t\tЗапись.ЗаписатьСтроку(\"extension\");
-\t\tЗапись.Закрыть();
+\tЕсли ПараметрЗапуска = \"{_DISABLED_TOKEN}\" Тогда
 \t\tЗавершитьРаботуСистемы();
 \t\tВозврат;
 \tКонецЕсли;
@@ -67,14 +59,13 @@ def _tree_digest(root: Path) -> str:
     return digest.hexdigest()
 
 
-async def _execute_effective_behavior(
+async def _run_enterprise_probe(
     executable: Path,
     infobase: Path,
-    result_path: Path,
-    controls: OperationControls,
-) -> None:
-    log_path = result_path.with_suffix(".log")
-    outcome = await AsyncOwnedProcessRunner().run(
+    *,
+    timeout_seconds: float,
+) -> ProcessOutcome:
+    return await AsyncOwnedProcessRunner().run(
         ProcessRequest(
             executable,
             (
@@ -82,23 +73,12 @@ async def _execute_effective_behavior(
                 "/F",
                 str(infobase),
                 "/C",
-                f"{_BEHAVIOR_PREFIX}{result_path}",
-                "/Out",
-                str(log_path),
+                _BEHAVIOR_TOKEN,
                 "/DisableStartupDialogs",
                 "/DisableStartupMessages",
             ),
         ),
-        controls,
-    )
-    assert outcome.started
-    assert not outcome.timed_out
-    assert not outcome.cancelled
-    assert outcome.termination_confirmed
-    assert result_path.is_file(), "Enterprise startup probe did not execute; /Out tail: " + (
-        log_path.read_text(encoding="utf-8", errors="replace")[-4000:]
-        if log_path.is_file()
-        else "<missing>"
+        OperationControls(timeout_seconds=timeout_seconds),
     )
 
 
@@ -114,9 +94,10 @@ async def test_extension_edit_executes_effective_behavior_without_mutating_base_
     shutil.copytree(BASE_FIXTURE, base_source)
     shutil.copytree(EXTENSION_FIXTURE, extension_source)
 
-    # Root modules are external properties under Ext/ in a hierarchical source dump. Use a
-    # managed-application method for the behavior probe because client methods remain eligible
-    # for module extension in safe attachment mode; server common-module interception does not.
+    # Root modules are external properties under Ext/ in a hierarchical source dump. The base
+    # handler intentionally leaves the client open for the probe token. The extension template
+    # initially listens for a different token; the authored extension edit changes only that token
+    # so clean Enterprise termination proves execution of the exact task-owned extension change.
     base_ext = base_source / "Ext"
     extension_ext = extension_source / "Ext"
     base_ext.mkdir()
@@ -140,8 +121,12 @@ async def test_extension_edit_executes_effective_behavior_without_mutating_base_
     baseline = workspace.create_task_baseline()
     workspace.bind_policy("1" * 64, MutationTarget.EXTENSION)
     original = workspace.read_bytes(WorkspacePath(MODULE.value))
-    assert b'"extension"' in original
-    authored = original.replace(b'"extension"', b'"extension-e2e"', 1)
+    assert _DISABLED_TOKEN.encode("utf-8") in original
+    authored = original.replace(
+        _DISABLED_TOKEN.encode("utf-8"),
+        _BEHAVIOR_TOKEN.encode("utf-8"),
+        1,
+    )
     workspace.write_bytes(WorkspacePath(MODULE.value), authored)
     diff = workspace.diff(baseline)
     assert [item.path.value for item in diff.stats] == [f"extension/{MODULE.value}"]
@@ -160,6 +145,19 @@ async def test_extension_edit_executes_effective_behavior_without_mutating_base_
     try:
         created = await environment.ensure(controls)
         assert created
+
+        # Independent control: with only the base configuration loaded, the same token leaves the
+        # client running and the owned runner must terminate it at the short test timeout.
+        control = await _run_enterprise_probe(
+            executable,
+            environment.infobase_path,
+            timeout_seconds=8.0,
+        )
+        assert control.started
+        assert control.timed_out
+        assert not control.cancelled
+        assert control.termination_confirmed
+
         adapter = OneCExtensionAdapter(
             OneCExtensionSettings(
                 environment.infobase_path,
@@ -177,14 +175,15 @@ async def test_extension_edit_executes_effective_behavior_without_mutating_base_
         updated = await adapter.update_database(controls)
         assert updated.status is OperationStatus.SUCCEEDED
 
-        behavior_result = tmp_path / "evidence" / "effective-behavior.txt"
-        await _execute_effective_behavior(
+        effective = await _run_enterprise_probe(
             executable,
             environment.infobase_path,
-            behavior_result,
-            controls,
+            timeout_seconds=30.0,
         )
-        assert behavior_result.read_text(encoding="utf-8-sig").strip() == "extension-e2e"
+        assert effective.started
+        assert not effective.timed_out
+        assert not effective.cancelled
+        assert effective.termination_confirmed
 
         dump_root = tmp_path / "dumped-extension"
         result_path = tmp_path / "extension-dump.result"
@@ -216,7 +215,8 @@ async def test_extension_edit_executes_effective_behavior_without_mutating_base_
         dumped_module = dump_root / "Ext" / "ManagedApplicationModule.bsl"
         dumped = dumped_module.read_text(encoding="utf-8-sig")
         assert 'Вместо("ПередНачаломРаботыСистемы")' in dumped
-        assert 'Запись.ЗаписатьСтроку("extension-e2e");' in dumped
+        assert f'ПараметрЗапуска = "{_BEHAVIOR_TOKEN}"' in dumped
+        assert "ЗавершитьРаботуСистемы();" in dumped
         assert _tree_digest(base_source) == base_before
     finally:
         if environment.settings.run_root.exists():
