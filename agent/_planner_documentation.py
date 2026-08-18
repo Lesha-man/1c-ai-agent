@@ -86,9 +86,7 @@ def parse_documentation_request(payload: str) -> PlannerDocumentationRequest | N
         raise PlannerValidationError("documentation decision cannot include a plan")
     raw = root.get("documentation_request")
     if not isinstance(raw, dict):
-        raise PlannerValidationError(
-            "documentation decision requires documentation_request"
-        )
+        raise PlannerValidationError("documentation decision requires documentation_request")
     try:
         operation = PlannerDocumentationOperation(raw["operation"])
     except (KeyError, TypeError, ValueError) as exc:

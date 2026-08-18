@@ -215,7 +215,10 @@ class Planner:
                         model_turns=turn,
                         follow_up_calls=total_follow_up_calls,
                     )
-                if source_follow_up_calls + len(result.tool_calls) > self._budget.max_follow_up_calls:
+                if (
+                    source_follow_up_calls + len(result.tool_calls)
+                    > self._budget.max_follow_up_calls
+                ):
                     return self._blocked_result(
                         planning_state,
                         "planner source follow-up call budget exhausted",
@@ -224,8 +227,8 @@ class Planner:
                         follow_up_calls=total_follow_up_calls,
                     )
                 for call in result.tool_calls:
-                    signature = (call.name, call.arguments_json)
-                    if signature in seen_calls or call.call_id in seen_call_ids:
+                    tool_signature = (call.name, call.arguments_json)
+                    if tool_signature in seen_calls or call.call_id in seen_call_ids:
                         return self._blocked_result(
                             planning_state,
                             "planner rejected a duplicate follow-up call",
@@ -233,7 +236,7 @@ class Planner:
                             model_turns=turn,
                             follow_up_calls=source_follow_up_calls + documentation_calls,
                         )
-                    seen_calls.add(signature)
+                    seen_calls.add(tool_signature)
                     seen_call_ids.add(call.call_id)
                     remaining = self._budget.max_follow_up_evidence_chars - source_follow_up_chars
                     if remaining <= 0:
@@ -311,12 +314,12 @@ class Planner:
                         model_turns=turn,
                         follow_up_calls=source_follow_up_calls + documentation_calls,
                     )
-                signature = (
+                documentation_signature = (
                     documentation_request.operation,
                     documentation_request.query,
                     documentation_request.locator,
                 )
-                if signature in seen_documentation_requests:
+                if documentation_signature in seen_documentation_requests:
                     return self._documentation_blocked_result(
                         planning_state,
                         "planner rejected a duplicate official documentation request",
@@ -335,7 +338,7 @@ class Planner:
                         model_turns=turn,
                         follow_up_calls=source_follow_up_calls + documentation_calls,
                     )
-                seen_documentation_requests.add(signature)
+                seen_documentation_requests.add(documentation_signature)
                 try:
                     documentation_result = await self._documentation.lookup(
                         documentation_request,

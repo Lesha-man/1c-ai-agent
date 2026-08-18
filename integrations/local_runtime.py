@@ -2,8 +2,10 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from pathlib import Path
+from typing import cast
 
 from agent.change_policy import ChangeMode, MutationTarget
+from agent.planner import Planner
 from agent.report import FinalReport, persist_final_report
 from agent.runtime import RuntimeRunResult
 from tools.onec_docs import OfficialDocumentationProvider
@@ -148,11 +150,12 @@ def create_new_local_session(
                 now=now,
             )
         )
-    _attach_runtime_documentation(
-        session,
-        provider=documentation_provider,
-        version_resolver=documentation_version_resolver,
-    )
+    if isinstance(session, _base.LocalRuntimeSession):
+        _attach_runtime_documentation(
+            session,
+            provider=documentation_provider,
+            version_resolver=documentation_version_resolver,
+        )
     return session
 
 
@@ -169,11 +172,12 @@ def resume_local_session(
         )
     else:
         session = _as_extension_session(_extension.resume_local_session(config, task_dir))
-    _attach_runtime_documentation(
-        session,
-        provider=documentation_provider,
-        version_resolver=documentation_version_resolver,
-    )
+    if isinstance(session, _base.LocalRuntimeSession):
+        _attach_runtime_documentation(
+            session,
+            provider=documentation_provider,
+            version_resolver=documentation_version_resolver,
+        )
     return session
 
 
@@ -192,7 +196,7 @@ def _attach_runtime_documentation(
     planner = session.runner._planner
     if not hasattr(planner, "_documentation"):
         raise LocalRuntimeError("configured planner does not expose the documentation seam")
-    setattr(planner, "_documentation", service)
+    cast(Planner, planner)._documentation = service
 
 
 def _attach_documentation_report(

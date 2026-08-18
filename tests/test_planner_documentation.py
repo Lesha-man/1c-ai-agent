@@ -14,6 +14,7 @@ from agent._planner_types import PlanningDecision
 from agent.planner import Planner
 from agent.state import BlockerKind, TaskStatus
 from integrations.llm import ScriptedModel, ScriptedStep
+from tests.test_planner import NOW, _bundle, _plan, _response, _state, _tools
 from tools.onec import OperationControls
 from tools.onec_docs import (
     DocumentationResult,
@@ -21,10 +22,11 @@ from tools.onec_docs import (
     DocumentationSource,
     DocumentationStatus,
 )
-from tests.test_planner import NOW, _bundle, _plan, _response, _state, _tools
 
 
-def _snippet(text: str = "Transactions are scoped to the current 1C session.") -> DocumentationSnippet:
+def _snippet(
+    text: str = "Transactions are scoped to the current 1C session.",
+) -> DocumentationSnippet:
     return DocumentationSnippet(
         title="Transactions",
         section="Platform transactions",
@@ -129,9 +131,7 @@ async def test_required_documentation_no_result_blocks_before_mutation() -> None
             message="no exact-version result",
         )
     )
-    model = ScriptedModel(
-        (ScriptedStep(response=_response(_documentation_request())),)
-    )
+    model = ScriptedModel(ScriptedStep(response=_response(_documentation_request())),)
 
     result = await Planner(model, tools, documentation=docs).plan(
         state,

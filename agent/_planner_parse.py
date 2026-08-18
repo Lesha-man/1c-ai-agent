@@ -15,6 +15,7 @@ from ._planner_types import (
     PlannerValidationError,
     PlanningDecision,
 )
+from ._planner_validate import validate_plan_semantics
 from .discovery import DiscoveryBundle
 from .form_intent import validate_form_plan
 from .state import TaskState

@@ -202,9 +202,7 @@ class RuntimeDocumentationService:
             )
 
         existing = {item.content_sha256: item for item in _decode_snippets(state)}
-        new_evidence = tuple(
-            item for item in accepted if item.content_sha256 not in existing
-        )
+        new_evidence = tuple(item for item in accepted if item.content_sha256 not in existing)
         if new_evidence:
             total_snippets = len(existing) + len(new_evidence)
             total_bytes = sum(len(item.text.encode("utf-8")) for item in existing.values()) + sum(
@@ -361,7 +359,11 @@ def _load_state(path: Path) -> dict[str, object]:
         normalize_platform_version(version)
     except ValueError as exc:
         raise DocumentationEvidenceError("persisted documentation version is invalid") from exc
-    if not isinstance(snippets, list) or not isinstance(cache, dict) or not isinstance(metrics, dict):
+    if (
+        not isinstance(snippets, list)
+        or not isinstance(cache, dict)
+        or not isinstance(metrics, dict)
+    ):
         raise DocumentationEvidenceError("persisted documentation state is malformed")
     expected_metrics = {
         "searches",
@@ -381,9 +383,11 @@ def _load_state(path: Path) -> dict[str, object]:
     known_hashes = {item.content_sha256 for item in decoded}
     if len(known_hashes) != len(decoded):
         raise DocumentationEvidenceError("persisted documentation evidence contains duplicates")
-    if len(decoded) > _MAX_PERSISTED_SNIPPETS or sum(
-        len(item.text.encode("utf-8")) for item in decoded
-    ) > _MAX_PERSISTED_CONTEXT_BYTES:
+    if (
+        len(decoded) > _MAX_PERSISTED_SNIPPETS
+        or sum(len(item.text.encode("utf-8")) for item in decoded)
+        > _MAX_PERSISTED_CONTEXT_BYTES
+    ):
         raise DocumentationEvidenceError("persisted documentation evidence exceeds task budget")
     if any(
         not isinstance(key, str)
@@ -453,7 +457,9 @@ def _decode_snippets(state: Mapping[str, object]) -> tuple[DocumentationSnippet,
             _require_content_hash(snippet)
             result.append(snippet)
         except (KeyError, TypeError, ValueError) as exc:
-            raise DocumentationEvidenceError("persisted documentation snippet is malformed") from exc
+            raise DocumentationEvidenceError(
+                "persisted documentation snippet is malformed"
+            ) from exc
     return tuple(result)
 
 
@@ -630,7 +636,9 @@ def _require_real_directory(path: Path) -> None:
         or stat.S_ISLNK(info.st_mode)
         or bool(getattr(info, "st_file_attributes", 0) & _REPARSE_POINT)
     ):
-        raise DocumentationEvidenceError("documentation evidence directory must be a real directory")
+        raise DocumentationEvidenceError(
+            "documentation evidence directory must be a real directory"
+        )
 
 
 def _require_real_file(path: Path) -> None:
