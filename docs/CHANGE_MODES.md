@@ -42,18 +42,23 @@ to a direct edit.
 
 After the validated plan exists, the repository policy records `change-target.json` beside the
 durable task state. The record includes the configured mode, effective target, plan identity and
-reason. A selected non-null target cannot change later in the same durable task. Runtime config
-identity includes the mode, fallback flag, extension template path and extension name, so changing
-policy/configuration makes normal resume preflight fail closed.
+reason. A selected non-null target cannot change later in the same durable task. Resume also
+requires the record's plan id/revision to equal the latest persisted task plan revision. A canonical
+fingerprint of the whole decision is embedded as synthetic metadata in the normal composite
+workspace checkpoint, which is already bound to the persisted task-state hash. Deleting or editing
+`change-target.json` without the matching checkpoint therefore fails closed before mutation. Runtime
+config identity includes the mode, fallback flag, extension template path and extension name, so
+changing policy/configuration makes normal resume preflight fail closed.
 
 Base and extension sources have independent snapshot stores. Task/attempt snapshots combine both
 stores into one durable checkpoint, and rollback restores **both** scopes. Unknown 1C mutation
 state still follows the existing rule: recreate the disposable TEST before retry; source rollback
 never substitutes for infobase reconciliation.
 
-The public final report records `change_mode`, `mutation_target`, `change_policy_reason`, and
-`diff_scopes`. Base paths retain their historical relative names for direct-mode compatibility;
-extension changes are namespaced as `extension/...`.
+The public final report records `change_mode`, `mutation_target`, `change_policy_reason`,
+`change_policy_provenance` (schema version plus the exact plan id/revision that selected the
+target), and `diff_scopes`. Base paths retain their historical relative names for direct-mode
+compatibility; extension changes are namespaced as `extension/...`.
 
 ## 1C verification
 

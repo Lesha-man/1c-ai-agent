@@ -12,8 +12,8 @@ def _workspace(tmp_path: Path) -> tuple[ScopedRuntimeWorkspace, Path, Path]:
     extension = tmp_path / "extension"
     base.mkdir()
     extension.mkdir()
-    (base / "module.bsl").write_text("base\n", encoding="utf-8")
-    (extension / "module.bsl").write_text("extension\n", encoding="utf-8")
+    (base / "module.bsl").write_bytes(b"base\n")
+    (extension / "module.bsl").write_bytes(b"extension\n")
     workspace = ScopedRuntimeWorkspace(
         base,
         extension,
@@ -39,9 +39,10 @@ def test_scoped_workspace_rolls_back_base_and_extension_together(tmp_path: Path)
     assert (extension / "module.bsl").read_bytes() == b"extension\n"
 
 
-def test_scoped_workspace_resume_restores_child_snapshot_identities(tmp_path: Path) -> None:
+def test_scoped_workspace_resume_restores_policy_and_child_snapshots(tmp_path: Path) -> None:
     workspace, base, extension = _workspace(tmp_path)
     baseline = workspace.create_task_baseline()
+    workspace.bind_policy("1" * 64, MutationTarget.EXTENSION)
     checkpoint = workspace.create_attempt_snapshot()
     workspace_id = workspace.workspace_id
 
@@ -54,7 +55,11 @@ def test_scoped_workspace_resume_restores_child_snapshot_identities(tmp_path: Pa
         snapshots=(baseline, checkpoint),
         task_baseline=baseline,
     )
+
     assert reopened.workspace_id == workspace_id
+    assert reopened.policy_fingerprint == "1" * 64
+    reopened.bind_policy("1" * 64, MutationTarget.EXTENSION)
+    assert reopened.mutation_target is MutationTarget.EXTENSION
     reopened.rollback_attempt(checkpoint)
 
 

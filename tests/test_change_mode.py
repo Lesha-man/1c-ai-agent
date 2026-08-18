@@ -1,23 +1,26 @@
 from __future__ import annotations
 
+import json
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
 
 from agent._planner_types import Plan
 from agent.authoring import InitialAuthoringDecision, InitialAuthoringResult
-from agent.state import TaskState
 from agent.change_policy import ChangeMode, MutationTarget
+from agent.state import TaskState
 from integrations.change_mode import (
     ChangeModeError,
     ChangeTargetStore,
     PolicyAwareInitialAuthor,
+    change_target_fingerprint,
     extension_eligibility,
 )
 from integrations.scoped_workspace import ScopedRuntimeWorkspace
 from tests.executor_test_support import PATH, _state_and_plan
-from tools.model import ModelControls
-from tools.workspace import WorkspacePath
+from tools.model import DEFAULT_MODEL_CONTROLS, ModelControls
+from tools.workspace import WorkspacePath, WorkspaceSnapshot
 
 
 class _Author:
@@ -26,10 +29,26 @@ class _Author:
         state: TaskState,
         plan: Plan,
         *,
-        controls: ModelControls,
+        controls: ModelControls = DEFAULT_MODEL_CONTROLS,
     ) -> InitialAuthoringResult:
         del state, plan, controls
         return InitialAuthoringResult(InitialAuthoringDecision.SUCCEEDED, (), "delegated")
+
+
+class _CheckpointStore:
+    def __init__(self) -> None:
+        self.snapshots: list[WorkspaceSnapshot] = []
+
+    def save_checkpoint(
+        self,
+        state: TaskState,
+        checkpoint: WorkspaceSnapshot,
+        *,
+        updated_at: str,
+    ) -> object:
+        assert updated_at == state.updated_at
+        self.snapshots.append(checkpoint)
+        return object()
 
 
 def _workspace(tmp_path: Path, *, include_source: bool = True) -> ScopedRuntimeWorkspace:
@@ -40,11 +59,11 @@ def _workspace(tmp_path: Path, *, include_source: bool = True) -> ScopedRuntimeW
     extension.mkdir()
     target = base / PATH.value
     target.parent.mkdir(parents=True)
-    target.write_text("base", encoding="utf-8")
+    target.write_bytes(b"base")
     if include_source:
         ext_target = extension / PATH.value
         ext_target.parent.mkdir(parents=True)
-        ext_target.write_text("extension", encoding="utf-8")
+        ext_target.write_bytes(b"extension")
     return ScopedRuntimeWorkspace(
         base,
         extension,
@@ -63,24 +82,42 @@ def test_repository_eligibility_requires_existing_extension_owned_bsl(tmp_path: 
 
 
 @pytest.mark.asyncio
-async def test_policy_author_persists_extension_target_before_delegating(tmp_path: Path) -> None:
+async def test_policy_author_checkpoints_extension_target_before_delegating(
+    tmp_path: Path,
+) -> None:
     state, plan = _state_and_plan()
     workspace = _workspace(tmp_path)
+    workspace.create_task_baseline()
     task_dir = tmp_path / "task"
     task_dir.mkdir()
     store = ChangeTargetStore(task_dir)
+    checkpoints = _CheckpointStore()
     author = PolicyAwareInitialAuthor(
         _Author(),
         workspace,
         store,
+        checkpoints,
         mode=ChangeMode.EXTENSION_FIRST,
         allow_direct_fallback=False,
     )
+
     result = await author.author(state, plan)
+
     assert result.decision is InitialAuthoringDecision.SUCCEEDED
     assert workspace.mutation_target is MutationTarget.EXTENSION
+    assert workspace.policy_fingerprint is not None
+    assert len(checkpoints.snapshots) == 1
     record = store.load()
     assert record is not None and record.mutation_target is MutationTarget.EXTENSION
+    assert workspace.policy_fingerprint == change_target_fingerprint(record)
+    assert (
+        store.assert_resume(
+            state=state,
+            mode=ChangeMode.EXTENSION_FIRST,
+            workspace=workspace,
+        )
+        == record
+    )
 
 
 def test_blocked_decision_is_durable_and_can_be_replanned(tmp_path: Path) -> None:
@@ -104,27 +141,96 @@ def test_blocked_decision_is_durable_and_can_be_replanned(tmp_path: Path) -> Non
         plan=plan,
         reason="new validated plan is extension-safe",
     )
-    assert store.load().mutation_target is MutationTarget.EXTENSION  # type: ignore[union-attr]
+    selected = store.load()
+    assert selected is not None and selected.mutation_target is MutationTarget.EXTENSION
 
 
-def test_resume_fails_closed_if_change_mode_changes(tmp_path: Path) -> None:
+def test_selected_target_survives_replan_but_cannot_switch_scope(tmp_path: Path) -> None:
     _, plan = _state_and_plan()
-    workspace = _workspace(tmp_path)
-    workspace.create_task_baseline()
     task_dir = tmp_path / "task"
     task_dir.mkdir()
     store = ChangeTargetStore(task_dir)
-    store.record_decision(
+    selected = store.record_decision(
         task_id=plan.task_id,
         mode=ChangeMode.EXTENSION_FIRST,
         target=MutationTarget.EXTENSION,
         plan=plan,
         reason="safe",
     )
+    replanned = replace(plan, plan_id="plan-26", revision=2)
+
+    assert (
+        store.record_decision(
+            task_id=plan.task_id,
+            mode=ChangeMode.EXTENSION_FIRST,
+            target=MutationTarget.EXTENSION,
+            plan=replanned,
+            reason="still safe",
+        )
+        == selected
+    )
+    with pytest.raises(ChangeModeError, match="different durable mutation target"):
+        store.record_decision(
+            task_id=plan.task_id,
+            mode=ChangeMode.EXTENSION_FIRST,
+            target=MutationTarget.BASE_CONFIGURATION,
+            plan=replanned,
+            reason="fallback requested",
+        )
+
+
+def test_resume_fails_closed_if_change_mode_changes(tmp_path: Path) -> None:
+    state, plan = _state_and_plan()
+    workspace = _workspace(tmp_path)
+    workspace.create_task_baseline()
+    task_dir = tmp_path / "task"
+    task_dir.mkdir()
+    store = ChangeTargetStore(task_dir)
+    record = store.record_decision(
+        task_id=plan.task_id,
+        mode=ChangeMode.EXTENSION_FIRST,
+        target=MutationTarget.EXTENSION,
+        plan=plan,
+        reason="safe",
+    )
+    workspace.bind_policy(change_target_fingerprint(record), MutationTarget.EXTENSION)
+
     with pytest.raises(ChangeModeError, match="change mode changed"):
         store.assert_resume(
-            task_id=plan.task_id,
+            state=state,
             mode=ChangeMode.DIRECT,
             workspace=workspace,
         )
     assert workspace.extension_has(WorkspacePath(PATH.value))
+
+
+@pytest.mark.asyncio
+async def test_resume_detects_change_target_sidecar_tampering(tmp_path: Path) -> None:
+    state, plan = _state_and_plan()
+    workspace = _workspace(tmp_path)
+    workspace.create_task_baseline()
+    task_dir = tmp_path / "task"
+    task_dir.mkdir()
+    store = ChangeTargetStore(task_dir)
+    checkpoints = _CheckpointStore()
+    author = PolicyAwareInitialAuthor(
+        _Author(),
+        workspace,
+        store,
+        checkpoints,
+        mode=ChangeMode.EXTENSION_FIRST,
+        allow_direct_fallback=False,
+    )
+    assert (await author.author(state, plan)).decision is InitialAuthoringDecision.SUCCEEDED
+
+    path = task_dir / "change-target.json"
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    payload["reason"] = "tampered"
+    path.write_text(json.dumps(payload), encoding="utf-8")
+
+    with pytest.raises(ChangeModeError, match="checkpointed policy provenance"):
+        store.assert_resume(
+            state=state,
+            mode=ChangeMode.EXTENSION_FIRST,
+            workspace=workspace,
+        )

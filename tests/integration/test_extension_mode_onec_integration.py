@@ -7,16 +7,20 @@ from pathlib import Path
 
 import pytest
 
+from agent.change_policy import MutationTarget
 from integrations.disposable_onec import DisposableOneCEnvironment, DisposableOneCSettings
 from integrations.onec_cli import resolve_onec_executable
 from integrations.onec_cli.process import AsyncOwnedProcessRunner, ProcessRequest
 from integrations.onec_extension import OneCExtensionAdapter, OneCExtensionSettings
+from integrations.scoped_workspace import ScopedRuntimeWorkspace
 from tools.onec import OperationControls, OperationScope, OperationStatus, SourcePath
+from tools.workspace import WorkspacePath
 
 ROOT = Path(__file__).resolve().parents[2]
 BASE_FIXTURE = ROOT / "fixtures" / "onec" / "TestConfiguration"
 EXTENSION_FIXTURE = ROOT / "fixtures" / "onec" / "TestExtension"
 EXTENSION_NAME = "OneCAITestExtension"
+MODULE = SourcePath("CommonModules/М/Ext/Module.bsl")
 
 
 def _require_windows_onec() -> Path:
@@ -40,7 +44,7 @@ def _tree_digest(root: Path) -> str:
 @pytest.mark.integration
 @pytest.mark.onec
 @pytest.mark.asyncio
-async def test_extension_source_loads_into_fresh_test_without_mutating_base_source(
+async def test_extension_edit_diff_loads_into_fresh_test_without_mutating_base_source(
     tmp_path: Path,
 ) -> None:
     executable = _require_windows_onec()
@@ -49,6 +53,22 @@ async def test_extension_source_loads_into_fresh_test_without_mutating_base_sour
     shutil.copytree(BASE_FIXTURE, base_source)
     shutil.copytree(EXTENSION_FIXTURE, extension_source)
     base_before = _tree_digest(base_source)
+    workspace = ScopedRuntimeWorkspace(
+        base_source,
+        extension_source,
+        base_state_root=tmp_path / "base-state",
+        extension_state_root=tmp_path / "extension-state",
+    )
+    baseline = workspace.create_task_baseline()
+    workspace.bind_policy("1" * 64, MutationTarget.EXTENSION)
+    original = workspace.read_bytes(WorkspacePath(MODULE.value))
+    assert b'"extension"' in original
+    authored = original.replace(b'"extension"', b'"extension-e2e"', 1)
+    workspace.write_bytes(WorkspacePath(MODULE.value), authored)
+    diff = workspace.diff(baseline)
+    assert [item.path.value for item in diff.stats] == [f"extension/{MODULE.value}"]
+    assert all(not item.path.value.startswith("base_configuration/") for item in diff.stats)
+
     environment = DisposableOneCEnvironment(
         DisposableOneCSettings(
             executable,
@@ -65,18 +85,14 @@ async def test_extension_source_loads_into_fresh_test_without_mutating_base_sour
         adapter = OneCExtensionAdapter(
             OneCExtensionSettings(
                 environment.infobase_path,
-                extension_source,
+                workspace.extension_root,
                 EXTENSION_NAME,
                 tmp_path / "evidence" / "extension",
                 executable,
                 disposable_test_infobase=True,
             )
         )
-        loaded = await adapter.load_changes(
-            (SourcePath("Configuration.xml"),),
-            OperationScope.full(),
-            controls,
-        )
+        loaded = await adapter.load_changes((MODULE,), OperationScope.full(), controls)
         assert loaded.status is OperationStatus.SUCCEEDED
         checked = await adapter.check_configuration(controls)
         assert checked.status is OperationStatus.SUCCEEDED
@@ -111,10 +127,14 @@ async def test_extension_source_loads_into_fresh_test_without_mutating_base_sour
         assert outcome.exit_code == 0
         assert result_path.read_text(encoding="utf-8-sig").strip() == "0"
         dumped_module = dump_root / "CommonModules" / "М" / "Ext" / "Module.bsl"
-        assert "OneCAITest_ЗначениеФикстуры" in dumped_module.read_text(encoding="utf-8-sig")
+        dumped = dumped_module.read_text(encoding="utf-8-sig")
+        assert "OneCAITest_ЗначениеФикстуры" in dumped
+        assert 'Возврат "extension-e2e";' in dumped
         assert _tree_digest(base_source) == base_before
     finally:
         if environment.settings.run_root.exists():
             environment.cleanup()
+        workspace.cleanup()
 
     assert not environment.settings.run_root.exists()
+    assert not workspace.state_root.exists()

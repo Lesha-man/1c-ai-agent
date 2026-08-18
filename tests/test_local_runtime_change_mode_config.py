@@ -7,8 +7,12 @@ from agent.change_policy import ChangeMode
 from integrations.local_runtime_config import LocalRuntimeConfig
 
 
-def _config(tmp_path: Path, **overrides) -> LocalRuntimeConfig:
-    values = dict(
+def _config(
+    tmp_path: Path,
+    *,
+    change_mode: ChangeMode = ChangeMode.EXTENSION_FIRST,
+) -> LocalRuntimeConfig:
+    return LocalRuntimeConfig(
         workspace_root=tmp_path / "base",
         task_root=tmp_path / "tasks",
         mcp_root=tmp_path / "mcp",
@@ -21,9 +25,8 @@ def _config(tmp_path: Path, **overrides) -> LocalRuntimeConfig:
         reasoning_effort="medium",
         source_origin="test",
         source_revision="rev",
+        change_mode=change_mode,
     )
-    values.update(overrides)
-    return LocalRuntimeConfig(**values)
 
 
 def test_extension_first_is_the_default_and_direct_fallback_is_off(tmp_path: Path) -> None:
@@ -36,8 +39,7 @@ def test_change_policy_participates_in_runtime_identity(tmp_path: Path) -> None:
     extension = _config(tmp_path, change_mode=ChangeMode.EXTENSION_ONLY)
     direct = _config(tmp_path, change_mode=ChangeMode.DIRECT)
     assert (
-        extension.runtime_identity.config_fingerprint
-        != direct.runtime_identity.config_fingerprint
+        extension.runtime_identity.config_fingerprint != direct.runtime_identity.config_fingerprint
     )
 
 

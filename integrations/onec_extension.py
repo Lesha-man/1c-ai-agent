@@ -23,7 +23,6 @@ from tools.onec import (
     OperationResult,
     OperationScope,
     OperationStatus,
-    ResourceRef,
     Retryability,
     SourcePath,
 )
@@ -54,7 +53,7 @@ class OneCExtensionSettings:
         if not name or not name.replace("_", "a").isalnum() or name[0].isdigit():
             raise ValueError("extension_name must be one non-empty 1C identifier-like value")
         if not isinstance(self.disposable_test_infobase, bool):
-            raise ValueError("disposable_test_infobase must be a boolean")
+            raise TypeError("disposable_test_infobase must be a boolean")
         if not source.is_dir():
             raise ValueError("extension source root is unavailable")
         if not executable.is_file():
@@ -260,10 +259,14 @@ class OneCExtensionAdapter:
             )
 
         evidence = _evidence(run_dir, log_path, result_path)
-        mutation_may_have_started = operation in {
-            CapabilityName.LOAD_CHANGES,
-            CapabilityName.UPDATE_DATABASE,
-        } and outcome.started
+        mutation_may_have_started = (
+            operation
+            in {
+                CapabilityName.LOAD_CHANGES,
+                CapabilityName.UPDATE_DATABASE,
+            }
+            and outcome.started
+        )
         if outcome.cancelled:
             if mutation_may_have_started:
                 return _unknown(
@@ -350,6 +353,7 @@ class OneCExtensionAdapter:
         result_path: Path,
     ) -> tuple[str, ...]:
         extension = ("-Extension", self.settings.extension_name)
+        semantic: tuple[str, ...]
         if operation is CapabilityName.LOAD_CHANGES:
             semantic = (
                 "/LoadConfigFromFiles",

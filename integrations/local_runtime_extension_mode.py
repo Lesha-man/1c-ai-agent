@@ -5,18 +5,26 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import cast
 
+from agent._executor_types import SourceEdit
+from agent._orchestrator_types import OrchestrationResult
+from agent._planner_types import Plan
 from agent.change_policy import ChangeMode, MutationTarget
 from agent.orchestrator import RepairOrchestrator
 from agent.report import FinalReport, ToolReportProvenance, persist_final_report
 from agent.runtime import RuntimeRunResult
 from agent.runtime_store import TaskRunStore
-from tools.onec import OperationControls
-from integrations.resumable_workspace import ResumableFilesystemWorkspace
+from agent.state import TaskState
+from tools.onec import DEFAULT_CONTROLS, OneCTools, OperationControls
 
 from . import local_runtime_base as _base
 from .change_mode import ChangeModeError, ChangeTargetStore, PolicyAwareInitialAuthor
 from .change_mode_tools import ChangeModeOneCTools
+from .disposable_onec import DisposableOneCEnvironment
+from .local_runtime_config import LocalRuntimeConfig, LocalTaskPaths
+from .onec_cli import resolve_onec_executable
 from .onec_extension import OneCExtensionAdapter, OneCExtensionSettings
+from .resumable_workspace import ResumableFilesystemWorkspace
+from .runtime_tools import ProductOneCTools
 from .scoped_workspace import (
     ScopedRuntimeWorkspace,
     copy_extension_source,
@@ -26,6 +34,26 @@ from .scoped_workspace import (
 
 class _LocalRecovery(_base._LocalRecovery):
     """Compatibility recovery using the public local_runtime binding hook."""
+
+    def __init__(
+        self,
+        environment: DisposableOneCEnvironment,
+        tools: ChangeModeOneCTools,
+        config: LocalRuntimeConfig,
+        paths: LocalTaskPaths,
+        workspace: ScopedRuntimeWorkspace,
+        bindings: _base._EnvironmentBindings,
+    ) -> None:
+        # The base recovery only requires replace_test_environment from _tools; the
+        # change-mode router intentionally preserves that exact semantic surface.
+        super().__init__(
+            environment,
+            cast(ProductOneCTools, tools),
+            config,
+            paths,
+            workspace,
+            bindings,
+        )
 
     async def _recreate_test_environment(self, controls: OperationControls) -> None:
         await self._bindings.mcp.close()
@@ -54,13 +82,21 @@ class _RoutingOrchestrator:
         self._extension = extension
         self._workspace = workspace
 
-    async def run(self, *args, **kwargs):
+    async def run(
+        self,
+        state: TaskState,
+        plan: Plan,
+        edits: tuple[SourceEdit, ...],
+        *,
+        now: Callable[[], str],
+        controls: OperationControls = DEFAULT_CONTROLS,
+    ) -> OrchestrationResult:
         selected = (
             self._extension
             if self._workspace.mutation_target is MutationTarget.EXTENSION
             else self._base
         )
-        return await selected.run(*args, **kwargs)
+        return await selected.run(state, plan, edits, now=now, controls=controls)
 
 
 class LocalRuntimeSession(_base.LocalRuntimeSession):
@@ -79,7 +115,7 @@ class LocalRuntimeSession(_base.LocalRuntimeSession):
         if isinstance(self.workspace, ScopedRuntimeWorkspace):
             try:
                 ChangeTargetStore(self.paths.task_dir).assert_resume(
-                    task_id=self.task_id,
+                    state=self.store.load_state(),
                     mode=self.config.change_mode,
                     workspace=self.workspace,
                 )
@@ -95,15 +131,30 @@ class LocalRuntimeSession(_base.LocalRuntimeSession):
         payload = finalized.report.to_dict()
         target = ChangeTargetStore(self.paths.task_dir).load()
         mode = getattr(self.config, "change_mode", ChangeMode.DIRECT)
+        mutation_target = (
+            None
+            if target is None or target.mutation_target is None
+            else target.mutation_target.value
+        )
+        attempts = payload.get("attempts")
+        if mutation_target is not None and isinstance(attempts, list):
+            for attempt in attempts:
+                if isinstance(attempt, dict):
+                    attempt["mutation_target"] = mutation_target
         payload.update(
             {
                 "change_mode": mode.value,
-                "mutation_target": (
-                    None
-                    if target is None or target.mutation_target is None
-                    else target.mutation_target.value
-                ),
+                "mutation_target": mutation_target,
                 "change_policy_reason": None if target is None else target.reason,
+                "change_policy_provenance": (
+                    None
+                    if target is None
+                    else {
+                        "schema_version": target.schema_version,
+                        "plan_id": target.plan_id,
+                        "plan_revision": target.plan_revision,
+                    }
+                ),
                 "diff_scopes": _diff_scope_summary(payload.get("diff", {})),
             }
         )
@@ -113,7 +164,7 @@ class LocalRuntimeSession(_base.LocalRuntimeSession):
 
 
 def create_new_local_session(
-    config,
+    config: LocalRuntimeConfig,
     *,
     task_id: str,
     goal: str,
@@ -173,19 +224,18 @@ def create_new_local_session(
         try:
             workspace.cleanup()
         except Exception as cleanup_exc:  # noqa: BLE001
-            exc.add_note(
-                f"workspace cleanup also failed: {type(cleanup_exc).__name__}"
-            )
+            exc.add_note(f"workspace cleanup also failed: {type(cleanup_exc).__name__}")
         try:
             remove_task_extension_source(extension_source)
         except Exception as cleanup_exc:  # noqa: BLE001
-            exc.add_note(
-                f"extension-source cleanup also failed: {type(cleanup_exc).__name__}"
-            )
+            exc.add_note(f"extension-source cleanup also failed: {type(cleanup_exc).__name__}")
         raise
 
 
-def resume_local_session(config, task_dir: Path) -> LocalRuntimeSession:
+def resume_local_session(
+    config: LocalRuntimeConfig,
+    task_dir: Path,
+) -> LocalRuntimeSession:
     store = TaskRunStore(task_dir)
     state = store.load_state()
     paths = config.task_paths(state.task_id)
@@ -207,7 +257,7 @@ def resume_local_session(config, task_dir: Path) -> LocalRuntimeSession:
     )
     try:
         ChangeTargetStore(paths.task_dir).assert_resume(
-            task_id=state.task_id,
+            state=state,
             mode=config.change_mode,
             workspace=workspace,
         )
@@ -232,7 +282,7 @@ def _upgrade_session(
     workspace: ScopedRuntimeWorkspace,
 ) -> LocalRuntimeSession:
     base_recovery = session.recovery
-    base_tools = base_recovery._tools
+    base_tools = cast(ProductOneCTools, base_recovery._tools)
     extension = _extension_adapter(
         session.config,
         session.paths,
@@ -254,12 +304,13 @@ def _upgrade_session(
         runner._authoring,
         workspace,
         ChangeTargetStore(session.paths.task_dir),
+        session.store,
         mode=session.config.change_mode,
         allow_direct_fallback=session.config.allow_direct_fallback,
     )
-    base_orchestrator = runner._orchestrator
+    base_orchestrator = cast(RepairOrchestrator, runner._orchestrator)
     extension_orchestrator = RepairOrchestrator(
-        tools,
+        cast(OneCTools, tools),
         workspace,
         base_orchestrator._retry,
         disposable_fixture_reconciler=recovery,
@@ -279,7 +330,7 @@ def _upgrade_session(
         store=session.store,
         runner=runner,
         request=session.request,
-        workspace=workspace,
+        workspace=cast(ResumableFilesystemWorkspace, workspace),
         environment=session.environment,
         model=session.model,
         recovery=recovery,
@@ -289,14 +340,14 @@ def _upgrade_session(
 
 
 def _extension_adapter(
-    config,
-    paths,
+    config: LocalRuntimeConfig,
+    paths: LocalTaskPaths,
     workspace: ScopedRuntimeWorkspace,
-    environment,
+    environment: DisposableOneCEnvironment,
 ) -> OneCExtensionAdapter | None:
     if config.extension_source_root is None:
         return None
-    executable, reason = _base.resolve_onec_executable(config.onec_executable)
+    executable, reason = resolve_onec_executable(config.onec_executable)
     if executable is None:
         raise _base.LocalRuntimeError(reason or "1C executable is not configured")
     return OneCExtensionAdapter(
@@ -311,11 +362,9 @@ def _extension_adapter(
     )
 
 
-def _extension_task_paths(paths) -> tuple[Path, Path]:
+def _extension_task_paths(paths: LocalTaskPaths) -> tuple[Path, Path]:
     if paths.extension_source_root is None or paths.extension_state_root is None:
-        raise _base.LocalRuntimeError(
-            "local task paths do not define isolated extension scopes"
-        )
+        raise _base.LocalRuntimeError("local task paths do not define isolated extension scopes")
     return paths.extension_source_root, paths.extension_state_root
 
 

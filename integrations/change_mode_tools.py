@@ -13,6 +13,7 @@ from tools.onec import (
     ConfigurationTarget,
     FailureKind,
     MutationState,
+    OneCTools,
     OperationControls,
     OperationFailure,
     OperationResult,
@@ -46,7 +47,7 @@ class ChangeModeOneCTools:
         self._extension = extension
         self._workspace = workspace
 
-    def replace_test_environment(self, *, mcp, cli) -> None:
+    def replace_test_environment(self, *, mcp: OneCTools, cli: OneCTools) -> None:
         self._base.replace_test_environment(mcp=mcp, cli=cli)
 
     def capabilities(self) -> CapabilityManifest:
@@ -68,10 +69,7 @@ class ChangeModeOneCTools:
                 )
             )
         extension = self._extension.capabilities()
-        replacements = {
-            item.name: item
-            for item in extension.capabilities
-        }
+        replacements = {item.name: item for item in extension.capabilities}
         return CapabilityManifest(
             tuple(replacements.get(item.name, item) for item in base.capabilities)
         )

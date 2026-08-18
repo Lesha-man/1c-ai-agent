@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import stat
@@ -21,10 +22,11 @@ from agent.change_policy import (
     MutationTarget,
     select_change_target,
 )
+from agent.runtime_store import RuntimeStoreError
 from agent.state import TaskState
 from tools.model import DEFAULT_MODEL_CONTROLS, ModelControls
 from tools.onec import CapabilityName
-from tools.workspace import WorkspacePath
+from tools.workspace import WorkspaceError, WorkspacePath, WorkspaceSnapshot
 
 from .scoped_workspace import ScopedRuntimeWorkspace
 
@@ -44,6 +46,16 @@ class _InitialAuthor(Protocol):
         *,
         controls: ModelControls = DEFAULT_MODEL_CONTROLS,
     ) -> InitialAuthoringResult: ...
+
+
+class _CheckpointStore(Protocol):
+    def save_checkpoint(
+        self,
+        state: TaskState,
+        checkpoint: WorkspaceSnapshot,
+        *,
+        updated_at: str,
+    ) -> object: ...
 
 
 @dataclass(frozen=True, slots=True)
@@ -71,7 +83,7 @@ class ChangeTargetRecord:
 
 
 class ChangeTargetStore:
-    """Durable policy decision separate from provider/model-owned task state."""
+    """Durable repository-owned policy decision outside provider/model task state."""
 
     def __init__(self, task_dir: Path) -> None:
         self._path = Path(task_dir).resolve(strict=False) / _TARGET_FILE
@@ -136,12 +148,12 @@ class ChangeTargetStore:
                 or current.change_mode is not requested.change_mode
             ):
                 raise ChangeModeError("change policy identity changed since task creation")
-            if current.mutation_target is not None and (
-                requested.mutation_target is not current.mutation_target
-            ):
-                raise ChangeModeError(
-                    "resume/change policy would select a different durable mutation target"
-                )
+            if current.mutation_target is not None:
+                if requested.mutation_target is not current.mutation_target:
+                    raise ChangeModeError(
+                        "resume/change policy would select a different durable mutation target"
+                    )
+                return current
             if current.plan_id == plan.plan_id and current.plan_revision > plan.revision:
                 raise ChangeModeError("change-target state is ahead of the persisted plan")
         self._write(requested)
@@ -150,17 +162,40 @@ class ChangeTargetStore:
     def assert_resume(
         self,
         *,
-        task_id: str,
+        state: TaskState,
         mode: ChangeMode,
         workspace: ScopedRuntimeWorkspace,
     ) -> ChangeTargetRecord | None:
         current = self.load()
         if current is None:
+            if workspace.policy_fingerprint is not None:
+                raise ChangeModeError("persisted policy checkpoint lost its change-target record")
             return None
-        if current.task_id != task_id or current.change_mode is not mode:
+        if current.task_id != state.task_id or current.change_mode is not mode:
             raise ChangeModeError("change mode changed since the durable task selected its target")
         if current.mutation_target is None:
+            if workspace.policy_fingerprint is not None:
+                raise ChangeModeError("blocked change target cannot own a mutation checkpoint")
+            if not state.plan_revisions:
+                raise ChangeModeError(
+                    "durable blocked target exists without persisted plan provenance"
+                )
+            latest = state.plan_revisions[-1]
+            if (current.plan_id, current.plan_revision) != (latest.plan_id, latest.revision):
+                raise ChangeModeError(
+                    "durable blocked target does not match the latest persisted plan provenance"
+                )
             return current
+        if not any(
+            item.plan_id == current.plan_id and item.revision == current.plan_revision
+            for item in state.plan_revisions
+        ):
+            raise ChangeModeError("selected mutation target has no durable plan provenance")
+        fingerprint = change_target_fingerprint(current)
+        if workspace.policy_fingerprint != fingerprint:
+            raise ChangeModeError(
+                "durable change target disagrees with checkpointed policy provenance"
+            )
         if mode is ChangeMode.DIRECT and (
             current.mutation_target is not MutationTarget.BASE_CONFIGURATION
         ):
@@ -169,24 +204,19 @@ class ChangeTargetStore:
             current.mutation_target is not MutationTarget.EXTENSION
         ):
             raise ChangeModeError("extension-only mode cannot resume a base mutation target")
-        workspace.bind_target(current.mutation_target)
+        try:
+            workspace.bind_policy(fingerprint, current.mutation_target)
+        except WorkspaceError as exc:
+            raise ChangeModeError(
+                "checkpointed mutation target conflicts with the active workspace target"
+            ) from exc
         return current
 
     def _write(self, record: ChangeTargetRecord) -> None:
         directory = self._path.parent
         if not directory.is_dir():
             raise ChangeModeError("task directory is unavailable for change-target persistence")
-        payload = {
-            "schema_version": record.schema_version,
-            "task_id": record.task_id,
-            "change_mode": record.change_mode.value,
-            "mutation_target": (
-                None if record.mutation_target is None else record.mutation_target.value
-            ),
-            "plan_id": record.plan_id,
-            "plan_revision": record.plan_revision,
-            "reason": record.reason,
-        }
+        payload = _record_payload(record)
         data = json.dumps(
             payload,
             ensure_ascii=False,
@@ -210,13 +240,14 @@ class ChangeTargetStore:
 
 
 class PolicyAwareInitialAuthor:
-    """Select and durably bind a repository-owned mutation target before model authoring."""
+    """Select and checkpoint a repository-owned mutation target before model authoring."""
 
     def __init__(
         self,
         inner: _InitialAuthor,
         workspace: ScopedRuntimeWorkspace,
         target_store: ChangeTargetStore,
+        checkpoint_store: _CheckpointStore,
         *,
         mode: ChangeMode,
         allow_direct_fallback: bool,
@@ -224,6 +255,7 @@ class PolicyAwareInitialAuthor:
         self._inner = inner
         self._workspace = workspace
         self._store = target_store
+        self._checkpoint_store = checkpoint_store
         self._mode = mode
         self._allow_direct_fallback = allow_direct_fallback
 
@@ -241,7 +273,7 @@ class PolicyAwareInitialAuthor:
             allow_direct_fallback=self._allow_direct_fallback,
         )
         try:
-            self._store.record_decision(
+            record = self._store.record_decision(
                 task_id=state.task_id,
                 mode=self._mode,
                 target=decision.target,
@@ -249,8 +281,15 @@ class PolicyAwareInitialAuthor:
                 reason=decision.reason,
             )
             if decision.target is not None:
-                self._workspace.bind_target(decision.target)
-        except ChangeModeError as exc:
+                fingerprint = change_target_fingerprint(record)
+                self._workspace.bind_policy(fingerprint, decision.target)
+                checkpoint = self._workspace.create_attempt_snapshot()
+                self._checkpoint_store.save_checkpoint(
+                    state,
+                    checkpoint,
+                    updated_at=state.updated_at,
+                )
+        except (ChangeModeError, RuntimeStoreError, WorkspaceError) as exc:
             return InitialAuthoringResult(
                 InitialAuthoringDecision.BLOCKED,
                 (),
@@ -314,6 +353,30 @@ def extension_eligibility(
     )
 
 
+def change_target_fingerprint(record: ChangeTargetRecord) -> str:
+    encoded = json.dumps(
+        _record_payload(record),
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+    ).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
+
+
+def _record_payload(record: ChangeTargetRecord) -> dict[str, object]:
+    return {
+        "schema_version": record.schema_version,
+        "task_id": record.task_id,
+        "change_mode": record.change_mode.value,
+        "mutation_target": (
+            None if record.mutation_target is None else record.mutation_target.value
+        ),
+        "plan_id": record.plan_id,
+        "plan_revision": record.plan_revision,
+        "reason": record.reason,
+    }
+
+
 def _text(payload: dict[str, object], key: str) -> str:
     value = payload[key]
     if not isinstance(value, str) or not value.strip():
@@ -324,7 +387,7 @@ def _text(payload: dict[str, object], key: str) -> str:
 def _integer(payload: dict[str, object], key: str) -> int:
     value = payload[key]
     if isinstance(value, bool) or not isinstance(value, int):
-        raise ValueError(f"{key} must be an integer")
+        raise TypeError(f"{key} must be an integer")
     return value
 
 
@@ -333,5 +396,6 @@ __all__ = [
     "ChangeTargetRecord",
     "ChangeTargetStore",
     "PolicyAwareInitialAuthor",
+    "change_target_fingerprint",
     "extension_eligibility",
 ]

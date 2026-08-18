@@ -22,6 +22,8 @@ from .resumable_workspace import ResumableFilesystemWorkspace
 
 _BASE_PREFIX = "base_configuration"
 _EXTENSION_PREFIX = "extension"
+_POLICY_PREFIX = "policy"
+_POLICY_PATH = WorkspacePath(f"{_POLICY_PREFIX}/change-target.sha256")
 _COMPOSITE_PREFIX = "scoped-v1"
 _REPARSE_POINT = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
 
@@ -47,6 +49,8 @@ class ScopedRuntimeWorkspace:
             self._base.cleanup()
             raise
         self._target = MutationTarget.BASE_CONFIGURATION
+        self._policy_fingerprint: str | None = None
+        self._policy_target: MutationTarget | None = None
         self._task_baseline: WorkspaceSnapshot | None = None
 
     @classmethod
@@ -63,8 +67,7 @@ class ScopedRuntimeWorkspace:
     ) -> ScopedRuntimeWorkspace:
         base_id, extension_id = _parse_workspace_id(workspace_id)
         split = {
-            item.snapshot_id: _split_snapshot(item, base_id, extension_id)
-            for item in snapshots
+            item.snapshot_id: _split_snapshot(item, base_id, extension_id) for item in snapshots
         }
         if task_baseline.snapshot_id not in split:
             split[task_baseline.snapshot_id] = _split_snapshot(
@@ -72,13 +75,24 @@ class ScopedRuntimeWorkspace:
                 base_id,
                 extension_id,
             )
-        base_snapshots = tuple(pair[0] for pair in split.values())
-        extension_snapshots = tuple(pair[1] for pair in split.values())
-        base_baseline, extension_baseline = _split_snapshot(
+        base_snapshots = tuple(parts[0] for parts in split.values())
+        extension_snapshots = tuple(parts[1] for parts in split.values())
+        fingerprints = {parts[2] for parts in split.values() if parts[2] is not None}
+        if len(fingerprints) > 1:
+            raise WorkspaceError(
+                WorkspaceErrorKind.SNAPSHOT_CORRUPT,
+                "persisted scoped snapshots disagree on policy provenance",
+            )
+        base_baseline, extension_baseline, baseline_policy = _split_snapshot(
             task_baseline,
             base_id,
             extension_id,
         )
+        if baseline_policy is not None:
+            raise WorkspaceError(
+                WorkspaceErrorKind.SNAPSHOT_CORRUPT,
+                "task baseline cannot contain a selected mutation policy",
+            )
 
         self = cls.__new__(cls)
         self._base = ResumableFilesystemWorkspace.reopen(
@@ -88,18 +102,16 @@ class ScopedRuntimeWorkspace:
             snapshots=base_snapshots,
             task_baseline=base_baseline,
         )
-        try:
-            self._extension = ResumableFilesystemWorkspace.reopen(
-                extension_root,
-                state_root=extension_state_root,
-                workspace_id=extension_id,
-                snapshots=extension_snapshots,
-                task_baseline=extension_baseline,
-            )
-        except BaseException:
-            # Resume must never destroy a previously durable snapshot store on reopen failure.
-            raise
+        self._extension = ResumableFilesystemWorkspace.reopen(
+            extension_root,
+            state_root=extension_state_root,
+            workspace_id=extension_id,
+            snapshots=extension_snapshots,
+            task_baseline=extension_baseline,
+        )
         self._target = MutationTarget.BASE_CONFIGURATION
+        self._policy_fingerprint = next(iter(fingerprints), None)
+        self._policy_target = None
         self._task_baseline = task_baseline
         return self
 
@@ -124,9 +136,31 @@ class ScopedRuntimeWorkspace:
     def mutation_target(self) -> MutationTarget:
         return self._target
 
+    @property
+    def policy_fingerprint(self) -> str | None:
+        return self._policy_fingerprint
+
     def bind_target(self, target: MutationTarget) -> None:
         if not isinstance(target, MutationTarget):
             raise TypeError("mutation target must be a MutationTarget")
+        self._target = target
+
+    def bind_policy(self, fingerprint: str, target: MutationTarget) -> None:
+        normalized = _policy_digest(fingerprint)
+        if not isinstance(target, MutationTarget):
+            raise TypeError("mutation target must be a MutationTarget")
+        if self._policy_fingerprint is not None and self._policy_fingerprint != normalized:
+            raise WorkspaceError(
+                WorkspaceErrorKind.SNAPSHOT_CORRUPT,
+                "mutation policy fingerprint changed after target selection",
+            )
+        if self._policy_target is not None and self._policy_target is not target:
+            raise WorkspaceError(
+                WorkspaceErrorKind.SNAPSHOT_CORRUPT,
+                "mutation policy target changed after target selection",
+            )
+        self._policy_fingerprint = normalized
+        self._policy_target = target
         self._target = target
 
     def extension_has(self, path: WorkspacePath) -> bool:
@@ -139,6 +173,11 @@ class ScopedRuntimeWorkspace:
     def create_task_baseline(self) -> WorkspaceSnapshot:
         if self._task_baseline is not None:
             return self._task_baseline
+        if self._policy_fingerprint is not None:
+            raise WorkspaceError(
+                WorkspaceErrorKind.SNAPSHOT_CORRUPT,
+                "task baseline must be created before mutation policy selection",
+            )
         snapshot = self._combine(
             self._base.create_task_baseline(),
             self._extension.create_task_baseline(),
@@ -168,7 +207,7 @@ class ScopedRuntimeWorkspace:
         context_lines: int = 3,
         max_patch_chars: int = 200_000,
     ) -> WorkspaceDiff:
-        base_snapshot, extension_snapshot = _split_snapshot(
+        base_snapshot, extension_snapshot, _ = _split_snapshot(
             snapshot,
             self._base.workspace_id,
             self._extension.workspace_id,
@@ -195,7 +234,7 @@ class ScopedRuntimeWorkspace:
         return WorkspaceDiff(snapshot.snapshot_id, stats, patch, truncated)
 
     def rollback_attempt(self, snapshot: WorkspaceSnapshot) -> None:
-        base_snapshot, extension_snapshot = _split_snapshot(
+        base_snapshot, extension_snapshot, _ = _split_snapshot(
             snapshot,
             self._base.workspace_id,
             self._extension.workspace_id,
@@ -249,15 +288,13 @@ class ScopedRuntimeWorkspace:
         base: WorkspaceSnapshot,
         extension: WorkspaceSnapshot,
     ) -> WorkspaceSnapshot:
-        files = tuple(
-            sorted(
-                (
-                    *(_prefix_file(item, _BASE_PREFIX) for item in base.files),
-                    *(_prefix_file(item, _EXTENSION_PREFIX) for item in extension.files),
-                ),
-                key=lambda item: item.path.value,
-            )
-        )
+        items: list[SnapshotFile] = [
+            *(_prefix_file(item, _BASE_PREFIX) for item in base.files),
+            *(_prefix_file(item, _EXTENSION_PREFIX) for item in extension.files),
+        ]
+        if self._policy_fingerprint is not None:
+            items.append(SnapshotFile(_POLICY_PATH, self._policy_fingerprint, 0))
+        files = tuple(sorted(items, key=lambda item: item.path.value))
         return WorkspaceSnapshot(
             SnapshotId(_manifest_digest(files)),
             self.workspace_id,
@@ -300,7 +337,6 @@ def copy_extension_source(template_root: Path | None, destination: Path) -> None
                     "extension template contains a link/reparse point",
                 )
             relative_dir = current_path.relative_to(source)
-            target_dir = destination / relative_dir
             for name in list(directories):
                 child = current_path / name
                 info = child.lstat()
@@ -383,14 +419,22 @@ def _split_snapshot(
     snapshot: WorkspaceSnapshot,
     base_id: str,
     extension_id: str,
-) -> tuple[WorkspaceSnapshot, WorkspaceSnapshot]:
+) -> tuple[WorkspaceSnapshot, WorkspaceSnapshot, str | None]:
     base_files: list[SnapshotFile] = []
     extension_files: list[SnapshotFile] = []
+    policy_fingerprint: str | None = None
     for item in snapshot.files:
         if item.path.parts[0] == _BASE_PREFIX:
             base_files.append(_unprefix_file(item, _BASE_PREFIX))
         elif item.path.parts[0] == _EXTENSION_PREFIX:
             extension_files.append(_unprefix_file(item, _EXTENSION_PREFIX))
+        elif item.path == _POLICY_PATH:
+            if policy_fingerprint is not None or item.size != 0:
+                raise WorkspaceError(
+                    WorkspaceErrorKind.SNAPSHOT_CORRUPT,
+                    "scoped snapshot contains invalid policy provenance",
+                )
+            policy_fingerprint = _policy_digest(item.sha256)
         else:
             raise WorkspaceError(
                 WorkspaceErrorKind.SNAPSHOT_CORRUPT,
@@ -405,6 +449,7 @@ def _split_snapshot(
             extension_id,
             extension_tuple,
         ),
+        policy_fingerprint,
     )
 
 
@@ -466,6 +511,16 @@ def _manifest_digest(files: tuple[SnapshotFile, ...]) -> str:
         digest.update(str(item.size).encode("ascii"))
         digest.update(b"\n")
     return digest.hexdigest()
+
+
+def _policy_digest(value: str) -> str:
+    normalized = value.casefold()
+    if len(normalized) != 64 or any(char not in "0123456789abcdef" for char in normalized):
+        raise WorkspaceError(
+            WorkspaceErrorKind.SNAPSHOT_CORRUPT,
+            "mutation policy fingerprint must be a SHA-256 digest",
+        )
+    return normalized
 
 
 def _real_directory(path: Path) -> bool:
