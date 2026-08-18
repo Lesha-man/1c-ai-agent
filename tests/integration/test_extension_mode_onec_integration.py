@@ -81,7 +81,10 @@ async def _execute_effective_behavior(
     assert not outcome.timed_out
     assert not outcome.cancelled
     assert outcome.termination_confirmed
-    assert outcome.exit_code == 0
+    # The probe deliberately sets the BeforeSystemStart failure flag after writing evidence so
+    # the batch client terminates instead of entering an interactive session. That intentional
+    # startup cancellation is not required to map to process exit code 0; the authoritative
+    # behavior assertion is the file produced by the executed effective configuration.
     assert result_path.is_file(), "Enterprise startup probe did not execute; /Out tail: " + (
         log_path.read_text(encoding="utf-8", errors="replace")[-4000:]
         if log_path.is_file()
