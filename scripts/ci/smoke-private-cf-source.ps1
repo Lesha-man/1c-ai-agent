@@ -1,0 +1,298 @@
+param(
+    [string]$OneCBin = $env:ONEC_BIN,
+    [string]$CfPath = $env:PRIVATE_CF_PATH,
+    [string]$Profile = $env:PRIVATE_CF_PROFILE,
+    [string]$DiagnosticsDir = "",
+    [int]$PhaseTimeoutMilliseconds = 1800000
+)
+
+$ErrorActionPreference = "Stop"
+Set-StrictMode -Version Latest
+
+$ExpectedProfile = "owner-real-cf"
+$ExpectedCfPath = [System.IO.Path]::GetFullPath('C:\1c-ai-sources\1Cv8.cf')
+$TrustedRoot = [System.IO.Path]::GetFullPath('C:\1c-ai-sources')
+$RunMarkerName = ".onec-ai-private-cf-run"
+$RunMarkerValue = "onec-ai-private-cf-run-v1"
+$ReparsePoint = [IO.FileAttributes]::ReparsePoint
+
+if ($Profile -ne $ExpectedProfile) {
+    throw "Private CF profile is not trusted."
+}
+if ([string]::IsNullOrWhiteSpace($CfPath)) {
+    throw "Private CF source is not configured."
+}
+if ($PhaseTimeoutMilliseconds -lt 1000 -or $PhaseTimeoutMilliseconds -gt 1800000) {
+    throw "PhaseTimeoutMilliseconds must be between 1000 and 1800000."
+}
+
+$resolvedCf = [System.IO.Path]::GetFullPath($CfPath)
+if (-not [string]::Equals(
+    $resolvedCf,
+    $ExpectedCfPath,
+    [System.StringComparison]::OrdinalIgnoreCase
+)) {
+    throw "Private CF source does not match the trusted profile."
+}
+$rootPrefix = $TrustedRoot.TrimEnd('\') + '\'
+if (-not $resolvedCf.StartsWith(
+    $rootPrefix,
+    [System.StringComparison]::OrdinalIgnoreCase
+)) {
+    throw "Private CF source is outside the trusted source root."
+}
+if (-not [string]::Equals(
+    [System.IO.Path]::GetExtension($resolvedCf),
+    ".cf",
+    [System.StringComparison]::OrdinalIgnoreCase
+)) {
+    throw "Private source must be a CF file."
+}
+
+$trustedRootItem = Get-Item -LiteralPath $TrustedRoot -Force -ErrorAction Stop
+if (
+    -not $trustedRootItem.PSIsContainer -or
+    ($trustedRootItem.Attributes -band $ReparsePoint)
+) {
+    throw "Trusted private source root is unsafe."
+}
+$cfItem = Get-Item -LiteralPath $resolvedCf -Force -ErrorAction Stop
+if (
+    $cfItem.PSIsContainer -or
+    ($cfItem.Attributes -band $ReparsePoint)
+) {
+    throw "Private CF source must be a real file."
+}
+
+if (-not [string]::IsNullOrWhiteSpace($DiagnosticsDir)) {
+    $DiagnosticsDir = [System.IO.Path]::GetFullPath($DiagnosticsDir)
+    if (-not (Test-Path -LiteralPath $DiagnosticsDir -PathType Container)) {
+        throw "Private CF diagnostics directory is unavailable."
+    }
+}
+
+$baseRoot = if ($env:RUNNER_TEMP) {
+    [System.IO.Path]::GetFullPath($env:RUNNER_TEMP)
+} else {
+    [System.IO.Path]::GetFullPath([System.IO.Path]::GetTempPath())
+}
+$RunRoot = Join-Path $baseRoot ("private-cf-" + [guid]::NewGuid().ToString("N"))
+$infobaseDir = Join-Path $RunRoot "infobase"
+$dumpDir = Join-Path $RunRoot "source"
+$markerPath = Join-Path $RunRoot $RunMarkerName
+$timings = [ordered]@{}
+$phase = "preflight"
+$cleanup = "not-run"
+$failure = $null
+$beforeHash = ""
+$afterHash = ""
+$fileCount = 0
+$totalBytes = [int64]0
+
+function Get-NativeResult {
+    param([string]$Path)
+    if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) {
+        return "<missing>"
+    }
+    return (Get-Content -LiteralPath $Path -Raw).Trim()
+}
+
+function Invoke-OwnedProcess {
+    param(
+        [string]$Name,
+        [string]$FilePath,
+        [string[]]$Arguments
+    )
+
+    $process = $null
+    $watch = [System.Diagnostics.Stopwatch]::StartNew()
+    try {
+        $process = Start-Process `
+            -FilePath $FilePath `
+            -ArgumentList $Arguments `
+            -PassThru `
+            -NoNewWindow
+        if (-not $process.WaitForExit($PhaseTimeoutMilliseconds)) {
+            $ownedPid = $process.Id
+            if (-not $process.HasExited) {
+                Stop-Process -Id $ownedPid -Force -ErrorAction SilentlyContinue
+            }
+            [void]$process.WaitForExit(5000)
+            throw "$Name timed out."
+        }
+        return $process.ExitCode
+    }
+    finally {
+        $watch.Stop()
+        $timings[$Name] = [math]::Round($watch.Elapsed.TotalSeconds, 3)
+        if ($null -ne $process) {
+            $process.Dispose()
+        }
+    }
+}
+
+function Invoke-DesignerPhase {
+    param(
+        [string]$Name,
+        [string[]]$BatchArguments
+    )
+
+    $script:phase = $Name
+    $logPath = Join-Path $RunRoot "$Name.log"
+    $resultPath = Join-Path $RunRoot "$Name.result"
+    $arguments = @("DESIGNER", "/F", "`"$infobaseDir`"") + $BatchArguments + @(
+        "/Out", "`"$logPath`"",
+        "/DumpResult", "`"$resultPath`"",
+        "/DisableStartupDialogs"
+    )
+    $exitCode = Invoke-OwnedProcess $Name $oneCExe $arguments
+    $native = Get-NativeResult $resultPath
+    if ($exitCode -ne 0 -or $native -ne "0") {
+        throw "$Name failed."
+    }
+}
+
+function Assert-TreeHasNoLinksAndMeasure {
+    param([string]$Root)
+
+    $pending = New-Object System.Collections.Generic.Stack[string]
+    $pending.Push($Root)
+    $count = 0
+    $bytes = [int64]0
+
+    while ($pending.Count -gt 0) {
+        $directory = $pending.Pop()
+        foreach ($item in Get-ChildItem -LiteralPath $directory -Force) {
+            if ($item.Attributes -band $ReparsePoint) {
+                throw "Dumped private source contains an unsafe reparse point."
+            }
+            if ($item.PSIsContainer) {
+                $pending.Push($item.FullName)
+            } else {
+                $count++
+                $bytes += [int64]$item.Length
+            }
+        }
+    }
+    return @($count, $bytes)
+}
+
+function Remove-OwnedRunRoot {
+    if (-not (Test-Path -LiteralPath $RunRoot)) {
+        return
+    }
+    if (-not (Test-Path -LiteralPath $markerPath -PathType Leaf)) {
+        throw "Private CF run ownership marker is missing."
+    }
+    $marker = Get-Item -LiteralPath $markerPath -Force
+    if (
+        ($marker.Attributes -band $ReparsePoint) -or
+        ((Get-Content -LiteralPath $markerPath -Raw).Trim() -ne $RunMarkerValue)
+    ) {
+        throw "Private CF run ownership marker is invalid."
+    }
+    [void](Assert-TreeHasNoLinksAndMeasure $RunRoot)
+    Remove-Item -LiteralPath $RunRoot -Recurse -Force -ErrorAction Stop
+}
+
+try {
+    $beforeHash = (Get-FileHash -LiteralPath $resolvedCf -Algorithm SHA256).Hash.ToLowerInvariant()
+
+    if (Test-Path -LiteralPath $RunRoot) {
+        throw "Private CF run root unexpectedly exists."
+    }
+    New-Item -ItemType Directory -Path $RunRoot | Out-Null
+    Set-Content -LiteralPath $markerPath -Value $RunMarkerValue -Encoding ASCII -NoNewline
+
+    $resolved = & "$PSScriptRoot\resolve-onec.ps1" -OneCBin $OneCBin
+    $oneCExe = $resolved.OneCExe
+
+    $phase = "00-create-infobase"
+    $createLog = Join-Path $RunRoot "$phase.log"
+    $createResult = Join-Path $RunRoot "$phase.result"
+    $connection = "File=`"$infobaseDir`";"
+    $createExit = Invoke-OwnedProcess $phase $oneCExe @(
+        "CREATEINFOBASE",
+        $connection,
+        "/Out", "`"$createLog`"",
+        "/DumpResult", "`"$createResult`""
+    )
+    if ($createExit -ne 0 -or (Get-NativeResult $createResult) -ne "0") {
+        throw "Disposable private CF infobase creation failed."
+    }
+    if (-not (Test-Path -LiteralPath (Join-Path $infobaseDir "1Cv8.1CD") -PathType Leaf)) {
+        throw "Disposable private CF infobase was not materialized."
+    }
+
+    Invoke-DesignerPhase "10-load-cf" @("/LoadCfg", "`"$resolvedCf`"")
+    Invoke-DesignerPhase "20-update-database" @("/UpdateDBCfg")
+    Invoke-DesignerPhase "30-check-configuration" @(
+        "/CheckConfig",
+        "-ConfigLogIntegrity",
+        "-Server"
+    )
+
+    $phase = "40-dump-source"
+    New-Item -ItemType Directory -Path $dumpDir | Out-Null
+    Invoke-DesignerPhase $phase @(
+        "/DumpConfigToFiles", "`"$dumpDir`"",
+        "-Format", "Hierarchical"
+    )
+
+    if (-not (Test-Path -LiteralPath (Join-Path $dumpDir "Configuration.xml") -PathType Leaf)) {
+        throw "Private CF source dump did not produce Configuration.xml."
+    }
+    $measurement = Assert-TreeHasNoLinksAndMeasure $dumpDir
+    $fileCount = [int]$measurement[0]
+    $totalBytes = [int64]$measurement[1]
+    if ($fileCount -lt 1 -or $totalBytes -lt 1) {
+        throw "Private CF source dump is unexpectedly empty."
+    }
+
+    $afterHash = (Get-FileHash -LiteralPath $resolvedCf -Algorithm SHA256).Hash.ToLowerInvariant()
+    if ($afterHash -ne $beforeHash) {
+        throw "Private CF source changed during validation."
+    }
+
+    $phase = "cleanup"
+    Remove-OwnedRunRoot
+    $cleanup = "success"
+}
+catch {
+    $failure = $_
+    try {
+        if (Test-Path -LiteralPath $RunRoot) {
+            Remove-OwnedRunRoot
+        }
+        $cleanup = "success"
+    }
+    catch {
+        $cleanup = "failed"
+    }
+}
+finally {
+    if (-not [string]::IsNullOrWhiteSpace($DiagnosticsDir)) {
+        $status = if ($null -eq $failure) { "success" } else { "failed" }
+        $safeHash = if ($afterHash) { $afterHash } else { $beforeHash }
+        [ordered]@{
+            schema_version = 1
+            profile = $ExpectedProfile
+            status = $status
+            failed_phase = if ($null -eq $failure) { $null } else { $phase }
+            cf_sha256 = $safeHash
+            dumped_file_count = $fileCount
+            dumped_total_bytes = $totalBytes
+            cleanup = $cleanup
+            timings_seconds = $timings
+        } | ConvertTo-Json -Depth 4 |
+            Set-Content -LiteralPath (Join-Path $DiagnosticsDir "private-cf-summary.json") -Encoding UTF8
+    }
+}
+
+if ($null -ne $failure) {
+    throw "Private CF source smoke failed in phase '$phase'."
+}
+if ($cleanup -ne "success") {
+    throw "Private CF source cleanup failed."
+}
+Write-Host "Private CF source smoke passed for trusted profile '$ExpectedProfile'."
