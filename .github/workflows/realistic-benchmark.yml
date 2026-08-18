@@ -101,7 +101,30 @@ jobs:
               throw "Requested paid budget exceeds the trusted workflow ceiling."
           }
 
-      - name: Checkout trusted workflow policy
+      - name: Checkout exact candidate before private source access
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.product_ref }}
+          path: candidate
+          persist-credentials: false
+
+      - name: Install candidate dependencies without private source or paid credentials
+        shell: powershell
+        working-directory: candidate
+        run: |
+          python -m pip install -e ".[dev]" -r .\integrations\onec_mcp\requirements.txt
+          if ($LASTEXITCODE -ne 0) {
+              throw "Benchmark dependency install failed."
+          }
+
+      - name: Require clean trusted-policy destination
+        shell: powershell
+        run: |
+          if (Test-Path -LiteralPath .\.trusted-policy) {
+              throw "Candidate preparation created the trusted-policy destination."
+          }
+
+      - name: Checkout trusted workflow policy after candidate install
         uses: actions/checkout@v4
         with:
           ref: ${{ github.sha }}
@@ -138,40 +161,31 @@ jobs:
           "PRIVATE_CF_PREP_ROOT=$prep" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           "PRIVATE_REALISTIC_EVIDENCE=$evidence" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
-      - name: Checkout exact candidate
-        uses: actions/checkout@v4
-        with:
-          ref: ${{ inputs.product_ref }}
-          path: candidate
-          persist-credentials: false
-
-      - name: Install candidate dependencies without paid credentials
-        shell: powershell
-        working-directory: candidate
-        run: |
-          python -m pip install -e ".[dev]" -r .\integrations\onec_mcp\requirements.txt
-          if ($LASTEXITCODE -ne 0) {
-              throw "Benchmark dependency install failed."
-          }
-
       - name: Run candidate through trusted private-source broker
         shell: powershell
         env:
+          CONFIG_PATH: ${{ inputs.config_path }}
+          PRODUCT_COMMIT: ${{ inputs.product_ref }}
+          MODEL_TURNS: ${{ inputs.max_model_turns }}
+          PAID_INPUT: ${{ inputs.max_paid_input_tokens }}
+          PAID_OUTPUT: ${{ inputs.max_paid_output_tokens }}
+          INPUT_PER_CALL: ${{ inputs.input_token_allowance_per_call }}
+          OUTPUT_PER_CALL: ${{ inputs.output_token_allowance_per_call }}
           PAID_PROXY_OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
           PAID_PROXY_DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
         run: |
           $ErrorActionPreference = "Stop"
           & .\.trusted-policy\scripts\ci\run-private-realistic-paid.ps1 `
               -CandidateRoot .\candidate `
-              -ConfigPath '${{ inputs.config_path }}' `
-              -ProductCommit '${{ inputs.product_ref }}' `
+              -ConfigPath $env:CONFIG_PATH `
+              -ProductCommit $env:PRODUCT_COMMIT `
               -PreparedManifest $env:PRIVATE_CF_PREP_MANIFEST `
               -EvidenceRoot $env:PRIVATE_REALISTIC_EVIDENCE `
-              -MaxModelTurns ([int64]'${{ inputs.max_model_turns }}') `
-              -MaxPaidInputTokens ([int64]'${{ inputs.max_paid_input_tokens }}') `
-              -MaxPaidOutputTokens ([int64]'${{ inputs.max_paid_output_tokens }}') `
-              -InputTokenAllowancePerCall ([int64]'${{ inputs.input_token_allowance_per_call }}') `
-              -OutputTokenAllowancePerCall ([int64]'${{ inputs.output_token_allowance_per_call }}')
+              -MaxModelTurns ([int64]$env:MODEL_TURNS) `
+              -MaxPaidInputTokens ([int64]$env:PAID_INPUT) `
+              -MaxPaidOutputTokens ([int64]$env:PAID_OUTPUT) `
+              -InputTokenAllowancePerCall ([int64]$env:INPUT_PER_CALL) `
+              -OutputTokenAllowancePerCall ([int64]$env:OUTPUT_PER_CALL)
 
       - name: Publish sanitized realistic summary
         if: always()
@@ -221,6 +235,23 @@ jobs:
           path: ${{ env.PRIVATE_REALISTIC_EVIDENCE }}/trusted-realistic-summary.json
           if-no-files-found: warn
           retention-days: 30
+
+      - name: Remove local sanitized evidence
+        if: always() && env.PRIVATE_REALISTIC_EVIDENCE != ''
+        shell: powershell
+        run: |
+          $root = [IO.Path]::GetFullPath($env:PRIVATE_REALISTIC_EVIDENCE)
+          $temp = [IO.Path]::GetFullPath($env:RUNNER_TEMP).TrimEnd('\') + '\'
+          if (-not $root.StartsWith($temp, [StringComparison]::OrdinalIgnoreCase)) {
+              throw "Refusing to clean private evidence outside RUNNER_TEMP."
+          }
+          if (Test-Path -LiteralPath $root) {
+              $item = Get-Item -LiteralPath $root -Force
+              if (-not $item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+                  throw "Refusing to clean unsafe private evidence."
+              }
+              Remove-Item -LiteralPath $root -Recurse -Force
+          }
 
   follow-up-issues:
     needs: realistic
@@ -289,7 +320,7 @@ jobs:
                   `Exact product commit: \`${expectedSha}\``,
                   `Workflow evidence: ${runUrl}`,
                   '',
-                  'Inspect runner-local preserved diagnostics only through the trusted maintenance process.',
+                  'Inspect runner-local diagnostics only through the trusted maintenance process.',
                 ].join('\n'),
               });
             }

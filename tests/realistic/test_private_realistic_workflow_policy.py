@@ -39,33 +39,52 @@ def test_paid_workflow_uses_only_trusted_owner_cf_source() -> None:
     assert "PRIVATE_CF_PROFILE: owner-real-cf" in text
     assert "smoke-private-cf-source.ps1" in text
     assert "-PreservePreparedRun" in text
-    trusted = text.index("- name: Checkout trusted workflow policy")
+
+
+def test_candidate_install_happens_before_trusted_policy_and_private_source() -> None:
+    text = WORKFLOW.read_text(encoding="utf-8")
+    candidate = text.index("- name: Checkout exact candidate before private source access")
+    install = text.index(
+        "- name: Install candidate dependencies without private source or paid credentials"
+    )
+    clean = text.index("- name: Require clean trusted-policy destination")
+    trusted = text.index("- name: Checkout trusted workflow policy after candidate install")
     prepare = text.index("- name: Prepare sole realistic source from owner CF")
-    candidate = text.index("- name: Checkout exact candidate")
-    install = text.index("- name: Install candidate dependencies without paid credentials")
     run = text.index("- name: Run candidate through trusted private-source broker")
-    assert trusted < prepare < candidate < install < run
+    assert candidate < install < clean < trusted < prepare < run
+    assert text.index("PRIVATE_CF_PREP_MANIFEST=") > install
     assert text.count("${{ secrets.OPENAI_API_KEY }}") == 1
     assert text.count("${{ secrets.DEEPSEEK_API_KEY }}") == 1
-    assert text.index("${{ secrets.OPENAI_API_KEY }}") > install
+    assert text.index("${{ secrets.OPENAI_API_KEY }}") > prepare
+    assert "Candidate preparation created the trusted-policy destination." in text
 
 
-def test_paid_workflow_uploads_only_sanitized_summary() -> None:
+def test_paid_workflow_uploads_only_sanitized_summary_and_cleans_local_state() -> None:
     text = WORKFLOW.read_text(encoding="utf-8")
     assert "trusted-realistic-summary.json" in text
     assert "path: ${{ env.PRIVATE_REALISTIC_EVIDENCE }}/trusted-realistic-summary.json" in text
     assert "realistic-benchmark.json" not in text
     assert "private-cf-prepared-local.json" in text
     upload = text.index("- name: Upload sanitized benchmark evidence only")
-    assert "PRIVATE_CF_PREP_ROOT" not in text[upload:]
+    cleanup = text.index("- name: Remove local sanitized evidence")
+    assert upload < cleanup
+    assert "Remove-Item -LiteralPath $root -Recurse -Force" in text[cleanup:]
     assert text.count("issues: write") == 1
+
+
+def test_workflow_passes_runtime_config_via_environment_not_shell_interpolation() -> None:
+    text = WORKFLOW.read_text(encoding="utf-8")
+    run = text[text.index("- name: Run candidate through trusted private-source broker") :]
+    assert "CONFIG_PATH: ${{ inputs.config_path }}" in run
+    assert "-ConfigPath $env:CONFIG_PATH" in run
+    assert "-ConfigPath '${{ inputs.config_path }}'" not in run
 
 
 def test_trusted_runner_keeps_real_keys_and_private_source_out_of_candidate_contract() -> None:
     text = RUNNER.read_text(encoding="utf-8")
-    assert "$ExpectedProfile = \"owner-real-cf\"" in text
+    assert '$ExpectedProfile = "owner-real-cf"' in text
     assert "C:\\1c-ai-sources\\1Cv8.cf" in text
-    broker = text.index("Start-Process -FilePath \"python\"")
+    broker = text.index('Start-Process -FilePath "python"')
     clear_openai = text.index("$env:PAID_PROXY_OPENAI_API_KEY = $null")
     candidate = text.index("run-realistic-benchmark.py")
     assert broker < clear_openai < candidate
