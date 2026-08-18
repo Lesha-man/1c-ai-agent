@@ -167,10 +167,18 @@ class ScopedRuntimeWorkspace:
         try:
             self._extension.read_bytes(path)
         except WorkspaceError as exc:
-            if exc.kind is WorkspaceErrorKind.READ_FAILED and isinstance(
-                exc.__cause__, FileNotFoundError
-            ):
-                return False
+            if exc.kind is WorkspaceErrorKind.INVALID_PATH and exc.path == path:
+                candidate = self._extension.root.joinpath(*path.parts)
+                try:
+                    candidate.lstat()
+                except FileNotFoundError:
+                    return False
+                except OSError as cause:
+                    raise WorkspaceError(
+                        WorkspaceErrorKind.READ_FAILED,
+                        f"failed to confirm extension path ownership: {path}",
+                        path=path,
+                    ) from cause
             raise
         return True
 

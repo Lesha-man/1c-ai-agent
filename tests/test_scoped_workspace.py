@@ -81,7 +81,7 @@ def test_extension_has_only_maps_confirmed_missing_file_to_false(
             raise WorkspaceError(
                 WorkspaceErrorKind.READ_FAILED,
                 "workspace file cannot be read",
-                path,
+                path=path,
             ) from exc
 
     monkeypatch.setattr(ResumableFilesystemWorkspace, "read_bytes", denied)
