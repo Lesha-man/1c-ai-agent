@@ -15,7 +15,6 @@ from ._planner_types import (
     PlannerValidationError,
     PlanningDecision,
 )
-from ._planner_validate import validate_plan_semantics
 from .discovery import DiscoveryBundle
 from .form_intent import validate_form_plan
 from .state import TaskState
@@ -46,11 +45,20 @@ def parse_planning_output(
         max_chars=262_144,
     )
     root = cast(dict[str, Any], json.loads(canonical))
-    decision = PlanningDecision(root["decision"])
+    try:
+        decision = PlanningDecision(root["decision"])
+    except ValueError as exc:
+        raise PlannerValidationError(
+            "documentation requests must be handled before final planning output parsing"
+        ) from exc
     reason = cast(str, root["reason"])
     if not reason.strip():
         raise PlannerValidationError("planning decision reason must be non-empty")
     raw_plan = root.get("plan")
+    if root.get("documentation_request") is not None:
+        raise PlannerValidationError(
+            "final planning decision cannot include a documentation request"
+        )
 
     if decision is not PlanningDecision.PLAN:
         if raw_plan is not None:
