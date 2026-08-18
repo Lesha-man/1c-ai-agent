@@ -103,10 +103,11 @@ async def test_extension_edit_executes_effective_behavior_without_mutating_base_
     extension_source = tmp_path / "extension-source"
     shutil.copytree(BASE_FIXTURE, base_source)
     shutil.copytree(EXTENSION_FIXTURE, extension_source)
-    # Test-only startup probe: normal repository fixture behavior is unchanged. The probe calls
-    # the base common-module API through the effective runtime configuration, so an extension
-    # replacement must actually execute to produce the expected result.
-    (base_source / "ManagedApplicationModule.bsl").write_text(
+    # Root configuration modules live under Ext/ in a hierarchical source dump. Keep this probe
+    # test-only, but place it where Designer actually loads the managed application module.
+    ext_root = base_source / "Ext"
+    ext_root.mkdir()
+    (ext_root / "ManagedApplicationModule.bsl").write_text(
         _BEHAVIOR_PROBE,
         encoding="utf-8",
     )
