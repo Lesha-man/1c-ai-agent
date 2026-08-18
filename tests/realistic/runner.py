@@ -3,7 +3,7 @@ from __future__ import annotations
 import asyncio
 import shutil
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from time import perf_counter
@@ -40,17 +40,18 @@ from .benchmark import (
     performance_cliffs,
     persist_report,
 )
-from .instrumentation import DiscoveryTelemetry, instrument_realistic_discovery
-from .pack import (
-    RealisticPackError,
+from .private_tasks import (
+    BENCHMARK_ID,
+    BENCHMARK_VERSION,
+    PERFORMANCE_CLIFFS,
+    RealisticTaskPackError,
     compare_snapshot,
-    load_manifest,
-    load_tasks,
+    derive_tasks,
     materialize_seeded_task,
     snapshot_tree,
-    validate_pack,
+    validate_source_root,
 )
-from .provenance import attest_source_checkout
+from .instrumentation import DiscoveryTelemetry, instrument_realistic_discovery
 
 _MIN_SCORED_TASKS = 5
 _PRODUCT_TASK_PREFIX = "realistic-"
@@ -74,18 +75,17 @@ async def run_realistic_benchmark(
     *,
     paid_budget: PaidModelBudget,
     product_commit: str,
+    source_profile: str,
+    source_cf_sha256: str,
 ) -> RealisticBenchmarkResult:
-    pack = validate_pack()
-    manifest = load_manifest()
-    source_root = attest_source_checkout(source_checkout)
+    profile = _source_profile(source_profile)
+    cf_sha256 = _source_hash(source_cf_sha256)
+    source_root = validate_source_root(source_checkout)
     pristine = snapshot_tree(source_root)
+    tasks = derive_tasks(source_root)
     output = _create_output_root(output_root)
-    platform_version = _platform_file_version(
-        _require_product_platform(
-            base_config,
-            _required_string(manifest, "platform_version"),
-        )
-    )
+    executable = _require_product_platform(base_config, "8.3.27")
+    platform_version = _platform_file_version(executable)
     protected = (
         snapshot_protected_repository(),
         snapshot_protected_repository(
@@ -98,12 +98,12 @@ async def run_realistic_benchmark(
             )
         ),
     )
-    await _preflight_source(base_config, source_root, output)
+    await _preflight_source(base_config, source_root, output, executable)
 
     ledger = PaidBudgetLedger(paid_budget)
     records: list[RealisticTaskRecord] = []
     cleanup_ok = True
-    for raw_task in load_tasks():
+    for raw_task in tasks:
         task = cast(Mapping[str, Any], raw_task)
         record, cleaned = await _run_task(
             task,
@@ -119,11 +119,12 @@ async def run_realistic_benchmark(
         if ledger.exhausted:
             break
 
-    source_clean = True
+    source_clean = False
     try:
-        attest_source_checkout(source_checkout)
-    except RealisticPackError:
+        source_clean = compare_snapshot(pristine, source_root).exact
+    except RealisticTaskPackError:
         source_clean = False
+
     protected_ok = True
     try:
         for snapshot in protected:
@@ -131,8 +132,6 @@ async def run_realistic_benchmark(
     except Exception:  # noqa: BLE001
         protected_ok = False
 
-    source = _required_mapping(manifest, "source")
-    thresholds = _required_mapping(manifest, "performance_cliffs")
     gates = {
         "source-preflight": True,
         "minimum-five-scored-tasks": len(records) >= _MIN_SCORED_TASKS,
@@ -140,21 +139,14 @@ async def run_realistic_benchmark(
         "paid-budget-reservations-settled": ledger.snapshot()["open_reservations"] == 0,
         "owned-cleanup": cleanup_ok,
         "protected-repository": protected_ok,
-        "pinned-source-clean": source_clean,
+        "private-source-clean": source_clean,
     }
     report = RealisticBenchmarkReport(
-        benchmark_id=str(pack["benchmark_id"]),
-        benchmark_version=str(pack["benchmark_version"]),
+        benchmark_id=BENCHMARK_ID,
+        benchmark_version=BENCHMARK_VERSION,
         product_commit=_product_sha(product_commit),
         platform_version=platform_version,
-        source={
-            "repository": _required_string(source, "repository"),
-            "revision": _required_string(source, "revision"),
-            "source_tree": _required_string(source, "source_tree"),
-            "configuration_name": _required_string(source, "configuration_name"),
-            "configuration_version": _required_string(source, "configuration_version"),
-            "license": _required_string(source, "license"),
-        },
+        source={"repository": profile, "revision": cf_sha256},
         model={
             "provider": base_config.provider,
             "model": base_config.model,
@@ -165,7 +157,7 @@ async def run_realistic_benchmark(
             "model_timeout_seconds": base_config.model_timeout_seconds,
             "operation_timeout_seconds": base_config.operation_timeout_seconds,
             "paid_budget": ledger.snapshot(),
-            "performance_cliffs": dict(thresholds),
+            "performance_cliffs": dict(PERFORMANCE_CLIFFS),
         },
         tasks=tuple(records),
         harness_gates=gates,
@@ -179,10 +171,8 @@ async def _preflight_source(
     base_config: LocalRuntimeConfig,
     source_root: Path,
     output_root: Path,
+    executable: Path,
 ) -> None:
-    executable, reason = resolve_onec_executable(base_config.onec_executable)
-    if executable is None:
-        raise RealisticPackError(reason or "realistic benchmark cannot resolve 1C")
     run_root = output_root / "source-preflight-onec"
     evidence_root = output_root / "source-preflight-evidence"
     environment = DisposableOneCEnvironment(
@@ -191,7 +181,9 @@ async def _preflight_source(
     try:
         created = await environment.ensure(base_config.runtime_controls.operation)
         if not created:
-            raise RealisticPackError("source preflight did not create a fresh TEST infobase")
+            raise RealisticTaskPackError(
+                "source preflight did not create a fresh TEST infobase"
+            )
         cli = OneCCliAdapter(
             OneCCliSettings(
                 infobase_path=environment.infobase_path,
@@ -202,8 +194,8 @@ async def _preflight_source(
         )
         checked = await cli.check_configuration(base_config.runtime_controls.operation)
         if checked.status is not OperationStatus.SUCCEEDED:
-            raise RealisticPackError(
-                "pinned realistic source cannot pass a fresh Designer configuration check"
+            raise RealisticTaskPackError(
+                "private realistic source cannot pass a fresh Designer configuration check"
             )
     finally:
         if run_root.exists():
@@ -281,12 +273,10 @@ async def _execute_task_session(
     family: str,
     protected: tuple[ProtectedRepositorySnapshot, ...],
 ) -> tuple[RealisticTaskRecord, bool]:
-    telemetry: SessionTelemetry
-    discovery: DiscoveryTelemetry
     started = perf_counter()
     with activate_paid_budget(ledger, task_id):
-        telemetry = instrument_local_session(session)
-        discovery = instrument_realistic_discovery(session)
+        telemetry: SessionTelemetry = instrument_local_session(session)
+        discovery: DiscoveryTelemetry = instrument_realistic_discovery(session)
         result = await _run_with_wall_budget(session, max_seconds)
     wall_seconds = max(0.0, perf_counter() - started)
 
@@ -295,18 +285,18 @@ async def _execute_task_session(
         session.finalize(result)
     except Exception as exc:  # noqa: BLE001
         finalization_error = f"product final report failed: {type(exc).__name__}"
+
     plan = session.store.load_plan()
     discovered_resources = (
         () if plan is None else tuple(sorted({item.reference for item in plan.resources}))
     )
     selected_count = len(discovered_resources)
-
     close_error = await _close_session(session)
 
     verification_started = perf_counter()
     exact = compare_snapshot(pristine, workspace_root)
     try:
-        designer_passed, _designer_seconds, designer_reason = await _independent_designer(
+        designer_passed, designer_reason = await _independent_designer(
             config,
             session,
             verifier_root,
@@ -314,6 +304,7 @@ async def _execute_task_session(
     except Exception as exc:  # noqa: BLE001
         designer_passed = False
         designer_reason = f"independent Designer verifier failed: {type(exc).__name__}"
+
     protection_ok = True
     protection_error: str | None = None
     try:
@@ -323,6 +314,7 @@ async def _execute_task_session(
         protection_ok = False
         protection_error = f"protected repository changed during task: {type(exc).__name__}"
     verification_seconds = max(0.0, perf_counter() - verification_started)
+
     product_completed = result.state.status is TaskStatus.COMPLETED and not result.runtime_blocked
     verified = (
         product_completed
@@ -350,6 +342,7 @@ async def _execute_task_session(
     )
     category = _failure_category(result, verified, exact.exact, designer_passed)
     input_tokens, output_tokens, total_tokens, cost_usd = telemetry.model.usage()
+
     base_record = TaskBenchmarkRecord(
         task_id=task_id,
         family=family,
@@ -400,12 +393,11 @@ async def _execute_task_session(
         estimated_context_tokens=discovery.estimated_context_tokens,
         truncated=discovery.truncated,
     )
-    thresholds = _required_mapping(load_manifest(), "performance_cliffs")
     record = RealisticTaskRecord(
         base_record,
         discovery_metrics,
         len(changed_resources),
-        performance_cliffs(base_record, discovery_metrics, thresholds),
+        performance_cliffs(base_record, discovery_metrics, PERFORMANCE_CLIFFS),
         multi_attempt_success=verified and attempts > 1,
     )
 
@@ -449,13 +441,12 @@ async def _independent_designer(
     config: LocalRuntimeConfig,
     session: LocalRuntimeSession,
     verifier_root: Path,
-) -> tuple[bool, float, str | None]:
-    started = perf_counter()
+) -> tuple[bool, str | None]:
     executable, reason = resolve_onec_executable(config.onec_executable)
     if executable is None:
-        return False, max(0.0, perf_counter() - started), reason or "1C unavailable"
+        return False, reason or "1C unavailable"
     if not session.environment.infobase_path.exists():
-        return False, max(0.0, perf_counter() - started), "task TEST infobase is unavailable"
+        return False, "task TEST infobase is unavailable"
     cli = OneCCliAdapter(
         OneCCliSettings(
             infobase_path=session.environment.infobase_path,
@@ -465,10 +456,9 @@ async def _independent_designer(
         )
     )
     result = await cli.check_configuration(config.runtime_controls.operation)
-    seconds = max(0.0, perf_counter() - started)
     if result.status is OperationStatus.SUCCEEDED:
-        return True, seconds, None
-    return False, seconds, "independent Designer check failed"
+        return True, None
+    return False, "independent Designer check failed"
 
 
 async def _close_session(session: LocalRuntimeSession) -> str | None:
@@ -507,8 +497,6 @@ def _cleanup_session_owned(session: LocalRuntimeSession) -> bool:
 
 
 def _replace_cleanup_failure(record: TaskBenchmarkRecord) -> TaskBenchmarkRecord:
-    from dataclasses import replace
-
     reasons = (*record.failure_reasons, "owned cleanup failed")
     return replace(
         record,
@@ -565,7 +553,7 @@ def _failure_reasons(
     if result.state.status is not TaskStatus.COMPLETED or result.runtime_blocked:
         reasons.append(result.reason[:1024])
     if changed:
-        reasons.append("source differs from pinned oracle: " + ", ".join(changed[:20]))
+        reasons.append("source differs from private oracle: " + ", ".join(changed[:20]))
     if missing:
         reasons.append("source files missing: " + ", ".join(missing[:20]))
     if unexpected:
@@ -594,17 +582,31 @@ def _product_sha(value: str) -> str:
     return sha
 
 
+def _source_profile(value: str) -> str:
+    profile = value.strip()
+    if profile != "owner-real-cf":
+        raise ValueError("realistic source profile must be the trusted owner-real-cf profile")
+    return profile
+
+
+def _source_hash(value: str) -> str:
+    digest = value.strip().casefold()
+    if len(digest) != 64 or any(char not in "0123456789abcdef" for char in digest):
+        raise ValueError("realistic CF hash must be lowercase SHA-256")
+    return digest
+
+
 def _required_mapping(value: Mapping[str, Any], name: str) -> Mapping[str, Any]:
     item = value.get(name)
     if not isinstance(item, dict):
-        raise RealisticPackError(f"{name} must be an object")
+        raise RealisticTaskPackError(f"{name} must be an object")
     return cast(Mapping[str, Any], item)
 
 
 def _required_string(value: Mapping[str, Any], name: str) -> str:
     item = value.get(name)
     if not isinstance(item, str) or not item.strip():
-        raise RealisticPackError(f"{name} must be a non-empty string")
+        raise RealisticTaskPackError(f"{name} must be a non-empty string")
     return item.strip()
 
 
@@ -615,22 +617,26 @@ def _required_strings(value: Mapping[str, Any], name: str) -> tuple[str, ...]:
         or not item
         or any(not isinstance(entry, str) or not entry.strip() for entry in item)
     ):
-        raise RealisticPackError(f"{name} must be a non-empty string array")
+        raise RealisticTaskPackError(f"{name} must be a non-empty string array")
     return tuple(cast(str, entry).strip() for entry in item)
 
 
 def _required_int(value: Mapping[str, Any], name: str) -> int:
     item = value.get(name)
     if isinstance(item, bool) or not isinstance(item, int) or item <= 0:
-        raise RealisticPackError(f"{name} must be a positive integer")
+        raise RealisticTaskPackError(f"{name} must be a positive integer")
     return item
 
 
 def _required_float(value: Mapping[str, Any], name: str) -> float:
     item = value.get(name)
     if isinstance(item, bool) or not isinstance(item, (int, float)) or float(item) <= 0:
-        raise RealisticPackError(f"{name} must be a positive number")
+        raise RealisticTaskPackError(f"{name} must be a positive number")
     return float(item)
 
 
-__all__ = ["RealisticBenchmarkResult", "run_realistic_benchmark", "utc_now"]
+__all__ = [
+    "RealisticBenchmarkResult",
+    "run_realistic_benchmark",
+    "utc_now",
+]

@@ -101,6 +101,8 @@ async def _run(args: argparse.Namespace) -> int:
         args.output,
         paid_budget=_budget(args),
         product_commit=commit,
+        source_profile=profile,
+        source_cf_sha256=cf_sha256,
     )
     print(result.text_report.read_text(encoding="utf-8"), end="")
     print(f"Machine report: {result.json_report}")
