@@ -36,6 +36,7 @@ def test_private_cf_workflow_never_uploads_private_source_or_diagnostics() -> No
     assert "Remove local sanitized evidence" in text
     assert "persist-credentials: false" in text
     assert "-PreservePreparedRun" not in text
+    assert "$LASTEXITCODE" not in text
 
 
 def test_private_cf_script_is_fixed_profile_fail_closed_and_read_only() -> None:

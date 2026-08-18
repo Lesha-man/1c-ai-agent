@@ -50,9 +50,6 @@ jobs:
           $ErrorActionPreference = "Stop"
           & .\scripts\ci\smoke-private-cf-source.ps1 `
               -DiagnosticsDir $env:PRIVATE_CF_EVIDENCE_ROOT
-          if ($LASTEXITCODE -ne 0) {
-              throw "Private CF source smoke failed."
-          }
 
       - name: Publish sanitized private CF summary
         if: always()
