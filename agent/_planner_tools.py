@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 from dataclasses import dataclass
 from typing import Any, cast
@@ -9,6 +10,7 @@ from tools.metadata_inspection import (
     MetadataInspectionRequest,
     MetadataInspectionTools,
     MetadataMember,
+    MetadataOwnership,
 )
 from tools.model import ToolCallIntent
 from tools.onec import (
@@ -85,24 +87,20 @@ async def execute_follow_up(
             controls,
         )
         payload = _metadata_payload(inspection_result)
-        provenance = f"inspect_metadata:{request.target.reference}"
+        ownership_hint = "any" if request.ownership is None else request.ownership.value
+        provenance = f"inspect_metadata:{request.target.reference}:{ownership_hint}"
         if inspection_result.succeeded and inspection_result.value is not None:
             inspection = inspection_result.value
             provenance += (
-                f":{inspection.provenance.source_revision}:{inspection.provenance.source_sha256}"
+                f":{inspection.ownership.value}:{inspection.provenance.source_revision}:"
+                f"{inspection.provenance.source_sha256}"
             )
             refs.add(inspection.target.reference)
             refs.add(inspection.provenance.source_path.value)
             refs.update(item.source_path.value for item in inspection.modules)
         cancelled = inspection_result.status is OperationStatus.CANCELLED
 
-    content = json.dumps(
-        payload,
-        ensure_ascii=False,
-        sort_keys=True,
-        separators=(",", ":"),
-    )
-    bounded = content[:max_chars]
+    bounded = _bounded_payload(payload, max_chars=max_chars)
     evidence = FollowUpEvidence(
         segment_id=f"followup-{call.call_id}",
         content=bounded,
@@ -184,6 +182,8 @@ def _metadata_payload(result: OperationResult[MetadataInspection]) -> dict[str, 
         "modules": [
             {
                 "name": item.name,
+                "owner": item.owner,
+                "identity": item.identity,
                 "path": item.source_path.value,
                 "sha256": item.source_sha256,
             }
@@ -236,6 +236,29 @@ def _attach_failure(payload: dict[str, object], result: OperationResult[Any]) ->
         }
 
 
+def _bounded_payload(payload: dict[str, object], *, max_chars: int) -> str:
+    content = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    if len(content) <= max_chars:
+        return content
+    digest = hashlib.sha256(content.encode("utf-8")).hexdigest()
+    prefix_chars = max_chars
+    while prefix_chars >= 0:
+        bounded = json.dumps(
+            {
+                "context_truncated": True,
+                "full_payload_sha256": digest,
+                "payload_prefix": content[:prefix_chars],
+            },
+            ensure_ascii=False,
+            sort_keys=True,
+            separators=(",", ":"),
+        )
+        if len(bounded) <= max_chars:
+            return bounded
+        prefix_chars -= max(1, len(bounded) - max_chars)
+    raise PlannerValidationError("planner follow-up budget cannot encode truncation metadata")
+
+
 def _path_refs(path: SourcePath) -> set[str]:
     refs = {path.value}
     _, target = resolve_source_resource(path)
@@ -251,9 +274,11 @@ def _metadata_request_argument(
     raw = args.get(name)
     if not isinstance(raw, dict) or any(not isinstance(key, str) for key in raw):
         raise PlannerValidationError(f"planner tool argument {name!r} must be an object")
-    if set(raw) != {"object_type", "name"}:
+    required = {"object_type", "name"}
+    allowed = {*required, "ownership"}
+    if not required.issubset(raw) or not set(raw).issubset(allowed):
         raise PlannerValidationError(
-            f"planner tool argument {name!r} requires exactly object_type and name"
+            f"planner tool argument {name!r} requires object_type/name and optional ownership"
         )
     object_type = raw.get("object_type")
     object_name = raw.get("name")
@@ -261,9 +286,25 @@ def _metadata_request_argument(
         raise PlannerValidationError(
             f"planner tool argument {name!r} object_type/name must be strings"
         )
+    ownership: MetadataOwnership | None = None
+    ownership_raw = raw.get("ownership")
+    if ownership_raw is not None:
+        if not isinstance(ownership_raw, str):
+            raise PlannerValidationError(
+                f"planner tool argument {name!r} ownership must be a string"
+            )
+        try:
+            ownership = MetadataOwnership(ownership_raw)
+        except ValueError as exc:
+            raise PlannerValidationError(
+                f"planner tool argument {name!r} ownership must be base or extension"
+            ) from exc
     try:
-        return MetadataInspectionRequest(ConfigurationTarget(object_type, object_name))
-    except ValueError as exc:
+        return MetadataInspectionRequest(
+            ConfigurationTarget(object_type, object_name),
+            ownership,
+        )
+    except (TypeError, ValueError) as exc:
         raise PlannerValidationError(
             f"planner tool argument {name!r} is not a valid top-level metadata target"
         ) from exc

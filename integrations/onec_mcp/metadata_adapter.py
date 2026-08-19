@@ -78,6 +78,7 @@ class OneCMcpTools(_HardenedOneCMcpTools):
             limitations=(
                 "bounded normalized exported-source metadata only",
                 "supported kinds: Catalog, Document, InformationRegister, AccumulationRegister, CommonModule",
+                "this adapter owns the configured base source; change-mode routing may add extension scope",
             ),
             unavailable_reason=reason,
         )
@@ -122,24 +123,7 @@ class OneCMcpTools(_HardenedOneCMcpTools):
         except TimeoutError:
             return _timed_out(scope, perf_counter() - started)
         except MetadataInspectionError as exc:
-            return OperationResult(
-                CapabilityName.INSPECT_METADATA,
-                OperationStatus.FAILED,
-                perf_counter() - started,
-                scope,
-                diagnostics=(
-                    Diagnostic.bounded(
-                        f"metadata.{exc.kind.value}",
-                        exc.message,
-                    ),
-                ),
-                failure=OperationFailure(
-                    FailureKind.SOURCE_VALIDATION,
-                    exc.message,
-                    Retryability.NEVER,
-                    MutationState.NOT_MUTATED,
-                ),
-            )
+            return _inspection_failure(scope, exc, perf_counter() - started)
         if controls.cancellation is not None and controls.cancellation.is_cancelled:
             return _cancelled(scope, perf_counter() - started)
         return OperationResult(
@@ -149,6 +133,26 @@ class OneCMcpTools(_HardenedOneCMcpTools):
             scope,
             value=inspection,
         )
+
+
+def _inspection_failure(
+    scope: OperationScope,
+    exc: MetadataInspectionError,
+    duration: float,
+) -> OperationResult[MetadataInspection]:
+    return OperationResult(
+        CapabilityName.INSPECT_METADATA,
+        OperationStatus.FAILED,
+        duration,
+        scope,
+        diagnostics=(Diagnostic.bounded(f"metadata.{exc.kind.value}", exc.message),),
+        failure=OperationFailure(
+            FailureKind.SOURCE_VALIDATION,
+            exc.message,
+            Retryability.NEVER,
+            MutationState.NOT_MUTATED,
+        ),
+    )
 
 
 def _remaining_timeout(controls: OperationControls) -> float:

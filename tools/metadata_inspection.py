@@ -16,7 +16,7 @@ MAX_METADATA_MEMBERS = 128
 MAX_TABULAR_SECTIONS = 32
 MAX_TABULAR_ATTRIBUTES = 64
 MAX_METADATA_FORMS = 32
-MAX_METADATA_MODULES = 16
+MAX_METADATA_MODULES = 32
 MAX_METADATA_RECORDERS = 32
 MAX_METADATA_NAME_CHARS = 128
 MAX_METADATA_VALUE_CHARS = 512
@@ -57,6 +57,7 @@ class MetadataInspectionFailureKind(str, Enum):
 @dataclass(frozen=True, slots=True)
 class MetadataInspectionRequest:
     target: ConfigurationTarget
+    ownership: MetadataOwnership | None = None
 
     def __post_init__(self) -> None:
         if self.target.child_path:
@@ -65,6 +66,8 @@ class MetadataInspectionRequest:
             raise ValueError("metadata inspection object type exceeds the contract bound")
         if len(self.target.name) > MAX_METADATA_NAME_CHARS:
             raise ValueError("metadata inspection object name exceeds the contract bound")
+        if self.ownership is not None and not isinstance(self.ownership, MetadataOwnership):
+            raise TypeError("metadata inspection ownership must be MetadataOwnership or null")
 
 
 @dataclass(frozen=True, slots=True)
@@ -106,14 +109,21 @@ class MetadataModule:
     name: str
     source_path: SourcePath
     source_sha256: str
+    owner: str | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "name", _segment(self.name, "module name"))
+        if self.owner is not None:
+            object.__setattr__(self, "owner", _segment(self.owner, "module owner"))
         object.__setattr__(
             self,
             "source_sha256",
             _sha256(self.source_sha256, "module source_sha256"),
         )
+
+    @property
+    def identity(self) -> str:
+        return self.name if self.owner is None else f"{self.owner}.{self.name}"
 
 
 @dataclass(frozen=True, slots=True)
@@ -209,7 +219,7 @@ class MetadataInspection:
         _require_unique_names(self.dimensions, "dimension")
         _require_unique_names(self.resources, "resource")
         _require_unique_names(self.tabular_sections, "tabular section")
-        _require_unique_names(self.modules, "module")
+        _require_unique_modules(self.modules)
         object.__setattr__(self, "forms", _normalized_segments(self.forms, "form name"))
         object.__setattr__(self, "recorders", _normalized_strings(self.recorders, "recorder"))
         for field_name in ("periodicity", "write_mode", "register_type"):
@@ -226,6 +236,12 @@ class MetadataInspection:
             and self.common_module_execution is not None
         ):
             raise ValueError("common module execution properties belong only to CommonModule")
+        form_names = {item.casefold() for item in self.forms}
+        if any(
+            item.owner is not None and item.owner.casefold() not in form_names
+            for item in self.modules
+        ):
+            raise ValueError("form module owner must identify a normalized form")
 
     @property
     def truncated(self) -> bool:
@@ -272,14 +288,16 @@ def _bounded_value(value: str, label: str) -> str:
 
 def _normalized_segments(values: tuple[str, ...], label: str) -> tuple[str, ...]:
     normalized = tuple(_segment(item, label) for item in values)
-    if len(normalized) != len(set(normalized)):
+    casefolded = tuple(item.casefold() for item in normalized)
+    if len(casefolded) != len(set(casefolded)):
         raise ValueError(f"duplicate {label}s are not allowed")
     return normalized
 
 
 def _normalized_strings(values: tuple[str, ...], label: str) -> tuple[str, ...]:
     normalized = tuple(_bounded_value(item, label) for item in values)
-    if len(normalized) != len(set(normalized)):
+    casefolded = tuple(item.casefold() for item in normalized)
+    if len(casefolded) != len(set(casefolded)):
         raise ValueError(f"duplicate {label}s are not allowed")
     return normalized
 
@@ -291,6 +309,15 @@ def _require_unique_names(values: tuple[object, ...], label: str) -> None:
     normalized = [name.casefold() for name in names if isinstance(name, str)]
     if len(normalized) != len(set(normalized)):
         raise ValueError(f"duplicate {label} names are not allowed")
+
+
+def _require_unique_modules(values: tuple[MetadataModule, ...]) -> None:
+    identities = tuple(
+        (item.name.casefold(), None if item.owner is None else item.owner.casefold())
+        for item in values
+    )
+    if len(identities) != len(set(identities)):
+        raise ValueError("duplicate module identities are not allowed")
 
 
 def _sha256(value: str, label: str) -> str:

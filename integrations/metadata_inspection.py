@@ -37,6 +37,8 @@ _MAX_METADATA_SOURCE_BYTES = 8 * 1024 * 1024
 _MAX_MODULE_SOURCE_BYTES = 8 * 1024 * 1024
 _MAX_CANDIDATE_ENTRIES = 4096
 _REPARSE_POINT = 0x400
+_TYPE_LEAF_LIMIT = 16
+_TYPE_TRUNCATION_MARKER = "; ... [type summary truncated]"
 _OBJECT_DIRS = {
     MetadataObjectKind.CATALOG: "Catalogs",
     MetadataObjectKind.DOCUMENT: "Documents",
@@ -81,6 +83,11 @@ def inspect_metadata_source(
             MetadataInspectionFailureKind.UNSUPPORTED_KIND,
             f"unsupported metadata object kind: {request.target.object_type}",
         ) from None
+    if request.ownership is not None and request.ownership is not ownership:
+        raise MetadataInspectionError(
+            MetadataInspectionFailureKind.NOT_FOUND,
+            f"requested metadata ownership {request.ownership.value} is not present in this source scope",
+        )
     root = Path(os.path.abspath(source_root))
     if not _real_directory(root):
         raise MetadataInspectionError(
@@ -158,7 +165,7 @@ def inspect_metadata_source(
     )
     tabular_sections, omitted_sections, omitted_table_attributes = _tabular_sections(children)
     forms, omitted_forms = _named_children(children, "Form", MAX_METADATA_FORMS)
-    modules, omitted_modules = _modules(root, root_identity, source_path, kind)
+    modules, omitted_modules = _modules(root, root_identity, source_path, kind, forms)
     recorders, omitted_recorders = _recorders(properties)
     try:
         common_module_execution = (
@@ -207,11 +214,7 @@ def inspect_metadata_source(
         ) from None
 
 
-def _find_source(
-    root: Path,
-    kind: MetadataObjectKind,
-    name: str,
-) -> SourcePath:
+def _find_source(root: Path, kind: MetadataObjectKind, name: str) -> SourcePath:
     directory = root / _OBJECT_DIRS[kind]
     if not _real_directory(directory):
         raise MetadataInspectionError(
@@ -271,6 +274,47 @@ def _read_bounded_source(
             f"{label} exceeds its bounded inspection limit",
         )
     return source
+
+
+def _read_optional_bounded_source(
+    root: Path,
+    root_identity: atomic.RootIdentity,
+    path: SourcePath,
+    max_bytes: int,
+    label: str,
+) -> bytes | None:
+    current = root
+    parts = tuple(path.value.split("/"))
+    for index, component in enumerate(parts):
+        current = current / component
+        try:
+            info = current.lstat()
+        except FileNotFoundError:
+            return None
+        except OSError as exc:
+            raise MetadataInspectionError(
+                MetadataInspectionFailureKind.SOURCE_UNAVAILABLE,
+                f"{label} cannot be inspected safely: {exc}",
+            ) from None
+        if stat.S_ISLNK(info.st_mode) or bool(
+            getattr(info, "st_file_attributes", 0) & _REPARSE_POINT
+        ):
+            raise MetadataInspectionError(
+                MetadataInspectionFailureKind.SOURCE_UNAVAILABLE,
+                f"{label} path contains a link/reparse point",
+            )
+        is_last = index == len(parts) - 1
+        if is_last and not stat.S_ISREG(info.st_mode):
+            raise MetadataInspectionError(
+                MetadataInspectionFailureKind.SOURCE_UNAVAILABLE,
+                f"{label} path is not a safe regular file",
+            )
+        if not is_last and not stat.S_ISDIR(info.st_mode):
+            raise MetadataInspectionError(
+                MetadataInspectionFailureKind.SOURCE_UNAVAILABLE,
+                f"{label} parent path is not a safe directory",
+            )
+    return _read_bounded_source(root, root_identity, path, max_bytes, label)
 
 
 def _members(
@@ -356,30 +400,35 @@ def _modules(
     root_identity: atomic.RootIdentity,
     source_path: SourcePath,
     kind: MetadataObjectKind,
+    forms: tuple[str, ...],
 ) -> tuple[tuple[MetadataModule, ...], int]:
     base = source_path.value.removesuffix(".xml")
+    candidates: list[tuple[str, str, str | None]] = [
+        (name, suffix, None) for name, suffix in _MODULE_FILES[kind]
+    ]
+    if kind is not MetadataObjectKind.COMMON_MODULE:
+        candidates.extend(
+            ("FormModule", f"Forms/{form}/Ext/Form/Module.bsl", form) for form in forms
+        )
     result: list[MetadataModule] = []
-    for name, suffix in _MODULE_FILES[kind]:
+    for name, suffix, owner in candidates:
         relative = SourcePath(f"{base}/{suffix}")
-        try:
-            module_source = _read_bounded_source(
-                root,
-                root_identity,
-                relative,
-                _MAX_MODULE_SOURCE_BYTES,
-                "metadata module",
-            )
-        except MetadataInspectionError as exc:
-            native = root.joinpath(*relative.value.split("/"))
-            if exc.kind is MetadataInspectionFailureKind.SOURCE_UNAVAILABLE and not native.exists():
-                continue
-            raise
+        module_source = _read_optional_bounded_source(
+            root,
+            root_identity,
+            relative,
+            _MAX_MODULE_SOURCE_BYTES,
+            "metadata module",
+        )
+        if module_source is None:
+            continue
         try:
             result.append(
                 MetadataModule(
                     name,
                     relative,
                     hashlib.sha256(module_source).hexdigest(),
+                    owner,
                 )
             )
         except ValueError as exc:
@@ -387,7 +436,13 @@ def _modules(
                 MetadataInspectionFailureKind.MALFORMED_SOURCE,
                 f"invalid metadata module evidence: {exc}",
             ) from None
-    result.sort(key=lambda item: (item.name.casefold(), item.name))
+    result.sort(
+        key=lambda item: (
+            "" if item.owner is None else item.owner.casefold(),
+            item.name.casefold(),
+            item.name,
+        )
+    )
     return tuple(result[:MAX_METADATA_MODULES]), max(0, len(result) - MAX_METADATA_MODULES)
 
 
@@ -425,18 +480,24 @@ def _type_summary(properties: ET.Element) -> str | None:
     if type_element is None:
         return None
     leaves: list[str] = []
+    omitted = False
     for item in type_element.iter():
         if item is type_element or list(item):
             continue
         value = (item.text or "").strip()
         if not value:
             continue
-        leaves.append(f"{_local_name(item.tag)}={value[:80]}")
-        if len(leaves) >= 16:
+        if len(leaves) >= _TYPE_LEAF_LIMIT:
+            omitted = True
             break
+        leaves.append(f"{_local_name(item.tag)}={value[:80]}")
     if not leaves:
         return None
-    return "; ".join(leaves)[:MAX_TYPE_SUMMARY_CHARS]
+    raw = "; ".join(leaves)
+    marker = _TYPE_TRUNCATION_MARKER if omitted or len(raw) > MAX_TYPE_SUMMARY_CHARS else ""
+    if marker:
+        return raw[: MAX_TYPE_SUMMARY_CHARS - len(marker)] + marker
+    return raw
 
 
 def _required_child(parent: ET.Element, name: str) -> ET.Element:
@@ -497,10 +558,7 @@ def _reject_duplicate_names(values: Sequence[object], label: str) -> None:
             MetadataInspectionFailureKind.MALFORMED_SOURCE,
             f"{label} metadata does not expose stable names",
         )
-    _reject_duplicate_strings(
-        [item for item in names if isinstance(item, str)],
-        label,
-    )
+    _reject_duplicate_strings([item for item in names if isinstance(item, str)], label)
 
 
 def _reject_duplicate_strings(values: Sequence[str], label: str) -> None:

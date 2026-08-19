@@ -13,7 +13,7 @@ from integrations.onec_mcp import OneCMcpSettings, OneCMcpTools, metadata_adapte
 from integrations.onec_mcp.adapter import UPSTREAM_REVISION
 from integrations.onec_mcp.transport import McpServerSpec, NativeReply, NativeTool
 from tools._model_semantic_tools import semantic_tool_schemas
-from tools.metadata_inspection import MetadataInspectionRequest
+from tools.metadata_inspection import MetadataInspectionRequest, MetadataOwnership
 from tools.model import ToolCallIntent
 from tools.onec import (
     CapabilityName,
@@ -86,19 +86,22 @@ def _settings(tmp_path: Path) -> OneCMcpSettings:
     )
 
 
-def _catalog(settings: OneCMcpSettings) -> None:
+def _catalog(settings: OneCMcpSettings, *, attribute_count: int = 1) -> None:
     path = settings.source_root / "Catalogs" / "Items.xml"
     path.parent.mkdir(parents=True)
+    attributes = "".join(
+        f"<Attribute><Properties><Name>Code{index}</Name></Properties></Attribute>"
+        for index in range(attribute_count)
+    )
     path.write_text(
         "<MetaDataObject><Catalog><Properties><Name>Items</Name></Properties>"
-        "<ChildObjects><Attribute><Properties><Name>Code</Name></Properties></Attribute>"
-        "</ChildObjects></Catalog></MetaDataObject>",
+        f"<ChildObjects>{attributes}</ChildObjects></Catalog></MetaDataObject>",
         encoding="utf-8",
     )
 
 
-def _request() -> MetadataInspectionRequest:
-    return MetadataInspectionRequest(ConfigurationTarget("Catalog", "Items"))
+def _request(ownership: MetadataOwnership | None = None) -> MetadataInspectionRequest:
+    return MetadataInspectionRequest(ConfigurationTarget("Catalog", "Items"), ownership)
 
 
 def test_manifest_declares_metadata_inspection_as_intrinsically_read_only(tmp_path: Path) -> None:
@@ -131,10 +134,15 @@ def test_model_schema_exposes_normalized_metadata_inspection_not_raw_xml(tmp_pat
                 "properties": {
                     "object_type": {"type": "string", "maxLength": 128},
                     "name": {"type": "string", "maxLength": 128},
+                    "ownership": {
+                        "type": "string",
+                        "enum": ["base", "extension"],
+                        "maxLength": 16,
+                    },
                 },
                 "required": ["object_type", "name"],
                 "additionalProperties": False,
-                "maxProperties": 2,
+                "maxProperties": 3,
             }
         },
         "required": ["target"],
@@ -156,10 +164,24 @@ async def test_metadata_inspection_returns_normalized_revisioned_evidence_withou
 
     assert result.status is OperationStatus.SUCCEEDED
     assert result.value is not None
+    assert result.value.ownership is MetadataOwnership.BASE
     assert result.value.provenance.source_revision == "source-revision-42"
     assert result.value.provenance.source_path.value == "Catalogs/Items.xml"
-    assert [item.name for item in result.value.attributes] == ["Code"]
+    assert [item.name for item in result.value.attributes] == ["Code0"]
     assert transport.calls == 0
+
+
+@pytest.mark.asyncio
+async def test_base_adapter_does_not_mislabel_explicit_extension_request(tmp_path: Path) -> None:
+    settings = _settings(tmp_path)
+    _catalog(settings)
+    adapter = OneCMcpTools(settings, transport=NoCallTransport(), source_revision="base-rev")
+
+    result = await adapter.inspect_metadata(_request(MetadataOwnership.EXTENSION))
+
+    assert result.status is OperationStatus.FAILED
+    assert result.value is None
+    assert [item.code for item in result.diagnostics] == ["metadata.not_found"]
 
 
 @pytest.mark.asyncio
@@ -172,7 +194,7 @@ async def test_planner_follow_up_receives_bounded_normalized_metadata_with_prove
     call = ToolCallIntent._validated(
         call_id="inspect-items",
         name=CapabilityName.INSPECT_METADATA,
-        arguments_json='{"target":{"name":"Items","object_type":"Catalog"}}',
+        arguments_json='{"target":{"name":"Items","object_type":"Catalog","ownership":"base"}}',
     )
 
     result = await execute_follow_up(
@@ -185,12 +207,40 @@ async def test_planner_follow_up_receives_bounded_normalized_metadata_with_prove
     payload = json.loads(result.evidence.content)
     inspection = payload["inspection"]
     assert inspection["target"] == "Catalog.Items"
-    assert inspection["attributes"] == [{"kind": "attribute", "name": "Code", "type": None}]
+    assert inspection["ownership"] == "base"
+    assert inspection["attributes"] == [{"kind": "attribute", "name": "Code0", "type": None}]
     assert inspection["provenance"]["revision"] == "rev-plan"
     assert len(inspection["provenance"]["sha256"]) == 64
     assert "<MetaDataObject" not in result.evidence.content
     assert result.chars <= 4096
-    assert result.evidence.provenance.startswith("inspect_metadata:Catalog.Items:rev-plan:")
+    assert result.evidence.provenance.startswith("inspect_metadata:Catalog.Items:base:base:rev-plan:")
+
+
+@pytest.mark.asyncio
+async def test_planner_follow_up_context_bound_remains_valid_json_and_explicitly_truncated(
+    tmp_path: Path,
+) -> None:
+    settings = _settings(tmp_path)
+    _catalog(settings, attribute_count=40)
+    adapter = OneCMcpTools(settings, transport=NoCallTransport(), source_revision="rev-bounded")
+    call = ToolCallIntent._validated(
+        call_id="inspect-bounded",
+        name=CapabilityName.INSPECT_METADATA,
+        arguments_json='{"target":{"name":"Items","object_type":"Catalog"}}',
+    )
+
+    result = await execute_follow_up(
+        adapter,
+        call,
+        OperationControls(timeout_seconds=1.0),
+        max_chars=300,
+    )
+
+    payload = json.loads(result.evidence.content)
+    assert payload["context_truncated"] is True
+    assert len(payload["full_payload_sha256"]) == 64
+    assert isinstance(payload["payload_prefix"], str)
+    assert result.chars <= 300
 
 
 @pytest.mark.asyncio

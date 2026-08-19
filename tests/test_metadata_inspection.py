@@ -7,6 +7,7 @@ import pytest
 from integrations.metadata_inspection import inspect_metadata_source
 from tools.metadata_inspection import (
     MAX_METADATA_MEMBERS,
+    MAX_TYPE_SUMMARY_CHARS,
     CommonModuleExecution,
     MetadataInspectionError,
     MetadataInspectionFailureKind,
@@ -21,8 +22,12 @@ ROOT = Path(__file__).resolve().parents[1]
 FIXTURE = ROOT / "fixtures" / "onec" / "TestConfiguration"
 
 
-def _request(kind: str, name: str) -> MetadataInspectionRequest:
-    return MetadataInspectionRequest(ConfigurationTarget(kind, name))
+def _request(
+    kind: str,
+    name: str,
+    ownership: MetadataOwnership | None = None,
+) -> MetadataInspectionRequest:
+    return MetadataInspectionRequest(ConfigurationTarget(kind, name), ownership)
 
 
 def _write_object(root: Path, directory: str, name: str, xml: str) -> Path:
@@ -124,7 +129,7 @@ def test_information_register_structure_keeps_dimensions_resources_and_register_
     assert "CatalogRef.Nomenclature" in (result.dimensions[0].type_summary or "")
 
 
-def test_document_structure_contains_attributes_table_sections_forms_and_sidecar_modules(
+def test_document_structure_contains_attributes_table_sections_forms_and_all_modules(
     tmp_path: Path,
 ) -> None:
     _write_object(
@@ -155,6 +160,18 @@ def test_document_structure_contains_attributes_table_sections_forms_and_sidecar
         encoding="utf-8",
     )
     (module_root / "ManagerModule.bsl").write_text("", encoding="utf-8")
+    form_module = (
+        tmp_path
+        / "Documents"
+        / "Order"
+        / "Forms"
+        / "DocumentForm"
+        / "Ext"
+        / "Form"
+        / "Module.bsl"
+    )
+    form_module.parent.mkdir(parents=True)
+    form_module.write_text("Процедура ПриОткрытии()\nКонецПроцедуры", encoding="utf-8")
 
     result = inspect_metadata_source(
         tmp_path,
@@ -166,20 +183,38 @@ def test_document_structure_contains_attributes_table_sections_forms_and_sidecar
     assert [item.name for item in result.tabular_sections] == ["Lines"]
     assert [item.name for item in result.tabular_sections[0].attributes] == ["Item", "Quantity"]
     assert result.forms == ("DocumentForm",)
-    assert [item.name for item in result.modules] == ["ManagerModule", "ObjectModule"]
+    assert [item.identity for item in result.modules] == [
+        "ManagerModule",
+        "ObjectModule",
+        "DocumentForm.FormModule",
+    ]
+    form = result.modules[-1]
+    assert form.owner == "DocumentForm"
+    assert form.source_path.value == "Documents/Order/Forms/DocumentForm/Ext/Form/Module.bsl"
     assert all(len(item.source_sha256) == 64 for item in result.modules)
 
 
 def test_extension_ownership_is_explicit_and_never_inferred() -> None:
     result = inspect_metadata_source(
         FIXTURE,
-        _request("Catalog", "GoldenItem"),
+        _request("Catalog", "GoldenItem", MetadataOwnership.EXTENSION),
         source_revision="extension-rev",
         ownership=MetadataOwnership.EXTENSION,
     )
 
     assert result.ownership is MetadataOwnership.EXTENSION
     assert result.provenance.source_revision == "extension-rev"
+
+
+def test_wrong_explicit_ownership_does_not_cross_source_scope() -> None:
+    with pytest.raises(MetadataInspectionError) as exc_info:
+        inspect_metadata_source(
+            FIXTURE,
+            _request("Catalog", "GoldenItem", MetadataOwnership.EXTENSION),
+            source_revision="base-rev",
+            ownership=MetadataOwnership.BASE,
+        )
+    assert exc_info.value.kind is MetadataInspectionFailureKind.NOT_FOUND
 
 
 def test_case_insensitive_lookup_returns_authoritative_source_identity() -> None:
@@ -256,6 +291,55 @@ def test_large_object_is_deterministically_bounded_and_reports_omissions(tmp_pat
     assert result.attributes[-1].name == f"A{MAX_METADATA_MEMBERS - 1:03d}"
     assert result.omitted_member_count == 12
     assert result.truncated
+
+
+def test_complex_type_summary_marks_its_own_truncation(tmp_path: Path) -> None:
+    leaves = "".join(f"<T{index}>Value{index}</T{index}>" for index in range(24))
+    _write_object(
+        tmp_path,
+        "Catalogs",
+        "Typed",
+        "<MetaDataObject><Catalog><Properties><Name>Typed</Name></Properties>"
+        "<ChildObjects><Attribute><Properties><Name>A</Name><Type>"
+        f"{leaves}</Type></Properties></Attribute></ChildObjects></Catalog></MetaDataObject>",
+    )
+
+    result = inspect_metadata_source(
+        tmp_path,
+        _request("Catalog", "Typed"),
+        source_revision="rev-type",
+    )
+
+    summary = result.attributes[0].type_summary or ""
+    assert len(summary) <= MAX_TYPE_SUMMARY_CHARS
+    assert "[type summary truncated]" in summary
+
+
+def test_unsafe_expected_module_path_fails_closed_instead_of_looking_absent(
+    tmp_path: Path,
+) -> None:
+    _write_object(
+        tmp_path,
+        "Catalogs",
+        "UnsafeModule",
+        "<MetaDataObject><Catalog><Properties><Name>UnsafeModule</Name></Properties>"
+        "<ChildObjects /></Catalog></MetaDataObject>",
+    )
+    module = tmp_path / "Catalogs" / "UnsafeModule" / "Ext" / "ObjectModule.bsl"
+    module.parent.mkdir(parents=True)
+    try:
+        module.symlink_to(tmp_path / "missing-module.bsl")
+    except OSError:
+        pytest.skip("symlink creation is unavailable on this platform")
+
+    with pytest.raises(MetadataInspectionError) as exc_info:
+        inspect_metadata_source(
+            tmp_path,
+            _request("Catalog", "UnsafeModule"),
+            source_revision="rev-unsafe",
+        )
+
+    assert exc_info.value.kind is MetadataInspectionFailureKind.SOURCE_UNAVAILABLE
 
 
 def test_inspection_does_not_mutate_source_tree(tmp_path: Path) -> None:

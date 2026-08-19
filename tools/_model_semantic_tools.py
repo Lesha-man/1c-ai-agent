@@ -27,15 +27,24 @@ _INSPECTION_TARGET = JsonSchema(
     properties=(
         JsonProperty("object_type", _INSPECTION_SEGMENT),
         JsonProperty("name", _INSPECTION_SEGMENT),
+        JsonProperty(
+            "ownership",
+            JsonSchema(
+                JsonType.STRING,
+                enum_values=("base", "extension"),
+                max_length=16,
+            ),
+            required=False,
+        ),
     ),
-    max_properties=2,
+    max_properties=3,
 )
 
 _DESCRIPTIONS = {
     CapabilityName.SEARCH_CODE: "Search repository-owned 1C source using a bounded text query.",
     CapabilityName.READ_TEXT: "Read one safe repository/workspace-relative source path.",
     CapabilityName.INSPECT_METADATA: (
-        "Inspect one 1C metadata object as bounded normalized structural evidence; never returns raw XML."
+        "Inspect one 1C metadata object as bounded normalized structural evidence; optionally pin base/extension ownership; never returns raw XML."
     ),
     CapabilityName.WRITE_TEXT: (
         "Replace one authorized source path; execution policy still enforces mutation scope."
