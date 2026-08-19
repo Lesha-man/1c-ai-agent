@@ -252,9 +252,7 @@ def append_follow_up_documentation(
         if len(additions) >= evidence_slots:
             clipped_count = True
             break
-        evidence_id = "final-review-doc-" + hashlib.sha256(
-            item.segment_id.encode()
-        ).hexdigest()[:20]
+        evidence_id = item.segment_id
         if evidence_id in existing_ids:
             continue
         remaining = effective_max_chars - added_chars - len(item.provenance)

@@ -7,7 +7,10 @@ from typing import Any, cast
 
 import pytest
 
-from agent._planner_documentation import PlannerDocumentationRequest
+from agent._planner_documentation import (
+    PlannerDocumentationRequest,
+    documentation_follow_up_evidence,
+)
 from agent._repair_documentation import (
     bind_repair_operation_controls,
     reset_repair_operation_controls,
@@ -59,6 +62,10 @@ def _snippet(text: str = "Official exact-version semantic evidence.") -> Documen
     )
 
 
+def _documentation_evidence_id() -> str:
+    return documentation_follow_up_evidence((_snippet(),))[0].segment_id
+
+
 class FakeDocumentationPort:
     def __init__(self, *, cached: tuple[DocumentationSnippet, ...] = ()) -> None:
         self.cached_snippets = cached
@@ -88,7 +95,7 @@ class FakeDocumentationPort:
         )
 
 
-class DocumentationThenPassModel:
+class DocumentationThenFindingModel:
     def __init__(self) -> None:
         self.calls = 0
 
@@ -129,10 +136,24 @@ class DocumentationThenPassModel:
                 ModelFinishReason.STOP,
                 structured_output_json=json.dumps(
                     {
-                        "decision": "pass",
+                        "decision": "findings",
                         "candidate_fingerprint": fingerprint,
-                        "reason": "Exact-version evidence resolves the semantic question.",
-                        "findings": [],
+                        "reason": "Exact-version evidence exposes a contract violation.",
+                        "findings": [
+                            {
+                                "finding_id": "platform-lock-contract",
+                                "severity": "p2",
+                                "resources": [PATH.value],
+                                "invariant": "The change must preserve managed-lock semantics.",
+                                "failure_scenario": (
+                                    "The changed path violates the exact-version lock contract."
+                                ),
+                                "evidence_ids": [_documentation_evidence_id()],
+                                "suggested_verification": (
+                                    "Exercise the managed-lock edge under the pinned platform."
+                                ),
+                            }
+                        ],
                     }
                 ),
             ),
@@ -206,7 +227,7 @@ async def test_final_review_can_request_exact_version_official_documentation() -
     workspace = FakeWorkspace()
     tools = FakeTools(workspace)
     documentation = FakeDocumentationPort()
-    model = DocumentationThenPassModel()
+    model = DocumentationThenFindingModel()
     reviewer = DocumentationFinalReviewer(
         model,
         cast(OneCTools, tools),
@@ -219,10 +240,11 @@ async def test_final_review_can_request_exact_version_official_documentation() -
         controls=DEFAULT_MODEL_CONTROLS,
     )
 
-    assert invocation.result.decision is FinalReviewDecision.PASS
+    assert invocation.result.decision is FinalReviewDecision.FINDINGS
     assert model.calls == 2
     assert len(documentation.lookup_calls) == 1
     assert documentation.lookup_calls[0].query == "managed lock transaction semantics"
+    assert invocation.result.findings[0].evidence_ids == (_documentation_evidence_id(),)
 
 
 class CancellationMarker:
