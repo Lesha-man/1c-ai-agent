@@ -798,7 +798,9 @@ def _review_precondition_failure(
         return "final review report/state identity is stale"
     if report.completed:
         return "final review cannot run after task completion"
-    required = {(item.criterion_id, item.revision) for item in state.acceptance_criteria if item.required}
+    required = {
+        (item.criterion_id, item.revision) for item in state.acceptance_criteria if item.required
+    }
     if not required or any(
         item.result is not CriterionResult.PASSED
         for item in state.acceptance_criteria
