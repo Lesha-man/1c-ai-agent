@@ -545,7 +545,8 @@ def _build_onec_bindings(
             evidence_root=paths.evidence_root / "mcp",
             onec_executable=executable,
             disposable_test_infobase=environment.infobase_path,
-        )
+        ),
+        source_revision=config.source_revision,
     )
     cli = OneCCliAdapter(
         OneCCliSettings(
