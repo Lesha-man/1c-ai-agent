@@ -3,7 +3,9 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+from collections.abc import Mapping
 from dataclasses import dataclass, replace
+from typing import Any
 
 from tools.model import ModelControls, ModelGateway
 from tools.onec import DEFAULT_CONTROLS, OperationControls
@@ -34,7 +36,13 @@ from .state import (
     TaskState,
     TaskStatus,
 )
-from .verifier import CriterionVerificationResult, VerificationOutcome, VerificationReport
+from .verifier import (
+    AcceptanceVerifier,
+    CriterionVerificationResult,
+    VerificationAssertion,
+    VerificationOutcome,
+    VerificationReport,
+)
 
 _MAX_REVIEW_ATTEMPTS_CONTEXT = 6
 _MAX_REVIEW_RELEVANT_EVIDENCE = 8
@@ -43,12 +51,7 @@ _MAX_RESOURCE_EXCERPT_CHARS = 1_200
 _REVIEW_DECISION_SOURCE = "agent.final-review.decision"
 _REVIEW_FINDING_SOURCE = "agent.final-review.finding"
 _REVIEW_CONTEXT_SOURCE = "agent.final-review.context"
-_RELEVANT_EVIDENCE_MARKERS = (
-    "discovery",
-    "documentation",
-    "metadata",
-    "skill",
-)
+_RELEVANT_EVIDENCE_MARKERS = ("discovery", "documentation", "metadata", "skill")
 
 
 @dataclass(frozen=True, slots=True)
@@ -119,6 +122,56 @@ class FinalReviewer:
                 True,
             )
         return FinalReviewInvocation(parsed, True)
+
+
+class FinalReviewAcceptanceVerifier:
+    """Canonical acceptance verifier followed by one adversarial final-review gate."""
+
+    def __init__(self, inner: AcceptanceVerifier, gate: FinalReviewGate) -> None:
+        self._inner = inner
+        self._gate = gate
+
+    async def verify(
+        self,
+        state: TaskState,
+        plan: Plan,
+        *,
+        now: str,
+        assertions: Mapping[str, VerificationAssertion] | None = None,
+        controls: OperationControls = DEFAULT_CONTROLS,
+    ) -> VerificationReport:
+        authoritative = await self._inner.verify(
+            state,
+            plan,
+            now=now,
+            assertions=assertions,
+            controls=controls,
+        )
+        if not authoritative.completed:
+            return authoritative
+
+        # AcceptanceVerifier intentionally owns the canonical completion invariant.
+        # Its terminal object is kept in-memory only; expose the same verified state
+        # as VERIFYING until the review of this exact candidate passes.
+        review_state = replace(
+            authoritative.state,
+            status=TaskStatus.VERIFYING,
+            updated_at=now,
+        )
+        review_report = VerificationReport(
+            review_state,
+            authoritative.results,
+            False,
+            authoritative.failure_signature,
+        )
+        reviewed = await self._gate.run(
+            review_state,
+            plan,
+            review_report,
+            now=now,
+            controls=controls,
+        )
+        return reviewed.report
 
 
 class FinalReviewGate:
@@ -195,12 +248,6 @@ class FinalReviewGate:
             round_number=round_number,
             controls=_model_controls(controls),
         )
-        recorded = record_final_review(
-            state,
-            invocation.result,
-            round_number=round_number,
-            now=now,
-        )
 
         try:
             refreshed = build_final_review_candidate(
@@ -211,27 +258,57 @@ class FinalReviewGate:
                 mutation_target=self._mutation_target,
             )
         except (FinalReviewError, WorkspaceError, ValueError) as exc:
-            reason = f"final review candidate changed while review was running: {str(exc)[:1000]}"
+            reason = (
+                "final review candidate changed while review was running: "
+                f"{str(exc)[:1000]}"
+            )
+            stale = _blocked_result(candidate, reason)
+            recorded = record_final_review(
+                state,
+                stale,
+                round_number=round_number,
+                now=now,
+            )
             blocked = _context_blocked_report(recorded.state, reason, now=now)
-            return FinalReviewGateResult(blocked, invocation.result, invocation.model_turn_consumed)
+            return FinalReviewGateResult(
+                blocked,
+                stale,
+                invocation.model_turn_consumed,
+            )
         if refreshed.fingerprint != candidate.fingerprint:
             reason = (
                 "final review candidate changed while review was running; "
                 "the stale review decision cannot authorize completion or repair"
             )
+            stale = _blocked_result(candidate, reason)
+            recorded = record_final_review(
+                state,
+                stale,
+                round_number=round_number,
+                now=now,
+            )
             blocked = _context_blocked_report(recorded.state, reason, now=now)
-            return FinalReviewGateResult(blocked, invocation.result, invocation.model_turn_consumed)
+            return FinalReviewGateResult(
+                blocked,
+                stale,
+                invocation.model_turn_consumed,
+            )
 
+        recorded = record_final_review(
+            state,
+            invocation.result,
+            round_number=round_number,
+            now=now,
+        )
         if invocation.result.decision is FinalReviewDecision.PASS:
             completed = recorded.state.transition(TaskStatus.COMPLETED, updated_at=now)
-            completed_report = VerificationReport(
-                completed,
-                report.results,
-                True,
-                report.failure_signature,
-            )
             return FinalReviewGateResult(
-                completed_report,
+                VerificationReport(
+                    completed,
+                    report.results,
+                    True,
+                    report.failure_signature,
+                ),
                 invocation.result,
                 invocation.model_turn_consumed,
             )
@@ -242,14 +319,22 @@ class FinalReviewGate:
                 recorded.decision_evidence_id,
                 now=now,
             )
-            return FinalReviewGateResult(blocked, invocation.result, invocation.model_turn_consumed)
+            return FinalReviewGateResult(
+                blocked,
+                invocation.result,
+                invocation.model_turn_consumed,
+            )
         findings = _review_findings_report(
             recorded.state,
             invocation.result,
             recorded.finding_evidence_ids,
             now=now,
         )
-        return FinalReviewGateResult(findings, invocation.result, invocation.model_turn_consumed)
+        return FinalReviewGateResult(
+            findings,
+            invocation.result,
+            invocation.model_turn_consumed,
+        )
 
 
 def build_final_review_candidate(
@@ -273,47 +358,43 @@ def build_final_review_candidate(
     if task_diff.truncated:
         truncation.append("workspace-diff-hard-bound")
 
-    evidence: list[FinalReviewEvidence] = []
-    plan_content, clipped = _bounded_json(
-        {
-            "plan_id": plan.plan_id,
-            "revision": plan.revision,
-            "change_class": plan.change_class.value,
-            "expected_mutation": plan.expected_mutation.value,
-            "rationale": plan.rationale,
-            "resources": [
-                {
-                    "resource_id": item.resource_id,
-                    "kind": item.kind.value,
-                    "reference": item.reference,
-                    "mutating": item.mutating,
-                    "evidence_ids": item.evidence_ids,
-                }
-                for item in plan.resources
-            ],
-            "acceptance_criteria": [
-                {
-                    "criterion_id": item.criterion_id,
-                    "revision": item.revision,
-                    "requirement": item.requirement,
-                    "verification_kind": item.verification_kind.value,
-                }
-                for item in state.acceptance_criteria
-                if item.required
-            ],
-        },
-        max_chars=6_000,
-    )
-    if clipped:
-        truncation.append("plan-context-bound")
-    evidence.append(
-        FinalReviewEvidence(
+    evidence = [
+        _evidence(
             "final-review-plan",
             FinalReviewEvidenceKind.PLAN,
-            plan_content,
+            {
+                "plan_id": plan.plan_id,
+                "revision": plan.revision,
+                "change_class": plan.change_class.value,
+                "expected_mutation": plan.expected_mutation.value,
+                "rationale": plan.rationale,
+                "resources": [
+                    {
+                        "resource_id": item.resource_id,
+                        "kind": item.kind.value,
+                        "reference": item.reference,
+                        "mutating": item.mutating,
+                        "evidence_ids": item.evidence_ids,
+                    }
+                    for item in plan.resources
+                ],
+                "acceptance_criteria": [
+                    {
+                        "criterion_id": item.criterion_id,
+                        "revision": item.revision,
+                        "requirement": item.requirement,
+                        "verification_kind": item.verification_kind.value,
+                    }
+                    for item in state.acceptance_criteria
+                    if item.required
+                ],
+            },
             f"Plan:{plan.plan_id}@{plan.revision}",
+            6_000,
+            truncation,
+            "plan-context-bound",
         )
-    )
+    ]
 
     snapshots: list[dict[str, object]] = []
     for resource in changed:
@@ -336,109 +417,120 @@ def build_final_review_candidate(
     diff_items = durable_diffs[-6:]
     if len(diff_items) < len(durable_diffs):
         truncation.append("diff-history-bound")
-    diff_content, clipped = _bounded_json(
-        {
-            "base_snapshot": task_diff.base_snapshot.value,
-            "patch_sha256": hashlib.sha256(task_diff.patch.encode("utf-8")).hexdigest(),
-            "patch": task_diff.patch,
-            "workspace_diff_truncated": task_diff.truncated,
-            "stats": [
-                {
-                    "path": item.path.value,
-                    "kind": item.kind.value,
-                    "added_lines": item.added_lines,
-                    "removed_lines": item.removed_lines,
-                    "before_size": item.before_size,
-                    "after_size": item.after_size,
-                }
-                for item in task_diff.stats
-            ],
-            "current_resources": snapshots,
-            "durable_diff_evidence": [
-                {
-                    "evidence_id": item.evidence_id,
-                    "summary": item.summary,
-                    "artifact_ref": item.artifact_ref,
-                }
-                for item in diff_items
-            ],
-        },
-        max_chars=MAX_FINAL_REVIEW_EVIDENCE_CHARS,
-    )
-    if clipped:
-        truncation.append("diff-context-bound")
     evidence.append(
-        FinalReviewEvidence(
+        _evidence(
             "final-review-diff",
             FinalReviewEvidenceKind.DIFF,
-            diff_content,
+            {
+                "base_snapshot": task_diff.base_snapshot.value,
+                "patch_sha256": hashlib.sha256(task_diff.patch.encode()).hexdigest(),
+                "patch": task_diff.patch,
+                "workspace_diff_truncated": task_diff.truncated,
+                "stats": [
+                    {
+                        "path": item.path.value,
+                        "kind": item.kind.value,
+                        "added_lines": item.added_lines,
+                        "removed_lines": item.removed_lines,
+                        "before_size": item.before_size,
+                        "after_size": item.after_size,
+                    }
+                    for item in task_diff.stats
+                ],
+                "current_resources": snapshots,
+                "durable_diff_evidence": [
+                    {
+                        "evidence_id": item.evidence_id,
+                        "summary": item.summary,
+                        "artifact_ref": item.artifact_ref,
+                    }
+                    for item in diff_items
+                ],
+            },
             f"workspace.diff(task-baseline={task_diff.base_snapshot.value})",
+            MAX_FINAL_REVIEW_EVIDENCE_CHARS,
+            truncation,
+            "diff-context-bound",
         )
     )
-
-    verification_content, clipped = _bounded_json(
-        {
-            "results": [
-                {
-                    "criterion_id": item.criterion_id,
-                    "criterion_revision": item.criterion_revision,
-                    "outcome": item.outcome.value,
-                    "evidence_ids": item.evidence_ids,
-                    "diagnostic": item.diagnostic,
-                }
-                for item in report.results
-            ],
-            "acceptance_state": [
-                {
-                    "criterion_id": item.criterion_id,
-                    "revision": item.revision,
-                    "result": item.result.value,
-                    "evidence_ids": item.evidence_ids,
-                }
-                for item in state.acceptance_criteria
-                if item.required
-            ],
-        },
-        max_chars=6_000,
-    )
-    if clipped:
-        truncation.append("verification-context-bound")
     evidence.append(
-        FinalReviewEvidence(
+        _evidence(
             "final-review-verification",
             FinalReviewEvidenceKind.VERIFICATION,
-            verification_content,
+            {
+                "results": [
+                    {
+                        "criterion_id": item.criterion_id,
+                        "criterion_revision": item.criterion_revision,
+                        "outcome": item.outcome.value,
+                        "evidence_ids": item.evidence_ids,
+                        "diagnostic": item.diagnostic,
+                    }
+                    for item in report.results
+                ],
+                "acceptance_state": [
+                    {
+                        "criterion_id": item.criterion_id,
+                        "revision": item.revision,
+                        "result": item.result.value,
+                        "evidence_ids": item.evidence_ids,
+                    }
+                    for item in state.acceptance_criteria
+                    if item.required
+                ],
+            },
             "current authoritative VerificationReport + TaskState criteria",
+            6_000,
+            truncation,
+            "verification-context-bound",
         )
     )
 
     attempts = state.attempts[-_MAX_REVIEW_ATTEMPTS_CONTEXT:]
     if len(attempts) < len(state.attempts):
         truncation.append("attempt-history-bound")
-    attempt_content, clipped = _bounded_json(
-        {
-            "attempts": [
-                {
-                    "attempt_number": item.attempt_number,
-                    "attempt_id": item.attempt_id,
-                    "status": item.status.value,
-                    "changed_resources": item.changed_resources,
-                    "diff_evidence_ids": item.diff_evidence_ids,
-                    "failure_diagnosis": item.failure_diagnosis,
-                }
-                for item in attempts
-            ]
-        },
-        max_chars=6_000,
-    )
-    if clipped:
-        truncation.append("attempt-context-bound")
     evidence.append(
-        FinalReviewEvidence(
+        _evidence(
             "final-review-attempts",
             FinalReviewEvidenceKind.ATTEMPT,
-            attempt_content,
-            "bounded durable TaskState attempt history",
+            {
+                "attempts": [
+                    {
+                        "attempt_number": item.attempt_number,
+                        "attempt_id": item.attempt_id,
+                        "status": item.status.value,
+                        "changed_resources": item.changed_resources,
+                        "diff_evidence_ids": item.diff_evidence_ids,
+                        "failure_diagnosis": item.failure_diagnosis,
+                        "tool_outcomes": [
+                            {
+                                "operation_id": outcome.operation_id,
+                                "capability": outcome.capability.value,
+                                "status": outcome.status.value,
+                                "mutation_state": outcome.mutation_state.value,
+                                "failure_kind": (
+                                    None
+                                    if outcome.failure_kind is None
+                                    else outcome.failure_kind.value
+                                ),
+                                "retryability": (
+                                    None
+                                    if outcome.retryability is None
+                                    else outcome.retryability.value
+                                ),
+                                "evidence_ids": outcome.evidence_ids,
+                                "diagnostic": outcome.diagnostic,
+                            }
+                            for outcome in item.tool_outcomes
+                        ],
+                    }
+                    for item in attempts
+                ]
+            },
+            "bounded durable TaskState attempt + mutation/retry classification",
+            8_000,
+            truncation,
+            "attempt-context-bound",
         )
     )
 
@@ -453,10 +545,10 @@ def build_final_review_candidate(
         if len(evidence) >= MAX_FINAL_REVIEW_EVIDENCE:
             truncation.append("evidence-count-bound")
             break
-        source_digest = hashlib.sha256(item.evidence_id.encode("utf-8")).hexdigest()[:12]
+        digest = hashlib.sha256(item.evidence_id.encode()).hexdigest()[:12]
         evidence.append(
             FinalReviewEvidence(
-                f"supporting-{index}-{source_digest}",
+                f"supporting-{index}-{digest}",
                 _supporting_kind(item.source),
                 (
                     f"durable_evidence_id={item.evidence_id}; summary={item.summary}"
@@ -465,17 +557,19 @@ def build_final_review_candidate(
             )
         )
 
-    unique_truncation = tuple(dict.fromkeys(truncation))
+    reasons = tuple(dict.fromkeys(truncation))
     candidate = FinalReviewCandidate(
         task_id=state.task_id,
         goal=state.goal,
         changed_resources=changed,
         mutation_target=mutation_target,
         evidence=tuple(evidence),
-        truncated=bool(unique_truncation),
-        truncation_reasons=unique_truncation,
+        truncated=bool(reasons),
+        truncation_reasons=reasons,
     )
-    context_chars = sum(len(item.content) + len(item.provenance) for item in candidate.evidence)
+    context_chars = sum(
+        len(item.content) + len(item.provenance) for item in candidate.evidence
+    )
     if context_chars > MAX_FINAL_REVIEW_CONTEXT_CHARS:
         raise FinalReviewError("final-review candidate exceeds the total context bound")
     return candidate
@@ -492,10 +586,6 @@ def record_final_review(
         f"final-review:{result.candidate_fingerprint[:16]}:round-{round_number}:"
         f"{result.decision.value}"
     )
-    decision_summary = (
-        f"decision={result.decision.value}; candidate={result.candidate_fingerprint}; "
-        f"reason={result.reason}"
-    )[:MAX_EVIDENCE_SUMMARY_CHARS]
     working = _add_review_evidence(
         state,
         EvidenceRef(
@@ -503,21 +593,19 @@ def record_final_review(
             kind=EvidenceKind.IMPLEMENTATION,
             source=_REVIEW_DECISION_SOURCE,
             recorded_at=now,
-            summary=decision_summary,
-            artifact_ref=f"final-review:sha256:{result.candidate_fingerprint}:round:{round_number}",
+            summary=(
+                f"decision={result.decision.value}; candidate={result.candidate_fingerprint}; "
+                f"reason={result.reason}"
+            )[:MAX_EVIDENCE_SUMMARY_CHARS],
+            artifact_ref=(
+                f"final-review:sha256:{result.candidate_fingerprint}:round:{round_number}"
+            ),
         ),
         now=now,
     )
     finding_ids: list[str] = []
     for finding in result.findings:
         evidence_id = f"{decision_id}:finding:{finding.finding_id}"
-        summary = (
-            f"severity={finding.severity.value}; signature={finding.signature}; "
-            f"resources={','.join(finding.resources)}; invariant={finding.invariant}; "
-            f"failure_scenario={finding.failure_scenario}; "
-            f"suggested_verification={finding.suggested_verification}; "
-            f"input_evidence={','.join(finding.evidence_ids)}"
-        )[:MAX_EVIDENCE_SUMMARY_CHARS]
         working = _add_review_evidence(
             working,
             EvidenceRef(
@@ -525,13 +613,74 @@ def record_final_review(
                 kind=EvidenceKind.IMPLEMENTATION,
                 source=_REVIEW_FINDING_SOURCE,
                 recorded_at=now,
-                summary=summary,
+                summary=(
+                    f"severity={finding.severity.value}; signature={finding.signature}; "
+                    f"resources={','.join(finding.resources)}; invariant={finding.invariant}; "
+                    f"failure_scenario={finding.failure_scenario}; "
+                    f"suggested_verification={finding.suggested_verification}; "
+                    f"input_evidence={','.join(finding.evidence_ids)}"
+                )[:MAX_EVIDENCE_SUMMARY_CHARS],
                 artifact_ref=f"final-review-finding:sha256:{finding.signature}",
             ),
             now=now,
         )
         finding_ids.append(evidence_id)
     return RecordedFinalReview(working, decision_id, tuple(finding_ids))
+
+
+def final_review_report_payload(
+    state: TaskState,
+    *,
+    stage_usage: Mapping[str, object] | None = None,
+) -> dict[str, object]:
+    decisions = [
+        item for item in state.evidence if item.source == _REVIEW_DECISION_SOURCE
+    ]
+    findings = [item for item in state.evidence if item.source == _REVIEW_FINDING_SOURCE]
+    context_blocks = [
+        item for item in state.evidence if item.source == _REVIEW_CONTEXT_SOURCE
+    ]
+    verdict = "not_run"
+    if decisions:
+        verdict = decisions[-1].evidence_id.rsplit(":", 1)[-1]
+    elif context_blocks:
+        verdict = "blocked"
+    payload: dict[str, object] = {
+        "schema_version": 1,
+        "exercised": bool(decisions or context_blocks),
+        "model_exercised": bool(decisions),
+        "verdict": verdict,
+        "rounds": len(decisions),
+        "re_review_count": max(0, len(decisions) - 1),
+        "decision_evidence_ids": [item.evidence_id for item in decisions[-4:]],
+        "context_block_count": len(context_blocks),
+        "final_decision_summary": (
+            decisions[-1].summary
+            if decisions
+            else context_blocks[-1].summary
+            if context_blocks
+            else None
+        ),
+        "finding_count": len(findings),
+        "finding_summaries_truncated": len(findings) > 16,
+        "omitted_finding_summaries": max(0, len(findings) - 16),
+        "findings": [
+            {
+                "evidence_id": item.evidence_id,
+                "summary": item.summary,
+                "artifact_ref": item.artifact_ref,
+            }
+            for item in findings[-16:]
+        ],
+    }
+    if stage_usage is not None:
+        payload["model_turns"] = stage_usage.get("turns")
+        payload["latency_seconds"] = stage_usage.get("latency_seconds")
+        payload["input_tokens"] = stage_usage.get("input_tokens")
+        payload["output_tokens"] = stage_usage.get("output_tokens")
+        payload["total_tokens"] = stage_usage.get("total_tokens")
+        payload["cost_usd"] = stage_usage.get("cost_usd")
+    return payload
 
 
 def _review_findings_report(
@@ -553,13 +702,19 @@ def _review_findings_report(
             (evidence_id,),
             (
                 f"{finding.severity.value}: {finding.invariant}; "
-                f"failure scenario: {finding.failure_scenario}"
+                f"resources={','.join(finding.resources)}; "
+                f"failure scenario: {finding.failure_scenario}; "
+                f"suggested verification: {finding.suggested_verification}"
             )[:1800],
         )
-        for finding, evidence_id in zip(result.findings, finding_evidence_ids, strict=True)
+        for finding, evidence_id in zip(
+            result.findings,
+            finding_evidence_ids,
+            strict=True,
+        )
     )
     signature = hashlib.sha256(
-        "|".join(sorted(item.signature for item in result.findings)).encode("utf-8")
+        "|".join(sorted(item.signature for item in result.findings)).encode()
     ).hexdigest()
     updated = _mark_attempt_review_failure(
         state,
@@ -579,7 +734,7 @@ def _review_blocked_report(
     now: str,
 ) -> VerificationReport:
     signature = hashlib.sha256(
-        ("final-review-blocked:" + result.reason.casefold()).encode("utf-8")
+        ("final-review-blocked:" + result.reason.casefold()).encode()
     ).hexdigest()
     updated = _mark_attempt_review_failure(
         state,
@@ -604,8 +759,13 @@ def _review_blocked_report(
     )
 
 
-def _context_blocked_report(state: TaskState, reason: str, *, now: str) -> VerificationReport:
-    digest = hashlib.sha256(reason.casefold().encode("utf-8")).hexdigest()
+def _context_blocked_report(
+    state: TaskState,
+    reason: str,
+    *,
+    now: str,
+) -> VerificationReport:
+    digest = hashlib.sha256(reason.casefold().encode()).hexdigest()
     evidence_id = f"final-review-context:{digest[:24]}"
     working = _add_review_evidence(
         state,
@@ -642,7 +802,10 @@ def _context_blocked_report(state: TaskState, reason: str, *, now: str) -> Verif
     )
 
 
-def _review_precondition_failure(state: TaskState, report: VerificationReport) -> str | None:
+def _review_precondition_failure(
+    state: TaskState,
+    report: VerificationReport,
+) -> str | None:
     if state.status is not TaskStatus.VERIFYING:
         return "final review requires a non-terminal verifying TaskState"
     if report.state != state:
@@ -723,13 +886,33 @@ def _add_review_evidence(
     return state.add_evidence(evidence, updated_at=now)
 
 
+def _evidence(
+    evidence_id: str,
+    kind: FinalReviewEvidenceKind,
+    payload: object,
+    provenance: str,
+    max_chars: int,
+    truncation: list[str],
+    truncation_reason: str,
+) -> FinalReviewEvidence:
+    content, clipped = _bounded_json(payload, max_chars=max_chars)
+    if clipped:
+        truncation.append(truncation_reason)
+    return FinalReviewEvidence(evidence_id, kind, content, provenance)
+
+
 def _bounded_json(payload: object, *, max_chars: int) -> tuple[str, bool]:
     if max_chars < 1 or max_chars > MAX_FINAL_REVIEW_EVIDENCE_CHARS:
         raise ValueError("final-review JSON bound is invalid")
-    content = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    content = json.dumps(
+        payload,
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+    )
     if len(content) <= max_chars:
         return content, False
-    digest = hashlib.sha256(content.encode("utf-8")).hexdigest()
+    digest = hashlib.sha256(content.encode()).hexdigest()
     prefix_budget = max_chars
     while prefix_budget >= 0:
         bounded = json.dumps(
@@ -766,7 +949,10 @@ def _supporting_kind(source: str) -> FinalReviewEvidenceKind:
     return FinalReviewEvidenceKind.DISCOVERY
 
 
-def _blocked_result(candidate: FinalReviewCandidate, reason: str) -> FinalReviewResult:
+def _blocked_result(
+    candidate: FinalReviewCandidate,
+    reason: str,
+) -> FinalReviewResult:
     return FinalReviewResult(
         FinalReviewDecision.BLOCKED,
         candidate.fingerprint,
@@ -774,11 +960,18 @@ def _blocked_result(candidate: FinalReviewCandidate, reason: str) -> FinalReview
     )
 
 
-def _blocked_result_for_state(state: TaskState, reason: str) -> FinalReviewResult:
+def _blocked_result_for_state(
+    state: TaskState,
+    reason: str,
+) -> FinalReviewResult:
     fingerprint = hashlib.sha256(
-        f"blocked:{state.task_id}:{state.updated_at}:{reason}".encode("utf-8")
+        f"blocked:{state.task_id}:{state.updated_at}:{reason}".encode()
     ).hexdigest()
-    return FinalReviewResult(FinalReviewDecision.BLOCKED, fingerprint, reason[:2048])
+    return FinalReviewResult(
+        FinalReviewDecision.BLOCKED,
+        fingerprint,
+        reason[:2048],
+    )
 
 
 def _model_controls(controls: OperationControls) -> ModelControls:
@@ -790,11 +983,13 @@ def _model_controls(controls: OperationControls) -> ModelControls:
 
 
 __all__ = [
+    "FinalReviewAcceptanceVerifier",
     "FinalReviewGate",
     "FinalReviewGateResult",
     "FinalReviewInvocation",
     "FinalReviewer",
     "RecordedFinalReview",
     "build_final_review_candidate",
+    "final_review_report_payload",
     "record_final_review",
 ]

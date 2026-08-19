@@ -8,7 +8,13 @@ import pytest
 
 from agent._planner_types import Plan
 from agent.executor import CodeExecutor
-from agent.final_review_runtime import FinalReviewGate, FinalReviewer, build_final_review_candidate
+from agent.final_review import FinalReviewDecision
+from agent.final_review_runtime import (
+    FinalReviewGate,
+    FinalReviewer,
+    build_final_review_candidate,
+    final_review_report_payload,
+)
 from agent.state import CriterionResult, EvidenceKind, EvidenceRef
 from agent.verifier import (
     CriterionVerificationResult,
@@ -16,7 +22,14 @@ from agent.verifier import (
     VerificationReport,
     failure_signature,
 )
-from tests.executor_test_support import NOW, PATH, FakeTools, FakeWorkspace, _edit, _state_and_plan
+from tests.executor_test_support import (
+    NOW,
+    PATH,
+    FakeTools,
+    FakeWorkspace,
+    _edit,
+    _state_and_plan,
+)
 from tools.model import (
     DEFAULT_MODEL_CONTROLS,
     ContextSegmentKind,
@@ -178,7 +191,9 @@ async def test_final_review_pass_completes_same_verified_candidate() -> None:
     assert result.report.state.status.value == "completed"
     assert model.calls == 1
     review_evidence = [
-        item for item in result.report.state.evidence if item.source == "agent.final-review.decision"
+        item
+        for item in result.report.state.evidence
+        if item.source == "agent.final-review.decision"
     ]
     assert len(review_evidence) == 1
     assert "decision=pass" in review_evidence[0].summary
@@ -203,7 +218,10 @@ async def test_final_review_finding_returns_stable_failed_signal_for_repair() ->
     assert f"failure_signature={result.report.failure_signature}" in (
         result.report.state.attempts[-1].failure_diagnosis or ""
     )
-    assert any(item.source == "agent.final-review.finding" for item in result.report.state.evidence)
+    assert any(
+        item.source == "agent.final-review.finding"
+        for item in result.report.state.evidence
+    )
 
 
 @pytest.mark.asyncio
@@ -219,8 +237,11 @@ async def test_material_mutation_during_review_invalidates_pass() -> None:
     result = await gate.run(report.state, plan, report, now=NOW)
 
     assert not result.report.completed
+    assert result.review.decision is FinalReviewDecision.BLOCKED
     assert result.report.results[0].outcome is VerificationOutcome.BLOCKED
     assert "changed while review was running" in result.report.results[0].diagnostic
+    summary = final_review_report_payload(result.report.state)
+    assert summary["verdict"] == "blocked"
 
 
 @pytest.mark.asyncio
@@ -267,7 +288,9 @@ async def test_candidate_uses_cumulative_task_diff_not_attempt_union() -> None:
     )
 
     assert candidate.changed_resources == (PATH.value,)
-    diff = next(item for item in candidate.evidence if item.evidence_id == "final-review-diff")
+    diff = next(
+        item for item in candidate.evidence if item.evidence_id == "final-review-diff"
+    )
     payload = json.loads(diff.content)
     assert payload["stats"][0]["path"] == PATH.value
     assert payload["current_resources"][0]["current_sha256"]
