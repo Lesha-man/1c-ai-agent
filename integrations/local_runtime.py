@@ -9,11 +9,13 @@ from typing import Any, cast
 
 from agent._planner_documentation import DocumentationEvidenceError
 from agent.change_policy import ChangeMode, MutationTarget
+from agent.final_review_runtime import final_review_report_payload
 from agent.orchestrator import RepairOrchestrator
 from agent.planner import Planner
 from agent.report import FinalReport, ModelReportProvenance, persist_final_report
 from agent.retry import RetryController
 from agent.runtime import RuntimeRunResult
+from agent.state import TaskState
 from tools.model import ModelStage
 from tools.onec_docs import OfficialDocumentationProvider
 
@@ -26,6 +28,7 @@ from .local_runtime_base import LocalRuntimeError, LocalSessionFinalization
 from .local_runtime_config import LocalRuntimeConfig
 from .model_profiles import RuntimeModelPool, create_runtime_model_pool
 from .runtime_documentation import RuntimeDocumentationService
+from .runtime_final_review import RuntimeFinalReviewError, attach_runtime_final_review
 from .runtime_repair_documentation import (
     RuntimeDocumentationOrchestrator,
     RuntimeRepairDocumentation,
@@ -63,7 +66,7 @@ class _DirectLocalRuntimeSession(_base.LocalRuntimeSession):
             finalized.report.to_dict(),
             [item.path.value for item in diff.stats],
         )
-        _attach_model_profile_report(payload, self)
+        _attach_model_profile_report(payload, self, result.state)
         _attach_documentation_report(payload, self, result)
         report = FinalReport(payload)
         path = persist_final_report(self.paths.task_dir, report)
@@ -87,7 +90,7 @@ class _ExtensionLocalRuntimeSession(_extension.LocalRuntimeSession):
     def finalize(self, result: RuntimeRunResult) -> LocalSessionFinalization:
         finalized = super().finalize(result)
         payload = finalized.report.to_dict()
-        _attach_model_profile_report(payload, self)
+        _attach_model_profile_report(payload, self, result.state)
         _attach_documentation_report(payload, self, result)
         report = FinalReport(payload)
         path = persist_final_report(self.paths.task_dir, report)
@@ -347,6 +350,14 @@ def _attach_runtime_model_profiles(
     repair_model = pool.model(ModelStage.REPAIR)
     for controller in controllers:
         controller._model = repair_model
+    try:
+        attach_runtime_final_review(
+            session.runner._orchestrator,
+            session.workspace,
+            pool.model(ModelStage.FINAL_REVIEW),
+        )
+    except RuntimeFinalReviewError as exc:
+        raise LocalRuntimeError(f"cannot compose final-review stage: {exc}") from exc
     session.model = planning_model
     session.models = pool
 
@@ -423,12 +434,26 @@ def _retry_controllers(orchestrator: object) -> tuple[RetryController, ...]:
 def _attach_model_profile_report(
     payload: dict[str, object],
     session: _DirectLocalRuntimeSession | _ExtensionLocalRuntimeSession,
+    state: TaskState,
 ) -> None:
     if session.models is None:
         return
     report = session.models.report_payload()
-    payload["model_stages"] = report["stages"]
+    raw_stages = report["stages"]
+    if not isinstance(raw_stages, dict):
+        raise LocalRuntimeError("runtime model-stage report is invalid")
+    stages: dict[str, object] = {
+        str(name): dict(value) if isinstance(value, dict) else value
+        for name, value in raw_stages.items()
+    }
+    review_stage = stages.get(ModelStage.FINAL_REVIEW.value)
+    if not isinstance(review_stage, dict):
+        raise LocalRuntimeError("runtime final-review stage report is invalid")
+    review_summary = final_review_report_payload(state, stage_usage=review_stage)
+    review_stage["review"] = review_summary
+    payload["model_stages"] = stages
     payload["model_usage"] = report["aggregate"]
+    payload["final_review"] = review_summary
 
 
 def _empty_documentation_report(*, reporting_error: str | None = None) -> dict[str, object]:
