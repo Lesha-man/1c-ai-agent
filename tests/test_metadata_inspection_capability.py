@@ -213,7 +213,9 @@ async def test_planner_follow_up_receives_bounded_normalized_metadata_with_prove
     assert len(inspection["provenance"]["sha256"]) == 64
     assert "<MetaDataObject" not in result.evidence.content
     assert result.chars <= 4096
-    assert result.evidence.provenance.startswith("inspect_metadata:Catalog.Items:base:base:rev-plan:")
+    assert result.evidence.provenance.startswith(
+        "inspect_metadata:Catalog.Items:base:base:rev-plan:"
+    )
 
 
 @pytest.mark.asyncio

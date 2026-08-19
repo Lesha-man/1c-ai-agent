@@ -161,14 +161,7 @@ def test_document_structure_contains_attributes_table_sections_forms_and_all_mod
     )
     (module_root / "ManagerModule.bsl").write_text("", encoding="utf-8")
     form_module = (
-        tmp_path
-        / "Documents"
-        / "Order"
-        / "Forms"
-        / "DocumentForm"
-        / "Ext"
-        / "Form"
-        / "Module.bsl"
+        tmp_path / "Documents" / "Order" / "Forms" / "DocumentForm" / "Ext" / "Form" / "Module.bsl"
     )
     form_module.parent.mkdir(parents=True)
     form_module.write_text("Процедура ПриОткрытии()\nКонецПроцедуры", encoding="utf-8")

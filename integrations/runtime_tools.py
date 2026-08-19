@@ -65,7 +65,7 @@ class ProductOneCTools:
             None
             if self._extension_source_root is None
             else "extension:"
-            + hashlib.sha256(f"{workspace.workspace_id}|extension".encode("utf-8")).hexdigest()
+            + hashlib.sha256(f"{workspace.workspace_id}|extension".encode()).hexdigest()
         )
 
     def replace_test_environment(self, *, mcp: OneCTools, cli: OneCTools) -> None:
@@ -163,7 +163,9 @@ class ProductOneCTools:
             )
             return _unavailable_metadata_inspection(request, reason)
         if request.ownership is MetadataOwnership.BASE or self._extension_source_root is None:
-            return await cast(MetadataInspectionTools, self._mcp).inspect_metadata(request, controls)
+            return await cast(MetadataInspectionTools, self._mcp).inspect_metadata(
+                request, controls
+            )
         if request.ownership is MetadataOwnership.EXTENSION:
             return await self._inspect_extension_metadata(request, controls)
 
@@ -451,7 +453,9 @@ def _metadata_failure(
     )
 
 
-def _metadata_timeout(scope: OperationScope, duration: float) -> OperationResult[MetadataInspection]:
+def _metadata_timeout(
+    scope: OperationScope, duration: float
+) -> OperationResult[MetadataInspection]:
     return OperationResult(
         CapabilityName.INSPECT_METADATA,
         OperationStatus.FAILED,
