@@ -18,7 +18,13 @@ MAX_PLAN_LIST_ITEMS = 12
 MAX_PLAN_TEXT_CHARS = 2048
 MAX_PLAN_PROVENANCE_IDS = 32
 
-_READ_ONLY_PLANNING_CAPABILITIES = frozenset({CapabilityName.SEARCH_CODE, CapabilityName.READ_TEXT})
+_READ_ONLY_PLANNING_CAPABILITIES = frozenset(
+    {
+        CapabilityName.SEARCH_CODE,
+        CapabilityName.READ_TEXT,
+        CapabilityName.INSPECT_METADATA,
+    }
+)
 _TAUTOLOGICAL_CRITERION_PHRASES = (
     "file changed",
     "file is changed",
@@ -156,7 +162,7 @@ class PlanStep:
                 raise PlannerValidationError("planning discovery step cannot mutate")
             if any(item not in _READ_ONLY_PLANNING_CAPABILITIES for item in self.capabilities):
                 raise PlannerValidationError(
-                    "planning discovery step may use only search-code/read-text"
+                    "planning discovery step may use only search-code/read-text/inspect-metadata"
                 )
         elif self.mutates and not self.resource_ids:
             raise PlannerValidationError("mutating implementation step requires a resource")

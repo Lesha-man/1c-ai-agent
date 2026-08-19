@@ -19,6 +19,7 @@ DEFAULT_OPERATION_TIMEOUT_SECONDS = 300.0
 class CapabilityName(str, Enum):
     SEARCH_CODE = "search_code"
     READ_TEXT = "read_text"
+    INSPECT_METADATA = "inspect_metadata"
     WRITE_TEXT = "write_text"
     DUMP_OBJECTS = "dump_objects"
     LOAD_CHANGES = "load_changes"
@@ -31,6 +32,7 @@ _VALUE_REQUIRED_CAPABILITIES = frozenset(
     {
         CapabilityName.SEARCH_CODE,
         CapabilityName.READ_TEXT,
+        CapabilityName.INSPECT_METADATA,
         CapabilityName.DUMP_OBJECTS,
         CapabilityName.RUN_TEST,
     }
@@ -163,6 +165,7 @@ class MutationEffect(str, Enum):
 _INTRINSIC_CAPABILITY_EFFECT = {
     CapabilityName.SEARCH_CODE: MutationEffect.READ_ONLY,
     CapabilityName.READ_TEXT: MutationEffect.READ_ONLY,
+    CapabilityName.INSPECT_METADATA: MutationEffect.READ_ONLY,
     CapabilityName.WRITE_TEXT: MutationEffect.WORKSPACE,
     CapabilityName.DUMP_OBJECTS: MutationEffect.WORKSPACE,
     CapabilityName.LOAD_CHANGES: MutationEffect.INFOBASE,

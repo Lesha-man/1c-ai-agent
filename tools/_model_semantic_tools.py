@@ -8,6 +8,7 @@ _PATH = JsonSchema(JsonType.STRING, max_length=4096)
 _SHORT_TEXT = JsonSchema(JsonType.STRING, max_length=8192)
 _CONTENT = JsonSchema(JsonType.STRING, max_length=262_144)
 _METADATA_SEGMENT = JsonSchema(JsonType.STRING, max_length=256)
+_INSPECTION_SEGMENT = JsonSchema(JsonType.STRING, max_length=128)
 _TARGET = JsonSchema(
     JsonType.OBJECT,
     properties=(
@@ -21,10 +22,30 @@ _TARGET = JsonSchema(
     ),
     max_properties=3,
 )
+_INSPECTION_TARGET = JsonSchema(
+    JsonType.OBJECT,
+    properties=(
+        JsonProperty("object_type", _INSPECTION_SEGMENT),
+        JsonProperty("name", _INSPECTION_SEGMENT),
+        JsonProperty(
+            "ownership",
+            JsonSchema(
+                JsonType.STRING,
+                enum_values=("base", "extension"),
+                max_length=16,
+            ),
+            required=False,
+        ),
+    ),
+    max_properties=3,
+)
 
 _DESCRIPTIONS = {
     CapabilityName.SEARCH_CODE: "Search repository-owned 1C source using a bounded text query.",
     CapabilityName.READ_TEXT: "Read one safe repository/workspace-relative source path.",
+    CapabilityName.INSPECT_METADATA: (
+        "Inspect one 1C metadata object as bounded normalized structural evidence; optionally pin base/extension ownership; never returns raw XML."
+    ),
     CapabilityName.WRITE_TEXT: (
         "Replace one authorized source path; execution policy still enforces mutation scope."
     ),
@@ -52,6 +73,11 @@ _ARGUMENTS = {
     CapabilityName.READ_TEXT: JsonSchema(
         JsonType.OBJECT,
         properties=(JsonProperty("path", _PATH),),
+        max_properties=1,
+    ),
+    CapabilityName.INSPECT_METADATA: JsonSchema(
+        JsonType.OBJECT,
+        properties=(JsonProperty("target", _INSPECTION_TARGET),),
         max_properties=1,
     ),
     CapabilityName.WRITE_TEXT: JsonSchema(

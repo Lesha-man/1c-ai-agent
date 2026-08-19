@@ -5,6 +5,7 @@ from collections.abc import Sequence
 from time import perf_counter
 
 from agent.change_policy import MutationTarget
+from tools.metadata_inspection import MetadataInspection, MetadataInspectionRequest
 from tools.onec import (
     DEFAULT_CONTROLS,
     Capability,
@@ -125,6 +126,13 @@ class ChangeModeOneCTools:
             OperationScope.partial((ResourceRef.from_source_path(path),)),
             value=TextSnapshot(path, content, hashlib.sha256(raw).hexdigest()),
         )
+
+    async def inspect_metadata(
+        self,
+        request: MetadataInspectionRequest,
+        controls: OperationControls = DEFAULT_CONTROLS,
+    ) -> OperationResult[MetadataInspection]:
+        return await self._base.inspect_metadata(request, controls)
 
     async def write_text(
         self,
