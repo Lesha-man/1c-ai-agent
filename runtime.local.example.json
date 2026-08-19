@@ -1,5 +1,5 @@
 {
-  "schema_version": 2,
+  "schema_version": 3,
   "workspace_root": "workspace",
   "task_root": "onec-runs",
   "mcp_root": "vendor/1C_mcp",
@@ -7,7 +7,21 @@
   "provider": "openai",
   "model": "gpt-5.1",
   "api_key_env": "OPENAI_API_KEY",
-  "reasoning_effort": "medium",
+  "reasoning_effort": "high",
+  "model_profiles": {
+    "planning": {
+      "reasoning_effort": "high"
+    },
+    "authoring": {
+      "reasoning_effort": "high"
+    },
+    "repair": {
+      "reasoning_effort": "high"
+    },
+    "final_review": {
+      "reasoning_effort": "max"
+    }
+  },
   "source_origin": "local-workspace",
   "source_revision": "working-copy",
   "max_attempts": 3,

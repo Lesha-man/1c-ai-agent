@@ -11,11 +11,14 @@ from agent._executor_types import SourceEdit
 from agent._planner_types import PlanningResult
 from agent.authoring import InitialAuthoringDecision, InitialAuthoringResult
 from agent.discovery import DiscoveryBundle, DiscoverySourceKind
+from integrations.model_profiles import RuntimeModelPool, StageModelGateway
 from tools.model import (
     DEFAULT_MODEL_CONTROLS,
+    MODEL_STAGES,
     ModelControls,
     ModelFailureKind,
     ModelRequest,
+    ModelStage,
     ModelTurnResult,
 )
 from tools.onec import (
@@ -96,6 +99,17 @@ class ModelTelemetry:
             self.cost_usd if self.cost_observed else None,
         )
 
+    def payload(self) -> dict[str, object]:
+        input_tokens, output_tokens, total_tokens, cost_usd = self.usage()
+        return {
+            "turns": self.turns,
+            "input_tokens": input_tokens,
+            "output_tokens": output_tokens,
+            "total_tokens": total_tokens,
+            "cost_usd": cost_usd,
+            "duration_seconds": self.duration_seconds,
+        }
+
 
 @dataclass(slots=True)
 class ToolTelemetry:
@@ -132,6 +146,7 @@ class ToolTelemetry:
 @dataclass(slots=True)
 class SessionTelemetry:
     model: ModelTelemetry = field(default_factory=ModelTelemetry)
+    model_stages: dict[ModelStage, ModelTelemetry] = field(default_factory=dict)
     tools: ToolTelemetry = field(default_factory=ToolTelemetry)
     planner_model_turns: int = 0
     documentation_consumed_by_sha256: dict[str, set[str]] = field(default_factory=dict)
@@ -141,6 +156,12 @@ class SessionTelemetry:
     def documentation_consumption(self, content_sha256: str) -> tuple[str, ...]:
         values = self.documentation_consumed_by_sha256.get(content_sha256, set())
         return tuple(sorted(values))
+
+    def model_stage_payload(self) -> dict[str, Mapping[str, object]]:
+        return {
+            stage.value: self.model_stages.get(stage, ModelTelemetry()).payload()
+            for stage in MODEL_STAGES
+        }
 
 
 def instrument_local_session(
@@ -153,8 +174,8 @@ def instrument_local_session(
     The legacy owner-controlled full benchmark remains observational when no paid-budget
     context is active. The budgeted runner activates an external allowance before every
     task; in that mode transport retries are disabled so one reservation covers exactly one
-    provider transport attempt. Declared Golden fault profiles remain the only
-    product-semantic exception.
+    provider transport attempt. Stage-profile sessions reserve from the same ledger for every
+    stage gateway. Declared Golden fault profiles remain the only product-semantic exception.
     """
 
     budget_context = current_paid_budget_context()
@@ -174,6 +195,14 @@ def _instrument_model(
     telemetry: SessionTelemetry,
     budget_context: PaidBudgetContext | None,
 ) -> None:
+    model_pool = getattr(session, "models", None)
+    if model_pool is not None:
+        if not isinstance(model_pool, RuntimeModelPool):
+            raise TypeError("local benchmark session exposes an invalid stage model pool")
+        for gateway in model_pool.stage_gateways():
+            _instrument_stage_gateway(gateway, telemetry, budget_context)
+        return
+
     model = getattr(session, "model", None)
     original = getattr(model, "invoke", None)
     if model is None or original is None:
@@ -209,6 +238,46 @@ def _instrument_model(
         return result
 
     cast(Any, model).invoke = observed_invoke
+
+
+def _instrument_stage_gateway(
+    gateway: StageModelGateway,
+    telemetry: SessionTelemetry,
+    budget_context: PaidBudgetContext | None,
+) -> None:
+    original = gateway.invoke
+    stage_telemetry = telemetry.model_stages.setdefault(gateway.stage, ModelTelemetry())
+
+    async def observed_invoke(
+        request: ModelRequest,
+        controls: ModelControls = DEFAULT_MODEL_CONTROLS,
+    ) -> ModelTurnResult:
+        if budget_context is not None:
+            runtime_model = gateway._pool.runtime_model(gateway.stage)
+            _prepare_paid_transport(runtime_model)
+            reservation = budget_context.ledger.reserve(budget_context.task_id)
+            if reservation is None:
+                return ModelTurnResult.failed(
+                    kind=ModelFailureKind.CONFIGURATION,
+                    message=_BUDGET_DENIAL_MESSAGE,
+                    duration_seconds=0.0,
+                )
+            try:
+                result = await original(request, controls)
+            except asyncio.CancelledError:
+                budget_context.ledger.settle_unknown(reservation)
+                raise
+            except Exception:
+                budget_context.ledger.settle_unknown(reservation)
+                raise
+            budget_context.ledger.settle(reservation, result)
+        else:
+            result = await original(request, controls)
+        telemetry.model.record(result)
+        stage_telemetry.record(result)
+        return result
+
+    cast(Any, gateway).invoke = observed_invoke
 
 
 def _prepare_paid_transport(model: object) -> None:
