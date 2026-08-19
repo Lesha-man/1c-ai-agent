@@ -112,7 +112,9 @@ class LocalRuntimeConfig:
                 "schema version 1 preserves legacy direct mode; use schema version 2 for change policy"
             )
         if self.schema_version < _MODEL_PROFILE_CONFIG_SCHEMA_VERSION and self.model_profiles:
-            raise LocalRuntimeConfigError("model_profiles requires local runtime config schema version 3")
+            raise LocalRuntimeConfigError(
+                "model_profiles requires local runtime config schema version 3"
+            )
         for name in ("provider", "model", "api_key_env", "source_origin", "source_revision"):
             value = getattr(self, name)
             if not isinstance(value, str) or not value.strip():
@@ -366,7 +368,9 @@ def load_local_runtime_config(path: Path) -> LocalRuntimeConfig:
     if schema not in _SUPPORTED_CONFIG_SCHEMA_VERSIONS:
         raise LocalRuntimeConfigError("unsupported local runtime config schema version")
     if schema < _MODEL_PROFILE_CONFIG_SCHEMA_VERSION and "model_profiles" in value:
-        raise LocalRuntimeConfigError("model_profiles requires local runtime config schema version 3")
+        raise LocalRuntimeConfigError(
+            "model_profiles requires local runtime config schema version 3"
+        )
     base = config_path.parent
     workspace = _path(value, "workspace_root", base=base, required=True)
     task_root = _path(value, "task_root", base=base, required=True)
@@ -492,7 +496,9 @@ def _stage_profile(raw: dict[str, object], *, fallback: ModelProfile) -> ModelPr
     model = (
         spec.default_model
         if provider_changed and raw_model is None
-        else fallback.model if raw_model is None else raw_model.strip()
+        else fallback.model
+        if raw_model is None
+        else raw_model.strip()
     )
 
     raw_env = raw.get("api_key_env")
@@ -501,7 +507,9 @@ def _stage_profile(raw: dict[str, object], *, fallback: ModelProfile) -> ModelPr
     api_key_env = (
         spec.default_api_key_env
         if provider_changed and raw_env is None
-        else fallback.api_key_env if raw_env is None else raw_env.strip()
+        else fallback.api_key_env
+        if raw_env is None
+        else raw_env.strip()
     )
 
     if "reasoning_effort" in raw:

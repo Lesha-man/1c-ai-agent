@@ -54,7 +54,9 @@ def _write_config(tmp_path: Path, payload: dict[str, object]) -> Path:
     return path
 
 
-def test_legacy_global_profile_expands_to_every_stage_without_identity_drift(tmp_path: Path) -> None:
+def test_legacy_global_profile_expands_to_every_stage_without_identity_drift(
+    tmp_path: Path,
+) -> None:
     config = _config(tmp_path, schema_version=2)
 
     profiles = config.effective_model_profiles()
@@ -125,7 +127,9 @@ def test_unknown_stage_unknown_field_and_nested_secret_fail_closed(tmp_path: Pat
         load_local_runtime_config(_write_config(tmp_path, nested_secret))
 
 
-def test_schema_two_rejects_model_profiles_instead_of_silently_ignoring_them(tmp_path: Path) -> None:
+def test_schema_two_rejects_model_profiles_instead_of_silently_ignoring_them(
+    tmp_path: Path,
+) -> None:
     config = _config(tmp_path, schema_version=2)
     payload = config.identity_payload()
     payload["model_profiles"] = {"planning": {"reasoning_effort": "high"}}
@@ -145,7 +149,7 @@ def test_schema_three_final_review_change_changes_runtime_fingerprint(tmp_path: 
 
 
 def test_unsupported_reasoning_fails_before_runtime_dispatch() -> None:
-    with pytest.raises(ValueError, match="unsupported reasoning effort"):
+    with pytest.raises(ValueError, match="reasoning_effort"):
         ModelProfile("openai", "gpt-5.1", "OPENAI_API_KEY", "impossible")
 
 

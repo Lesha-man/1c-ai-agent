@@ -55,7 +55,7 @@ class ModelProfile:
             reasoning = reasoning.strip().casefold()
             if not reasoning or reasoning not in spec.reasoning_efforts:
                 raise ValueError(
-                    f"unsupported reasoning effort for provider {spec.name}: {reasoning or '<empty>'}"
+                    f"unsupported {spec.name} reasoning_effort: {reasoning or '<empty>'}"
                 )
         object.__setattr__(self, "provider", spec.name)
         object.__setattr__(self, "model", model)
@@ -241,9 +241,7 @@ class RuntimeModelPool:
             except Exception as exc:  # noqa: BLE001
                 errors.append(exc)
         if errors:
-            raise RuntimeError(
-                f"failed closing {len(errors)} owned model client(s)"
-            ) from errors[0]
+            raise RuntimeError(f"failed closing {len(errors)} owned model client(s)") from errors[0]
 
     def report_payload(self) -> dict[str, object]:
         stages: dict[str, object] = {}

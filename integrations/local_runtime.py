@@ -3,7 +3,7 @@ from __future__ import annotations
 import os
 from collections.abc import Awaitable, Callable
 from pathlib import Path
-from typing import cast
+from typing import Any, cast
 
 from agent._planner_documentation import DocumentationEvidenceError
 from agent.change_policy import ChangeMode, MutationTarget
@@ -119,8 +119,7 @@ async def _close_profiled_session(
         errors.append(exc)
     if errors:
         raise LocalRuntimeError(
-            "local runtime close failed: "
-            + "; ".join(type(item).__name__ for item in errors)
+            "local runtime close failed: " + "; ".join(type(item).__name__ for item in errors)
         ) from errors[0]
 
 
@@ -202,7 +201,7 @@ def create_new_local_session(
     documentation_provider: OfficialDocumentationProvider | None = None,
     documentation_version_resolver: Callable[[Path], str] | None = None,
 ) -> _base.LocalRuntimeSession:
-    if config.schema_version >= _MODEL_PROFILE_SCHEMA_VERSION:
+    if getattr(config, "schema_version", 2) >= _MODEL_PROFILE_SCHEMA_VERSION:
         _validate_stage_credentials(config)
     if config.change_mode is ChangeMode.DIRECT:
         session: _base.LocalRuntimeSession = _as_direct_session(
@@ -240,7 +239,7 @@ def resume_local_session(
     documentation_provider: OfficialDocumentationProvider | None = None,
     documentation_version_resolver: Callable[[Path], str] | None = None,
 ) -> _base.LocalRuntimeSession:
-    if config.schema_version >= _MODEL_PROFILE_SCHEMA_VERSION:
+    if getattr(config, "schema_version", 2) >= _MODEL_PROFILE_SCHEMA_VERSION:
         _validate_stage_credentials(config)
     if config.change_mode is ChangeMode.DIRECT:
         session: _base.LocalRuntimeSession = _as_direct_session(
@@ -293,7 +292,7 @@ def _attach_runtime_model_profiles(
         raise LocalRuntimeError(f"cannot compose runtime model profiles: {exc}") from exc
     planning_model = pool.model(ModelStage.PLANNING)
     cast(Planner, planner)._model = planning_model
-    setattr(authoring_owner, "_model", pool.model(ModelStage.AUTHORING))
+    cast(Any, authoring_owner)._model = pool.model(ModelStage.AUTHORING)
     repair_model = pool.model(ModelStage.REPAIR)
     for controller in controllers:
         controller._model = repair_model
