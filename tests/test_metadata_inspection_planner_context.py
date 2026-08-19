@@ -3,7 +3,7 @@ from __future__ import annotations
 from typing import cast
 
 from agent._planner_context import build_planner_request
-from agent._planner_types import PlanStep, PlanStepKind, PlannerBudget
+from agent._planner_types import PlannerBudget, PlanStep, PlanStepKind
 from agent.discovery import DISCOVERY_SCHEMA_VERSION, DiscoveryBundle
 from agent.state import TaskState
 from tools.onec import (
@@ -80,9 +80,7 @@ def test_planner_context_exposes_bounded_metadata_inspection_follow_up() -> None
         CapabilityName.READ_TEXT,
         CapabilityName.INSPECT_METADATA,
     }
-    policy = next(
-        item.content for item in request.segments if item.segment_id == "planner-policy"
-    )
+    policy = next(item.content for item in request.segments if item.segment_id == "planner-policy")
     assert "inspect_metadata" in policy
     assert "do not invent it" in policy
     assert all("mcp" not in item.name.value.casefold() for item in request.tools)
