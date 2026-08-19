@@ -155,7 +155,11 @@ async def test_corrupt_documentation_cache_is_a_safety_blocker() -> None:
     state = _state()
     tools, raw = _tools()
     docs = FakeDocumentation(
-        DocumentationResult(DocumentationStatus.SUCCEEDED, "8.3.27", ()),
+        DocumentationResult(
+            DocumentationStatus.NO_RESULT,
+            "8.3.27",
+            message="unused because cached() fails first",
+        ),
         cache_error=DocumentationEvidenceError("persisted documentation cache is malformed"),
     )
     model = ScriptedModel(())
@@ -170,7 +174,7 @@ async def test_corrupt_documentation_cache_is_a_safety_blocker() -> None:
     assert result.state.blocker is not None
     assert result.state.blocker.kind is BlockerKind.SAFETY_BOUNDARY
     assert raw.mutations == []
-    assert model.received_requests == []
+    assert model.received_requests == ()
 
 
 @pytest.mark.asyncio
@@ -264,4 +268,13 @@ async def test_planner_can_restore_all_eight_task_cached_documentation_snippets(
     assert result.decision is PlanningDecision.PLAN
     assert docs.cache_reads == 1
     assert docs.lookups == []
-    assert len({item.evidence_id for item in result.state.evidence if item.source.startswith("official-docs:")}) == 8
+    assert (
+        len(
+            {
+                item.evidence_id
+                for item in result.state.evidence
+                if item.source.startswith("official-docs:")
+            }
+        )
+        == 8
+    )

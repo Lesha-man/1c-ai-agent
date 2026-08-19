@@ -79,9 +79,7 @@ async def attest_onec_platform_version(
     value = outcome.stdout.strip()
     match = _PLATFORM_VERSION.search(value)
     if outcome.exit_code != 0 or match is None:
-        raise PlatformVersionAttestationError(
-            "cannot attest installed 1C platform file version"
-        )
+        raise PlatformVersionAttestationError("cannot attest installed 1C platform file version")
     return match.group("version")
 
 

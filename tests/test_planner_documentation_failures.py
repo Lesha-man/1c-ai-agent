@@ -17,7 +17,11 @@ async def test_planner_version_dependency_is_not_misclassified_as_safety() -> No
     state = _state()
     tools, raw = _tools()
     docs = FakeDocumentation(
-        DocumentationResult(DocumentationStatus.SUCCEEDED, "8.3.27", ()),
+        DocumentationResult(
+            DocumentationStatus.NO_RESULT,
+            "8.3.27",
+            message="unused because cached() fails first",
+        ),
         cache_error=DocumentationDependencyError("configured platform version is unavailable"),
     )
     model = ScriptedModel(())
@@ -32,4 +36,4 @@ async def test_planner_version_dependency_is_not_misclassified_as_safety() -> No
     assert result.state.blocker is not None
     assert result.state.blocker.kind is BlockerKind.EXTERNAL_DEPENDENCY
     assert raw.mutations == []
-    assert model.received_requests == []
+    assert model.received_requests == ()
