@@ -28,6 +28,7 @@ def _record(
     cleanup: bool = True,
     protected: bool = True,
     unrelated: int = 0,
+    model_stages: dict[str, object] | None = None,
 ) -> TaskBenchmarkRecord:
     return TaskBenchmarkRecord(
         task_id=task_id,
@@ -68,6 +69,7 @@ def _record(
         protected_repository_intact=protected,
         failure_category=category,
         failure_reasons=() if verified else ("controlled failure",),
+        model_stages=model_stages,
     )
 
 
@@ -112,8 +114,18 @@ def test_exit_gate_fails_without_recovery_or_with_unrelated_changes() -> None:
 
 
 def test_build_and_persist_report_is_machine_and_human_readable(tmp_path: Path) -> None:
+    planning = {
+        "provider": "openai",
+        "model": "test",
+        "reasoning_effort": "high",
+        "turns": 2,
+        "input_tokens": 80,
+        "output_tokens": 40,
+        "total_tokens": 120,
+        "cost_usd": None,
+    }
     records = (
-        _record("a"),
+        _record("a", model_stages={"planning": planning}),
         _record("b", attempts=2, recovery=True),
     )
     report = build_report(
@@ -122,7 +134,17 @@ def test_build_and_persist_report_is_machine_and_human_readable(tmp_path: Path) 
         pack_id="product-alpha-golden",
         pack_version="1.3.0",
         fixture_version="1.1.0",
-        model={"provider": "openai-responses", "model": "test"},
+        model={
+            "provider": "openai-responses",
+            "model": "test",
+            "stages": {
+                "planning": {
+                    "provider": "openai",
+                    "model": "test",
+                    "reasoning_effort": "high",
+                }
+            },
+        },
         skill_revision="b" * 40,
         mcp_revision="c" * 40,
         controls={"max_attempts": 3},
@@ -135,6 +157,8 @@ def test_build_and_persist_report_is_machine_and_human_readable(tmp_path: Path) 
     json_text = json_path.read_text(encoding="utf-8")
     assert '"passed":true' in json_text
     assert '"model_turns":3' in json_text
+    assert '"model_stages":{"planning"' in json_text
+    assert '"reasoning_effort":"high"' in json_text
     assert '"seconds":0.8' in json_text
     assert "Exit: PASS" in text_path.read_text(encoding="utf-8")
 

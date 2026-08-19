@@ -72,6 +72,7 @@ _PRODUCT_TASK_PREFIX = "golden-"
 _REPARSE_POINT = 0x400
 _GIT_SHA = re.compile(r"^[0-9a-f]{40}$")
 _PLATFORM_VERSION = re.compile(r"(?P<version>\d+\.\d+\.\d+)(?:\.\d+)?")
+_MODEL_PROFILE_SCHEMA_VERSION = 3
 
 
 @dataclass(frozen=True, slots=True)
@@ -149,11 +150,7 @@ async def run_product_alpha_benchmark(
         pack_id=_required_string(manifest, "pack_id"),
         pack_version=_required_string(manifest, "pack_version"),
         fixture_version=_required_string(fixture, "version"),
-        model={
-            "provider": base_config.provider,
-            "model": base_config.model,
-            "reasoning_effort": base_config.reasoning_effort,
-        },
+        model=_benchmark_model_config(base_config),
         skill_revision=dependencies.skill_revision,
         mcp_revision=dependencies.mcp_revision,
         controls={
@@ -166,6 +163,24 @@ async def run_product_alpha_benchmark(
     )
     json_report, text_report = persist_benchmark_report(output, report)
     return LiveBenchmarkResult(report, json_report, text_report)
+
+
+def _benchmark_model_config(config: LocalRuntimeConfig) -> dict[str, object]:
+    payload: dict[str, object] = {
+        "provider": config.provider,
+        "model": config.model,
+        "reasoning_effort": config.reasoning_effort,
+    }
+    if config.schema_version >= _MODEL_PROFILE_SCHEMA_VERSION:
+        payload["stages"] = {
+            stage.value: {
+                "provider": profile.provider,
+                "model": profile.model,
+                "reasoning_effort": profile.reasoning_effort,
+            }
+            for stage, profile in config.effective_model_profiles().items()
+        }
+    return payload
 
 
 async def _run_task(
@@ -374,7 +389,32 @@ async def _run_task(
         fault_profile=fault_profile,
         fault_injected=telemetry.fault_injected,
         documentation=documentation,
+        model_stages=_benchmark_task_model_stages(task_config, telemetry, final_payload),
     )
+
+
+def _benchmark_task_model_stages(
+    config: LocalRuntimeConfig,
+    telemetry: SessionTelemetry,
+    final_payload: dict[str, object],
+) -> dict[str, object] | None:
+    reported = final_payload.get("model_stages")
+    if isinstance(reported, dict) and all(
+        isinstance(key, str) and isinstance(value, dict) for key, value in reported.items()
+    ):
+        return {str(key): dict(cast(dict[str, object], value)) for key, value in reported.items()}
+    if config.schema_version < _MODEL_PROFILE_SCHEMA_VERSION:
+        return None
+    usage = telemetry.model_stage_payload()
+    return {
+        stage.value: {
+            "provider": profile.provider,
+            "model": profile.model,
+            "reasoning_effort": profile.reasoning_effort,
+            **cast(dict[str, object], usage.get(stage.value, {})),
+        }
+        for stage, profile in config.effective_model_profiles().items()
+    }
 
 
 def _grade_documentation(

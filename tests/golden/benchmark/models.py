@@ -104,6 +104,7 @@ class TaskBenchmarkRecord:
     fault_profile: str | None = None
     fault_injected: bool = False
     documentation: DocumentationEvalGrade | None = None
+    model_stages: dict[str, object] | None = None
 
     def __post_init__(self) -> None:
         if not self.task_id.strip() or not self.family.strip():
@@ -172,6 +173,11 @@ class TaskBenchmarkRecord:
             raise ValueError("full_load_operations cannot exceed load_operations")
         if self.fault_profile is not None and not self.fault_profile.strip():
             raise ValueError("fault_profile must be non-empty when present")
+        if self.model_stages is not None:
+            if not isinstance(self.model_stages, dict) or any(
+                not isinstance(key, str) or not key.strip() for key in self.model_stages
+            ):
+                raise ValueError("model_stages must be a string-keyed object when present")
 
     def to_dict(self) -> dict[str, object]:
         return {
@@ -192,6 +198,7 @@ class TaskBenchmarkRecord:
                 "total_tokens": self.model_total_tokens,
                 "cost_usd": self.model_cost_usd,
             },
+            "model_stages": None if self.model_stages is None else dict(self.model_stages),
             "discovered_resources": list(self.discovered_resources),
             "changed_resources": list(self.changed_resources),
             "unrelated_change_count": self.unrelated_change_count,
