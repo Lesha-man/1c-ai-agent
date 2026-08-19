@@ -226,8 +226,9 @@ def create_new_local_session(
     documentation_provider: OfficialDocumentationProvider | None = None,
     documentation_version_resolver: Callable[[Path], str] | None = None,
 ) -> _base.LocalRuntimeSession:
+    model_profiles_enabled = _uses_model_profiles(config)
     composition_config = _model_composition_config(config)
-    if config.schema_version >= _MODEL_PROFILE_SCHEMA_VERSION:
+    if model_profiles_enabled:
         _validate_stage_credentials(config)
     if config.change_mode is ChangeMode.DIRECT:
         session: _base.LocalRuntimeSession = _as_direct_session(
@@ -249,7 +250,7 @@ def create_new_local_session(
         )
     if isinstance(session, (_DirectLocalRuntimeSession, _ExtensionLocalRuntimeSession)):
         session.config = config
-        if config.schema_version >= _MODEL_PROFILE_SCHEMA_VERSION:
+        if model_profiles_enabled:
             _attach_runtime_model_profiles(session)
         _attach_runtime_documentation(
             session,
@@ -266,8 +267,9 @@ def resume_local_session(
     documentation_provider: OfficialDocumentationProvider | None = None,
     documentation_version_resolver: Callable[[Path], str] | None = None,
 ) -> _base.LocalRuntimeSession:
+    model_profiles_enabled = _uses_model_profiles(config)
     composition_config = _model_composition_config(config)
-    if config.schema_version >= _MODEL_PROFILE_SCHEMA_VERSION:
+    if model_profiles_enabled:
         _validate_stage_credentials(config)
     if config.change_mode is ChangeMode.DIRECT:
         session: _base.LocalRuntimeSession = _as_direct_session(
@@ -279,7 +281,7 @@ def resume_local_session(
         )
     if isinstance(session, (_DirectLocalRuntimeSession, _ExtensionLocalRuntimeSession)):
         session.config = config
-        if config.schema_version >= _MODEL_PROFILE_SCHEMA_VERSION:
+        if model_profiles_enabled:
             _attach_runtime_model_profiles(session)
         _attach_runtime_documentation(
             session,
@@ -289,8 +291,17 @@ def resume_local_session(
     return session
 
 
+def _uses_model_profiles(config: object) -> bool:
+    schema_version = getattr(config, "schema_version", None)
+    return (
+        isinstance(schema_version, int)
+        and not isinstance(schema_version, bool)
+        and schema_version >= _MODEL_PROFILE_SCHEMA_VERSION
+    )
+
+
 def _model_composition_config(config: LocalRuntimeConfig) -> LocalRuntimeConfig:
-    if config.schema_version < _MODEL_PROFILE_SCHEMA_VERSION:
+    if not _uses_model_profiles(config):
         return config
     effective = config.effective_model_profiles()
     planning = effective[ModelStage.PLANNING]

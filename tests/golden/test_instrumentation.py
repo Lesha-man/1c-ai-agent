@@ -16,6 +16,7 @@ from agent.discovery import (
     DiscoverySnippet,
     DiscoverySourceKind,
 )
+from integrations.llm import RuntimeModel
 from integrations.model_profiles import ModelProfile, create_runtime_model_pool
 from tests.golden.instrumentation import instrument_local_session
 from tests.golden.paid_budget import PaidBudgetLedger, PaidModelBudget, activate_paid_budget
@@ -165,11 +166,11 @@ def _stage_session() -> tuple[Any, dict[str, FakeModel]]:
         api_key_env: str,
         reasoning_effort: str | None,
         environ: Mapping[str, str] | None = None,
-    ) -> FakeModel:
+    ) -> RuntimeModel:
         del provider, api_key_env, reasoning_effort, environ
         runtime = FakeModel()
         created[model] = runtime
-        return runtime
+        return cast(RuntimeModel, runtime)
 
     pool = create_runtime_model_pool(
         profiles,

@@ -173,14 +173,14 @@ class TaskBenchmarkRecord:
             raise ValueError("full_load_operations cannot exceed load_operations")
         if self.fault_profile is not None and not self.fault_profile.strip():
             raise ValueError("fault_profile must be non-empty when present")
-        if self.model_stages is not None:
-            if not isinstance(self.model_stages, dict) or any(
-                not isinstance(key, str)
-                or not key.strip()
-                or not isinstance(value, dict)
+        if self.model_stages is not None and (
+            not isinstance(self.model_stages, dict)
+            or any(
+                not isinstance(key, str) or not key.strip() or not isinstance(value, dict)
                 for key, value in self.model_stages.items()
-            ):
-                raise ValueError("model_stages must be a string-to-object mapping when present")
+            )
+        ):
+            raise ValueError("model_stages must be a string-to-object mapping when present")
 
     def to_dict(self) -> dict[str, object]:
         payload: dict[str, object] = {

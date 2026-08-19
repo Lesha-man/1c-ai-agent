@@ -14,6 +14,7 @@ from agent.discovery import DiscoveryBundle, DiscoverySourceKind
 from integrations.model_profiles import RuntimeModelPool, StageModelGateway
 from tools.model import (
     DEFAULT_MODEL_CONTROLS,
+    MODEL_STAGES,
     ModelControls,
     ModelFailureKind,
     ModelRequest,
@@ -156,13 +157,10 @@ class SessionTelemetry:
         values = self.documentation_consumed_by_sha256.get(content_sha256, set())
         return tuple(sorted(values))
 
-    def model_stage_payload(self) -> dict[str, object]:
+    def model_stage_payload(self) -> dict[str, dict[str, object]]:
         return {
-            stage.value: telemetry.payload()
-            for stage, telemetry in sorted(
-                self.model_stages.items(),
-                key=lambda item: item[0].value,
-            )
+            stage.value: self.model_stages.get(stage, ModelTelemetry()).payload()
+            for stage in MODEL_STAGES
         }
 
 

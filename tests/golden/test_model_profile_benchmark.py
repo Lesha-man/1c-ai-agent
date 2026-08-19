@@ -84,19 +84,18 @@ def test_task_benchmark_falls_back_to_sanitized_stage_telemetry_when_final_repor
 
 
 def test_task_benchmark_prefers_normal_runtime_stage_report() -> None:
-    reported = {
-        "model_stages": {
-            "repair": {
-                "provider": "openai",
-                "provider_adapter": "openai-responses",
-                "model": "repair-model",
-                "reasoning_effort": "high",
-                "turns": 2,
-            }
+    model_stages: dict[str, object] = {
+        "repair": {
+            "provider": "openai",
+            "provider_adapter": "openai-responses",
+            "model": "repair-model",
+            "reasoning_effort": "high",
+            "turns": 2,
         }
     }
+    reported: dict[str, object] = {"model_stages": model_stages}
 
     stages = _benchmark_task_model_stages(_config(), SessionTelemetry(), reported)
 
-    assert stages == reported["model_stages"]
-    assert stages is not reported["model_stages"]
+    assert stages == model_stages
+    assert stages is not model_stages
