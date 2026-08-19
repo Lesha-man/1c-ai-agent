@@ -264,6 +264,17 @@ class LocalRuntimeConfig:
         extension_source_root: Path | None = None,
         extension_name: str | None = None,
     ) -> LocalRuntimeConfig:
+        if (
+            self.schema_version >= _MODEL_PROFILE_CONFIG_SCHEMA_VERSION
+            and self.model_profiles
+            and any(
+                value is not None
+                for value in (provider, model, api_key_env, reasoning_effort)
+            )
+        ):
+            raise LocalRuntimeConfigError(
+                "global model overrides cannot be combined with explicit model_profiles"
+            )
         selected_provider = self.provider if provider is None else provider.strip().casefold()
         try:
             spec = provider_spec(selected_provider)

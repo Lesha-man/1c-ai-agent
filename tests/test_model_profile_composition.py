@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 
 from integrations.local_runtime import _model_composition_config, _validate_stage_credentials
-from integrations.local_runtime_config import LocalRuntimeConfig
+from integrations.local_runtime_config import LocalRuntimeConfig, LocalRuntimeConfigError
 from integrations.model_profiles import ModelProfile
 from tools.model import MODEL_STAGES, ModelStage
 
@@ -63,3 +63,10 @@ def test_v3_credential_preflight_ignores_unused_fallback_env(
     monkeypatch.setenv("STAGE_OPENAI_KEY", "secret")
 
     _validate_stage_credentials(config)
+
+
+def test_v3_global_model_override_fails_closed_when_stage_profiles_are_explicit() -> None:
+    config = _explicit_config()
+
+    with pytest.raises(LocalRuntimeConfigError, match="model_profiles"):
+        config.with_overrides(model="global-override")
