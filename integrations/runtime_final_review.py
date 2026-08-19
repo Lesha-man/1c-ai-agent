@@ -3,13 +3,11 @@ from __future__ import annotations
 from typing import Any, cast
 
 from agent.change_policy import MutationTarget
-from agent.final_review_runtime import (
-    FinalReviewAcceptanceVerifier,
-    FinalReviewGate,
-    FinalReviewer,
-)
+from agent.final_review_followup import ReadOnlyFinalReviewer
+from agent.final_review_runtime import FinalReviewAcceptanceVerifier, FinalReviewGate
 from agent.orchestrator import RepairOrchestrator
 from tools.model import ModelGateway
+from tools.onec import OneCTools
 from tools.workspace import Workspace
 
 
@@ -24,12 +22,11 @@ def attach_runtime_final_review(
 ) -> None:
     """Install final review on the concrete repair orchestrator(s) before wrappers are added."""
 
-    reviewer = FinalReviewer(model)
     if isinstance(orchestrator, RepairOrchestrator):
         _attach(
             orchestrator,
             workspace,
-            reviewer,
+            model,
             MutationTarget.BASE_CONFIGURATION.value,
         )
         return
@@ -46,13 +43,13 @@ def attach_runtime_final_review(
     _attach(
         base,
         workspace,
-        reviewer,
+        model,
         MutationTarget.BASE_CONFIGURATION.value,
     )
     _attach(
         extension,
         workspace,
-        reviewer,
+        model,
         MutationTarget.EXTENSION.value,
     )
 
@@ -60,7 +57,7 @@ def attach_runtime_final_review(
 def _attach(
     orchestrator: RepairOrchestrator,
     workspace: Workspace,
-    reviewer: FinalReviewer,
+    model: ModelGateway,
     mutation_target: str,
 ) -> None:
     current = getattr(orchestrator, "_verifier", None)
@@ -72,6 +69,12 @@ def _attach(
         raise RuntimeFinalReviewError(
             "configured repair orchestrator does not expose the canonical verifier"
         )
+    tools = getattr(current, "_tools", None)
+    if tools is None or not hasattr(tools, "capabilities"):
+        raise RuntimeFinalReviewError(
+            "configured canonical verifier does not expose repository-owned semantic tools"
+        )
+    reviewer = ReadOnlyFinalReviewer(model, cast(OneCTools, tools))
     gate = FinalReviewGate(
         workspace,
         reviewer,

@@ -56,8 +56,9 @@ def _config() -> LocalRuntimeConfig:
 
 
 @pytest.mark.asyncio
-async def test_realistic_product_alpha_review_finding_causes_non_noop_repair_and_re_review(
-) -> None:
+async def test_realistic_product_alpha_review_finding_causes_non_noop_repair_and_re_review() -> (
+    None
+):
     workspace = FakeWorkspace()
     tools = FakeTools(workspace)
     _, base_plan = _state_and_plan()
@@ -66,8 +67,8 @@ async def test_realistic_product_alpha_review_finding_causes_non_noop_repair_and
         plan_id="golden-final-review-gap",
         task_id="golden-final-review-gap",
         task_goal=(
-            "Change the calculation while preserving its behavioral contract; Designer validity "
-            "alone intentionally does not encode the returned-value edge case."
+            "Source-only benchmark change: preserve the calculation behavioral contract while "
+            "Designer validity intentionally does not encode the returned-value edge case."
         ),
     )
     state = TaskState.create(
