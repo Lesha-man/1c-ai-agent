@@ -134,6 +134,31 @@ async def test_resume_rejects_platform_version_drift(tmp_path: Path) -> None:
 
 
 @pytest.mark.asyncio
+async def test_version_attestation_failure_blocks_before_provider_call(tmp_path: Path) -> None:
+    provider = FakeProvider()
+
+    def fail_version(_: Path) -> str:
+        raise RuntimeError("version unavailable")
+
+    service = RuntimeDocumentationService(
+        task_dir=tmp_path / "task",
+        onec_executable=tmp_path / "1cv8.exe",
+        provider=provider,
+        version_resolver=fail_version,
+    )
+    request = PlannerDocumentationRequest(
+        PlannerDocumentationOperation.SEARCH,
+        "Need exact semantics",
+        query="platform semantics",
+    )
+
+    with pytest.raises(DocumentationEvidenceError, match="cannot attest"):
+        await service.lookup(request, OperationControls())
+
+    assert provider.searches == []
+
+
+@pytest.mark.asyncio
 async def test_read_requires_locator_from_accepted_task_evidence(tmp_path: Path) -> None:
     provider = FakeProvider()
     service = _service(tmp_path, provider)

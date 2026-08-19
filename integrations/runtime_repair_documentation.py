@@ -13,6 +13,7 @@ from typing import cast
 from agent._executor_types import SourceEdit
 from agent._orchestrator_types import OrchestrationResult
 from agent._planner_documentation import (
+    DocumentationDependencyError,
     DocumentationEvidenceError,
     PlannerDocumentationOperation,
     PlannerDocumentationRequest,
@@ -39,7 +40,8 @@ _MAX_QUERY_CHARS = 512
 _MAX_MESSAGE_CHARS = 1024
 _MAX_REPAIR_SNIPPETS = 8
 _EXTERNAL_LOOKUP_STATUSES = frozenset(
-    item.value for item in DocumentationStatus if item is not DocumentationStatus.SUCCEEDED
+    {"dependency-error"}
+    | {item.value for item in DocumentationStatus if item is not DocumentationStatus.SUCCEEDED}
 )
 _SEMANTIC_MARKERS = (
     ("platform", "platform semantics"),
@@ -109,6 +111,14 @@ class RuntimeRepairDocumentation:
             cached = await self._documentation.cached(controls)
         except asyncio.CancelledError:
             raise
+        except DocumentationDependencyError as exc:
+            return RepairDocumentationContext(
+                blocked_reason=(
+                    "exact-version official documentation cache is unavailable for repair: "
+                    f"{_bounded_message(str(exc))}"
+                ),
+                external_dependency=True,
+            )
         except DocumentationEvidenceError as exc:
             return RepairDocumentationContext(
                 blocked_reason=(
@@ -174,6 +184,18 @@ class RuntimeRepairDocumentation:
                     )
                 except asyncio.CancelledError:
                     raise
+                except DocumentationDependencyError as exc:
+                    sidecar = _load_state(self._path)
+                    sidecar["lookup_status"] = "dependency-error"
+                    sidecar["lookup_message"] = _bounded_message(str(exc))
+                    _persist_state(self._path, sidecar)
+                    return RepairDocumentationContext(
+                        blocked_reason=(
+                            "required repair official-documentation lookup is unavailable: "
+                            f"{_bounded_message(str(exc))}"
+                        ),
+                        external_dependency=True,
+                    )
                 except DocumentationEvidenceError as exc:
                     sidecar = _load_state(self._path)
                     sidecar["lookup_status"] = "blocked"

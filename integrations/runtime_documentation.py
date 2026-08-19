@@ -4,11 +4,8 @@ import asyncio
 import hashlib
 import json
 import os
-import re
 import secrets
-import shutil
 import stat
-import subprocess
 import time
 from collections.abc import Awaitable, Callable, Mapping
 from contextlib import suppress
@@ -17,6 +14,7 @@ from pathlib import Path
 from typing import TypeVar, cast
 
 from agent._planner_documentation import (
+    DocumentationDependencyError,
     DocumentationEvidenceError,
     PlannerDocumentationOperation,
     PlannerDocumentationRequest,
@@ -38,13 +36,13 @@ from tools.onec_docs import (
 )
 
 from .onec_docs import OneCOfficialDocsProvider
+from .runtime_platform_version import attest_onec_platform_version
 
 _STATE_SCHEMA_VERSION = 1
 _STATE_FILE = "official-documentation.json"
 _DEFAULT_BUDGET = DocumentationBudget(result_limit=3, max_context_bytes=16 * 1024)
 _MAX_PERSISTED_SNIPPETS = 8
 _MAX_PERSISTED_CONTEXT_BYTES = 48 * 1024
-_PLATFORM_VERSION = re.compile(r"(?P<version>\d+\.\d+\.\d+)(?:\.\d+)?")
 _REPARSE_POINT = 0x400
 _T = TypeVar("_T")
 
@@ -64,7 +62,7 @@ class RuntimeDocumentationService:
         self._path = task_dir / "evidence" / _STATE_FILE
         self._onec_executable = onec_executable
         self._provider = provider or OneCOfficialDocsProvider()
-        self._version_resolver = version_resolver or attest_onec_platform_version
+        self._version_resolver = version_resolver
         self._budget = budget
         self._resolved_version: str | None = None
 
@@ -75,7 +73,7 @@ class RuntimeDocumentationService:
         if not self._path.exists():
             return ()
         _raise_if_cancelled(controls)
-        version = self._resolve_version()
+        version = await self._resolve_version(controls)
         state = _load_state(self._path)
         try:
             _require_state_version(state, version)
@@ -95,7 +93,7 @@ class RuntimeDocumentationService:
         controls: OperationControls,
     ) -> DocumentationResult:
         _raise_if_cancelled(controls)
-        version = self._resolve_version()
+        version = await self._resolve_version(controls)
         state = _load_or_new_state(self._path, version)
         try:
             _require_state_version(state, version)
@@ -275,48 +273,26 @@ class RuntimeDocumentationService:
             "evidence": evidence,
         }
 
-    def _resolve_version(self) -> str:
+    async def _resolve_version(self, controls: OperationControls) -> str:
         if self._resolved_version is None:
             try:
-                value = self._version_resolver(self._onec_executable)
+                if self._version_resolver is None:
+                    value = await attest_onec_platform_version(
+                        self._onec_executable,
+                        controls,
+                    )
+                else:
+                    _raise_if_cancelled(controls)
+                    value = self._version_resolver(self._onec_executable)
+                    _raise_if_cancelled(controls)
                 self._resolved_version = normalize_platform_version(value)
+            except asyncio.CancelledError:
+                raise
             except (OSError, RuntimeError, ValueError) as exc:
-                raise DocumentationEvidenceError(
+                raise DocumentationDependencyError(
                     "cannot attest the configured 1C platform version for official documentation"
                 ) from exc
         return self._resolved_version
-
-
-def attest_onec_platform_version(executable: Path) -> str:
-    resolved = executable.resolve(strict=True)
-    if os.name != "nt":
-        raise DocumentationEvidenceError(
-            "exact 1C documentation version attestation requires the Windows 1C runtime"
-        )
-    powershell = shutil.which("powershell.exe")
-    if powershell is None:
-        raise DocumentationEvidenceError(
-            "PowerShell is unavailable for exact 1C platform version attestation"
-        )
-    literal = str(resolved).replace("'", "''")
-    completed = subprocess.run(
-        (
-            powershell,
-            "-NoProfile",
-            "-NonInteractive",
-            "-Command",
-            f"(Get-Item -LiteralPath '{literal}').VersionInfo.FileVersion",
-        ),
-        check=False,
-        capture_output=True,
-        text=True,
-        timeout=30,
-    )
-    value = completed.stdout.strip()
-    match = _PLATFORM_VERSION.search(value)
-    if completed.returncode != 0 or match is None:
-        raise DocumentationEvidenceError("cannot attest installed 1C platform file version")
-    return normalize_platform_version(match.group("version"))
 
 
 def _new_state(version: str) -> dict[str, object]:

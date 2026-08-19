@@ -7,6 +7,7 @@ from dataclasses import dataclass, field
 import pytest
 
 from agent._planner_documentation import (
+    DocumentationEvidenceError,
     PlannerDocumentationRequest,
     documentation_follow_up_evidence,
 )
@@ -46,6 +47,7 @@ class FakeDocumentation:
     cached_snippets: tuple[DocumentationSnippet, ...] = ()
     lookups: list[PlannerDocumentationRequest] = field(default_factory=list)
     cache_reads: int = 0
+    cache_error: DocumentationEvidenceError | None = None
 
     async def cached(
         self,
@@ -53,6 +55,8 @@ class FakeDocumentation:
     ) -> tuple[DocumentationSnippet, ...]:
         del controls
         self.cache_reads += 1
+        if self.cache_error is not None:
+            raise self.cache_error
         return self.cached_snippets
 
     async def lookup(
@@ -147,6 +151,29 @@ async def test_required_documentation_no_result_blocks_before_mutation() -> None
 
 
 @pytest.mark.asyncio
+async def test_corrupt_documentation_cache_is_a_safety_blocker() -> None:
+    state = _state()
+    tools, raw = _tools()
+    docs = FakeDocumentation(
+        DocumentationResult(DocumentationStatus.SUCCEEDED, "8.3.27", ()),
+        cache_error=DocumentationEvidenceError("persisted documentation cache is malformed"),
+    )
+    model = ScriptedModel(())
+
+    result = await Planner(model, tools, documentation=docs).plan(
+        state,
+        _bundle(state),
+        now=NOW,
+    )
+
+    assert result.decision is PlanningDecision.BLOCKED
+    assert result.state.blocker is not None
+    assert result.state.blocker.kind is BlockerKind.SAFETY_BOUNDARY
+    assert raw.mutations == []
+    assert model.received_requests == []
+
+
+@pytest.mark.asyncio
 async def test_documentation_cannot_authorize_mutating_resource() -> None:
     state = _state()
     tools, raw = _tools()
@@ -193,7 +220,7 @@ async def test_documentation_read_requires_previously_accepted_locator() -> None
 
     assert result.state.status is TaskStatus.BLOCKED
     assert result.state.blocker is not None
-    assert result.state.blocker.kind is BlockerKind.EXTERNAL_DEPENDENCY
+    assert result.state.blocker.kind is BlockerKind.SAFETY_BOUNDARY
     assert docs.lookups == []
 
 
@@ -215,3 +242,26 @@ async def test_source_only_plan_does_not_fetch_documentation() -> None:
     assert result.decision is PlanningDecision.PLAN
     assert docs.cache_reads == 1
     assert docs.lookups == []
+
+
+@pytest.mark.asyncio
+async def test_planner_can_restore_all_eight_task_cached_documentation_snippets() -> None:
+    state = _state()
+    tools, _ = _tools()
+    snippets = tuple(_snippet(f"cached platform evidence {index}") for index in range(8))
+    docs = FakeDocumentation(
+        DocumentationResult(DocumentationStatus.SUCCEEDED, "8.3.27", snippets),
+        cached_snippets=snippets,
+    )
+    model = ScriptedModel((ScriptedStep(response=_response(_plan(state))),))
+
+    result = await Planner(model, tools, documentation=docs).plan(
+        state,
+        _bundle(state),
+        now=NOW,
+    )
+
+    assert result.decision is PlanningDecision.PLAN
+    assert docs.cache_reads == 1
+    assert docs.lookups == []
+    assert len({item.evidence_id for item in result.state.evidence if item.source.startswith("official-docs:")}) == 8

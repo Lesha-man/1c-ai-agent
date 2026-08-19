@@ -24,6 +24,10 @@ class DocumentationEvidenceError(RuntimeError):
     pass
 
 
+class DocumentationDependencyError(DocumentationEvidenceError):
+    """Required documentation cannot proceed because runtime/external provenance is unavailable."""
+
+
 class PlannerDocumentationOperation(StrEnum):
     SEARCH = "search"
     READ = "read"
@@ -196,6 +200,7 @@ def documentation_state_evidence(
 
 
 __all__ = [
+    "DocumentationDependencyError",
     "DocumentationEvidenceError",
     "PlannerDocumentationOperation",
     "PlannerDocumentationPort",

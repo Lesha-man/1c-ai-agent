@@ -21,6 +21,7 @@ from ._planner_context import (
 )
 from ._planner_decode import EvidenceRefs
 from ._planner_documentation import (
+    DocumentationDependencyError,
     DocumentationEvidenceError,
     PlannerDocumentationOperation,
     PlannerDocumentationPort,
@@ -60,7 +61,7 @@ from .state import Blocker, BlockerKind, TaskState, TaskStateError, TaskStatus
 _DEFAULT_PLANNER_BUDGET = PlannerBudget()
 _MAX_DOCUMENTATION_CALLS = 2
 _MAX_DOCUMENTATION_EVIDENCE_CHARS = 32_768
-_MAX_DOCUMENTATION_SNIPPETS = 6
+_MAX_DOCUMENTATION_SNIPPETS = 8
 
 
 class Planner:
@@ -136,8 +137,16 @@ class Planner:
                     model_turns=0,
                     follow_up_calls=0,
                 )
-            except DocumentationEvidenceError as exc:
+            except DocumentationDependencyError as exc:
                 return self._documentation_blocked_result(
+                    planning_state,
+                    str(exc),
+                    now=now,
+                    model_turns=0,
+                    follow_up_calls=0,
+                )
+            except DocumentationEvidenceError as exc:
+                return self._blocked_result(
                     planning_state,
                     str(exc),
                     now=now,
@@ -152,7 +161,7 @@ class Planner:
                 current_chars=0,
             )
             if problem is not None:
-                return self._documentation_blocked_result(
+                return self._blocked_result(
                     planning_state,
                     problem,
                     now=now,
@@ -307,7 +316,7 @@ class Planner:
                         follow_up_calls=source_follow_up_calls + documentation_calls,
                     )
                 if documentation_calls >= _MAX_DOCUMENTATION_CALLS:
-                    return self._documentation_blocked_result(
+                    return self._blocked_result(
                         planning_state,
                         "planner official documentation lookup budget exhausted",
                         now=now,
@@ -320,7 +329,7 @@ class Planner:
                     documentation_request.locator,
                 )
                 if documentation_signature in seen_documentation_requests:
-                    return self._documentation_blocked_result(
+                    return self._blocked_result(
                         planning_state,
                         "planner rejected a duplicate official documentation request",
                         now=now,
@@ -331,7 +340,7 @@ class Planner:
                     documentation_request.operation is PlannerDocumentationOperation.READ
                     and documentation_request.locator not in known_documentation_locators
                 ):
-                    return self._documentation_blocked_result(
+                    return self._blocked_result(
                         planning_state,
                         "planner documentation read must use a locator from accepted task evidence",
                         now=now,
@@ -353,8 +362,16 @@ class Planner:
                         model_turns=turn,
                         follow_up_calls=source_follow_up_calls + documentation_calls,
                     )
-                except DocumentationEvidenceError as exc:
+                except DocumentationDependencyError as exc:
                     return self._documentation_blocked_result(
+                        planning_state,
+                        str(exc),
+                        now=now,
+                        model_turns=turn,
+                        follow_up_calls=source_follow_up_calls + documentation_calls,
+                    )
+                except DocumentationEvidenceError as exc:
+                    return self._blocked_result(
                         planning_state,
                         str(exc),
                         now=now,
@@ -382,7 +399,7 @@ class Planner:
                     current_chars=documentation_chars,
                 )
                 if problem is not None:
-                    return self._documentation_blocked_result(
+                    return self._blocked_result(
                         planning_state,
                         problem,
                         now=now,
