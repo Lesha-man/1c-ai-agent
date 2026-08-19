@@ -21,6 +21,9 @@ from ._planner_types import (
 )
 from .state import VerificationKind
 
+_DOCUMENTATION_DECISION = "documentation"
+_DOCUMENTATION_OPERATIONS = ("search", "read")
+
 
 def _enum_schema(values: tuple[str, ...], *, max_length: int = 64) -> JsonSchema:
     return JsonSchema(
@@ -192,6 +195,23 @@ _METADATA_REQUEST = JsonSchema(
     ),
     max_properties=3,
 )
+_DOCUMENTATION_REQUEST = JsonSchema(
+    JsonType.OBJECT,
+    properties=(
+        JsonProperty("operation", _enum_schema(_DOCUMENTATION_OPERATIONS)),
+        JsonProperty(
+            "query",
+            JsonSchema(JsonType.STRING, max_length=512),
+            required=False,
+        ),
+        JsonProperty(
+            "locator",
+            JsonSchema(JsonType.STRING, max_length=2048),
+            required=False,
+        ),
+    ),
+    max_properties=3,
+)
 _PLAN = JsonSchema(
     JsonType.OBJECT,
     properties=(
@@ -302,13 +322,19 @@ PLANNER_OUTPUT_SCHEMA = JsonSchema(
                     PlanningDecision.PLAN.value,
                     PlanningDecision.NEEDS_HUMAN.value,
                     PlanningDecision.UNSUPPORTED.value,
+                    _DOCUMENTATION_DECISION,
                 )
             ),
         ),
         JsonProperty("reason", _TEXT),
         JsonProperty("plan", _PLAN, required=False),
+        JsonProperty(
+            "documentation_request",
+            _DOCUMENTATION_REQUEST,
+            required=False,
+        ),
     ),
-    max_properties=3,
+    max_properties=4,
 )
 
 

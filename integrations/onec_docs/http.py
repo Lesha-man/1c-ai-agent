@@ -77,12 +77,11 @@ class SubprocessDocumentationResolver:
                 process.communicate(),
                 timeout=_remaining(deadline),
             )
+        except asyncio.CancelledError:
+            await _terminate_resolver_after_cancel(process)
+            raise
         except TimeoutError as exc:
-            try:
-                process.kill()
-            except ProcessLookupError:
-                pass
-            await process.wait()
+            await _terminate_resolver_process(process)
             raise TimeoutError("documentation DNS resolution timed out") from exc
         if process.returncode != 0:
             raise OSError("documentation DNS resolution failed")
@@ -213,6 +212,27 @@ def _set_socket_timeout(connection: HTTPConnection, deadline: float) -> None:
     if connection.sock is None:
         raise HTTPException("documentation HTTPS connection has no active socket")
     connection.sock.settimeout(timeout)
+
+
+async def _terminate_resolver_after_cancel(process: asyncio.subprocess.Process) -> None:
+    cleanup = asyncio.create_task(_terminate_resolver_process(process))
+    while True:
+        try:
+            await asyncio.shield(cleanup)
+            return
+        except asyncio.CancelledError:
+            if cleanup.done():
+                cleanup.result()
+                return
+
+
+async def _terminate_resolver_process(process: asyncio.subprocess.Process) -> None:
+    if process.returncode is None:
+        try:
+            process.kill()
+        except ProcessLookupError:
+            pass
+    await process.wait()
 
 
 def _parse_https_url(url: str) -> SplitResult:

@@ -15,8 +15,6 @@ from time import perf_counter
 from typing import Any, cast
 
 from agent.change_policy import ChangeMode
-from agent.discovery import DiscoveryRequest
-from agent.discovery.docs_context import documentation_external_context
 from agent.runtime import RuntimeRunResult
 from agent.runtime_store import MutationWindowStatus
 from agent.state import AttemptStatus, TaskStatus
@@ -38,7 +36,7 @@ from tools.onec import (
     OperationStatus,
     ResourceRef,
 )
-from tools.onec_docs import DocumentationResult, DocumentationSearchRequest, DocumentationStatus
+from tools.onec_docs import DocumentationStatus
 
 from .benchmark import (
     BenchmarkError,
@@ -62,13 +60,16 @@ from .protection import (
     snapshot_protected_repository,
     verify_protected_repository,
 )
+from .runtime_documentation import (
+    DocumentationRuntimeTelemetry,
+    instrument_runtime_documentation,
+)
 
 _PREDECLARED_FILE = "predeclared-thresholds.json"
 _TASKS_DIR = "tasks"
 _RUN_MANIFEST = ".golden-run.json"
 _PRODUCT_TASK_PREFIX = "golden-"
 _REPARSE_POINT = 0x400
-_DOC_REASON = "official 1C documentation requested by the Product Alpha benchmark"
 _GIT_SHA = re.compile(r"^[0-9a-f]{40}$")
 _PLATFORM_VERSION = re.compile(r"(?P<version>\d+\.\d+\.\d+)(?:\.\d+)?")
 
@@ -210,20 +211,9 @@ async def _run_task(
         task_id=_PRODUCT_TASK_PREFIX + task_id,
         goal=request_text,
         now=utc_now(),
+        documentation_provider=provider,
     )
     started = perf_counter()
-    documentation_result: DocumentationResult | None = None
-    if task.get("documentation_required") is True:
-        try:
-            documentation_result = await _attach_documentation(
-                session,
-                provider,
-                task,
-                manifest_version,
-            )
-        except asyncio.CancelledError:
-            await _cleanup_cancelled_task(session, workspace_root)
-            raise
     fault_profile = task.get("fault_profile")
     if fault_profile is not None and not isinstance(fault_profile, str):
         try:
@@ -232,6 +222,7 @@ async def _run_task(
             _cleanup_product_owned(session, workspace_root)
         raise BenchmarkError(f"Golden task {task_id} fault_profile is malformed")
     telemetry = instrument_local_session(session, fault_profile=fault_profile)
+    documentation_telemetry = instrument_runtime_documentation(session)
 
     timed_out = False
     elapsed_before_product = max(0.0, perf_counter() - started)
@@ -262,6 +253,7 @@ async def _run_task(
     try:
         finalization = session.finalize(result)
         final_payload = finalization.report.to_dict()
+        documentation_telemetry.record_repair_from_report(final_payload)
     except Exception as exc:  # noqa: BLE001
         finalization_error = f"product final report failed: {type(exc).__name__}"
 
@@ -297,8 +289,8 @@ async def _run_task(
         )
     documentation = _grade_documentation(
         task_id,
-        documentation_result,
-        telemetry,
+        documentation_telemetry,
+        required=task.get("documentation_required") is True,
         functional_pass=(result.state.status is TaskStatus.COMPLETED and independent.passed),
         manifest_version=manifest_version,
     )
@@ -385,47 +377,33 @@ async def _run_task(
     )
 
 
-async def _attach_documentation(
-    session: LocalRuntimeSession,
-    provider: OneCOfficialDocsProvider,
-    task: Mapping[str, Any],
-    version: str,
-) -> DocumentationResult:
-    query = _required_string(task, "request")
-    result = await provider.search(
-        DocumentationSearchRequest(
-            query,
-            version,
-        )
-    )
-    if result.status is DocumentationStatus.SUCCEEDED:
-        contexts = tuple(
-            documentation_external_context(snippet, reason=_DOC_REASON)
-            for snippet in result.snippets
-        )
-        current = session.request
-        session.request = DiscoveryRequest(
-            current.task_goal,
-            current.search_terms,
-            (*current.external_context, *contexts),
-            current.budget,
-        )
-    return result
-
-
 def _grade_documentation(
     task_id: str,
-    result: DocumentationResult | None,
-    telemetry: SessionTelemetry,
+    telemetry: DocumentationRuntimeTelemetry,
     *,
+    required: bool,
     functional_pass: bool,
     manifest_version: str,
 ) -> DocumentationEvalGrade | None:
-    if result is None:
+    if not required:
         return None
+    requested = telemetry.lookup_attempts > 0
+    result = telemetry.results[-1] if telemetry.results else None
+    if result is None:
+        status = (
+            DocumentationStatus.SOURCE_UNAVAILABLE if requested else DocumentationStatus.NO_RESULT
+        )
+        requested_version = manifest_version
+        message = (
+            telemetry.last_exception or "normal runtime did not request official documentation"
+        )
+    else:
+        status = result.status
+        requested_version = result.requested_version
+        message = result.message
     evidence = [
         {
-            "evidence_id": f"docs-{snippet.content_sha256[:24]}",
+            "evidence_id": evidence_id,
             "source": snippet.source.value,
             "requested_version": snippet.requested_version,
             "resolved_version": snippet.resolved_version,
@@ -435,18 +413,18 @@ def _grade_documentation(
             "text": snippet.text,
             "retrieved_at": snippet.retrieved_at,
             "content_sha256": snippet.content_sha256,
-            "consumed_by": list(telemetry.documentation_consumption(snippet.content_sha256)),
+            "consumed_by": list(telemetry.consumption(snippet.content_sha256)),
         }
-        for snippet in result.snippets
+        for evidence_id, snippet in sorted(telemetry.evidence_by_id.items())
     ]
     run: dict[str, object] = {
         "task_id": task_id,
         "functional_pass": functional_pass,
         "documentation": {
-            "requested": True,
-            "requested_version": manifest_version,
-            "status": result.status.value,
-            "message": result.message,
+            "requested": requested,
+            "requested_version": requested_version,
+            "status": status.value,
+            "message": message,
             "evidence": evidence,
         },
     }
