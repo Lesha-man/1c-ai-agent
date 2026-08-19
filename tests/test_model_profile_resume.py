@@ -64,7 +64,9 @@ async def test_final_review_only_profile_change_blocks_runtime_resume(tmp_path: 
     for stage in (ModelStage.PLANNING, ModelStage.AUTHORING, ModelStage.REPAIR):
         assert original_profiles[stage] == changed_profiles[stage]
     assert original_profiles[ModelStage.FINAL_REVIEW] != changed_profiles[ModelStage.FINAL_REVIEW]
-    assert original.runtime_identity.config_fingerprint != changed.runtime_identity.config_fingerprint
+    assert (
+        original.runtime_identity.config_fingerprint != changed.runtime_identity.config_fingerprint
+    )
 
     state = TaskState.create(
         task_id="model-profile-resume",
