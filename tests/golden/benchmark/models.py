@@ -175,12 +175,15 @@ class TaskBenchmarkRecord:
             raise ValueError("fault_profile must be non-empty when present")
         if self.model_stages is not None:
             if not isinstance(self.model_stages, dict) or any(
-                not isinstance(key, str) or not key.strip() for key in self.model_stages
+                not isinstance(key, str)
+                or not key.strip()
+                or not isinstance(value, dict)
+                for key, value in self.model_stages.items()
             ):
-                raise ValueError("model_stages must be a string-keyed object when present")
+                raise ValueError("model_stages must be a string-to-object mapping when present")
 
     def to_dict(self) -> dict[str, object]:
-        return {
+        payload: dict[str, object] = {
             "task_id": self.task_id,
             "family": self.family,
             "outcome": self.outcome,
@@ -198,7 +201,6 @@ class TaskBenchmarkRecord:
                 "total_tokens": self.model_total_tokens,
                 "cost_usd": self.model_cost_usd,
             },
-            "model_stages": None if self.model_stages is None else dict(self.model_stages),
             "discovered_resources": list(self.discovered_resources),
             "changed_resources": list(self.changed_resources),
             "unrelated_change_count": self.unrelated_change_count,
@@ -242,6 +244,9 @@ class TaskBenchmarkRecord:
             "failure_reasons": list(self.failure_reasons),
             "documentation": (None if self.documentation is None else self.documentation.to_dict()),
         }
+        if self.model_stages is not None:
+            payload["model_stages"] = dict(self.model_stages)
+        return payload
 
 
 @dataclass(frozen=True, slots=True)

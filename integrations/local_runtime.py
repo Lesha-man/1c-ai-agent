@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import asyncio
 import os
 from collections.abc import Awaitable, Callable
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, cast
 
@@ -22,7 +24,7 @@ from . import local_runtime_base as _base
 from . import local_runtime_extension_mode as _extension
 from .local_runtime_base import LocalRuntimeError, LocalSessionFinalization
 from .local_runtime_config import LocalRuntimeConfig
-from .model_profiles import ModelProfile, RuntimeModelPool, create_runtime_model_pool
+from .model_profiles import RuntimeModelPool, create_runtime_model_pool
 from .runtime_documentation import RuntimeDocumentationService
 from .runtime_repair_documentation import (
     RuntimeDocumentationOrchestrator,
@@ -93,30 +95,53 @@ class _ExtensionLocalRuntimeSession(_extension.LocalRuntimeSession):
 
 
 def _stage_model_provenance(models: RuntimeModelPool) -> ModelReportProvenance:
-    profile = models.profile(ModelStage.PLANNING)
     runtime_model = models.created_model(ModelStage.PLANNING)
-    provenance = None if runtime_model is None else runtime_model.provenance()
-    return ModelReportProvenance(
-        profile.provider,
-        profile.model,
-        None if provenance is None else provenance.sdk_version,
-    )
+    if runtime_model is not None:
+        provenance = runtime_model.provenance()
+        return ModelReportProvenance(
+            provenance.provider,
+            provenance.model,
+            provenance.sdk_version,
+        )
+    profile = models.profile(ModelStage.PLANNING)
+    return ModelReportProvenance(profile.provider, profile.model)
 
 
 async def _close_profiled_session(
     session: _DirectLocalRuntimeSession | _ExtensionLocalRuntimeSession,
     close_base: Callable[[], Awaitable[None]],
 ) -> None:
-    errors: list[Exception] = []
-    if session.models is not None:
-        try:
-            await session.models.close()
-        except Exception as exc:  # noqa: BLE001
-            errors.append(exc)
-    try:
+    if session.models is None:
         await close_base()
-    except Exception as exc:  # noqa: BLE001
-        errors.append(exc)
+        return
+    errors: list[Exception] = []
+    cancellation: asyncio.CancelledError | None = None
+    for cleanup_factory in (session.models.close, close_base):
+        cleanup = asyncio.ensure_future(cleanup_factory())
+        while True:
+            try:
+                await asyncio.shield(cleanup)
+                break
+            except asyncio.CancelledError as exc:
+                if cancellation is None:
+                    cancellation = exc
+                if cleanup.done():
+                    if not cleanup.cancelled():
+                        try:
+                            cleanup.result()
+                        except Exception as cleanup_exc:  # noqa: BLE001
+                            errors.append(cleanup_exc)
+                    break
+                continue
+            except Exception as exc:  # noqa: BLE001
+                errors.append(exc)
+                break
+    if cancellation is not None:
+        if errors:
+            cancellation.add_note(
+                f"{len(errors)} local runtime close error(s) also occurred during cancellation"
+            )
+        raise cancellation
     if errors:
         raise LocalRuntimeError(
             "local runtime close failed: " + "; ".join(type(item).__name__ for item in errors)
@@ -201,12 +226,13 @@ def create_new_local_session(
     documentation_provider: OfficialDocumentationProvider | None = None,
     documentation_version_resolver: Callable[[Path], str] | None = None,
 ) -> _base.LocalRuntimeSession:
-    if getattr(config, "schema_version", 2) >= _MODEL_PROFILE_SCHEMA_VERSION:
+    composition_config = _model_composition_config(config)
+    if config.schema_version >= _MODEL_PROFILE_SCHEMA_VERSION:
         _validate_stage_credentials(config)
     if config.change_mode is ChangeMode.DIRECT:
         session: _base.LocalRuntimeSession = _as_direct_session(
             _base.create_new_local_session(
-                config,
+                composition_config,
                 task_id=task_id,
                 goal=goal,
                 now=now,
@@ -215,13 +241,14 @@ def create_new_local_session(
     else:
         session = _as_extension_session(
             _extension.create_new_local_session(
-                config,
+                composition_config,
                 task_id=task_id,
                 goal=goal,
                 now=now,
             )
         )
     if isinstance(session, (_DirectLocalRuntimeSession, _ExtensionLocalRuntimeSession)):
+        session.config = config
         if config.schema_version >= _MODEL_PROFILE_SCHEMA_VERSION:
             _attach_runtime_model_profiles(session)
         _attach_runtime_documentation(
@@ -239,15 +266,19 @@ def resume_local_session(
     documentation_provider: OfficialDocumentationProvider | None = None,
     documentation_version_resolver: Callable[[Path], str] | None = None,
 ) -> _base.LocalRuntimeSession:
-    if getattr(config, "schema_version", 2) >= _MODEL_PROFILE_SCHEMA_VERSION:
+    composition_config = _model_composition_config(config)
+    if config.schema_version >= _MODEL_PROFILE_SCHEMA_VERSION:
         _validate_stage_credentials(config)
     if config.change_mode is ChangeMode.DIRECT:
         session: _base.LocalRuntimeSession = _as_direct_session(
-            _base.resume_local_session(config, task_dir)
+            _base.resume_local_session(composition_config, task_dir)
         )
     else:
-        session = _as_extension_session(_extension.resume_local_session(config, task_dir))
+        session = _as_extension_session(
+            _extension.resume_local_session(composition_config, task_dir)
+        )
     if isinstance(session, (_DirectLocalRuntimeSession, _ExtensionLocalRuntimeSession)):
+        session.config = config
         if config.schema_version >= _MODEL_PROFILE_SCHEMA_VERSION:
             _attach_runtime_model_profiles(session)
         _attach_runtime_documentation(
@@ -258,9 +289,23 @@ def resume_local_session(
     return session
 
 
+def _model_composition_config(config: LocalRuntimeConfig) -> LocalRuntimeConfig:
+    if config.schema_version < _MODEL_PROFILE_SCHEMA_VERSION:
+        return config
+    effective = config.effective_model_profiles()
+    planning = effective[ModelStage.PLANNING]
+    return replace(
+        config,
+        provider=planning.provider,
+        model=planning.model,
+        api_key_env=planning.api_key_env,
+        reasoning_effort=planning.reasoning_effort,
+        model_profiles=tuple(effective.items()),
+    )
+
+
 def _validate_stage_credentials(config: LocalRuntimeConfig) -> None:
-    required = {config.api_key_env}
-    required.update(profile.api_key_env for profile in config.effective_model_profiles().values())
+    required = {profile.api_key_env for profile in config.effective_model_profiles().values()}
     missing = sorted(name for name in required if not os.environ.get(name, "").strip())
     if missing:
         raise LocalRuntimeError(
@@ -277,16 +322,11 @@ def _attach_runtime_model_profiles(
         raise LocalRuntimeError("configured planner does not expose the stage model seam")
     authoring_owner = _authoring_model_owner(session.runner._authoring)
     controllers = _retry_controllers(session.runner._orchestrator)
-    fallback = ModelProfile(
-        session.config.provider,
-        session.config.model,
-        session.config.api_key_env,
-        session.config.reasoning_effort,
-    )
+    planning_profile = session.config.effective_model_profiles()[ModelStage.PLANNING]
     try:
         pool = create_runtime_model_pool(
             session.config.effective_model_profiles(),
-            existing_models={fallback: session.model},
+            existing_models={planning_profile: session.model},
         )
     except (TypeError, ValueError, RuntimeError) as exc:
         raise LocalRuntimeError(f"cannot compose runtime model profiles: {exc}") from exc

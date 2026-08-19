@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import os
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -143,10 +144,11 @@ class StageModelGateway:
         request: ModelRequest,
         controls: ModelControls = DEFAULT_MODEL_CONTROLS,
     ) -> ModelTurnResult:
+        runtime_model = self._pool.runtime_model(self.stage)
         self.usage.turns += 1
         started = monotonic()
         try:
-            result = await self._pool.runtime_model(self.stage).invoke(request, controls)
+            result = await runtime_model.invoke(request, controls)
         finally:
             self.usage.latency_seconds += max(0.0, monotonic() - started)
         self.usage.record_result(result)
@@ -235,11 +237,33 @@ class RuntimeModelPool:
             return
         self._closed = True
         errors: list[Exception] = []
+        cancellation: asyncio.CancelledError | None = None
         for model in self.owned_models():
-            try:
-                await model.close()
-            except Exception as exc:  # noqa: BLE001
-                errors.append(exc)
+            cleanup = asyncio.create_task(model.close())
+            while True:
+                try:
+                    await asyncio.shield(cleanup)
+                    break
+                except asyncio.CancelledError as exc:
+                    if cancellation is None:
+                        cancellation = exc
+                    if cleanup.done():
+                        if not cleanup.cancelled():
+                            try:
+                                cleanup.result()
+                            except Exception as cleanup_exc:  # noqa: BLE001
+                                errors.append(cleanup_exc)
+                        break
+                    continue
+                except Exception as exc:  # noqa: BLE001
+                    errors.append(exc)
+                    break
+        if cancellation is not None:
+            if errors:
+                cancellation.add_note(
+                    f"{len(errors)} model client close error(s) also occurred during cancellation"
+                )
+            raise cancellation
         if errors:
             raise RuntimeError(f"failed closing {len(errors)} owned model client(s)") from errors[0]
 

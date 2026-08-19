@@ -101,6 +101,12 @@ def test_predeclared_exit_gates_require_quality_safety_and_recovery() -> None:
     assert all(gates.values())
 
 
+def test_legacy_task_record_does_not_change_json_shape() -> None:
+    payload = _record("legacy").to_dict()
+
+    assert "model_stages" not in payload
+
+
 def test_exit_gate_fails_without_recovery_or_with_unrelated_changes() -> None:
     records = (
         _record("a"),

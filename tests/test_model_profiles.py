@@ -1,12 +1,19 @@
 from __future__ import annotations
 
+import asyncio
 import json
 from dataclasses import dataclass, replace
 from pathlib import Path
+from types import SimpleNamespace
+from typing import Any, cast
 
 import pytest
 
-from integrations.local_runtime import _authoring_model_owner
+from integrations.local_runtime import (
+    _authoring_model_owner,
+    _close_profiled_session,
+    _stage_model_provenance,
+)
 from integrations.local_runtime_config import (
     LocalRuntimeConfig,
     LocalRuntimeConfigError,
@@ -148,6 +155,38 @@ def test_schema_three_final_review_change_changes_runtime_fingerprint(tmp_path: 
     assert changed.effective_model_profiles()[ModelStage.FINAL_REVIEW].reasoning_effort == "max"
 
 
+def test_schema_three_fingerprint_uses_effective_profiles_not_unused_fallback(
+    tmp_path: Path,
+) -> None:
+    config = _config(tmp_path, schema_version=3)
+    explicit_profiles = tuple(
+        (
+            stage,
+            ModelProfile(
+                "openai",
+                f"{stage.value}-model",
+                "OPENAI_API_KEY",
+                "max" if stage is ModelStage.FINAL_REVIEW else "high",
+            ),
+        )
+        for stage in MODEL_STAGES
+    )
+    explicit = replace(config, model_profiles=explicit_profiles)
+    changed_fallback = replace(
+        explicit,
+        provider="deepseek",
+        model="deepseek-v4-pro",
+        api_key_env="DEEPSEEK_API_KEY",
+        reasoning_effort="high",
+    )
+
+    assert explicit.effective_model_profiles() == changed_fallback.effective_model_profiles()
+    assert (
+        explicit.runtime_identity.config_fingerprint
+        == changed_fallback.runtime_identity.config_fingerprint
+    )
+
+
 def test_unsupported_reasoning_fails_before_runtime_dispatch() -> None:
     with pytest.raises(ValueError, match="reasoning_effort"):
         ModelProfile("openai", "gpt-5.1", "OPENAI_API_KEY", "impossible")
@@ -179,12 +218,24 @@ class _FakeRuntimeModel:
         )
 
     def provenance(self) -> _FixtureProvenance:
-        return _FixtureProvenance("fixture", self.name, "test")
+        return _FixtureProvenance("fixture-adapter", self.name, "test-sdk")
 
     async def close(self) -> None:
         self.close_calls += 1
         if self.fail_close:
             raise RuntimeError(f"close failed for {self.name}")
+
+
+class _BlockingCloseModel(_FakeRuntimeModel):
+    def __init__(self, name: str) -> None:
+        super().__init__(name)
+        self.started = asyncio.Event()
+        self.release = asyncio.Event()
+
+    async def close(self) -> None:
+        self.close_calls += 1
+        self.started.set()
+        await self.release.wait()
 
 
 def test_missing_stage_credential_fails_before_factory_dispatch() -> None:
@@ -297,6 +348,81 @@ async def test_close_attempts_every_owned_client_once_even_when_one_close_fails(
 
     assert len(created) == 4
     assert [item.close_calls for item in created] == [1, 1, 1, 1]
+
+
+@pytest.mark.asyncio
+async def test_pool_close_finishes_all_owned_clients_before_propagating_cancellation() -> None:
+    planning = ModelProfile("openai", "planning", "OPENAI_API_KEY", "high")
+    authoring = ModelProfile("openai", "authoring", "OPENAI_API_KEY", "high")
+    profiles = {
+        ModelStage.PLANNING: planning,
+        ModelStage.AUTHORING: authoring,
+        ModelStage.REPAIR: authoring,
+        ModelStage.FINAL_REVIEW: authoring,
+    }
+    blocking = _BlockingCloseModel("planning")
+    other = _FakeRuntimeModel("authoring")
+    pool = create_runtime_model_pool(
+        profiles,
+        environ={"OPENAI_API_KEY": "secret"},
+        existing_models={planning: blocking, authoring: other},
+    )
+
+    close_task = asyncio.create_task(pool.close())
+    await blocking.started.wait()
+    close_task.cancel()
+    blocking.release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await close_task
+
+    assert blocking.close_calls == 1
+    assert other.close_calls == 1
+    await pool.close()
+    assert blocking.close_calls == 1
+    assert other.close_calls == 1
+
+
+@pytest.mark.asyncio
+async def test_session_close_finishes_base_cleanup_before_propagating_cancellation() -> None:
+    profile = ModelProfile("openai", "planning", "OPENAI_API_KEY", "high")
+    blocking = _BlockingCloseModel("planning")
+    pool = create_runtime_model_pool(
+        {stage: profile for stage in MODEL_STAGES},
+        environ={"OPENAI_API_KEY": "secret"},
+        existing_models={profile: blocking},
+    )
+    base_close_calls = 0
+
+    async def close_base() -> None:
+        nonlocal base_close_calls
+        base_close_calls += 1
+
+    session = SimpleNamespace(models=pool)
+    close_task = asyncio.create_task(_close_profiled_session(cast(Any, session), close_base))
+    await blocking.started.wait()
+    close_task.cancel()
+    blocking.release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await close_task
+
+    assert blocking.close_calls == 1
+    assert base_close_calls == 1
+
+
+def test_stage_model_provenance_preserves_created_adapter_identity() -> None:
+    profile = ModelProfile("openai", "configured-model", "OPENAI_API_KEY", "high")
+    runtime = _FakeRuntimeModel("runtime-model")
+    pool = create_runtime_model_pool(
+        {stage: profile for stage in MODEL_STAGES},
+        environ={"OPENAI_API_KEY": "secret"},
+        existing_models={profile: runtime},
+    )
+
+    provenance = _stage_model_provenance(pool)
+
+    assert provenance.provider == "fixture-adapter"
+    assert provenance.model == "runtime-model"
+    assert provenance.sdk_version == "test-sdk"
 
 
 def test_stage_report_keeps_per_stage_and_aggregate_usage_without_creating_unused_clients() -> None:

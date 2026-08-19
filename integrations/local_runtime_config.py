@@ -210,10 +210,6 @@ class LocalRuntimeConfig:
             "skills_root": str(self.skills_root),
             "python_executable": str(self.python_executable),
             "onec_executable": None if self.onec_executable is None else str(self.onec_executable),
-            "provider": self.provider,
-            "model": self.model,
-            "api_key_env": self.api_key_env,
-            "reasoning_effort": self.reasoning_effort,
             "source_origin": self.source_origin,
             "source_revision": self.source_revision,
             "max_attempts": self.max_attempts,
@@ -221,6 +217,15 @@ class LocalRuntimeConfig:
             "operation_timeout_seconds": self.operation_timeout_seconds,
             "max_cycles": self.max_cycles,
         }
+        if self.schema_version < _MODEL_PROFILE_CONFIG_SCHEMA_VERSION:
+            payload.update(
+                {
+                    "provider": self.provider,
+                    "model": self.model,
+                    "api_key_env": self.api_key_env,
+                    "reasoning_effort": self.reasoning_effort,
+                }
+            )
         if self.schema_version >= _CHANGE_POLICY_CONFIG_SCHEMA_VERSION:
             payload.update(
                 {
