@@ -53,10 +53,7 @@ def _candidate(
             _evidence(
                 "verify-1",
                 FinalReviewEvidenceKind.VERIFICATION,
-                (
-                    "criterion-total: passed; authoritative Enterprise scenario "
-                    "on current attempt"
-                ),
+                ("criterion-total: passed; authoritative Enterprise scenario on current attempt"),
             ),
         ),
     )
@@ -105,15 +102,12 @@ def test_request_is_bound_to_current_fingerprint_and_contains_no_mutating_tools(
 
     assert request.tools == ()
     assert request.output_schema is not None
-    state = next(
-        item for item in request.segments if item.kind is ContextSegmentKind.TASK_STATE
-    )
+    state = next(item for item in request.segments if item.kind is ContextSegmentKind.TASK_STATE)
     payload = json.loads(state.content)
     assert payload["candidate_fingerprint"] == candidate.fingerprint
     assert payload["changed_resources"] == list(candidate.changed_resources)
     assert any(
-        "final adversarial correctness reviewer" in item.content
-        for item in request.segments
+        "final adversarial correctness reviewer" in item.content for item in request.segments
     )
 
 
