@@ -172,15 +172,19 @@ async def restore_documentation_evidence(
         return (
             candidate,
             0,
-            "cannot restore exact-version official documentation for final review: "
-            f"{str(exc)[:800]}",
+            (
+                "cannot restore exact-version official documentation for final review: "
+                f"{str(exc)[:800]}"
+            ),
         )
     except DocumentationEvidenceError as exc:
         return (
             candidate,
             0,
-            "persisted official documentation evidence is invalid for final review: "
-            f"{str(exc)[:800]}",
+            (
+                "persisted official documentation evidence is invalid for final review: "
+                f"{str(exc)[:800]}"
+            ),
         )
     if not cached:
         if required_ids:
@@ -190,9 +194,7 @@ async def restore_documentation_evidence(
                 "final review cannot restore previously accepted official documentation evidence",
             )
         return candidate, 0, None
-    available = {
-        item.segment_id: item for item in documentation_follow_up_evidence(cached)
-    }
+    available = {item.segment_id: item for item in documentation_follow_up_evidence(cached)}
     missing = sorted(required_ids - set(available))
     if missing:
         return (
@@ -371,11 +373,11 @@ def _append_reason(reasons: list[str], reason: str) -> None:
 __all__ = [
     "DOCUMENTATION_DECISION",
     "DOCUMENTATION_POLICY",
-    "DocumentationSupplier",
     "FINAL_REVIEW_DOCUMENTATION_OUTPUT_SCHEMA",
     "MAX_ONE_REVIEW_FOLLOW_UP_CHARS",
     "MAX_REVIEW_FOLLOW_UP_CALLS",
     "MAX_REVIEW_FOLLOW_UP_CHARS",
+    "DocumentationSupplier",
     "OperationControlsSupplier",
     "append_documentation_evidence",
     "context_chars",

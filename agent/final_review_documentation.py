@@ -13,11 +13,11 @@ from tools.onec import (
 from tools.onec_docs import DocumentationStatus
 
 from ._final_review_documentation import (
-    DocumentationSupplier,
     FINAL_REVIEW_DOCUMENTATION_OUTPUT_SCHEMA,
     MAX_ONE_REVIEW_FOLLOW_UP_CHARS,
     MAX_REVIEW_FOLLOW_UP_CALLS,
     MAX_REVIEW_FOLLOW_UP_CHARS,
+    DocumentationSupplier,
     OperationControlsSupplier,
     append_documentation_evidence,
     context_chars,
@@ -35,7 +35,6 @@ from ._planner_types import PlannerValidationError
 from .final_review import (
     MAX_FINAL_REVIEW_CONTEXT_CHARS,
     FinalReviewCandidate,
-    FinalReviewDecision,
     FinalReviewError,
     FinalReviewEvidence,
     FinalReviewEvidenceKind,
