@@ -89,8 +89,7 @@ async def execute_follow_up(
         if inspection_result.succeeded and inspection_result.value is not None:
             inspection = inspection_result.value
             provenance += (
-                f":{inspection.provenance.source_revision}:"
-                f"{inspection.provenance.source_sha256}"
+                f":{inspection.provenance.source_revision}:{inspection.provenance.source_sha256}"
             )
             refs.add(inspection.target.reference)
             refs.add(inspection.provenance.source_path.value)
@@ -156,8 +155,7 @@ def _metadata_payload(result: OperationResult[MetadataInspection]) -> dict[str, 
     _attach_failure(payload, result)
     if result.diagnostics:
         payload["diagnostics"] = [
-            {"code": item.code, "message": item.message}
-            for item in result.diagnostics
+            {"code": item.code, "message": item.message} for item in result.diagnostics
         ]
     inspection = result.value
     if inspection is None:

@@ -8,9 +8,8 @@ from pathlib import Path
 
 import pytest
 
-import integrations.onec_mcp.metadata_adapter as metadata_adapter
 from agent._planner_tools import execute_follow_up
-from integrations.onec_mcp import OneCMcpSettings, OneCMcpTools
+from integrations.onec_mcp import OneCMcpSettings, OneCMcpTools, metadata_adapter
 from integrations.onec_mcp.adapter import UPSTREAM_REVISION
 from integrations.onec_mcp.transport import McpServerSpec, NativeReply, NativeTool
 from tools._model_semantic_tools import semantic_tool_schemas

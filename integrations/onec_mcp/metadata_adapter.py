@@ -5,6 +5,7 @@ from collections.abc import Mapping
 from datetime import datetime
 from time import perf_counter
 
+from integrations.metadata_inspection import inspect_metadata_source
 from tools.metadata_inspection import (
     MAX_SOURCE_REVISION_CHARS,
     MetadataInspection,
@@ -29,8 +30,6 @@ from tools.onec import (
     ResourceRef,
     Retryability,
 )
-
-from integrations.metadata_inspection import inspect_metadata_source
 
 from .adapter import OneCMcpSettings
 from .hardened_adapter import OneCMcpTools as _HardenedOneCMcpTools
@@ -60,10 +59,14 @@ class OneCMcpTools(_HardenedOneCMcpTools):
         base = super().capabilities()
         read = base.get(CapabilityName.READ_TEXT)
         available = read is not None and read.available
-        reason = None if available else (
-            read.unavailable_reason
-            if read is not None and read.unavailable_reason
-            else "configured metadata source is unavailable"
+        reason = (
+            None
+            if available
+            else (
+                read.unavailable_reason
+                if read is not None and read.unavailable_reason
+                else "configured metadata source is unavailable"
+            )
         )
         inspection = Capability(
             CapabilityName.INSPECT_METADATA,
