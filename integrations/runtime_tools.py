@@ -4,6 +4,11 @@ from collections.abc import Sequence
 from time import perf_counter
 from typing import cast
 
+from tools.metadata_inspection import (
+    MetadataInspection,
+    MetadataInspectionRequest,
+    MetadataInspectionTools,
+)
 from tools.onec import (
     DEFAULT_CONTROLS,
     Capability,
@@ -72,6 +77,7 @@ class ProductOneCTools:
             (
                 _capability(mcp, CapabilityName.SEARCH_CODE),
                 _capability(mcp, CapabilityName.READ_TEXT),
+                _optional_read_only_capability(mcp, CapabilityName.INSPECT_METADATA),
                 Capability(
                     CapabilityName.WRITE_TEXT,
                     True,
@@ -106,6 +112,23 @@ class ProductOneCTools:
         controls: OperationControls = DEFAULT_CONTROLS,
     ) -> OperationResult[TextSnapshot]:
         return await self._mcp.read_text(path, controls)
+
+    async def inspect_metadata(
+        self,
+        request: MetadataInspectionRequest,
+        controls: OperationControls = DEFAULT_CONTROLS,
+    ) -> OperationResult[MetadataInspection]:
+        manifest = self._mcp.capabilities()
+        capability = manifest.get(CapabilityName.INSPECT_METADATA)
+        method = getattr(self._mcp, "inspect_metadata", None)
+        if capability is None or not capability.available or method is None:
+            reason = (
+                capability.unavailable_reason
+                if capability is not None and capability.unavailable_reason
+                else "semantic metadata inspection is not implemented by the configured source adapter"
+            )
+            return _unavailable_metadata_inspection(request, reason)
+        return await cast(MetadataInspectionTools, self._mcp).inspect_metadata(request, controls)
 
     async def write_text(
         self,
@@ -237,6 +260,43 @@ def _capability(manifest: CapabilityManifest, name: CapabilityName) -> Capabilit
     if item is None:
         raise ValueError(f"semantic capability owner omitted {name.value}")
     return item
+
+
+def _optional_read_only_capability(
+    manifest: CapabilityManifest,
+    name: CapabilityName,
+) -> Capability:
+    item = manifest.get(name)
+    if item is not None:
+        return item
+    return Capability(
+        name,
+        False,
+        MutationEffect.READ_ONLY,
+        True,
+        False,
+        True,
+        unavailable_reason="configured source adapter does not implement this semantic capability",
+    )
+
+
+def _unavailable_metadata_inspection(
+    request: MetadataInspectionRequest,
+    reason: str,
+) -> OperationResult[MetadataInspection]:
+    scope = OperationScope.partial((ResourceRef.from_target(request.target),))
+    return OperationResult(
+        CapabilityName.INSPECT_METADATA,
+        OperationStatus.UNAVAILABLE,
+        0.0,
+        scope,
+        failure=OperationFailure(
+            FailureKind.CAPABILITY_UNAVAILABLE,
+            reason,
+            Retryability.NEVER,
+            MutationState.NOT_MUTATED,
+        ),
+    )
 
 
 def _unavailable_run_test() -> Capability:

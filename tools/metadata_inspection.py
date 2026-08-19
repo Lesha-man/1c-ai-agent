@@ -2,8 +2,15 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from enum import Enum
+from typing import Protocol
 
-from tools.onec import ConfigurationTarget, SourcePath
+from tools.onec import (
+    DEFAULT_CONTROLS,
+    ConfigurationTarget,
+    OperationControls,
+    OperationResult,
+    SourcePath,
+)
 
 MAX_METADATA_MEMBERS = 128
 MAX_TABULAR_SECTIONS = 32
@@ -54,6 +61,10 @@ class MetadataInspectionRequest:
     def __post_init__(self) -> None:
         if self.target.child_path:
             raise ValueError("metadata inspection targets one top-level metadata object")
+        if len(self.target.object_type) > MAX_METADATA_NAME_CHARS:
+            raise ValueError("metadata inspection object type exceeds the contract bound")
+        if len(self.target.name) > MAX_METADATA_NAME_CHARS:
+            raise ValueError("metadata inspection object name exceeds the contract bound")
 
 
 @dataclass(frozen=True, slots=True)
@@ -98,7 +109,11 @@ class MetadataModule:
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "name", _segment(self.name, "module name"))
-        object.__setattr__(self, "source_sha256", _sha256(self.source_sha256, "module source_sha256"))
+        object.__setattr__(
+            self,
+            "source_sha256",
+            _sha256(self.source_sha256, "module source_sha256"),
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -134,7 +149,11 @@ class MetadataInspectionProvenance:
         if len(revision) > MAX_SOURCE_REVISION_CHARS:
             raise ValueError("metadata inspection source revision exceeds the contract bound")
         object.__setattr__(self, "source_revision", revision)
-        object.__setattr__(self, "source_sha256", _sha256(self.source_sha256, "source_sha256"))
+        object.__setattr__(
+            self,
+            "source_sha256",
+            _sha256(self.source_sha256, "source_sha256"),
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -158,7 +177,9 @@ class MetadataInspection:
 
     def __post_init__(self) -> None:
         if self.target.object_type != self.object_kind.value:
-            raise ValueError("metadata inspection target kind does not match normalized object kind")
+            raise ValueError(
+                "metadata inspection target kind does not match normalized object kind"
+            )
         if len(self.attributes) > MAX_METADATA_MEMBERS:
             raise ValueError("metadata inspection attributes exceed the contract bound")
         if len(self.dimensions) > MAX_METADATA_MEMBERS:
@@ -211,6 +232,14 @@ class MetadataInspection:
         return self.omitted_member_count > 0 or any(
             section.omitted_attribute_count > 0 for section in self.tabular_sections
         )
+
+
+class MetadataInspectionTools(Protocol):
+    async def inspect_metadata(
+        self,
+        request: MetadataInspectionRequest,
+        controls: OperationControls = DEFAULT_CONTROLS,
+    ) -> OperationResult[MetadataInspection]: ...
 
 
 class MetadataInspectionError(RuntimeError):
@@ -288,6 +317,7 @@ __all__ = [
     "MetadataInspectionFailureKind",
     "MetadataInspectionProvenance",
     "MetadataInspectionRequest",
+    "MetadataInspectionTools",
     "MetadataMember",
     "MetadataMemberKind",
     "MetadataModule",

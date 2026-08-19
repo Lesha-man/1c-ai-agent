@@ -4,6 +4,7 @@ import hashlib
 import os
 import stat
 import xml.etree.ElementTree as ET
+from collections.abc import Sequence
 from pathlib import Path
 
 from tools.metadata_inspection import (
@@ -27,7 +28,10 @@ from tools.metadata_inspection import (
     MetadataOwnership,
     MetadataTabularSection,
 )
-from tools.onec import SourcePath
+from tools.onec import ConfigurationTarget, SourcePath
+
+from . import _workspace_atomic as atomic
+from ._workspace_safe_io import read_source_anchored
 
 _MAX_METADATA_SOURCE_BYTES = 8 * 1024 * 1024
 _MAX_MODULE_SOURCE_BYTES = 8 * 1024 * 1024
@@ -83,8 +87,22 @@ def inspect_metadata_source(
             MetadataInspectionFailureKind.SOURCE_UNAVAILABLE,
             "metadata source root is unavailable or unsafe",
         )
-    source_path, native_path = _find_source(root, kind, request.target.name)
-    source = _read_bounded_file(native_path, _MAX_METADATA_SOURCE_BYTES, "metadata source object")
+    try:
+        root_identity = atomic.capture_root_identity(root)
+    except OSError as exc:
+        raise MetadataInspectionError(
+            MetadataInspectionFailureKind.SOURCE_UNAVAILABLE,
+            f"metadata source root identity cannot be captured: {exc}",
+        ) from None
+
+    source_path = _find_source(root, kind, request.target.name)
+    source = _read_bounded_source(
+        root,
+        root_identity,
+        source_path,
+        _MAX_METADATA_SOURCE_BYTES,
+        "metadata source object",
+    )
     if b"<!DOCTYPE" in source.upper() or b"<!ENTITY" in source.upper():
         raise MetadataInspectionError(
             MetadataInspectionFailureKind.MALFORMED_SOURCE,
@@ -112,7 +130,7 @@ def inspect_metadata_source(
     metadata_object = objects[0]
     properties = _required_child(metadata_object, "Properties")
     object_name = _child_text(properties, "Name")
-    if object_name != request.target.name:
+    if object_name is None or object_name.casefold() != request.target.name.casefold():
         raise MetadataInspectionError(
             MetadataInspectionFailureKind.NOT_FOUND,
             "metadata source object identity does not match the requested target",
@@ -140,7 +158,7 @@ def inspect_metadata_source(
     )
     tabular_sections, omitted_sections, omitted_table_attributes = _tabular_sections(children)
     forms, omitted_forms = _named_children(children, "Form", MAX_METADATA_FORMS)
-    modules, omitted_modules = _modules(root, source_path, kind)
+    modules, omitted_modules = _modules(root, root_identity, source_path, kind)
     recorders, omitted_recorders = _recorders(properties)
     try:
         common_module_execution = (
@@ -161,7 +179,7 @@ def inspect_metadata_source(
             )
         )
         return MetadataInspection(
-            target=request.target,
+            target=ConfigurationTarget(kind.value, object_name),
             object_kind=kind,
             ownership=ownership,
             provenance=MetadataInspectionProvenance(
@@ -193,7 +211,7 @@ def _find_source(
     root: Path,
     kind: MetadataObjectKind,
     name: str,
-) -> tuple[SourcePath, Path]:
+) -> SourcePath:
     directory = root / _OBJECT_DIRS[kind]
     if not _real_directory(directory):
         raise MetadataInspectionError(
@@ -214,11 +232,11 @@ def _find_source(
         )
     matches = sorted(
         (
-            item
+            item.name
             for item in entries
             if item.suffix.casefold() == ".xml" and item.stem.casefold() == name.casefold()
         ),
-        key=lambda item: item.name,
+        key=lambda item: (item.casefold(), item),
     )
     if not matches:
         raise MetadataInspectionError(
@@ -230,33 +248,22 @@ def _find_source(
             MetadataInspectionFailureKind.AMBIGUOUS,
             f"multiple metadata source objects match {kind.value}.{name}",
         )
-    native = matches[0]
-    if not _real_file(native):
-        raise MetadataInspectionError(
-            MetadataInspectionFailureKind.SOURCE_UNAVAILABLE,
-            "metadata source object is not a stable real file",
-        )
-    relative = SourcePath(f"{_OBJECT_DIRS[kind]}/{native.name}")
-    _assert_contained(root, native)
-    return relative, native
+    return SourcePath(f"{_OBJECT_DIRS[kind]}/{matches[0]}")
 
 
-def _read_bounded_file(path: Path, max_bytes: int, label: str) -> bytes:
+def _read_bounded_source(
+    root: Path,
+    root_identity: atomic.RootIdentity,
+    path: SourcePath,
+    max_bytes: int,
+    label: str,
+) -> bytes:
     try:
-        with path.open("rb") as handle:
-            info = os.fstat(handle.fileno())
-            if not stat.S_ISREG(info.st_mode) or getattr(info, "st_file_attributes", 0) & _REPARSE_POINT:
-                raise MetadataInspectionError(
-                    MetadataInspectionFailureKind.SOURCE_UNAVAILABLE,
-                    f"{label} changed to an unsafe file during inspection",
-                )
-            source = handle.read(max_bytes + 1)
-    except MetadataInspectionError:
-        raise
-    except OSError as exc:
+        source = read_source_anchored(root, root_identity, tuple(path.value.split("/")))
+    except (OSError, atomic.AnchoredPathError) as exc:
         raise MetadataInspectionError(
             MetadataInspectionFailureKind.SOURCE_UNAVAILABLE,
-            f"{label} cannot be read: {exc}",
+            f"{label} cannot be read safely: {exc}",
         ) from None
     if len(source) > max_bytes:
         raise MetadataInspectionError(
@@ -346,6 +353,7 @@ def _named_children(
 
 def _modules(
     root: Path,
+    root_identity: atomic.RootIdentity,
     source_path: SourcePath,
     kind: MetadataObjectKind,
 ) -> tuple[tuple[MetadataModule, ...], int]:
@@ -353,18 +361,27 @@ def _modules(
     result: list[MetadataModule] = []
     for name, suffix in _MODULE_FILES[kind]:
         relative = SourcePath(f"{base}/{suffix}")
-        native = root.joinpath(*relative.value.split("/"))
-        if not native.exists():
-            continue
-        _assert_contained(root, native)
-        if not _real_file(native):
-            raise MetadataInspectionError(
-                MetadataInspectionFailureKind.SOURCE_UNAVAILABLE,
-                f"metadata module sidecar is unsafe: {relative.value}",
-            )
-        module_source = _read_bounded_file(native, _MAX_MODULE_SOURCE_BYTES, "metadata module")
         try:
-            result.append(MetadataModule(name, relative, hashlib.sha256(module_source).hexdigest()))
+            module_source = _read_bounded_source(
+                root,
+                root_identity,
+                relative,
+                _MAX_MODULE_SOURCE_BYTES,
+                "metadata module",
+            )
+        except MetadataInspectionError as exc:
+            native = root.joinpath(*relative.value.split("/"))
+            if exc.kind is MetadataInspectionFailureKind.SOURCE_UNAVAILABLE and not native.exists():
+                continue
+            raise
+        try:
+            result.append(
+                MetadataModule(
+                    name,
+                    relative,
+                    hashlib.sha256(module_source).hexdigest(),
+                )
+            )
         except ValueError as exc:
             raise MetadataInspectionError(
                 MetadataInspectionFailureKind.MALFORMED_SOURCE,
@@ -473,17 +490,20 @@ def _optional_bool(parent: ET.Element, name: str) -> bool | None:
     )
 
 
-def _reject_duplicate_names(values: list[object], label: str) -> None:
+def _reject_duplicate_names(values: Sequence[object], label: str) -> None:
     names = [getattr(item, "name", None) for item in values]
     if any(not isinstance(item, str) for item in names):
         raise MetadataInspectionError(
             MetadataInspectionFailureKind.MALFORMED_SOURCE,
             f"{label} metadata does not expose stable names",
         )
-    _reject_duplicate_strings([item for item in names if isinstance(item, str)], label)
+    _reject_duplicate_strings(
+        [item for item in names if isinstance(item, str)],
+        label,
+    )
 
 
-def _reject_duplicate_strings(values: list[str], label: str) -> None:
+def _reject_duplicate_strings(values: Sequence[str], label: str) -> None:
     normalized = [item.casefold() for item in values]
     if len(normalized) != len(set(normalized)):
         raise MetadataInspectionError(
@@ -496,22 +516,6 @@ def _local_name(tag: str) -> str:
     return tag.rsplit("}", 1)[-1]
 
 
-def _assert_contained(root: Path, target: Path) -> None:
-    try:
-        resolved_root = root.resolve(strict=True)
-        resolved_target = target.resolve(strict=True)
-    except OSError as exc:
-        raise MetadataInspectionError(
-            MetadataInspectionFailureKind.SOURCE_UNAVAILABLE,
-            f"metadata source path cannot be resolved: {exc}",
-        ) from None
-    if resolved_target == resolved_root or resolved_root not in resolved_target.parents:
-        raise MetadataInspectionError(
-            MetadataInspectionFailureKind.SOURCE_UNAVAILABLE,
-            "metadata source path escapes the configured source root",
-        )
-
-
 def _real_directory(path: Path) -> bool:
     try:
         info = path.lstat()
@@ -519,18 +523,6 @@ def _real_directory(path: Path) -> bool:
         return False
     return (
         stat.S_ISDIR(info.st_mode)
-        and not stat.S_ISLNK(info.st_mode)
-        and not bool(getattr(info, "st_file_attributes", 0) & _REPARSE_POINT)
-    )
-
-
-def _real_file(path: Path) -> bool:
-    try:
-        info = path.lstat()
-    except OSError:
-        return False
-    return (
-        stat.S_ISREG(info.st_mode)
         and not stat.S_ISLNK(info.st_mode)
         and not bool(getattr(info, "st_file_attributes", 0) & _REPARSE_POINT)
     )

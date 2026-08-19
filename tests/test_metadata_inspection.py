@@ -78,6 +78,7 @@ def test_real_fixture_common_module_exposes_execution_semantics() -> None:
     )
     assert [item.name for item in result.modules] == ["Module"]
     assert result.modules[0].source_path.value == "CommonModules/М/Ext/Module.bsl"
+    assert len(result.modules[0].source_sha256) == 64
 
 
 def test_information_register_structure_keeps_dimensions_resources_and_register_properties(
@@ -149,7 +150,10 @@ def test_document_structure_contains_attributes_table_sections_forms_and_sidecar
     )
     module_root = tmp_path / "Documents" / "Order" / "Ext"
     module_root.mkdir(parents=True)
-    (module_root / "ObjectModule.bsl").write_text("Процедура X()\nКонецПроцедуры", encoding="utf-8")
+    (module_root / "ObjectModule.bsl").write_text(
+        "Процедура X()\nКонецПроцедуры",
+        encoding="utf-8",
+    )
     (module_root / "ManagerModule.bsl").write_text("", encoding="utf-8")
 
     result = inspect_metadata_source(
@@ -163,6 +167,7 @@ def test_document_structure_contains_attributes_table_sections_forms_and_sidecar
     assert [item.name for item in result.tabular_sections[0].attributes] == ["Item", "Quantity"]
     assert result.forms == ("DocumentForm",)
     assert [item.name for item in result.modules] == ["ManagerModule", "ObjectModule"]
+    assert all(len(item.source_sha256) == 64 for item in result.modules)
 
 
 def test_extension_ownership_is_explicit_and_never_inferred() -> None:
@@ -177,19 +182,31 @@ def test_extension_ownership_is_explicit_and_never_inferred() -> None:
     assert result.provenance.source_revision == "extension-rev"
 
 
+def test_case_insensitive_lookup_returns_authoritative_source_identity() -> None:
+    result = inspect_metadata_source(
+        FIXTURE,
+        _request("Catalog", "goldenitem"),
+        source_revision="fixture-v1",
+    )
+
+    assert result.target.reference == "Catalog.GoldenItem"
+
+
 def test_casefold_collision_fails_closed_as_ambiguous(tmp_path: Path) -> None:
     directory = tmp_path / "Catalogs"
     directory.mkdir()
-    for name in ("Item", "item"):
+    for name in ("Straße", "Strasse"):
         (directory / f"{name}.xml").write_text(
-            f"<MetaDataObject><Catalog><Properties><Name>{name}</Name></Properties><ChildObjects /></Catalog></MetaDataObject>",
+            "<MetaDataObject><Catalog><Properties>"
+            f"<Name>{name}</Name>"
+            "</Properties><ChildObjects /></Catalog></MetaDataObject>",
             encoding="utf-8",
         )
 
     with pytest.raises(MetadataInspectionError) as exc_info:
         inspect_metadata_source(
             tmp_path,
-            _request("Catalog", "ITEM"),
+            _request("Catalog", "STRASSE"),
             source_revision="rev",
         )
 
