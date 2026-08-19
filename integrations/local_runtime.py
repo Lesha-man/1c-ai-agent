@@ -4,6 +4,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import cast
 
+from agent._planner_documentation import DocumentationEvidenceError
 from agent.change_policy import ChangeMode, MutationTarget
 from agent.orchestrator import RepairOrchestrator
 from agent.planner import Planner
@@ -30,6 +31,8 @@ LocalRuntimeSession = _base.LocalRuntimeSession
 _LocalRecovery = _extension._LocalRecovery
 _EnvironmentBindings = _base._EnvironmentBindings
 _build_onec_bindings = _base._build_onec_bindings
+_DOCUMENTATION_REPORT_ERROR = "persisted official documentation telemetry is unavailable or invalid"
+_REPAIR_REPORT_ERROR = "persisted repair documentation telemetry is unavailable or invalid"
 
 
 class _DirectLocalRuntimeSession(_base.LocalRuntimeSession):
@@ -245,6 +248,24 @@ def _bind_repair_documentation(
         controller.bind_documentation(documentation)
 
 
+def _empty_documentation_report(*, reporting_error: str | None = None) -> dict[str, object]:
+    payload: dict[str, object] = {
+        "schema_version": 1,
+        "requested_version": None,
+        "searches": 0,
+        "reads": 0,
+        "accepted_snippets": 0,
+        "accepted_context_bytes": 0,
+        "cache_hits": 0,
+        "wrong_version_rejections": 0,
+        "unavailable_no_result": 0,
+        "evidence": [],
+    }
+    if reporting_error is not None:
+        payload["reporting_error"] = reporting_error
+    return payload
+
+
 def _attach_documentation_report(
     payload: dict[str, object],
     session: _base.LocalRuntimeSession,
@@ -254,23 +275,21 @@ def _attach_documentation_report(
     service = getattr(planner, "_documentation", None)
     if not isinstance(service, RuntimeDocumentationService):
         return
-    documentation = service.report_payload(result.state)
-    repair = repair_documentation_report_payload(session.paths.task_dir)
+    try:
+        documentation = service.report_payload(result.state)
+    except DocumentationEvidenceError:
+        documentation = _empty_documentation_report(reporting_error=_DOCUMENTATION_REPORT_ERROR)
+    try:
+        repair = repair_documentation_report_payload(session.paths.task_dir)
+    except DocumentationEvidenceError:
+        repair = {
+            "schema_version": 1,
+            "reporting_error": _REPAIR_REPORT_ERROR,
+        }
     if documentation is None:
         if repair is None:
             return
-        documentation = {
-            "schema_version": 1,
-            "requested_version": None,
-            "searches": 0,
-            "reads": 0,
-            "accepted_snippets": 0,
-            "accepted_context_bytes": 0,
-            "cache_hits": 0,
-            "wrong_version_rejections": 0,
-            "unavailable_no_result": 0,
-            "evidence": [],
-        }
+        documentation = _empty_documentation_report()
     if repair is not None:
         documentation["repair"] = repair
         raw_used = repair.get("materially_used_evidence_ids")
