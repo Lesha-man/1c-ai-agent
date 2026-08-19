@@ -139,9 +139,7 @@ async def test_search_budget_uses_remaining_task_cache_capacity(tmp_path: Path) 
 
     for index in range(2):
         if index:
-            provider.snippets = tuple(
-                _snippet(f"second batch {item}") for item in range(3)
-            )
+            provider.snippets = tuple(_snippet(f"second batch {item}") for item in range(3))
         await service.lookup(
             PlannerDocumentationRequest(
                 PlannerDocumentationOperation.SEARCH,

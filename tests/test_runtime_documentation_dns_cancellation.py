@@ -42,7 +42,8 @@ async def test_dns_resolver_cancellation_terminates_owned_subprocess(
         del args, kwargs
         return process
 
-    monkeypatch.setattr(http_module.asyncio, "create_subprocess_exec", fake_spawn)
+    module_state = vars(http_module)
+    monkeypatch.setattr(module_state["asyncio"], "create_subprocess_exec", fake_spawn)
     task = asyncio.create_task(
         SubprocessDocumentationResolver().resolve(
             "1c-dn.com",
