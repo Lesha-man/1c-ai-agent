@@ -37,7 +37,7 @@ async def attest_onec_platform_version(
         raise PlatformVersionAttestationError(
             "cannot resolve configured 1C executable for version attestation"
         ) from exc
-    if os.name != "nt":
+    if not _is_windows_runtime():
         raise PlatformVersionAttestationError(
             "exact 1C documentation version attestation requires the Windows 1C runtime"
         )
@@ -81,6 +81,10 @@ async def attest_onec_platform_version(
     if outcome.exit_code != 0 or match is None:
         raise PlatformVersionAttestationError("cannot attest installed 1C platform file version")
     return match.group("version")
+
+
+def _is_windows_runtime() -> bool:
+    return os.name == "nt"
 
 
 def _attestation_controls(controls: OperationControls) -> OperationControls:

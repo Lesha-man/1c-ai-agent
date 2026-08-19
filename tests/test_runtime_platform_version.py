@@ -37,7 +37,7 @@ def _windows_attestation_environment(monkeypatch: pytest.MonkeyPatch, tmp_path: 
     powershell = tmp_path / "powershell.exe"
     powershell.write_bytes(b"fixture")
     module_state = vars(runtime_platform_version)
-    monkeypatch.setattr(module_state["os"], "name", "nt")
+    monkeypatch.setitem(module_state, "_is_windows_runtime", lambda: True)
     monkeypatch.setattr(
         module_state["shutil"],
         "which",

@@ -75,6 +75,17 @@ class FakeProvider:
         )
 
 
+@dataclass
+class BudgetAwareProvider(FakeProvider):
+    async def search(self, request: DocumentationSearchRequest) -> DocumentationResult:
+        self.searches.append(request)
+        return DocumentationResult(
+            DocumentationStatus.SUCCEEDED,
+            request.requested_version,
+            self.snippets[: request.budget.result_limit],
+        )
+
+
 def _service(
     tmp_path: Path,
     provider: FakeProvider,
@@ -117,6 +128,44 @@ async def test_search_is_persisted_and_reused_across_service_instances(tmp_path:
     assert payload["searches"] == 1
     assert payload["accepted_snippets"] == 1
     assert payload["cache_hits"] == 2
+
+
+@pytest.mark.asyncio
+async def test_search_budget_uses_remaining_task_cache_capacity(tmp_path: Path) -> None:
+    provider = BudgetAwareProvider(
+        snippets=tuple(_snippet(f"first batch {index}") for index in range(3))
+    )
+    service = _service(tmp_path, provider)
+
+    for index in range(2):
+        if index:
+            provider.snippets = tuple(
+                _snippet(f"second batch {item}") for item in range(3)
+            )
+        await service.lookup(
+            PlannerDocumentationRequest(
+                PlannerDocumentationOperation.SEARCH,
+                "Need another semantic section",
+                query=f"platform semantics batch {index}",
+            ),
+            OperationControls(),
+        )
+
+    provider.snippets = tuple(_snippet(f"repair batch {index}") for index in range(3))
+    result = await service.lookup(
+        PlannerDocumentationRequest(
+            PlannerDocumentationOperation.SEARCH,
+            "Repair surfaced another semantic question",
+            query="repair platform semantics",
+        ),
+        OperationControls(),
+    )
+
+    assert provider.searches[-1].budget.result_limit == 2
+    assert len(result.snippets) == 2
+    payload = service.report_payload(TaskState.create(task_id="t", goal="g", created_at=NOW))
+    assert payload is not None
+    assert payload["accepted_snippets"] == 8
 
 
 @pytest.mark.asyncio

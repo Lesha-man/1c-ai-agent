@@ -109,9 +109,10 @@ class RuntimeDocumentationService:
             _persist_state(self._path, state)
             return DocumentationResult(DocumentationStatus.SUCCEEDED, version, cached)
 
+        persisted = _decode_snippets(state)
         if request.operation is PlannerDocumentationOperation.READ:
             locator = cast(str, request.locator)
-            known = {item.canonical_locator for item in _decode_snippets(state)}
+            known = {item.canonical_locator for item in persisted}
             if locator not in known:
                 raise DocumentationEvidenceError(
                     "documentation read locator was not returned by accepted task evidence"
@@ -121,7 +122,14 @@ class RuntimeDocumentationService:
             metric = "searches"
 
         try:
-            operation_budget = _bounded_budget(self._budget, controls)
+            if request.operation is PlannerDocumentationOperation.READ:
+                operation_budget = _bounded_budget(self._budget, controls)
+            else:
+                operation_budget = _bounded_search_budget(
+                    self._budget,
+                    controls,
+                    persisted,
+                )
         except TimeoutError:
             _increment_metric(state, "unavailable_no_result")
             _persist_state(self._path, state)
@@ -199,7 +207,7 @@ class RuntimeDocumentationService:
                 message="official documentation returned no acceptable exact-version evidence",
             )
 
-        existing = {item.content_sha256: item for item in _decode_snippets(state)}
+        existing = {item.content_sha256: item for item in persisted}
         new_evidence = tuple(item for item in accepted if item.content_sha256 not in existing)
         if new_evidence:
             total_snippets = len(existing) + len(new_evidence)
@@ -521,6 +529,28 @@ def _increment_metric(state: dict[str, object], name: str, amount: int = 1) -> N
     if isinstance(current, bool) or not isinstance(current, int):
         raise DocumentationEvidenceError("persisted documentation metric is malformed")
     metrics[name] = current + amount
+
+
+def _bounded_search_budget(
+    budget: DocumentationBudget,
+    controls: OperationControls,
+    persisted: tuple[DocumentationSnippet, ...],
+) -> DocumentationBudget:
+    existing = {item.content_sha256: item for item in persisted}
+    remaining_slots = _MAX_PERSISTED_SNIPPETS - len(existing)
+    used_bytes = sum(len(item.text.encode("utf-8")) for item in existing.values())
+    remaining_bytes = _MAX_PERSISTED_CONTEXT_BYTES - used_bytes
+    if remaining_slots <= 0 or remaining_bytes < 512:
+        raise DocumentationEvidenceError("task official documentation cache budget is exhausted")
+    bounded = _bounded_budget(budget, controls)
+    return DocumentationBudget(
+        result_limit=min(bounded.result_limit, remaining_slots),
+        max_context_bytes=min(bounded.max_context_bytes, remaining_bytes),
+        max_response_bytes=bounded.max_response_bytes,
+        timeout_seconds=bounded.timeout_seconds,
+        max_redirects=bounded.max_redirects,
+        max_concurrency=bounded.max_concurrency,
+    )
 
 
 def _bounded_budget(
