@@ -2,8 +2,11 @@ from __future__ import annotations
 
 from typing import Any, cast
 
+from agent._final_review_documentation import DocumentationSupplier
+from agent._planner_documentation import PlannerDocumentationPort
+from agent._repair_documentation import current_repair_operation_controls
 from agent.change_policy import MutationTarget
-from agent.final_review_followup import ReadOnlyFinalReviewer
+from agent.final_review_documentation import DocumentationFinalReviewer
 from agent.final_review_runtime import FinalReviewAcceptanceVerifier, FinalReviewGate
 from agent.orchestrator import RepairOrchestrator
 from tools.model import ModelGateway
@@ -74,13 +77,35 @@ def _attach(
         raise RuntimeFinalReviewError(
             "configured canonical verifier does not expose repository-owned semantic tools"
         )
-    reviewer = ReadOnlyFinalReviewer(model, cast(OneCTools, tools))
+    reviewer = DocumentationFinalReviewer(
+        model,
+        cast(OneCTools, tools),
+        documentation_supplier=_documentation_supplier(orchestrator),
+        operation_controls_supplier=lambda _controls: current_repair_operation_controls(),
+    )
     gate = FinalReviewGate(
         workspace,
         reviewer,
         mutation_target=mutation_target,
     )
     cast(Any, orchestrator)._verifier = FinalReviewAcceptanceVerifier(current, gate)
+
+
+def _documentation_supplier(orchestrator: RepairOrchestrator) -> DocumentationSupplier:
+    def supply() -> PlannerDocumentationPort | None:
+        repair_documentation = getattr(orchestrator._retry, "_documentation", None)
+        service = getattr(repair_documentation, "_documentation", None)
+        if service is None:
+            return None
+        if not callable(getattr(service, "cached", None)) or not callable(
+            getattr(service, "lookup", None)
+        ):
+            raise RuntimeFinalReviewError(
+                "configured repair documentation does not expose the official-docs port"
+            )
+        return cast(PlannerDocumentationPort, service)
+
+    return supply
 
 
 __all__ = [

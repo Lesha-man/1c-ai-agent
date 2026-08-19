@@ -1,0 +1,384 @@
+from __future__ import annotations
+
+import asyncio
+from dataclasses import replace
+
+from tools.model import ModelControls, ModelGateway
+from tools.onec import (
+    CapabilityName,
+    MutationEffect,
+    OneCTools,
+    OperationControls,
+)
+from tools.onec_docs import DocumentationStatus
+
+from ._final_review_documentation import (
+    DocumentationSupplier,
+    FINAL_REVIEW_DOCUMENTATION_OUTPUT_SCHEMA,
+    MAX_ONE_REVIEW_FOLLOW_UP_CHARS,
+    MAX_REVIEW_FOLLOW_UP_CALLS,
+    MAX_REVIEW_FOLLOW_UP_CHARS,
+    OperationControlsSupplier,
+    append_documentation_evidence,
+    context_chars,
+    documentation_signature,
+    parse_documentation_request,
+    restore_documentation_evidence,
+    review_segments,
+)
+from ._planner_documentation import (
+    DocumentationDependencyError,
+    DocumentationEvidenceError,
+)
+from ._planner_tools import execute_follow_up
+from ._planner_types import PlannerValidationError
+from .final_review import (
+    MAX_FINAL_REVIEW_CONTEXT_CHARS,
+    FinalReviewCandidate,
+    FinalReviewDecision,
+    FinalReviewError,
+    FinalReviewEvidence,
+    FinalReviewEvidenceKind,
+    build_final_review_request,
+    parse_final_review_output,
+)
+from .final_review_followup import (
+    ReadOnlyFinalReviewer,
+    _blocked,
+    _material_repair_problem,
+)
+from .final_review_runtime import FinalReviewInvocation
+
+_READ_ONLY_REVIEW_TOOLS = frozenset(
+    {
+        CapabilityName.SEARCH_CODE,
+        CapabilityName.READ_TEXT,
+        CapabilityName.INSPECT_METADATA,
+    }
+)
+
+
+def _default_operation_controls(controls: ModelControls) -> OperationControls:
+    return OperationControls(
+        timeout_seconds=controls.timeout_seconds,
+        deadline=controls.deadline,
+    )
+
+
+class DocumentationFinalReviewer(ReadOnlyFinalReviewer):
+    """Final reviewer with source/metadata and exact-version documentation follow-ups."""
+
+    def __init__(
+        self,
+        model: ModelGateway,
+        tools: OneCTools,
+        *,
+        documentation_supplier: DocumentationSupplier,
+        operation_controls_supplier: OperationControlsSupplier = _default_operation_controls,
+    ) -> None:
+        super().__init__(model, tools)
+        self._documentation_supplier = documentation_supplier
+        self._operation_controls_supplier = operation_controls_supplier
+
+    async def review(
+        self,
+        candidate: FinalReviewCandidate,
+        *,
+        round_number: int,
+        controls: ModelControls,
+    ) -> FinalReviewInvocation:
+        try:
+            documentation = self._documentation_supplier()
+        except Exception as exc:  # noqa: BLE001
+            return FinalReviewInvocation(
+                _blocked(
+                    candidate,
+                    f"final review documentation seam failed: {type(exc).__name__}",
+                ),
+                False,
+            )
+        if documentation is None:
+            return await super().review(
+                candidate,
+                round_number=round_number,
+                controls=controls,
+            )
+        if not callable(getattr(documentation, "cached", None)) or not callable(
+            getattr(documentation, "lookup", None)
+        ):
+            return FinalReviewInvocation(
+                _blocked(candidate, "final review documentation seam is invalid"),
+                False,
+            )
+
+        repair_problem = _material_repair_problem(candidate, round_number)
+        if repair_problem is not None:
+            return FinalReviewInvocation(
+                _blocked(candidate, repair_problem),
+                False,
+            )
+        try:
+            operation_controls = self._operation_controls_supplier(controls)
+        except (TypeError, ValueError) as exc:
+            return FinalReviewInvocation(
+                _blocked(
+                    candidate,
+                    f"final review operation controls are invalid: {str(exc)[:800]}",
+                ),
+                False,
+            )
+
+        current, follow_up_chars, restore_problem = await restore_documentation_evidence(
+            candidate,
+            documentation,
+            operation_controls,
+        )
+        if restore_problem is not None:
+            return FinalReviewInvocation(
+                _blocked(current, restore_problem),
+                False,
+            )
+
+        follow_up_calls = 0
+        seen_calls: set[tuple[str, str]] = set()
+        model_turn_consumed = False
+        schemas = tuple(
+            item
+            for item in self._schemas
+            if item.name in _READ_ONLY_REVIEW_TOOLS
+            and item.mutation_effect is MutationEffect.READ_ONLY
+        )
+
+        while True:
+            try:
+                base_request = build_final_review_request(
+                    current,
+                    round_number=round_number,
+                )
+                request = replace(
+                    base_request,
+                    segments=review_segments(base_request.segments),
+                    tools=schemas,
+                    output_schema=FINAL_REVIEW_DOCUMENTATION_OUTPUT_SCHEMA,
+                    budget=replace(
+                        base_request.budget,
+                        max_total_chars=65_536,
+                        max_tools=3,
+                        max_tool_schema_chars=8_192,
+                        max_tool_calls=MAX_REVIEW_FOLLOW_UP_CALLS,
+                    ),
+                )
+            except (TypeError, ValueError) as exc:
+                return FinalReviewInvocation(
+                    _blocked(
+                        current,
+                        f"final review request construction failed: {str(exc)[:800]}",
+                    ),
+                    model_turn_consumed,
+                )
+
+            try:
+                turn = await self._model.invoke(request, controls)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # noqa: BLE001
+                return FinalReviewInvocation(
+                    _blocked(
+                        current,
+                        f"final review model invocation failed: {type(exc).__name__}",
+                    ),
+                    True,
+                )
+            model_turn_consumed = True
+
+            if not turn.succeeded:
+                detail = "final review model did not return usable structured output"
+                if turn.failure is not None:
+                    detail += f": {turn.failure.kind.value}: {turn.failure.message}"
+                return FinalReviewInvocation(_blocked(current, detail), True)
+
+            if turn.tool_calls:
+                if turn.structured_output_json is not None:
+                    return FinalReviewInvocation(
+                        _blocked(
+                            current,
+                            "final review model mixed read-only tool calls with a final result",
+                        ),
+                        True,
+                    )
+                if not schemas:
+                    return FinalReviewInvocation(
+                        _blocked(current, "final review requested unavailable read-only evidence"),
+                        True,
+                    )
+                if follow_up_calls + len(turn.tool_calls) > MAX_REVIEW_FOLLOW_UP_CALLS:
+                    return FinalReviewInvocation(
+                        _blocked(current, "final review read-only follow-up budget exhausted"),
+                        True,
+                    )
+
+                for call in turn.tool_calls:
+                    signature = (call.name.value, call.arguments_json)
+                    if signature in seen_calls:
+                        return FinalReviewInvocation(
+                            _blocked(current, "final review repeated the same read-only follow-up"),
+                            True,
+                        )
+                    seen_calls.add(signature)
+                    remaining = MAX_REVIEW_FOLLOW_UP_CHARS - follow_up_chars
+                    if remaining <= 0:
+                        return FinalReviewInvocation(
+                            _blocked(current, "final review read-only evidence budget exhausted"),
+                            True,
+                        )
+                    try:
+                        follow_up = await execute_follow_up(
+                            self._tools,
+                            call,
+                            operation_controls,
+                            max_chars=min(remaining, MAX_ONE_REVIEW_FOLLOW_UP_CHARS),
+                        )
+                    except asyncio.CancelledError:
+                        raise
+                    except (PlannerValidationError, TypeError, ValueError) as exc:
+                        return FinalReviewInvocation(
+                            _blocked(
+                                current,
+                                f"final review read-only follow-up was rejected: {str(exc)[:800]}",
+                            ),
+                            True,
+                        )
+                    if follow_up.cancelled:
+                        raise asyncio.CancelledError
+                    follow_up_calls += 1
+                    follow_up_chars += follow_up.chars
+                    evidence = FinalReviewEvidence(
+                        evidence_id=f"final-review-{follow_up.evidence.segment_id}",
+                        kind=(
+                            FinalReviewEvidenceKind.METADATA
+                            if call.name is CapabilityName.INSPECT_METADATA
+                            else FinalReviewEvidenceKind.DISCOVERY
+                        ),
+                        content=follow_up.evidence.content,
+                        provenance=follow_up.evidence.provenance,
+                    )
+                    try:
+                        current = replace(
+                            current,
+                            evidence=(*current.evidence, evidence),
+                        )
+                    except (FinalReviewError, ValueError) as exc:
+                        return FinalReviewInvocation(
+                            _blocked(
+                                current,
+                                f"final review follow-up exceeded context bounds: {str(exc)[:800]}",
+                            ),
+                            True,
+                        )
+                    if context_chars(current) > MAX_FINAL_REVIEW_CONTEXT_CHARS:
+                        return FinalReviewInvocation(
+                            _blocked(current, "final review follow-up exceeded context bounds"),
+                            True,
+                        )
+                continue
+
+            payload = turn.structured_output_json
+            if payload is None:
+                return FinalReviewInvocation(
+                    _blocked(
+                        current,
+                        "final review model returned neither a final result nor read-only follow-up",
+                    ),
+                    True,
+                )
+            try:
+                documentation_request = parse_documentation_request(payload, current)
+            except (
+                PlannerValidationError,
+                FinalReviewError,
+                TypeError,
+                ValueError,
+                KeyError,
+            ) as exc:
+                return FinalReviewInvocation(
+                    _blocked(current, f"invalid final review output: {str(exc)[:800]}"),
+                    True,
+                )
+            if documentation_request is not None:
+                if follow_up_calls >= MAX_REVIEW_FOLLOW_UP_CALLS:
+                    return FinalReviewInvocation(
+                        _blocked(current, "final review read-only follow-up budget exhausted"),
+                        True,
+                    )
+                signature = documentation_signature(documentation_request)
+                if signature in seen_calls:
+                    return FinalReviewInvocation(
+                        _blocked(current, "final review repeated the same documentation follow-up"),
+                        True,
+                    )
+                seen_calls.add(signature)
+                remaining = MAX_REVIEW_FOLLOW_UP_CHARS - follow_up_chars
+                if remaining <= 0:
+                    return FinalReviewInvocation(
+                        _blocked(current, "final review read-only evidence budget exhausted"),
+                        True,
+                    )
+                try:
+                    result = await documentation.lookup(
+                        documentation_request,
+                        operation_controls,
+                    )
+                except asyncio.CancelledError:
+                    raise
+                except DocumentationDependencyError as exc:
+                    return FinalReviewInvocation(
+                        _blocked(
+                            current,
+                            "required exact-version official documentation dependency is unavailable: "
+                            f"{str(exc)[:800]}",
+                        ),
+                        True,
+                    )
+                except DocumentationEvidenceError as exc:
+                    return FinalReviewInvocation(
+                        _blocked(
+                            current,
+                            f"required exact-version official documentation is invalid: {str(exc)[:800]}",
+                        ),
+                        True,
+                    )
+                follow_up_calls += 1
+                if result.status is not DocumentationStatus.SUCCEEDED:
+                    detail = result.message or result.status.value
+                    return FinalReviewInvocation(
+                        _blocked(
+                            current,
+                            "required exact-version official documentation lookup failed: "
+                            f"{result.status.value}: {detail[:800]}",
+                        ),
+                        True,
+                    )
+                current, added_chars, append_problem = append_documentation_evidence(
+                    current,
+                    result.snippets,
+                    max_chars=remaining,
+                )
+                if append_problem is not None:
+                    return FinalReviewInvocation(
+                        _blocked(current, append_problem),
+                        True,
+                    )
+                follow_up_chars += added_chars
+                continue
+
+            try:
+                parsed = parse_final_review_output(payload, current)
+            except (TypeError, ValueError, KeyError) as exc:
+                return FinalReviewInvocation(
+                    _blocked(current, f"invalid final review output: {str(exc)[:800]}"),
+                    True,
+                )
+            return FinalReviewInvocation(parsed, model_turn_consumed)
+
+
+__all__ = ["DocumentationFinalReviewer"]
