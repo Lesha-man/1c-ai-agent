@@ -11,8 +11,8 @@ import pytest
 from agent.executor import CodeExecutor
 from agent.final_review_runtime import (
     FinalReviewAcceptanceVerifier,
-    FinalReviewGate,
     FinalReviewer,
+    FinalReviewGate,
     build_final_review_candidate,
     final_review_report_payload,
 )

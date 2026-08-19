@@ -10,8 +10,8 @@ from agent._planner_types import Plan
 from agent.executor import CodeExecutor
 from agent.final_review import FinalReviewDecision
 from agent.final_review_runtime import (
-    FinalReviewGate,
     FinalReviewer,
+    FinalReviewGate,
     build_final_review_candidate,
     final_review_report_payload,
 )
@@ -218,10 +218,7 @@ async def test_final_review_finding_returns_stable_failed_signal_for_repair() ->
     assert f"failure_signature={result.report.failure_signature}" in (
         result.report.state.attempts[-1].failure_diagnosis or ""
     )
-    assert any(
-        item.source == "agent.final-review.finding"
-        for item in result.report.state.evidence
-    )
+    assert any(item.source == "agent.final-review.finding" for item in result.report.state.evidence)
 
 
 @pytest.mark.asyncio
@@ -288,9 +285,7 @@ async def test_candidate_uses_cumulative_task_diff_not_attempt_union() -> None:
     )
 
     assert candidate.changed_resources == (PATH.value,)
-    diff = next(
-        item for item in candidate.evidence if item.evidence_id == "final-review-diff"
-    )
+    diff = next(item for item in candidate.evidence if item.evidence_id == "final-review-diff")
     payload = json.loads(diff.content)
     assert payload["stats"][0]["path"] == PATH.value
     assert payload["current_resources"][0]["current_sha256"]

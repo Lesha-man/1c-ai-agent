@@ -5,7 +5,6 @@ import hashlib
 import json
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
-from typing import Any
 
 from tools.model import ModelControls, ModelGateway
 from tools.onec import DEFAULT_CONTROLS, OperationControls
@@ -214,9 +213,7 @@ class FinalReviewGate:
                 False,
             )
 
-        round_number = 1 + sum(
-            item.source == _REVIEW_DECISION_SOURCE for item in state.evidence
-        )
+        round_number = 1 + sum(item.source == _REVIEW_DECISION_SOURCE for item in state.evidence)
         if round_number > self._max_review_rounds:
             reason = "final review round budget exhausted before completion"
             blocked = _context_blocked_report(state, reason, now=now)
@@ -258,10 +255,7 @@ class FinalReviewGate:
                 mutation_target=self._mutation_target,
             )
         except (FinalReviewError, WorkspaceError, ValueError) as exc:
-            reason = (
-                "final review candidate changed while review was running: "
-                f"{str(exc)[:1000]}"
-            )
+            reason = f"final review candidate changed while review was running: {str(exc)[:1000]}"
             stale = _blocked_result(candidate, reason)
             recorded = record_final_review(
                 state,
@@ -550,9 +544,7 @@ def build_final_review_candidate(
             FinalReviewEvidence(
                 f"supporting-{index}-{digest}",
                 _supporting_kind(item.source),
-                (
-                    f"durable_evidence_id={item.evidence_id}; summary={item.summary}"
-                )[:1_500],
+                (f"durable_evidence_id={item.evidence_id}; summary={item.summary}")[:1_500],
                 f"{item.source}:{item.artifact_ref or 'durable-state'}",
             )
         )
@@ -567,9 +559,7 @@ def build_final_review_candidate(
         truncated=bool(reasons),
         truncation_reasons=reasons,
     )
-    context_chars = sum(
-        len(item.content) + len(item.provenance) for item in candidate.evidence
-    )
+    context_chars = sum(len(item.content) + len(item.provenance) for item in candidate.evidence)
     if context_chars > MAX_FINAL_REVIEW_CONTEXT_CHARS:
         raise FinalReviewError("final-review candidate exceeds the total context bound")
     return candidate
@@ -633,13 +623,9 @@ def final_review_report_payload(
     *,
     stage_usage: Mapping[str, object] | None = None,
 ) -> dict[str, object]:
-    decisions = [
-        item for item in state.evidence if item.source == _REVIEW_DECISION_SOURCE
-    ]
+    decisions = [item for item in state.evidence if item.source == _REVIEW_DECISION_SOURCE]
     findings = [item for item in state.evidence if item.source == _REVIEW_FINDING_SOURCE]
-    context_blocks = [
-        item for item in state.evidence if item.source == _REVIEW_CONTEXT_SOURCE
-    ]
+    context_blocks = [item for item in state.evidence if item.source == _REVIEW_CONTEXT_SOURCE]
     verdict = "not_run"
     if decisions:
         verdict = decisions[-1].evidence_id.rsplit(":", 1)[-1]
@@ -812,11 +798,7 @@ def _review_precondition_failure(
         return "final review report/state identity is stale"
     if report.completed:
         return "final review cannot run after task completion"
-    required = {
-        (item.criterion_id, item.revision)
-        for item in state.acceptance_criteria
-        if item.required
-    }
+    required = {(item.criterion_id, item.revision) for item in state.acceptance_criteria if item.required}
     if not required or any(
         item.result is not CriterionResult.PASSED
         for item in state.acceptance_criteria

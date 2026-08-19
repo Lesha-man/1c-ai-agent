@@ -29,7 +29,7 @@ from .final_review import (
     build_final_review_request,
     parse_final_review_output,
 )
-from .final_review_runtime import FinalReviewInvocation, FinalReviewer
+from .final_review_runtime import FinalReviewer, FinalReviewInvocation
 
 _MAX_FOLLOW_UP_CALLS = 2
 _MAX_FOLLOW_UP_CHARS = 12_000
@@ -41,9 +41,7 @@ _READ_ONLY_REVIEW_TOOLS = frozenset(
         CapabilityName.INSPECT_METADATA,
     }
 )
-_FINDING_REPAIR_MARKER = (
-    "final_review=final adversarial review found blocking correctness defects"
-)
+_FINDING_REPAIR_MARKER = "final_review=final adversarial review found blocking correctness defects"
 
 
 class ReadOnlyFinalReviewer(FinalReviewer):
@@ -209,8 +207,7 @@ class ReadOnlyFinalReviewer(FinalReviewer):
                             True,
                         )
                     context_chars = sum(
-                        len(item.content) + len(item.provenance)
-                        for item in current.evidence
+                        len(item.content) + len(item.provenance) for item in current.evidence
                     )
                     if context_chars > MAX_FINAL_REVIEW_CONTEXT_CHARS:
                         return FinalReviewInvocation(
@@ -267,8 +264,7 @@ def _material_repair_problem(
     if not isinstance(latest, dict) or any(not isinstance(item, dict) for item in previous):
         return "final re-review attempt history is malformed"
     if not any(
-        _FINDING_REPAIR_MARKER in str(item.get("failure_diagnosis") or "")
-        for item in previous
+        _FINDING_REPAIR_MARKER in str(item.get("failure_diagnosis") or "") for item in previous
     ):
         return "final re-review is allowed only after an actionable finding caused repair"
     if _FINDING_REPAIR_MARKER in str(latest.get("failure_diagnosis") or ""):
