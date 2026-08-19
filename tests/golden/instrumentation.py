@@ -157,7 +157,7 @@ class SessionTelemetry:
         values = self.documentation_consumed_by_sha256.get(content_sha256, set())
         return tuple(sorted(values))
 
-    def model_stage_payload(self) -> dict[str, dict[str, object]]:
+    def model_stage_payload(self) -> dict[str, Mapping[str, object]]:
         return {
             stage.value: self.model_stages.get(stage, ModelTelemetry()).payload()
             for stage in MODEL_STAGES
