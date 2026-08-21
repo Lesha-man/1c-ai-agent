@@ -154,7 +154,7 @@ class ProxyConfig:
     openai_proxy_url: str | None = field(repr=False)
 
     @classmethod
-    def from_environ(cls) -> "ProxyConfig":
+    def from_environ(cls) -> ProxyConfig:
         token = _required_text("PAID_PROXY_TOKEN")
         ready_file = Path(_required_text("PAID_PROXY_READY_FILE"))
         limits = ProxyLimits(

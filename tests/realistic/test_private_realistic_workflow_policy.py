@@ -65,8 +65,9 @@ def test_candidate_install_happens_before_trusted_policy_and_private_source() ->
 def test_workflow_builds_run_owned_runtime_without_manual_config() -> None:
     text = WORKFLOW.read_text(encoding="utf-8")
     runtime = text[
-        text.index("- name: Prepare trusted run-owned Product Alpha runtime") :
-        text.index("- name: Prepare sole realistic source from owner CF")
+        text.index("- name: Prepare trusted run-owned Product Alpha runtime") : text.index(
+            "- name: Prepare sole realistic source from owner CF"
+        )
     ]
     run = text[text.index("- name: Run candidate through trusted private-source broker") :]
 
@@ -104,18 +105,24 @@ def test_paid_workflow_uploads_only_sanitized_summary_and_cleans_local_state() -
 def test_workflow_passes_proxy_only_to_trusted_broker_boundary() -> None:
     text = WORKFLOW.read_text(encoding="utf-8")
     run = text[
-        text.index("- name: Run candidate through trusted private-source broker") :
-        text.index("- name: Remove run-owned Product Alpha runtime")
+        text.index("- name: Run candidate through trusted private-source broker") : text.index(
+            "- name: Remove run-owned Product Alpha runtime"
+        )
     ]
     assert "OPENAI_PROXY_URL: ${{ secrets.OPENAI_PROXY_URL }}" in run
     assert "PAID_PROXY_OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}" in run
     assert "-ConfigPath $env:PRIVATE_REALISTIC_CONFIG" in run
-    assert "OPENAI_PROXY_URL" not in WORKFLOW.read_text(encoding="utf-8")[: text.index(
-        "- name: Run candidate through trusted private-source broker"
-    )]
+    assert (
+        "OPENAI_PROXY_URL"
+        not in WORKFLOW.read_text(encoding="utf-8")[
+            : text.index("- name: Run candidate through trusted private-source broker")
+        ]
+    )
 
 
-def test_trusted_runner_keeps_real_keys_proxy_and_private_source_out_of_candidate_contract() -> None:
+def test_trusted_runner_keeps_real_keys_proxy_and_private_source_out_of_candidate_contract() -> (
+    None
+):
     text = RUNNER.read_text(encoding="utf-8")
     assert '$ExpectedProfile = "owner-real-cf"' in text
     assert "C:\\1c-ai-sources\\1Cv8.cf" in text
