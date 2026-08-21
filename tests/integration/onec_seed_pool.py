@@ -257,7 +257,9 @@ class RunOwnedSeedStore:
         try:
             actual = tree_manifest(path)
         except (OSError, SeedError) as exc:
-            raise SeedError(f"seed candidate path for {name!r} is unsafe or unreadable") from exc
+            raise SeedError(
+                f"seed candidate path for {name!r} is unsafe or unreadable"
+            ) from exc
         return actual == self._records[name]
 
     def replace_matching(self, expected: str, replacement: str, path: Path) -> bool:

@@ -43,27 +43,6 @@ A zero process exit is not accepted by itself: each batch phase must also produc
 
 Real integration coverage also exercises controlled assertion failure, forced owned-process timeout, diagnostic/run-path overlap, pre-existing run-root refusal, and filesystem-root refusal. Failure/timeout cases must preserve diagnostics and remove their run-specific directory; unsafe paths are rejected before mutation.
 
-## Session-owned CI preparation
-
-The full `integration and onec` pytest session may reuse **immutable preparation**, but never a live mutable TEST infobase.
-
-`tests/integration/onec_seed_pool.py` builds run-owned seeds lazily during the current pytest/CI session:
-
-- `onec-empty`: one fresh empty file infobase;
-- `onec-loaded`: an exact clone of the empty seed with `fixtures/onec/TestConfiguration` loaded;
-- `onec-ready`: an exact clone of the loaded seed after the baseline `UpdateDBCfg`;
-- the pinned `cc-1c-skills` + Enterprise web-test runtime prepared by `prepare-enterprise-web-test.ps1`.
-
-Every consumer still receives a distinct directory clone. Before a seed is reused, the harness fingerprints the complete directory tree by relative names and exact file bytes. A missing, changed or uncopyable seed fails closed. A consumer path must be explicitly registered under the current pytest temporary root or the repository-owned `.tmp-integration` test root; the seed helper never deletes that consumer root and removes only clone directories it created.
-
-The seed substitution is intentionally narrow. It applies only to the exact repository fixture and only while the target still matches the preceding immutable seed profile. A generated managed-form/metadata fixture, extension baseline, already-mutated infobase, or any unknown source falls through to the original real `CREATEINFOBASE` / `LoadConfigFromFiles` / `UpdateDBCfg` path. The dedicated fixture-lifecycle tests in `test_onec_fixture.py` are not seed-routed, so create/load/failure/timeout/cleanup acceptance remains real on every full gate.
-
-Enterprise dependencies are also cloned per consuming test. Publication name, port, Apache copy, browser session, infobase and other mutable runtime state remain test-owned; only the expensive pinned dependency preparation is shared immutably within the same CI run.
-
-The session seed root is never a cross-run cache. Pytest teardown re-verifies every seed before deleting the seed root, and a cleanup/verification failure fails the gate. `onec-smoke-results/fixture/seed-session/seed-session-summary.json` records only fingerprints, counts, byte totals and build/clone timings—no customer paths or configuration contents.
-
-The workflow runs the unchanged full real-1C marker set and adds `pytest --durations=10`. `summary.txt` records total integration wall time and the slowest test phases; timing is telemetry only and is never a flaky pass/fail threshold.
-
 ## Timing evidence
 
 The first green real-1C run on the configured Windows runner (`onec-ci`, 1C 8.3.27.1644) recorded these batch timings on PR #36 head `310b8ade74d8ae477fe2c9bc83114b06eac0bffb`:

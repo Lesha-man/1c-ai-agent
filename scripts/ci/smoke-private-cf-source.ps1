@@ -125,7 +125,25 @@ function Invoke-OwnedProcess {
             [void]$process.WaitForExit(5000)
             throw "$Name timed out."
         }
-        return $process.ExitCode
+
+        # PowerShell 5.1 can return from the timed wait before the Process wrapper has
+        # refreshed all terminal state. Finalize and refresh explicitly so a successful
+        # native 1C batch cannot be misclassified as a blank process exit code.
+        $process.WaitForExit()
+        $process.Refresh()
+        if (-not $process.HasExited) {
+            throw "$Name completed its timed wait without a finalized process state."
+        }
+        try {
+            $exitCode = $process.ExitCode
+        }
+        catch {
+            throw "$Name completed but its process exit code is unavailable: $($_.Exception.Message)"
+        }
+        if ($null -eq $exitCode) {
+            throw "$Name completed but its process exit code is unavailable."
+        }
+        return [int]$exitCode
     }
     finally {
         $watch.Stop()
