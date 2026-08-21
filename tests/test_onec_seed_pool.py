@@ -199,10 +199,10 @@ def test_loaded_module_accepts_pytest_bare_module_name(
 def test_loaded_module_uses_exact_file_for_synthetic_pytest_name(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    qualified = "tests.integration.test_enterprise_real_1c"
-    stem = "test_enterprise_real_1c"
+    qualified = "tests.integration.test_synthetic_seed_consumer"
+    stem = "test_synthetic_seed_consumer"
     expected = ROOT / "tests" / "integration" / f"{stem}.py"
-    synthetic = "pytest.synthetic.enterprise_acceptance"
+    synthetic = "pytest.synthetic.seed_consumer"
     module = ModuleType(synthetic)
     module.__file__ = str(expected)
     monkeypatch.delitem(sys.modules, qualified, raising=False)
