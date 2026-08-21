@@ -87,16 +87,35 @@ def test_candidate_dependency_code_is_isolated_from_private_self_hosted_runner()
 def test_preflight_mirrors_non_paid_candidate_trusted_runtime_source_order() -> None:
     text = _workflow()
     isolated = text.index("- name: Checkout exact candidate for isolated dependency preparation")
-    install = text.index("- name: Install candidate dependencies without private source or paid credentials")
+    install = text.index(
+        "- name: Install candidate dependencies without private source or paid credentials"
+    )
     private_job = text.index("  preflight:")
-    candidate = text.index("- name: Checkout exact candidate before private source access", private_job)
+    candidate = text.index(
+        "- name: Checkout exact candidate before private source access", private_job
+    )
     guard = text.index("- name: Require clean trusted-policy destination", candidate)
-    trusted = text.index("- name: Checkout trusted default-branch policy after candidate checkout", guard)
+    trusted = text.index(
+        "- name: Checkout trusted default-branch policy after candidate checkout", guard
+    )
     runtime = text.index("- name: Prepare trusted run-owned Product Alpha runtime", trusted)
-    recheck = text.index("- name: Reconfirm exact current PR head before private source access", runtime)
+    recheck = text.index(
+        "- name: Reconfirm exact current PR head before private source access", runtime
+    )
     source = text.index("- name: Prepare sole realistic source from owner CF", recheck)
     validate = text.index("- name: Validate prepared source integrity without paid broker", source)
-    assert isolated < install < private_job < candidate < guard < trusted < runtime < recheck < source < validate
+    assert (
+        isolated
+        < install
+        < private_job
+        < candidate
+        < guard
+        < trusted
+        < runtime
+        < recheck
+        < source
+        < validate
+    )
     assert text.count("ref: ${{ needs.authorize.outputs.candidate_sha }}") >= 2
     assert "ref: ${{ needs.authorize.outputs.trusted_sha }}" in text
     assert "PRIVATE_CF_PROFILE: owner-real-cf" in text
@@ -165,16 +184,16 @@ def test_preflight_has_independent_idempotent_prepared_run_cleanup_barrier() -> 
     assert '@("prepared-run-cleanup", $env:PREPARED_CLEANUP)' in workflow
     assert "'prepared-run-cleanup'" in workflow
 
-    classifier = workflow[workflow.index("# Cleanup failures take precedence") : workflow.index("  report:")]
-    assert classifier.index('prepared-run-cleanup') < classifier.index('prepared-source-integrity')
+    classifier = workflow[
+        workflow.index("# Cleanup failures take precedence") : workflow.index("  report:")
+    ]
+    assert classifier.index("prepared-run-cleanup") < classifier.index("prepared-source-integrity")
 
     cleanup_only = validator.index("if ($CleanupOnly) {")
     lifecycle = validator.index("try {", cleanup_only)
     product = validator.index("if ($ProductCommit -notmatch", lifecycle)
     assert cleanup_only < lifecycle < product
-    cleanup_function = validator[
-        validator.index("function Remove-OwnedPreparedRun") : cleanup_only
-    ]
+    cleanup_function = validator[validator.index("function Remove-OwnedPreparedRun") : cleanup_only]
     assert "if (-not (Test-Path -LiteralPath $run))" in cleanup_function
     assert "Assert-OwnedPreparedRunPresent $run $RunnerTemp" in cleanup_function
 
@@ -182,14 +201,18 @@ def test_preflight_has_independent_idempotent_prepared_run_cleanup_barrier() -> 
 def test_validator_binds_cleanup_root_before_fallible_candidate_checks() -> None:
     text = _validator()
     run_root = text.index(
-        '$runRoot = Resolve-PreparedRunPath ([string]$prepared.run_root) $runnerTemp'
+        "$runRoot = Resolve-PreparedRunPath ([string]$prepared.run_root) $runnerTemp"
     )
     cleanup_only = text.index("if ($CleanupOnly) {", run_root)
     lifecycle = text.index("try {", cleanup_only)
     owned = text.index("Assert-OwnedPreparedRunPresent $runRoot $runnerTemp", lifecycle)
     product = text.index("if ($ProductCommit -notmatch", lifecycle)
-    candidate = text.index('$candidate = Assert-RealDirectory $CandidateRoot "candidate checkout"', lifecycle)
-    runtime = text.index("$runtime = Get-Content -LiteralPath $config -Raw | ConvertFrom-Json", lifecycle)
+    candidate = text.index(
+        '$candidate = Assert-RealDirectory $CandidateRoot "candidate checkout"', lifecycle
+    )
+    runtime = text.index(
+        "$runtime = Get-Content -LiteralPath $config -Raw | ConvertFrom-Json", lifecycle
+    )
     cleanup = text.index("Remove-OwnedPreparedRun $runRoot $runnerTemp", lifecycle)
     assert run_root < cleanup_only < lifecycle < owned < product < candidate < runtime < cleanup
     assert text.index("if ($null -ne $cleanupFailure)") < text.index("if ($null -ne $failure)")
@@ -200,7 +223,7 @@ def test_preflight_validates_materialized_infobase_source_and_runtime_contract()
     assert '$ExpectedProfile = "owner-real-cf"' in text
     assert r"$ExpectedCfPath = [IO.Path]::GetFullPath('C:\1c-ai-sources\1Cv8.cf')" in text
     assert "[int]$prepared.schema_version -ne 1" in text
-    assert '[string]$prepared.profile -ne $ExpectedProfile' in text
+    assert "[string]$prepared.profile -ne $ExpectedProfile" in text
     assert '"1Cv8.1CD"' in text
     assert '"Configuration.xml"' in text
     assert '[string]$runtime.provider -ne "openai"' in text
