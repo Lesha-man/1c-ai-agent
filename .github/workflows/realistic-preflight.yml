@@ -312,6 +312,16 @@ jobs:
               -ProductCommit $env:PRODUCT_COMMIT `
               -PreparedManifest $env:PRIVATE_CF_PREP_MANIFEST
 
+      - name: Ensure prepared private CF run cleanup
+        id: prepared_cleanup
+        if: always() && env.PRIVATE_CF_PREP_MANIFEST != ''
+        shell: powershell
+        run: |
+          $ErrorActionPreference = "Stop"
+          & .\.trusted-policy\scripts\ci\validate-private-realistic-preflight.ps1 `
+              -PreparedManifest $env:PRIVATE_CF_PREP_MANIFEST `
+              -CleanupOnly
+
       - name: Remove run-owned Product Alpha runtime
         id: runtime_cleanup
         if: always() && env.PRIVATE_REALISTIC_RUNTIME_ROOT != ''
@@ -364,6 +374,7 @@ jobs:
           HEAD_RECHECK: ${{ steps.head_recheck.outcome }}
           PRIVATE_SOURCE: ${{ steps.private_source.outcome }}
           VALIDATE: ${{ steps.validate.outcome }}
+          PREPARED_CLEANUP: ${{ steps.prepared_cleanup.outcome }}
           RUNTIME_CLEANUP: ${{ steps.runtime_cleanup.outcome }}
           PREP_CLEANUP: ${{ steps.prep_cleanup.outcome }}
         run: |
@@ -377,6 +388,7 @@ jobs:
               @("head-recheck", $env:HEAD_RECHECK),
               @("private-source", $env:PRIVATE_SOURCE),
               @("prepared-source-integrity", $env:VALIDATE),
+              @("prepared-run-cleanup", $env:PREPARED_CLEANUP),
               @("runtime-cleanup", $env:RUNTIME_CLEANUP),
               @("preparation-cleanup", $env:PREP_CLEANUP)
           )
@@ -443,6 +455,7 @@ jobs:
               'head-recheck',
               'private-source',
               'prepared-source-integrity',
+              'prepared-run-cleanup',
               'runtime-cleanup',
               'preparation-cleanup',
               'runner-or-job',

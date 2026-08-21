@@ -1,8 +1,9 @@
 param(
-    [Parameter(Mandatory = $true)][string]$CandidateRoot,
-    [Parameter(Mandatory = $true)][string]$ConfigPath,
-    [Parameter(Mandatory = $true)][string]$ProductCommit,
-    [Parameter(Mandatory = $true)][string]$PreparedManifest
+    [string]$CandidateRoot = "",
+    [string]$ConfigPath = "",
+    [string]$ProductCommit = "",
+    [Parameter(Mandatory = $true)][string]$PreparedManifest,
+    [switch]$CleanupOnly
 )
 
 $ErrorActionPreference = "Stop"
@@ -31,6 +32,21 @@ function Assert-ContainedPath {
         throw "$Label is outside its trusted root."
     }
     return $full
+}
+
+function Resolve-PreparedRunPath {
+    param([string]$Path, [string]$RunnerTemp)
+    $run = Assert-ContainedPath $Path $RunnerTemp "prepared run root"
+    $temp = (Get-FullPath $RunnerTemp "RUNNER_TEMP").TrimEnd('\', '/')
+    $parent = [IO.Path]::GetDirectoryName($run.TrimEnd('\', '/'))
+    $leaf = [IO.Path]::GetFileName($run.TrimEnd('\', '/'))
+    if (-not [string]::Equals($parent, $temp, [StringComparison]::OrdinalIgnoreCase)) {
+        throw "Prepared run root must be a direct child of RUNNER_TEMP."
+    }
+    if ($leaf -notmatch '^private-cf-[0-9a-f]{32}$') {
+        throw "Prepared run root does not match the trusted run naming contract."
+    }
+    return $run
 }
 
 function Assert-RealDirectory {
@@ -88,12 +104,9 @@ function Get-TreeFingerprint {
     }
 }
 
-function Remove-OwnedPreparedRun {
+function Assert-OwnedPreparedRunPresent {
     param([string]$RunRoot, [string]$RunnerTemp)
-    if (-not (Test-Path -LiteralPath $RunRoot)) {
-        return
-    }
-    $run = Assert-ContainedPath $RunRoot $RunnerTemp "private CF prepared run"
+    $run = Resolve-PreparedRunPath $RunRoot $RunnerTemp
     $item = Get-Item -LiteralPath $run -Force -ErrorAction Stop
     if (-not $item.PSIsContainer -or ($item.Attributes -band $ReparsePoint)) {
         throw "Private CF prepared run is unsafe."
@@ -108,13 +121,23 @@ function Remove-OwnedPreparedRun {
         throw "Private CF prepared run ownership marker is invalid."
     }
     [void](Get-TreeFingerprint $run)
+    return $run
+}
+
+function Remove-OwnedPreparedRun {
+    param([string]$RunRoot, [string]$RunnerTemp)
+    $run = Resolve-PreparedRunPath $RunRoot $RunnerTemp
+    if (-not (Test-Path -LiteralPath $run)) {
+        return
+    }
+    [void](Assert-OwnedPreparedRunPresent $run $RunnerTemp)
     Remove-Item -LiteralPath $run -Recurse -Force -ErrorAction Stop
 }
 
-# The trusted preparation script writes the local manifest before it defers cleanup.
-# Resolve only the minimum cleanup identity first. Once a contained run root is known,
-# every remaining validation is inside the lifecycle try/finally so a validation error
-# cannot strand the preserved disposable TEST/source on the self-hosted runner.
+# The trusted preparation script writes this local manifest only after a disposable
+# TEST/source run has been fully prepared. Resolve the cleanup identity before any
+# candidate-owned checks so both normal validation and the independent workflow
+# cleanup barrier can safely reclaim the preserved run.
 $runnerTemp = Assert-RealDirectory $env:RUNNER_TEMP "RUNNER_TEMP"
 $manifestPath = Get-FullPath $PreparedManifest "prepared private CF manifest"
 $manifestItem = Get-Item -LiteralPath $manifestPath -Force -ErrorAction Stop
@@ -122,11 +145,28 @@ if ($manifestItem.PSIsContainer -or ($manifestItem.Attributes -band $ReparsePoin
     throw "Prepared private CF manifest must be a real file."
 }
 $prepared = Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json
-$runRoot = Assert-ContainedPath ([string]$prepared.run_root) $runnerTemp "prepared run root"
+if ([int]$prepared.schema_version -ne 1) {
+    throw "Prepared private CF manifest schema is not trusted."
+}
+if ([string]$prepared.profile -ne $ExpectedProfile) {
+    throw "Prepared private CF profile is not trusted."
+}
+$runRoot = Resolve-PreparedRunPath ([string]$prepared.run_root) $runnerTemp
+
+if ($CleanupOnly) {
+    Remove-OwnedPreparedRun $runRoot $runnerTemp
+    Write-Host "Trusted unpaid realistic preflight prepared-run cleanup completed."
+    return
+}
+
 $failure = $null
 $cleanupFailure = $null
 
 try {
+    # Full validation requires the preserved run to be present. This check stays
+    # inside the lifecycle block so even a damaged run still reaches cleanup.
+    [void](Assert-OwnedPreparedRunPresent $runRoot $runnerTemp)
+
     if ($ProductCommit -notmatch '^[0-9a-f]{40}$') {
         throw "ProductCommit must be one full lowercase 40-hex SHA."
     }
@@ -155,9 +195,6 @@ try {
         throw "Trusted runtime config cannot be candidate-owned."
     }
 
-    if ([string]$prepared.profile -ne $ExpectedProfile) {
-        throw "Prepared private CF profile is not trusted."
-    }
     $cfHash = ([string]$prepared.cf_sha256).ToLowerInvariant()
     if ($cfHash -notmatch '^[0-9a-f]{64}$') {
         throw "Prepared private CF hash is malformed."

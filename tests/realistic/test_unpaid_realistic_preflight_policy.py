@@ -113,24 +113,59 @@ def test_preflight_cleanup_is_run_owned_and_fail_closed() -> None:
     assert "IO.FileAttributes]::ReparsePoint" in text
     assert "if: always() && env.PRIVATE_REALISTIC_RUNTIME_ROOT != ''" in text
     assert "if: always() && env.PRIVATE_CF_PREP_ROOT != ''" in text
+    assert "if: always() && env.PRIVATE_CF_PREP_MANIFEST != ''" in text
     assert "Remove-OwnedPreparedRun $runRoot $runnerTemp" in validator
     assert "Private CF prepared run ownership marker is invalid" in validator
     assert "Assert-ContainedPath" in validator
     assert "Get-TreeFingerprint" in validator
+    assert "Resolve-PreparedRunPath" in validator
+    assert "must be a direct child of RUNNER_TEMP" in validator
+    assert "^private-cf-[0-9a-f]{32}$" in validator
     assert validator.count("Get-FileHash -LiteralPath $ExpectedCfPath -Algorithm SHA256") == 2
+
+
+def test_preflight_has_independent_idempotent_prepared_run_cleanup_barrier() -> None:
+    workflow = _workflow()
+    validator = _validator()
+    validate = workflow.index("- name: Validate prepared source integrity without paid broker")
+    cleanup = workflow.index("- name: Ensure prepared private CF run cleanup")
+    runtime_cleanup = workflow.index("- name: Remove run-owned Product Alpha runtime")
+    prep_cleanup = workflow.index("- name: Remove local preparation diagnostics")
+    assert validate < cleanup < runtime_cleanup < prep_cleanup
+    cleanup_step = workflow[cleanup:runtime_cleanup]
+    assert "id: prepared_cleanup" in cleanup_step
+    assert "if: always() && env.PRIVATE_CF_PREP_MANIFEST != ''" in cleanup_step
+    assert "validate-private-realistic-preflight.ps1" in cleanup_step
+    assert "-PreparedManifest $env:PRIVATE_CF_PREP_MANIFEST" in cleanup_step
+    assert "-CleanupOnly" in cleanup_step
+    assert "PREPARED_CLEANUP: ${{ steps.prepared_cleanup.outcome }}" in workflow
+    assert '@("prepared-run-cleanup", $env:PREPARED_CLEANUP)' in workflow
+    assert "'prepared-run-cleanup'" in workflow
+
+    cleanup_only = validator.index("if ($CleanupOnly) {")
+    lifecycle = validator.index("try {", cleanup_only)
+    product = validator.index("if ($ProductCommit -notmatch", lifecycle)
+    assert cleanup_only < lifecycle < product
+    cleanup_function = validator[
+        validator.index("function Remove-OwnedPreparedRun") : cleanup_only
+    ]
+    assert "if (-not (Test-Path -LiteralPath $run))" in cleanup_function
+    assert "Assert-OwnedPreparedRunPresent $run $RunnerTemp" in cleanup_function
 
 
 def test_validator_binds_cleanup_root_before_fallible_candidate_checks() -> None:
     text = _validator()
     run_root = text.index(
-        '$runRoot = Assert-ContainedPath ([string]$prepared.run_root) $runnerTemp "prepared run root"'
+        '$runRoot = Resolve-PreparedRunPath ([string]$prepared.run_root) $runnerTemp'
     )
-    lifecycle = text.index("try {", run_root)
+    cleanup_only = text.index("if ($CleanupOnly) {", run_root)
+    lifecycle = text.index("try {", cleanup_only)
+    owned = text.index("Assert-OwnedPreparedRunPresent $runRoot $runnerTemp", lifecycle)
     product = text.index("if ($ProductCommit -notmatch", lifecycle)
     candidate = text.index('$candidate = Assert-RealDirectory $CandidateRoot "candidate checkout"', lifecycle)
     runtime = text.index("$runtime = Get-Content -LiteralPath $config -Raw | ConvertFrom-Json", lifecycle)
     cleanup = text.index("Remove-OwnedPreparedRun $runRoot $runnerTemp", lifecycle)
-    assert run_root < lifecycle < product < candidate < runtime < cleanup
+    assert run_root < cleanup_only < lifecycle < owned < product < candidate < runtime < cleanup
     assert text.index("if ($null -ne $cleanupFailure)") < text.index("if ($null -ne $failure)")
 
 
@@ -138,6 +173,8 @@ def test_preflight_validates_materialized_infobase_source_and_runtime_contract()
     text = _validator()
     assert '$ExpectedProfile = "owner-real-cf"' in text
     assert r"$ExpectedCfPath = [IO.Path]::GetFullPath('C:\1c-ai-sources\1Cv8.cf')" in text
+    assert "[int]$prepared.schema_version -ne 1" in text
+    assert '[string]$prepared.profile -ne $ExpectedProfile' in text
     assert '"1Cv8.1CD"' in text
     assert '"Configuration.xml"' in text
     assert '[string]$runtime.provider -ne "openai"' in text
