@@ -8,9 +8,11 @@ SCRIPT = ROOT / "scripts" / "ci" / "smoke-private-cf-source.ps1"
 
 def test_private_cf_createinfobase_matches_proven_platform_argument_shape() -> None:
     text = SCRIPT.read_text(encoding="utf-8")
-    create = text[text.index('$phase = "00-create-infobase"') : text.index(
-        'Invoke-DesignerPhase "10-load-cf"'
-    )]
+    create = text[
+        text.index('$phase = "00-create-infobase"') : text.index(
+            'Invoke-DesignerPhase "10-load-cf"'
+        )
+    ]
 
     assert '"/Out", $createLog' in create
     assert '"/DumpResult", $createResult' in create
@@ -27,8 +29,12 @@ def test_private_cf_createinfobase_diagnostics_are_copied_before_owned_cleanup()
             "function Remove-OwnedRunRoot"
         )
     ]
-    catch = text[text.index("catch {", text.index("try {", text.index("$beforeHash"))) : text.index("finally {")]
+    copy_call = text.index("Copy-CreateInfobaseDiagnostics", text.index("try {"))
+    catch_start = text.rfind("catch {", 0, copy_call)
+    finally_start = text.index("finally {", copy_call)
+    catch = text[catch_start:finally_start]
 
+    assert catch_start >= 0
     assert '"00-create-infobase.log"' in copier
     assert '"00-create-infobase.result"' in copier
     assert "Copy-Item -LiteralPath $source" in copier
