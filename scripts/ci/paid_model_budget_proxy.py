@@ -435,18 +435,20 @@ def _enforce_provider_policy(
     payload: Mapping[str, object],
     openai_policy: OpenAIRequestPolicy | None,
 ) -> None:
-    if provider != "openai":
+    if openai_policy is not None:
+        if provider != "openai":
+            raise BudgetDenied("provider-policy-mismatch")
+        if payload.get("model") != openai_policy.model:
+            raise BudgetDenied("provider-model-policy-mismatch")
+        reasoning = payload.get("reasoning")
+        if (
+            not isinstance(reasoning, dict)
+            or reasoning.get("effort") != openai_policy.reasoning_effort
+        ):
+            raise BudgetDenied("provider-reasoning-policy-mismatch")
         return
-    if openai_policy is None:
+    if provider == "openai":
         raise BudgetDenied("provider-policy-missing")
-    if payload.get("model") != openai_policy.model:
-        raise BudgetDenied("provider-model-policy-mismatch")
-    reasoning = payload.get("reasoning")
-    if (
-        not isinstance(reasoning, dict)
-        or reasoning.get("effort") != openai_policy.reasoning_effort
-    ):
-        raise BudgetDenied("provider-reasoning-policy-mismatch")
 
 
 def _declared_output_limit(provider: str, payload: Mapping[str, object]) -> int:

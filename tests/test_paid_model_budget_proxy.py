@@ -149,6 +149,22 @@ def test_deepseek_output_limit_is_enforced_too() -> None:
         authority.authorize("deepseek", body)
 
 
+def test_trusted_openai_policy_rejects_provider_switch_to_deepseek() -> None:
+    authority = _authority()
+    body = json.dumps(
+        {"model": "deepseek-chat", "max_tokens": 20, "messages": []},
+        separators=(",", ":"),
+    ).encode("utf-8")
+
+    with pytest.raises(BudgetDenied, match="provider-policy-mismatch"):
+        authority.authorize("deepseek", body)
+
+    snapshot = authority.snapshot()
+    assert snapshot["dispatched_calls"] == 0
+    assert snapshot["prevented_calls"] == 1
+    assert snapshot["charged"] == {"input_tokens": 0, "output_tokens": 0}
+
+
 def test_trusted_budget_authority_rejects_duplicate_output_limit_keys() -> None:
     authority = _authority()
     body = (
