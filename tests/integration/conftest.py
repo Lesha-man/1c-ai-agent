@@ -13,7 +13,6 @@ from uuid import uuid4
 import pytest
 
 from tests.integration.onec_seed_pool import (
-    SeedError,
     close_ci_seed_session,
     configure_ci_seed_session,
     try_materialize_enterprise_runtime,
@@ -21,6 +20,7 @@ from tests.integration.onec_seed_pool import (
 )
 
 ROOT = Path(__file__).resolve().parents[2]
+PREPARE_RUNTIME = ROOT / "scripts" / "ci" / "prepare-enterprise-web-test.ps1"
 
 _SYNC_SETUP_MODULES = (
     "tests.integration.test_acceptance_retry_onec_integration",
@@ -43,18 +43,18 @@ RuntimePrepare = Callable[[object, Path, Path], Awaitable[None]]
 Patch = tuple[ModuleType, str, object]
 
 
-def _loaded_module(name: str) -> ModuleType:
+def _loaded_module(name: str) -> ModuleType | None:
     module = sys.modules.get(name)
-    if not isinstance(module, ModuleType):
-        raise SeedError(f"expected collected integration module is missing: {name}")
-    return module
+    return module if isinstance(module, ModuleType) else None
 
 
 def _patch_helpers() -> list[Patch]:
     patches: list[Patch] = []
     for name in _SYNC_SETUP_MODULES:
         module = _loaded_module(name)
-        original = cast(SyncSetup, getattr(module, "_run_setup_phase"))
+        if module is None:
+            continue
+        original = cast(SyncSetup, module.__dict__["_run_setup_phase"])
 
         @wraps(original)
         def seeded_setup(
@@ -70,37 +70,39 @@ def _patch_helpers() -> list[Patch]:
             _original(executable, arguments, diagnostics, phase)
 
         patches.append((module, "_run_setup_phase", original))
-        setattr(module, "_run_setup_phase", seeded_setup)
+        module.__dict__["_run_setup_phase"] = seeded_setup
 
     enterprise = _loaded_module("tests.integration.test_enterprise_real_1c")
-    async_original = cast(AsyncSetup, getattr(enterprise, "_run_setup_phase"))
+    if enterprise is not None:
+        async_original = cast(AsyncSetup, enterprise.__dict__["_run_setup_phase"])
 
-    @wraps(async_original)
-    async def seeded_async_setup(
-        runner: object,
-        executable: Path,
-        arguments: tuple[str, ...],
-        diagnostics: Path,
-        phase: str,
-    ) -> None:
-        seeded = await asyncio.to_thread(
-            try_seed_setup_phase,
-            executable,
-            arguments,
-            diagnostics,
-            phase,
-        )
-        if seeded:
-            return
-        await async_original(runner, executable, arguments, diagnostics, phase)
+        @wraps(async_original)
+        async def seeded_async_setup(
+            runner: object,
+            executable: Path,
+            arguments: tuple[str, ...],
+            diagnostics: Path,
+            phase: str,
+        ) -> None:
+            seeded = await asyncio.to_thread(
+                try_seed_setup_phase,
+                executable,
+                arguments,
+                diagnostics,
+                phase,
+            )
+            if seeded:
+                return
+            await async_original(runner, executable, arguments, diagnostics, phase)
 
-    patches.append((enterprise, "_run_setup_phase", async_original))
-    setattr(enterprise, "_run_setup_phase", seeded_async_setup)
+        patches.append((enterprise, "_run_setup_phase", async_original))
+        enterprise.__dict__["_run_setup_phase"] = seeded_async_setup
 
-    prepare_script = cast(Path, getattr(enterprise, "PREPARE_RUNTIME"))
     for name in _RUNTIME_MODULES:
         module = _loaded_module(name)
-        original_runtime = cast(RuntimePrepare, getattr(module, "_prepare_runtime"))
+        if module is None:
+            continue
+        original_runtime = cast(RuntimePrepare, module.__dict__["_prepare_runtime"])
 
         @wraps(original_runtime)
         async def seeded_runtime(
@@ -113,7 +115,7 @@ def _patch_helpers() -> list[Patch]:
             seeded = await asyncio.to_thread(
                 try_materialize_enterprise_runtime,
                 run_root,
-                prepare_script,
+                PREPARE_RUNTIME,
                 diagnostics,
             )
             if seeded:
@@ -121,7 +123,7 @@ def _patch_helpers() -> list[Patch]:
             await _original(runner, run_root, diagnostics)
 
         patches.append((module, "_prepare_runtime", original_runtime))
-        setattr(module, "_prepare_runtime", seeded_runtime)
+        module.__dict__["_prepare_runtime"] = seeded_runtime
     return patches
 
 
@@ -153,5 +155,5 @@ def _run_owned_onec_seed_session(
         yield
     finally:
         for module, attribute, original in reversed(patches):
-            setattr(module, attribute, original)
+            module.__dict__[attribute] = original
         close_ci_seed_session()

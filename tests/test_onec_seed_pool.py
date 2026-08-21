@@ -5,6 +5,7 @@ from pathlib import Path
 
 import pytest
 
+from tests.integration import conftest as integration_conftest
 from tests.integration.onec_seed_pool import RunOwnedSeedStore, SeedError
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -70,6 +71,27 @@ def test_seed_destination_requires_explicit_run_owned_root(tmp_path: Path) -> No
     store.close()
 
 
+def test_seed_consumer_rejects_linked_allowlist_root(tmp_path: Path) -> None:
+    actual = tmp_path / "actual-consumers"
+    actual.mkdir()
+    linked = tmp_path / "linked-consumers"
+    try:
+        linked.symlink_to(actual, target_is_directory=True)
+    except OSError:
+        pytest.skip("directory symlink creation is not permitted on this platform")
+
+    store = RunOwnedSeedStore(
+        tmp_path / "seed-store",
+        tmp_path / "diagnostics",
+        allowed_consumer_roots=(linked,),
+    )
+    run = linked / "run"
+    run.mkdir()
+    with pytest.raises(SeedError, match="allowlist root"):
+        store.register_consumer_root(run)
+    store.close()
+
+
 @pytest.mark.parametrize("mode", ["missing", "stale"])
 def test_missing_or_stale_seed_fails_closed(tmp_path: Path, mode: str) -> None:
     store, allowed = _store(tmp_path)
@@ -132,8 +154,16 @@ def test_seed_capture_rejects_symlink(tmp_path: Path) -> None:
     store.close()
 
 
+def test_partial_collection_does_not_require_uncollected_real_onec_modules(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(integration_conftest, "_loaded_module", lambda _name: None)
+
+    assert integration_conftest._patch_helpers() == []
+
+
 def test_onec_workflow_retains_duration_telemetry() -> None:
     text = WORKFLOW.read_text(encoding="utf-8")
-    assert '--durations=10' in text
+    assert "--durations=10" in text
     assert "integration_seconds=" in text
     assert "onec-slowest-tests.txt" in text

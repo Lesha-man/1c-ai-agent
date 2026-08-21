@@ -43,12 +43,22 @@ def _absolute(path: Path) -> Path:
 
 def _is_link(path: Path) -> bool:
     info = path.lstat()
-    return path.is_symlink() or bool(int(getattr(info, "st_file_attributes", 0)) & _REPARSE)
+    attributes = int(getattr(info, "st_file_attributes", 0))
+    return path.is_symlink() or bool(attributes & _REPARSE)
 
 
 def _require_real_directory(path: Path, label: str) -> None:
     if not path.is_dir() or _is_link(path):
         raise SeedError(f"{label} must be a real directory without links/reparse points")
+
+
+def _strict_child(path: Path, parent: Path) -> bool:
+    return path != parent and parent in path.parents
+
+
+def _remove_tree(path: Path) -> None:
+    if path.exists():
+        shutil.rmtree(path, ignore_errors=False)
 
 
 def tree_manifest(root: Path) -> TreeManifest:
@@ -57,7 +67,7 @@ def tree_manifest(root: Path) -> TreeManifest:
     digest = hashlib.sha256()
     file_count = 0
     total_bytes = 0
-    for item in sorted(root.rglob("*"), key=lambda p: p.relative_to(root).as_posix()):
+    for item in sorted(root.rglob("*"), key=lambda path: path.relative_to(root).as_posix()):
         if _is_link(item):
             raise SeedError("seed tree contains a link/reparse point")
         relative = item.relative_to(root).as_posix()
@@ -67,31 +77,22 @@ def tree_manifest(root: Path) -> TreeManifest:
         if not item.is_file():
             raise SeedError("seed tree contains an unsupported filesystem entry")
         before = item.stat()
-        file_digest = hashlib.sha256()
+        item_digest = hashlib.sha256()
         with item.open("rb") as stream:
             while chunk := stream.read(1024 * 1024):
-                file_digest.update(chunk)
+                item_digest.update(chunk)
         after = item.stat()
         if (before.st_size, before.st_mtime_ns) != (after.st_size, after.st_mtime_ns):
             raise SeedError("seed tree changed while it was being fingerprinted")
         digest.update(f"F\0{relative}\0{before.st_size}\0".encode())
-        digest.update(file_digest.digest())
+        digest.update(item_digest.digest())
         file_count += 1
         total_bytes += before.st_size
     return TreeManifest(digest.hexdigest(), file_count, total_bytes)
 
 
-def _remove_tree(path: Path) -> None:
-    if path.exists():
-        shutil.rmtree(path, ignore_errors=False)
-
-
-def _strict_child(path: Path, parent: Path) -> bool:
-    return path != parent and parent in path.parents
-
-
 class RunOwnedSeedStore:
-    """Generic immutable directory-seed store used only by real-1C tests."""
+    """Immutable directory seeds scoped to one real-1C pytest session."""
 
     def __init__(
         self,
@@ -144,6 +145,7 @@ class RunOwnedSeedStore:
         )
         if allowed is None:
             raise SeedError("seed consumer root is outside the run-owned allowlist")
+        _require_real_directory(allowed, "seed consumer allowlist root")
         current = root
         while current != allowed:
             if _is_link(current):
@@ -158,11 +160,25 @@ class RunOwnedSeedStore:
             marker.write_text(self._id, encoding="utf-8")
         self._consumers.add(root)
 
+    def has(self, name: str) -> bool:
+        return name in self._records
+
+    def verify(self, name: str) -> None:
+        self._check_open()
+        expected = self._records.get(name)
+        if expected is None:
+            raise SeedError(f"seed {name!r} is not prepared")
+        try:
+            actual = tree_manifest(self._seed_path(name))
+        except (OSError, SeedError) as exc:
+            raise SeedError(f"seed {name!r} is missing or stale") from exc
+        if actual != expected:
+            raise SeedError(f"seed {name!r} is missing or stale")
+
     def adopt(self, name: str, source: Path, *, build_seconds: float) -> None:
         self._check_open()
         source = _absolute(source)
-        build_root = self.root / "build"
-        if not _strict_child(source, build_root):
+        if not _strict_child(source, self.root / "build"):
             raise SeedError("only store-owned build output may become a seed")
         destination = self._seed_path(name)
         if name in self._records or destination.exists():
@@ -184,28 +200,13 @@ class RunOwnedSeedStore:
             actual = tree_manifest(destination)
             if actual != expected:
                 raise SeedError(f"seed {name!r} does not match captured source")
-        except BaseException:
+        except (OSError, SeedError):
             if destination.exists():
                 _remove_tree(destination)
             raise
         self._records[name] = actual
         self._build_seconds[name] = perf_counter() - started
         self._write_summary()
-
-    def has(self, name: str) -> bool:
-        return name in self._records
-
-    def verify(self, name: str) -> None:
-        self._check_open()
-        expected = self._records.get(name)
-        if expected is None:
-            raise SeedError(f"seed {name!r} is not prepared")
-        try:
-            actual = tree_manifest(self._seed_path(name))
-        except (OSError, SeedError) as exc:
-            raise SeedError(f"seed {name!r} is missing or stale") from exc
-        if actual != expected:
-            raise SeedError(f"seed {name!r} is missing or stale")
 
     def _copy(self, name: str, destination: Path) -> None:
         self.verify(name)
@@ -219,7 +220,7 @@ class RunOwnedSeedStore:
             )
             if tree_manifest(destination) != expected:
                 raise SeedError(f"clone of seed {name!r} is not exact")
-        except BaseException as exc:
+        except (OSError, SeedError) as exc:
             if destination.exists():
                 _remove_tree(destination)
             if isinstance(exc, SeedError):
@@ -235,10 +236,9 @@ class RunOwnedSeedStore:
             raise SeedError("seed destination must not already exist")
         started = perf_counter()
         self._copy(name, destination)
+        elapsed = perf_counter() - started
         self._clone_counts[name] = self._clone_counts.get(name, 0) + 1
-        self._clone_seconds[name] = self._clone_seconds.get(name, 0.0) + (
-            perf_counter() - started
-        )
+        self._clone_seconds[name] = self._clone_seconds.get(name, 0.0) + elapsed
         self._write_summary()
 
     def clone_for_build(self, name: str, destination: Path) -> None:
@@ -265,11 +265,11 @@ class RunOwnedSeedStore:
     def close(self) -> None:
         if self._closed:
             return
-        failure: BaseException | None = None
+        failure: Exception | None = None
         try:
             for name in tuple(self._records):
                 self.verify(name)
-        except BaseException as exc:
+        except (OSError, SeedError) as exc:
             failure = exc
         try:
             marker = self.root / ".onec-ai-ci-seed-store"
@@ -277,7 +277,7 @@ class RunOwnedSeedStore:
                 raise SeedError("refusing cleanup without the exact seed ownership marker")
             self._write_summary()
             _remove_tree(self.root)
-        except BaseException as exc:
+        except (OSError, SeedError) as exc:
             failure = failure or exc
         self._closed = True
         if failure is not None:
@@ -409,11 +409,7 @@ class _CiSeedSession:
         )
         native = _read_native_result(result) if result.is_file() else "<missing>"
         if code != 0 or native != "0":
-            tail = (
-                log.read_text(encoding="utf-8", errors="replace")[-4000:]
-                if log.is_file()
-                else ""
-            )
+            tail = log.read_text(encoding="utf-8", errors="replace")[-4000:] if log.is_file() else ""
             raise SeedError(
                 f"{phase} failed: process={code}; native={native}; "
                 f"stdout={stdout[-1000:]}; stderr={stderr[-1000:]}; out={tail}"
@@ -487,25 +483,25 @@ class _CiSeedSession:
             powershell = shutil.which("powershell.exe") or shutil.which("powershell")
             if powershell is None:
                 raise SeedError("PowerShell is required for Enterprise runtime seed")
+            allowed_environment = {
+                "APPDATA",
+                "COMSPEC",
+                "HOME",
+                "HOMEDRIVE",
+                "HOMEPATH",
+                "LOCALAPPDATA",
+                "PATH",
+                "PATHEXT",
+                "SYSTEMROOT",
+                "TEMP",
+                "TMP",
+                "USERPROFILE",
+                "WINDIR",
+            }
             env = {
                 key: value
                 for key, value in os.environ.items()
-                if key.upper()
-                in {
-                    "APPDATA",
-                    "COMSPEC",
-                    "HOME",
-                    "HOMEDRIVE",
-                    "HOMEPATH",
-                    "LOCALAPPDATA",
-                    "PATH",
-                    "PATHEXT",
-                    "SYSTEMROOT",
-                    "TEMP",
-                    "TMP",
-                    "USERPROFILE",
-                    "WINDIR",
-                }
+                if key.upper() in allowed_environment
             }
             started = perf_counter()
             try:
@@ -627,10 +623,10 @@ def try_seed_setup_phase(
         connection = argv[1]
         if not connection.startswith("File=") or not connection.endswith(";"):
             return False
-        target = Path(connection[5:-1])
-        session.store.register_consumer_root(_absolute(target).parent)
+        create_target = Path(connection[5:-1])
+        session.store.register_consumer_root(_absolute(create_target).parent)
         session.ensure_onec(_ONEC_EMPTY, executable)
-        session.store.clone(_ONEC_EMPTY, target)
+        session.store.clone(_ONEC_EMPTY, create_target)
         _write_seed_evidence(diagnostics, phase, _ONEC_EMPTY)
         return True
 
