@@ -256,7 +256,9 @@ def _build_upstream_client(
     try:
         return DefaultHttpxClient(**options)
     except Exception:  # noqa: BLE001 - transport errors may echo proxy credentials
-        raise ProxyConfigurationError("trusted provider transport could not be configured") from None
+        raise ProxyConfigurationError(
+            "trusted provider transport could not be configured"
+        ) from None
 
 
 class _ProxyServer(ThreadingHTTPServer):
@@ -382,7 +384,7 @@ class _ProxyHandler(BaseHTTPRequestHandler):
                 payload = _bounded_response_read(response, _MAX_RESPONSE_BYTES)
                 response_headers = _response_headers(response.headers)
                 self._raw_response(status, payload, response_headers)
-        except Exception as exc:  # noqa: BLE001 - redact provider/proxy transport failures
+        except Exception as exc:
             if isinstance(exc, OSError) or _is_transport_exception(exc):
                 self._json_error(502, "provider-transport-failed")
                 return
