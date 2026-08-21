@@ -14,10 +14,12 @@ from tools.onec_docs import (
     DocumentationResult,
     DocumentationSearchRequest,
     DocumentationSnippet,
+    DocumentationSource,
     DocumentationStatus,
 )
 
 from .html_extract import (
+    ParsedPage,
     bound_utf8,
     looks_like_authentication_page,
     match_score,
@@ -52,6 +54,16 @@ _HTML_PREFIX_MARKERS = (
     b"<a ",
     b"<form",
 )
+_DEFAULT_NAVIGATION_DEPTH = 2
+_DEFAULT_NAVIGATION_PAGES = 40
+_DEFAULT_NAVIGATION_LINKS_PER_PAGE = 512
+_MAX_NAVIGATION_DEPTH = 4
+_MAX_NAVIGATION_PAGES = 128
+_MAX_NAVIGATION_LINKS_PER_PAGE = 2048
+
+_NavigationTarget = tuple[SourceSpec, str, int]
+_SearchMatch = tuple[int, int, SourceSpec, str]
+_SearchMatchMap = dict[tuple[str, str], _SearchMatch]
 
 
 class OneCOfficialDocsProvider:
@@ -63,12 +75,24 @@ class OneCOfficialDocsProvider:
         *,
         cache_entries: int = 64,
         cache_ttl_seconds: float = 300.0,
+        navigation_depth: int = _DEFAULT_NAVIGATION_DEPTH,
+        navigation_pages: int = _DEFAULT_NAVIGATION_PAGES,
+        navigation_links_per_page: int = _DEFAULT_NAVIGATION_LINKS_PER_PAGE,
     ) -> None:
         if not 1 <= cache_entries <= 512 or not 0 < cache_ttl_seconds <= 3600:
             raise ValueError("documentation cache settings are outside the supported range")
+        if not 0 <= navigation_depth <= _MAX_NAVIGATION_DEPTH:
+            raise ValueError("documentation navigation depth is outside the supported range")
+        if not 1 <= navigation_pages <= _MAX_NAVIGATION_PAGES:
+            raise ValueError("documentation navigation page budget is outside the supported range")
+        if not 1 <= navigation_links_per_page <= _MAX_NAVIGATION_LINKS_PER_PAGE:
+            raise ValueError("documentation navigation link budget is outside the supported range")
         self._transport = transport or UrllibDocumentationTransport()
         self._cache_entries = cache_entries
         self._cache_ttl = cache_ttl_seconds
+        self._navigation_depth = navigation_depth
+        self._navigation_pages = navigation_pages
+        self._navigation_links_per_page = navigation_links_per_page
         self._cache: dict[tuple[str, str, str], tuple[float, int, DocumentationSnippet]] = {}
         self._aliases: dict[tuple[str, str], tuple[str, str, str]] = {}
 
@@ -94,9 +118,17 @@ class OneCOfficialDocsProvider:
         )
         terms = query_terms(request.query)
         source_rank = {source: index for index, source in enumerate(request.source_policy.sources)}
-        matches: list[tuple[int, int, SourceSpec, str]] = []
+        matches: _SearchMatchMap = {}
         failures: list[DocumentationResult] = []
         successful_roots = 0
+        root_pages: list[tuple[SourceSpec, HttpResponse, ParsedPage]] = []
+        queued: set[tuple[str, str]] = {
+            (spec.source.value, identity)
+            for spec in specs
+            for root in spec.roots
+            if (identity := fetch_identity(root)) is not None
+        }
+
         for item in roots:
             if isinstance(item, DocumentationResult):
                 failures.append(item)
@@ -113,24 +145,63 @@ class OneCOfficialDocsProvider:
                 )
                 continue
             successful_roots += 1
-            for href, label in page.links:
-                locator = _safe_join(response.url, href)
-                identity = fetch_identity(locator) if locator is not None else None
-                score = match_score(label, terms)
-                if score and identity is not None and locator_allowed(identity, spec):
-                    matches.append((score, source_rank[spec.source], spec, identity))
-        matches.sort(key=lambda item: (-item[0], item[1], item[3]))
+            root_pages.append((spec, response, page))
+
+        if not terms:
+            if successful_roots == 0 and failures:
+                return _preferred_root_failure(failures, request.requested_version)
+            return _failure(
+                DocumentationStatus.NO_RESULT,
+                request.requested_version,
+                "documentation query contained no searchable terms",
+            )
+
+        root_queues: list[list[_NavigationTarget]] = []
+        for spec, response, page in root_pages:
+            root_pending: list[_NavigationTarget] = []
+            self._collect_navigation_links(
+                response,
+                page,
+                spec,
+                terms,
+                source_rank,
+                matches,
+                root_pending,
+                queued,
+                next_depth=1,
+                allow_navigation=self._navigation_depth >= 1,
+            )
+            root_queues.append(root_pending)
+        pending = _interleave_navigation_targets(root_queues)
+
+        navigation_failures = await self._traverse_navigation(
+            request,
+            terms,
+            source_rank,
+            matches,
+            pending,
+            queued,
+            semaphore,
+        )
+
+        ranked = sorted(
+            matches.values(),
+            key=lambda item: (-item[0], item[1], item[3]),
+        )
         selected: list[tuple[SourceSpec, str]] = []
-        seen: set[str] = set()
-        for _, _, spec, identity in matches:
-            if identity not in seen:
-                seen.add(identity)
+        seen: set[tuple[str, str]] = set()
+        for _, _, spec, identity in ranked:
+            key = (spec.source.value, identity)
+            if key not in seen:
+                seen.add(key)
                 selected.append((spec, identity))
             if len(selected) >= request.budget.result_limit:
                 break
         if not selected:
             if successful_roots == 0 and failures:
                 return _preferred_root_failure(failures, request.requested_version)
+            if navigation_failures:
+                return _preferred_failure(navigation_failures, request.requested_version)
             return _failure(
                 DocumentationStatus.NO_RESULT,
                 request.requested_version,
@@ -160,8 +231,9 @@ class OneCOfficialDocsProvider:
             if remaining <= 0:
                 break
         if not snippets:
-            if read_failures:
-                return _preferred_failure(read_failures, request.requested_version)
+            combined_failures = [*read_failures, *navigation_failures]
+            if combined_failures:
+                return _preferred_failure(combined_failures, request.requested_version)
             return _failure(
                 DocumentationStatus.NO_RESULT,
                 request.requested_version,
@@ -172,6 +244,165 @@ class OneCOfficialDocsProvider:
             request.requested_version,
             tuple(snippets),
         )
+
+    async def _traverse_navigation(
+        self,
+        request: DocumentationSearchRequest,
+        terms: tuple[str, ...],
+        source_rank: dict[DocumentationSource, int],
+        matches: _SearchMatchMap,
+        pending: list[_NavigationTarget],
+        queued: set[tuple[str, str]],
+        semaphore: asyncio.Semaphore,
+    ) -> list[DocumentationResult]:
+        pages = 0
+        failures: list[DocumentationResult] = []
+        deadline = monotonic() + request.budget.timeout_seconds
+        while pending and pages < self._navigation_pages:
+            remaining = deadline - monotonic()
+            if remaining <= 0:
+                failures.append(
+                    _failure(
+                        DocumentationStatus.TIMEOUT,
+                        request.requested_version,
+                        "bounded official documentation navigation timed out",
+                    )
+                )
+                break
+            batch_size = min(
+                len(pending),
+                request.budget.max_concurrency,
+                self._navigation_pages - pages,
+            )
+            batch = pending[:batch_size]
+            del pending[:batch_size]
+
+            async def fetch_target(
+                target: _NavigationTarget,
+            ) -> tuple[_NavigationTarget, HttpResponse | DocumentationResult]:
+                spec, locator, _ = target
+                async with semaphore:
+                    fetched = await self._fetch(locator, spec, request.budget)
+                return target, fetched
+
+            tasks = [asyncio.create_task(fetch_target(target)) for target in batch]
+            try:
+                done, overdue = await asyncio.wait(tasks, timeout=remaining)
+            except asyncio.CancelledError:
+                for task in tasks:
+                    task.cancel()
+                await asyncio.gather(*tasks, return_exceptions=True)
+                raise
+            pages += len(batch)
+            for task in tasks:
+                if task not in done:
+                    continue
+                target, fetched = task.result()
+                if isinstance(fetched, DocumentationResult):
+                    failures.append(fetched)
+                    continue
+                spec, identity, depth = target
+                page = parse_page(fetched.body)
+                if looks_like_authentication_page(page):
+                    failures.append(
+                        _failure(
+                            DocumentationStatus.ACCESS_REQUIRED,
+                            request.requested_version,
+                            "nested official documentation page required authentication",
+                        )
+                    )
+                    continue
+                resolved = resolved_version(fetched.url, fetched.body)
+                if resolved is None:
+                    failures.append(
+                        _failure(
+                            DocumentationStatus.VERSION_AMBIGUOUS,
+                            request.requested_version,
+                            "nested official documentation page did not uniquely prove a version",
+                        )
+                    )
+                    continue
+                if resolved != request.requested_version:
+                    failures.append(
+                        _failure(
+                            DocumentationStatus.VERSION_UNAVAILABLE,
+                            request.requested_version,
+                            f"nested official page resolved to {resolved}, not requested version",
+                        )
+                    )
+                    continue
+                score = _page_match_score(page, terms)
+                if score:
+                    _record_match(
+                        matches,
+                        score,
+                        source_rank[spec.source],
+                        spec,
+                        identity,
+                    )
+                self._collect_navigation_links(
+                    fetched,
+                    page,
+                    spec,
+                    terms,
+                    source_rank,
+                    matches,
+                    pending,
+                    queued,
+                    next_depth=depth + 1,
+                    allow_navigation=depth < self._navigation_depth,
+                )
+            if overdue:
+                failures.append(
+                    _failure(
+                        DocumentationStatus.TIMEOUT,
+                        request.requested_version,
+                        "bounded official documentation navigation timed out",
+                    )
+                )
+                for task in overdue:
+                    task.cancel()
+                await asyncio.gather(*overdue, return_exceptions=True)
+                break
+        return failures
+
+    def _collect_navigation_links(
+        self,
+        response: HttpResponse,
+        page: ParsedPage,
+        spec: SourceSpec,
+        terms: tuple[str, ...],
+        source_rank: dict[DocumentationSource, int],
+        matches: _SearchMatchMap,
+        pending: list[_NavigationTarget],
+        queued: set[tuple[str, str]],
+        *,
+        next_depth: int,
+        allow_navigation: bool,
+    ) -> None:
+        for href, label in page.links[: self._navigation_links_per_page]:
+            locator = _safe_join(response.url, href)
+            identity = fetch_identity(locator) if locator is not None else None
+            if identity is None or not locator_allowed(identity, spec):
+                continue
+            score = match_score(label, terms)
+            if score:
+                _record_match(
+                    matches,
+                    score,
+                    source_rank[spec.source],
+                    spec,
+                    identity,
+                )
+                if _label_matches_all_terms(label, terms):
+                    continue
+            if not allow_navigation:
+                continue
+            key = (spec.source.value, identity)
+            if key in queued:
+                continue
+            queued.add(key)
+            pending.append((spec, identity, next_depth))
 
     async def read(self, request: DocumentationReadRequest) -> DocumentationResult:
         spec = spec_for_locator(
@@ -429,6 +660,45 @@ class OneCOfficialDocsProvider:
             for alias, target in tuple(self._aliases.items()):
                 if target == oldest:
                     self._aliases.pop(alias, None)
+
+
+def _interleave_navigation_targets(
+    queues: list[list[_NavigationTarget]],
+) -> list[_NavigationTarget]:
+    if not queues:
+        return []
+    pending: list[_NavigationTarget] = []
+    max_size = max((len(queue) for queue in queues), default=0)
+    for index in range(max_size):
+        for queue in queues:
+            if index < len(queue):
+                pending.append(queue[index])
+    return pending
+
+
+def _label_matches_all_terms(label: str, terms: tuple[str, ...]) -> bool:
+    folded = label.casefold()
+    return bool(terms) and all(term in folded for term in terms)
+
+
+def _page_match_score(page: ParsedPage, terms: tuple[str, ...]) -> int:
+    return max(
+        (match_score(label, terms) for label in (page.title, *page.headings)),
+        default=0,
+    )
+
+
+def _record_match(
+    matches: _SearchMatchMap,
+    score: int,
+    source_rank: int,
+    spec: SourceSpec,
+    identity: str,
+) -> None:
+    key = (spec.source.value, identity)
+    current = matches.get(key)
+    if current is None or score > current[0]:
+        matches[key] = (score, source_rank, spec, identity)
 
 
 def _with_text(
