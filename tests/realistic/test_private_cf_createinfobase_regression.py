@@ -29,12 +29,10 @@ def test_private_cf_createinfobase_diagnostics_are_copied_before_owned_cleanup()
             "function Remove-OwnedRunRoot"
         )
     ]
-    copy_call = text.index("Copy-CreateInfobaseDiagnostics", text.index("try {"))
-    catch_start = text.rfind("catch {", 0, copy_call)
-    finally_start = text.index("finally {", copy_call)
+    catch_start = text.index("catch {\n    $failure = $_")
+    finally_start = text.index("finally {", catch_start)
     catch = text[catch_start:finally_start]
 
-    assert catch_start >= 0
     assert '"00-create-infobase.log"' in copier
     assert '"00-create-infobase.result"' in copier
     assert "Copy-Item -LiteralPath $source" in copier
