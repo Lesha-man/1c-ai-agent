@@ -257,9 +257,7 @@ class RunOwnedSeedStore:
         try:
             actual = tree_manifest(path)
         except (OSError, SeedError) as exc:
-            raise SeedError(
-                f"seed candidate path for {name!r} is unsafe or unreadable"
-            ) from exc
+            raise SeedError(f"seed candidate path for {name!r} is unsafe or unreadable") from exc
         return actual == self._records[name]
 
     def replace_matching(self, expected: str, replacement: str, path: Path) -> bool:
@@ -418,9 +416,7 @@ class _CiSeedSession:
         native = _read_native_result(result) if result.is_file() else "<missing>"
         if code != 0 or native != "0":
             tail = (
-                log.read_text(encoding="utf-8", errors="replace")[-4000:]
-                if log.is_file()
-                else ""
+                log.read_text(encoding="utf-8", errors="replace")[-4000:] if log.is_file() else ""
             )
             raise SeedError(
                 f"{phase} failed: process={code}; native={native}; "

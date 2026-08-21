@@ -46,8 +46,10 @@ Patch = tuple[ModuleType, str, object]
 def _loaded_module(name: str) -> ModuleType | None:
     stem = name.rsplit(".", 1)[-1]
     expected = (ROOT / "tests" / "integration" / f"{stem}.py").resolve()
-    for candidate_name in (name, stem):
-        module = sys.modules.get(candidate_name)
+    # Pytest can choose a synthetic import name depending on collection/import mode.
+    # Bind helpers by the exact repository-controlled source file instead of guessing
+    # the module key so every collected consumer receives the same seed policy.
+    for module in tuple(sys.modules.values()):
         if not isinstance(module, ModuleType):
             continue
         module_file = getattr(module, "__file__", None)

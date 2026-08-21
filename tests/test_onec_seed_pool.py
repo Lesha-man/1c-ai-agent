@@ -196,6 +196,22 @@ def test_loaded_module_accepts_pytest_bare_module_name(
     assert integration_conftest._loaded_module(qualified) is module
 
 
+def test_loaded_module_uses_exact_file_for_synthetic_pytest_name(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    qualified = "tests.integration.test_enterprise_real_1c"
+    stem = "test_enterprise_real_1c"
+    expected = ROOT / "tests" / "integration" / f"{stem}.py"
+    synthetic = "pytest.synthetic.enterprise_acceptance"
+    module = ModuleType(synthetic)
+    module.__file__ = str(expected)
+    monkeypatch.delitem(sys.modules, qualified, raising=False)
+    monkeypatch.delitem(sys.modules, stem, raising=False)
+    monkeypatch.setitem(sys.modules, synthetic, module)
+
+    assert integration_conftest._loaded_module(qualified) is module
+
+
 def test_onec_workflow_retains_duration_and_seed_usage_evidence() -> None:
     text = WORKFLOW.read_text(encoding="utf-8")
     assert "--durations=10" in text
