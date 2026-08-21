@@ -259,21 +259,62 @@ function Capture-CreateInfobaseEvidence {
 }
 
 function Remove-OwnedRunRoot {
-    if (-not (Test-Path -LiteralPath $RunRoot)) {
+    param([string]$OwnedRunRoot)
+
+    if (-not (Test-Path -LiteralPath $OwnedRunRoot)) {
         return
     }
-    if (-not (Test-Path -LiteralPath $markerPath -PathType Leaf)) {
+    $ownedMarkerPath = Join-Path $OwnedRunRoot $RunMarkerName
+    if (-not (Test-Path -LiteralPath $ownedMarkerPath -PathType Leaf)) {
         throw "Private CF run ownership marker is missing."
     }
-    $marker = Get-Item -LiteralPath $markerPath -Force
+    $marker = Get-Item -LiteralPath $ownedMarkerPath -Force
     if (
         ($marker.Attributes -band $ReparsePoint) -or
-        ((Get-Content -LiteralPath $markerPath -Raw).Trim() -ne $RunMarkerValue)
+        ((Get-Content -LiteralPath $ownedMarkerPath -Raw).Trim() -ne $RunMarkerValue)
     ) {
         throw "Private CF run ownership marker is invalid."
     }
-    [void](Assert-TreeHasNoLinksAndMeasure $RunRoot)
-    Remove-Item -LiteralPath $RunRoot -Recurse -Force -ErrorAction Stop
+    [void](Assert-TreeHasNoLinksAndMeasure $OwnedRunRoot)
+    Remove-Item -LiteralPath $OwnedRunRoot -Recurse -Force -ErrorAction Stop
+}
+
+function Complete-PrivateCfDiagnostics {
+    param(
+        [string]$EvidenceDir,
+        [string]$OwnedRunRoot,
+        [System.Collections.IDictionary]$Summary,
+        [string]$CleanupState
+    )
+
+    $persistence = "pending"
+    try {
+        $Summary["cleanup"] = $CleanupState
+        $Summary | ConvertTo-Json -Depth 4 |
+            Set-Content -LiteralPath (Join-Path $EvidenceDir "private-cf-summary.json") -Encoding UTF8
+        $persistence = "success"
+    }
+    catch {
+        $persistence = "failed"
+        Write-Warning "Private CF sanitized summary persistence failed."
+    }
+
+    if ($persistence -eq "failed" -and $CleanupState -eq "deferred") {
+        try {
+            if (Test-Path -LiteralPath $OwnedRunRoot) {
+                Remove-OwnedRunRoot $OwnedRunRoot
+            }
+            $CleanupState = "success"
+        }
+        catch {
+            $CleanupState = "failed"
+        }
+    }
+
+    return [pscustomobject]@{
+        summary_persistence = $persistence
+        cleanup = $CleanupState
+    }
 }
 
 try {
@@ -357,7 +398,7 @@ try {
         $cleanup = "deferred"
     } else {
         $phase = "cleanup"
-        Remove-OwnedRunRoot
+        Remove-OwnedRunRoot $RunRoot
         $cleanup = "success"
     }
 }
@@ -367,7 +408,7 @@ catch {
 
     try {
         if (Test-Path -LiteralPath $RunRoot) {
-            Remove-OwnedRunRoot
+            Remove-OwnedRunRoot $RunRoot
         }
         $cleanup = "success"
     }
@@ -379,42 +420,29 @@ finally {
     if (-not [string]::IsNullOrWhiteSpace($DiagnosticsDir)) {
         $status = if ($null -eq $failure) { "success" } else { "failed" }
         $safeHash = if ($afterHash) { $afterHash } else { $beforeHash }
-        try {
-            [ordered]@{
-                schema_version = 1
-                profile = $ExpectedProfile
-                status = $status
-                failed_phase = if ($null -eq $failure) { $null } else { $phase }
-                cf_sha256 = $safeHash
-                dumped_file_count = $fileCount
-                dumped_total_bytes = $totalBytes
-                create_infobase_exit_code = $createExit
-                create_infobase_result = $createNative
-                create_infobase_materialized = $createMaterialized
-                create_infobase_evidence = $createEvidenceStatus
-                create_infobase_log_tail = $createLogTail
-                cleanup = $cleanup
-                timings_seconds = $timings
-            } | ConvertTo-Json -Depth 4 |
-                Set-Content -LiteralPath (Join-Path $DiagnosticsDir "private-cf-summary.json") -Encoding UTF8
-            $summaryPersistence = "success"
+        $summary = [ordered]@{
+            schema_version = 1
+            profile = $ExpectedProfile
+            status = $status
+            failed_phase = if ($null -eq $failure) { $null } else { $phase }
+            cf_sha256 = $safeHash
+            dumped_file_count = $fileCount
+            dumped_total_bytes = $totalBytes
+            create_infobase_exit_code = $createExit
+            create_infobase_result = $createNative
+            create_infobase_materialized = $createMaterialized
+            create_infobase_evidence = $createEvidenceStatus
+            create_infobase_log_tail = $createLogTail
+            cleanup = $cleanup
+            timings_seconds = $timings
         }
-        catch {
-            $summaryPersistence = "failed"
-            Write-Warning "Private CF sanitized summary persistence failed."
-        }
-    }
-
-    if ($summaryPersistence -eq "failed" -and $cleanup -eq "deferred") {
-        try {
-            if (Test-Path -LiteralPath $RunRoot) {
-                Remove-OwnedRunRoot
-            }
-            $cleanup = "success"
-        }
-        catch {
-            $cleanup = "failed"
-        }
+        $completion = Complete-PrivateCfDiagnostics `
+            -EvidenceDir $DiagnosticsDir `
+            -OwnedRunRoot $RunRoot `
+            -Summary $summary `
+            -CleanupState $cleanup
+        $summaryPersistence = [string]$completion.summary_persistence
+        $cleanup = [string]$completion.cleanup
     }
 }
 

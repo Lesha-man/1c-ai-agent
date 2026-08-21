@@ -1,6 +1,11 @@
 from __future__ import annotations
 
+import os
+import shutil
+import subprocess
 from pathlib import Path
+
+import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "scripts" / "ci" / "smoke-private-cf-source.ps1"
@@ -91,20 +96,126 @@ def test_private_cf_summary_contains_only_sanitized_create_evidence() -> None:
     assert "$resolvedCf" not in summary
 
 
-def test_private_cf_summary_failure_cleans_deferred_prepared_run() -> None:
+def test_private_cf_diagnostics_finalizer_is_wired_to_terminal_gates() -> None:
     text = SCRIPT.read_text(encoding="utf-8")
-    finally_start = text.index("finally {")
-    final = text[finally_start:]
+    finalizer_start = text.index("function Complete-PrivateCfDiagnostics")
+    lifecycle_start = text.index("try {\n    $beforeHash", finalizer_start)
+    finalizer = text[finalizer_start:lifecycle_start]
 
-    persistence_failure = final.index('$summaryPersistence = "failed"')
-    deferred_cleanup = final.index(
-        'if ($summaryPersistence -eq "failed" -and $cleanup -eq "deferred")'
+    persistence_failure = finalizer.index('$persistence = "failed"')
+    deferred_cleanup = finalizer.index(
+        'if ($persistence -eq "failed" -and $CleanupState -eq "deferred")'
     )
-    remove = final.index("Remove-OwnedRunRoot", deferred_cleanup)
-    cleanup_failure = final.index('$cleanup = "failed"', remove)
-    diagnostics = final.index('Write-Host "Private CF diagnostics:', cleanup_failure)
-    cleanup_gate = final.index('if ($cleanup -notin @("success", "deferred"))', diagnostics)
-    persistence_gate = final.index('if ($summaryPersistence -eq "failed")', cleanup_gate)
-
+    remove = finalizer.index("Remove-OwnedRunRoot $OwnedRunRoot", deferred_cleanup)
+    cleanup_failure = finalizer.index('$CleanupState = "failed"', remove)
     assert persistence_failure < deferred_cleanup < remove < cleanup_failure
-    assert cleanup_failure < diagnostics < cleanup_gate < persistence_gate
+
+    finally_start = text.index("finally {", lifecycle_start)
+    diagnostics = text.index('Write-Host "Private CF diagnostics:', finally_start)
+    final = text[finally_start:diagnostics]
+    assert "Complete-PrivateCfDiagnostics" in final
+    assert "$summaryPersistence = [string]$completion.summary_persistence" in final
+    assert "$cleanup = [string]$completion.cleanup" in final
+
+    cleanup_gate = text.index('if ($cleanup -notin @("success", "deferred"))', diagnostics)
+    persistence_gate = text.index('if ($summaryPersistence -eq "failed")', cleanup_gate)
+    assert diagnostics < cleanup_gate < persistence_gate
+
+
+@pytest.mark.integration
+@pytest.mark.onec
+def test_private_cf_summary_persistence_failure_executes_owned_cleanup(tmp_path: Path) -> None:
+    powershell = shutil.which("powershell.exe") or shutil.which("powershell") or shutil.which("pwsh")
+    if powershell is None:
+        pytest.skip("PowerShell is required for the private-CF lifecycle fault injection")
+
+    harness = tmp_path / "private-cf-lifecycle-fault.ps1"
+    harness.write_text(
+        r'''$ErrorActionPreference = "Stop"
+$tokens = $null
+$errors = $null
+$ast = [System.Management.Automation.Language.Parser]::ParseFile(
+    $env:LIFECYCLE_SCRIPT,
+    [ref]$tokens,
+    [ref]$errors
+)
+if ($errors.Count -ne 0) {
+    throw "Private-CF lifecycle script does not parse."
+}
+foreach ($name in @(
+    "Assert-TreeHasNoLinksAndMeasure",
+    "Remove-OwnedRunRoot",
+    "Complete-PrivateCfDiagnostics"
+)) {
+    $definition = $ast.Find(
+        {
+            param($node)
+            $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and
+                $node.Name -eq $name
+        },
+        $true
+    )
+    if ($null -eq $definition) {
+        throw "Missing lifecycle function: $name"
+    }
+    Invoke-Expression $definition.Extent.Text
+}
+
+$script:ReparsePoint = [IO.FileAttributes]::ReparsePoint
+$script:RunMarkerName = ".onec-ai-private-cf-run"
+$script:RunMarkerValue = "onec-ai-private-cf-run-v1"
+$owned = Join-Path $env:LIFECYCLE_TEMP "owned-run"
+New-Item -ItemType Directory -Path $owned | Out-Null
+Set-Content `
+    -LiteralPath (Join-Path $owned $script:RunMarkerName) `
+    -Value $script:RunMarkerValue `
+    -Encoding ASCII `
+    -NoNewline
+Set-Content -LiteralPath (Join-Path $owned "private-state.bin") -Value "private-state"
+
+# Use a regular file as EvidenceDir. Join-Path succeeds, but Set-Content of a
+# child beneath that file fails deterministically after the owned state exists.
+$blockedEvidence = Join-Path $env:LIFECYCLE_TEMP "blocked-evidence"
+Set-Content -LiteralPath $blockedEvidence -Value "not-a-directory"
+$summary = [ordered]@{
+    schema_version = 1
+    cleanup = "deferred"
+    create_infobase_log_tail = "<redacted-path>"
+}
+$result = Complete-PrivateCfDiagnostics `
+    -EvidenceDir $blockedEvidence `
+    -OwnedRunRoot $owned `
+    -Summary $summary `
+    -CleanupState "deferred"
+
+if ([string]$result.summary_persistence -ne "failed") {
+    throw "Fault injection did not report summary persistence failure."
+}
+if ([string]$result.cleanup -ne "success") {
+    throw "Owned cleanup did not succeed after summary persistence failure."
+}
+if (Test-Path -LiteralPath $owned) {
+    throw "Owned private-CF run survived summary persistence failure."
+}
+Write-Output "lifecycle_fault_injection=passed"
+''',
+        encoding="utf-8",
+    )
+    env = os.environ.copy()
+    env["LIFECYCLE_SCRIPT"] = str(SCRIPT)
+    env["LIFECYCLE_TEMP"] = str(tmp_path)
+    completed = subprocess.run(
+        [powershell, "-NoProfile", "-File", str(harness)],
+        cwd=ROOT,
+        env=env,
+        check=False,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=30,
+    )
+
+    assert completed.returncode == 0, completed.stdout + completed.stderr
+    assert "lifecycle_fault_injection=passed" in completed.stdout
+    assert not (tmp_path / "owned-run").exists()
