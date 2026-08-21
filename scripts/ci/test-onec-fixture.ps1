@@ -141,6 +141,15 @@ function Invoke-OwnedProcess {
     $process = $null
     try {
         $process = Start-Process -FilePath $FilePath -ArgumentList $Arguments -PassThru -NoNewWindow
+        try {
+            $processHandle = $process.Handle
+        }
+        catch {
+            throw "$Phase could not cache its native process handle: $($_.Exception.Message)"
+        }
+        if ($processHandle -eq [IntPtr]::Zero) {
+            throw "$Phase returned an invalid native process handle."
+        }
         if (-not $process.WaitForExit($PhaseTimeoutMilliseconds)) {
             $ownedPid = $process.Id
             if (-not $process.HasExited) {
@@ -158,7 +167,21 @@ function Invoke-OwnedProcess {
             }
             throw "$Phase timed out after $PhaseTimeoutMilliseconds ms. Owned 1C PID $ownedPid was terminated."
         }
-        return $process.ExitCode
+        $process.WaitForExit()
+        $process.Refresh()
+        if (-not $process.HasExited) {
+            throw "$Phase completed its timed wait without a finalized process state."
+        }
+        try {
+            $exitCode = $process.ExitCode
+        }
+        catch {
+            throw "$Phase completed but its process exit code is unavailable: $($_.Exception.Message)"
+        }
+        if ($null -eq $exitCode) {
+            throw "$Phase completed but its process exit code is unavailable."
+        }
+        return [int]$exitCode
     }
     finally {
         if ($null -ne $process) {
