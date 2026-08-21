@@ -1,0 +1,139 @@
+from __future__ import annotations
+
+import shutil
+from pathlib import Path
+
+import pytest
+
+from tests.integration.onec_seed_pool import RunOwnedSeedStore, SeedError
+
+ROOT = Path(__file__).resolve().parents[1]
+WORKFLOW = ROOT / ".github" / "workflows" / "onec-smoke.yml"
+
+
+def _store(tmp_path: Path) -> tuple[RunOwnedSeedStore, Path]:
+    allowed = tmp_path / "consumers"
+    allowed.mkdir()
+    store = RunOwnedSeedStore(
+        tmp_path / "seed-store",
+        tmp_path / "diagnostics",
+        allowed_consumer_roots=(allowed,),
+    )
+    return store, allowed
+
+
+def _capture_fixture(store: RunOwnedSeedStore, tmp_path: Path) -> None:
+    source = tmp_path / "source"
+    source.mkdir()
+    (source / "state.txt").write_text("baseline", encoding="utf-8")
+    store.capture("fixture", source)
+
+
+def test_seed_clones_are_distinct_and_mutation_does_not_leak(tmp_path: Path) -> None:
+    store, allowed = _store(tmp_path)
+    _capture_fixture(store, tmp_path)
+    run_a = allowed / "run-a"
+    run_b = allowed / "run-b"
+    run_a.mkdir()
+    run_b.mkdir()
+    store.register_consumer_root(run_a)
+    store.register_consumer_root(run_b)
+
+    first = run_a / "test"
+    second = run_b / "test"
+    store.clone("fixture", first)
+    store.clone("fixture", second)
+    (first / "state.txt").write_text("mutated", encoding="utf-8")
+
+    assert (second / "state.txt").read_text(encoding="utf-8") == "baseline"
+    store.verify("fixture")
+    store.close()
+    assert not store.root.exists()
+    assert run_a.exists() and run_b.exists()
+
+
+def test_seed_destination_requires_explicit_run_owned_root(tmp_path: Path) -> None:
+    store, allowed = _store(tmp_path)
+    _capture_fixture(store, tmp_path)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+
+    with pytest.raises(SeedError, match="registered run-owned consumer"):
+        store.clone("fixture", outside / "test")
+    with pytest.raises(SeedError, match="outside the run-owned allowlist"):
+        store.register_consumer_root(outside)
+
+    allowed_run = allowed / "run"
+    allowed_run.mkdir()
+    store.register_consumer_root(allowed_run)
+    store.clone("fixture", allowed_run / "test")
+    store.close()
+
+
+@pytest.mark.parametrize("mode", ["missing", "stale"])
+def test_missing_or_stale_seed_fails_closed(tmp_path: Path, mode: str) -> None:
+    store, allowed = _store(tmp_path)
+    _capture_fixture(store, tmp_path)
+    seed_file = store.root / "seeds" / "fixture" / "state.txt"
+    if mode == "missing":
+        seed_file.unlink()
+    else:
+        seed_file.write_text("tampered", encoding="utf-8")
+    run = allowed / "run"
+    run.mkdir()
+    store.register_consumer_root(run)
+
+    with pytest.raises(SeedError, match="missing or stale"):
+        store.clone("fixture", run / "test")
+
+    # Restore only so the store can prove cleanup ownership independently.
+    seed_file.parent.mkdir(parents=True, exist_ok=True)
+    seed_file.write_text("baseline", encoding="utf-8")
+    store.close()
+
+
+def test_clone_copy_failure_is_not_reused(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    store, allowed = _store(tmp_path)
+    _capture_fixture(store, tmp_path)
+    run = allowed / "run"
+    run.mkdir()
+    store.register_consumer_root(run)
+    destination = run / "test"
+
+    def fail_copy(source: str, target: str, *, follow_symlinks: bool = True) -> str:
+        del source, target, follow_symlinks
+        raise PermissionError("simulated locked seed")
+
+    monkeypatch.setattr(shutil, "copyfile", fail_copy)
+    with pytest.raises(SeedError, match="could not be cloned"):
+        store.clone("fixture", destination)
+    assert not destination.exists()
+    monkeypatch.undo()
+    store.close()
+
+
+def test_seed_capture_rejects_symlink(tmp_path: Path) -> None:
+    store, _ = _store(tmp_path)
+    source = tmp_path / "source"
+    source.mkdir()
+    target = source / "target.txt"
+    target.write_text("baseline", encoding="utf-8")
+    link = source / "link.txt"
+    try:
+        link.symlink_to(target)
+    except OSError:
+        pytest.skip("symlink creation is not permitted on this platform")
+
+    with pytest.raises(SeedError, match="link/reparse"):
+        store.capture("fixture", source)
+    store.close()
+
+
+def test_onec_workflow_retains_duration_telemetry() -> None:
+    text = WORKFLOW.read_text(encoding="utf-8")
+    assert '--durations=10' in text
+    assert "integration_seconds=" in text
+    assert "onec-slowest-tests.txt" in text

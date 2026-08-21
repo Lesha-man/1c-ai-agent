@@ -126,16 +126,33 @@ jobs:
         run: |
           $ErrorActionPreference = "Continue"
           $logPath = ".\ci-results\onec-integration.txt"
+          $metricsPath = ".\ci-results\onec-integration-metrics.txt"
+          $slowestPath = ".\ci-results\onec-slowest-tests.txt"
+          $stopwatch = [System.Diagnostics.Stopwatch]::StartNew()
           try {
-              & python -u -m pytest -m "integration and onec" -v -s 2>&1 |
+              & python -u -m pytest -m "integration and onec" -v -s --durations=10 --durations-min=0.1 2>&1 |
                   Tee-Object -FilePath $logPath
               $exitCode = $LASTEXITCODE
+              $stopwatch.Stop()
+              ("integration_seconds={0:F3}" -f $stopwatch.Elapsed.TotalSeconds) |
+                  Set-Content -Path $metricsPath -Encoding UTF8
+              $durationLines = @(
+                  Get-Content -LiteralPath $logPath |
+                      Where-Object { $_ -match '^\s*\d+\.\d+s\s+(call|setup|teardown)\s+' } |
+                      Select-Object -First 10
+              )
+              $durationLines | Set-Content -Path $slowestPath -Encoding UTF8
               "exit_code=$exitCode" | Add-Content -Path $logPath -Encoding UTF8
               if ($exitCode -ne 0) {
                   throw "real 1C pytest failed with exit code $exitCode"
               }
           }
           catch {
+              if ($stopwatch.IsRunning) {
+                  $stopwatch.Stop()
+                  ("integration_seconds={0:F3}" -f $stopwatch.Elapsed.TotalSeconds) |
+                      Set-Content -Path $metricsPath -Encoding UTF8
+              }
               $details = ($_ | Out-String)
               Write-Host $details
               $details | Add-Content -Path $logPath -Encoding UTF8
@@ -151,14 +168,27 @@ jobs:
           INSTALL_OUTCOME: ${{ steps.install.outcome }}
           INTEGRATION_OUTCOME: ${{ steps.integration.outcome }}
         run: |
+          $integrationSeconds = "<missing>"
+          if (Test-Path -LiteralPath .\ci-results\onec-integration-metrics.txt -PathType Leaf) {
+              $integrationSeconds = (
+                  Get-Content -LiteralPath .\ci-results\onec-integration-metrics.txt |
+                      Select-Object -First 1
+              ) -replace '^integration_seconds=', ''
+          }
           @"
           resolve=$env:RESOLVE_OUTCOME
           smoke=$env:SMOKE_OUTCOME
           install=$env:INSTALL_OUTCOME
           integration=$env:INTEGRATION_OUTCOME
+          integration_seconds=$integrationSeconds
           onec_bin=$env:ONEC_BIN
           runner=$env:RUNNER_NAME
           "@ | Set-Content -Path .\ci-results\summary.txt -Encoding UTF8
+          if (Test-Path -LiteralPath .\ci-results\onec-slowest-tests.txt -PathType Leaf) {
+              Get-Content -LiteralPath .\ci-results\onec-slowest-tests.txt |
+                  ForEach-Object { "slowest=$_"} |
+                  Add-Content -Path .\ci-results\summary.txt -Encoding UTF8
+          }
           Get-Content .\ci-results\summary.txt
 
       - name: Upload 1C diagnostics
