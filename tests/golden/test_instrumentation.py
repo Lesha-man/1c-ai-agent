@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from types import SimpleNamespace
 from typing import Any, cast
@@ -15,12 +16,16 @@ from agent.discovery import (
     DiscoverySnippet,
     DiscoverySourceKind,
 )
+from integrations.llm import RuntimeModel
+from integrations.model_profiles import ModelProfile, create_runtime_model_pool
 from tests.golden.instrumentation import instrument_local_session
 from tests.golden.paid_budget import PaidBudgetLedger, PaidModelBudget, activate_paid_budget
 from tools.model import (
+    MODEL_STAGES,
     ModelFailureKind,
     ModelFinishReason,
     ModelRequest,
+    ModelStage,
     ModelTurnResult,
     ModelUsage,
 )
@@ -65,7 +70,10 @@ class FakeModel:
         return _model_result()
 
     def provenance(self) -> Any:
-        return SimpleNamespace(provider="openai-responses")
+        return SimpleNamespace(provider="openai-responses", model="fake", sdk_version="test")
+
+    async def close(self) -> None:
+        return None
 
 
 class FakeTools:
@@ -134,6 +142,49 @@ def _session() -> Any:
         model=FakeModel(),
         runner=runner,
         recovery=SimpleNamespace(_tools=tools),
+    )
+
+
+def _stage_session() -> tuple[Any, dict[str, FakeModel]]:
+    tools = FakeTools()
+    runner = SimpleNamespace(_planner=FakePlanner(), _authoring=FakeAuthor())
+    profiles = {
+        stage: ModelProfile(
+            "openai",
+            f"{stage.value}-model",
+            "OPENAI_API_KEY",
+            "high" if stage is not ModelStage.FINAL_REVIEW else "max",
+        )
+        for stage in MODEL_STAGES
+    }
+    created: dict[str, FakeModel] = {}
+
+    def factory(
+        provider: str,
+        model: str,
+        *,
+        api_key_env: str,
+        reasoning_effort: str | None,
+        environ: Mapping[str, str] | None = None,
+    ) -> RuntimeModel:
+        del provider, api_key_env, reasoning_effort, environ
+        runtime = FakeModel()
+        created[model] = runtime
+        return cast(RuntimeModel, runtime)
+
+    pool = create_runtime_model_pool(
+        profiles,
+        environ={"OPENAI_API_KEY": "secret"},
+        factory=factory,
+    )
+    return (
+        SimpleNamespace(
+            model=pool.model(ModelStage.PLANNING),
+            models=pool,
+            runner=runner,
+            recovery=SimpleNamespace(_tools=tools),
+        ),
+        created,
     )
 
 
@@ -235,6 +286,33 @@ async def test_paid_budget_refusal_happens_before_provider_dispatch() -> None:
     assert second.failure.kind is ModelFailureKind.CONFIGURATION
     assert session.model.calls == 1
     assert telemetry.model.turns == 1
+    assert ledger.dispatched_calls == 1
+    assert ledger.prevented_calls == 1
+    assert ledger.stop_reason == "max-model-turns"
+
+
+@pytest.mark.asyncio
+async def test_paid_budget_is_shared_across_stage_profiles() -> None:
+    session, created = _stage_session()
+    ledger = _ledger(turns=1)
+    with activate_paid_budget(ledger, "golden-test"):
+        telemetry = instrument_local_session(session)
+        first = await session.models.model(ModelStage.PLANNING).invoke(
+            cast(Any, None), cast(Any, None)
+        )
+        second = await session.models.model(ModelStage.FINAL_REVIEW).invoke(
+            cast(Any, None), cast(Any, None)
+        )
+
+    assert first.succeeded
+    assert second.failure is not None
+    assert second.failure.kind is ModelFailureKind.CONFIGURATION
+    assert created["planning-model"].calls == 1
+    assert created["final_review-model"].calls == 0
+    assert telemetry.model.turns == 1
+    stages = telemetry.model_stage_payload()
+    assert stages["planning"]["turns"] == 1
+    assert stages["final_review"]["turns"] == 0
     assert ledger.dispatched_calls == 1
     assert ledger.prevented_calls == 1
     assert ledger.stop_reason == "max-model-turns"

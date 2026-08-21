@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import asyncio
+
 from tools.metadata import MetadataTools
 from tools.model import (
     DEFAULT_MODEL_CONTROLS,
@@ -10,6 +12,7 @@ from tools.model import (
     ModelGateway,
 )
 from tools.onec import DEFAULT_CONTROLS, OneCTools, OperationControls
+from tools.onec_docs import DocumentationSnippet, DocumentationStatus
 
 from ._planner_context import (
     FollowUpEvidence,
@@ -17,6 +20,15 @@ from ._planner_context import (
     visible_initial_evidence_ids,
 )
 from ._planner_decode import EvidenceRefs
+from ._planner_documentation import (
+    DocumentationDependencyError,
+    DocumentationEvidenceError,
+    PlannerDocumentationOperation,
+    PlannerDocumentationPort,
+    documentation_follow_up_evidence,
+    documentation_state_evidence,
+    parse_documentation_request,
+)
 from ._planner_parse import parse_planning_output
 from ._planner_state import (
     apply_non_plan_decision,
@@ -44,9 +56,12 @@ from ._planner_types import (
     VerificationStep,
 )
 from .discovery import DISCOVERY_SCHEMA_VERSION, DiscoveryBundle
-from .state import TaskState, TaskStateError
+from .state import Blocker, BlockerKind, TaskState, TaskStateError, TaskStatus
 
 _DEFAULT_PLANNER_BUDGET = PlannerBudget()
+_MAX_DOCUMENTATION_CALLS = 2
+_MAX_DOCUMENTATION_EVIDENCE_CHARS = 32_768
+_MAX_DOCUMENTATION_SNIPPETS = 8
 
 
 class Planner:
@@ -58,11 +73,13 @@ class Planner:
         tools: OneCTools,
         *,
         metadata_tools: MetadataTools | None = None,
+        documentation: PlannerDocumentationPort | None = None,
         budget: PlannerBudget = _DEFAULT_PLANNER_BUDGET,
     ) -> None:
         self._model = model
         self._tools = tools
         self._metadata_tools = metadata_tools
+        self._documentation = documentation
         self._budget = budget
 
     async def plan(
@@ -75,10 +92,7 @@ class Planner:
         operation_controls: OperationControls = DEFAULT_CONTROLS,
     ) -> PlanningResult:
         planning_state = enter_planning(state, now=now)
-        discovery_problem = _validate_discovery_binding(
-            planning_state,
-            discovery,
-        )
+        discovery_problem = _validate_discovery_binding(planning_state, discovery)
         if discovery_problem is not None:
             return self._blocked_result(
                 planning_state,
@@ -90,10 +104,16 @@ class Planner:
 
         initial_evidence_ids = visible_initial_evidence_ids(discovery, self._budget)
         follow_up: list[FollowUpEvidence] = []
-        follow_up_chars = 0
-        follow_up_calls = 0
+        source_follow_up_chars = 0
+        source_follow_up_calls = 0
+        documentation_chars = 0
+        documentation_calls = 0
+        documentation_evidence_ids: set[str] = set()
         seen_calls: set[tuple[object, ...]] = set()
         seen_call_ids: set[str] = set()
+        seen_documentation_requests: set[tuple[object, ...]] = set()
+        seen_evidence_ids: set[str] = set()
+        known_documentation_locators: set[str] = set()
         manifest = self._tools.capabilities()
         metadata_manifest = (
             None if self._metadata_tools is None else self._metadata_tools.capabilities()
@@ -105,7 +125,59 @@ class Planner:
             capability.name: capability.mutation_effect for capability in manifest.capabilities
         }
 
+        if self._documentation is not None:
+            try:
+                cached = await self._documentation.cached(operation_controls)
+            except asyncio.CancelledError:
+                return self._non_plan_result(
+                    planning_state,
+                    PlanningDecision.CANCELLED,
+                    "official documentation cache loading was cancelled",
+                    now=now,
+                    model_turns=0,
+                    follow_up_calls=0,
+                )
+            except DocumentationDependencyError as exc:
+                return self._documentation_blocked_result(
+                    planning_state,
+                    str(exc),
+                    now=now,
+                    model_turns=0,
+                    follow_up_calls=0,
+                )
+            except DocumentationEvidenceError as exc:
+                return self._blocked_result(
+                    planning_state,
+                    str(exc),
+                    now=now,
+                    model_turns=0,
+                    follow_up_calls=0,
+                )
+            problem, cached_evidence = _append_documentation_evidence(
+                follow_up,
+                cached,
+                seen_evidence_ids,
+                documentation_evidence_ids,
+                current_chars=0,
+            )
+            if problem is not None:
+                return self._blocked_result(
+                    planning_state,
+                    problem,
+                    now=now,
+                    model_turns=0,
+                    follow_up_calls=0,
+                )
+            planning_state = _add_documentation_state_evidence(
+                planning_state,
+                cached,
+                now=now,
+            )
+            documentation_chars = sum(len(item.content) for item in cached_evidence)
+            known_documentation_locators.update(item.canonical_locator for item in cached)
+
         for turn in range(1, self._budget.max_model_turns + 1):
+            total_follow_up_calls = source_follow_up_calls + documentation_calls
             try:
                 request = build_planner_request(
                     state=planning_state,
@@ -122,7 +194,7 @@ class Planner:
                     f"planner context/schema budget failed: {exc}",
                     now=now,
                     model_turns=turn - 1,
-                    follow_up_calls=follow_up_calls,
+                    follow_up_calls=total_follow_up_calls,
                 )
             result = await self._model.invoke(request, model_controls)
             if not result.succeeded:
@@ -133,14 +205,14 @@ class Planner:
                         "model planning failed without structured failure details",
                         now=now,
                         model_turns=turn,
-                        follow_up_calls=follow_up_calls,
+                        follow_up_calls=total_follow_up_calls,
                     )
                 return self._model_failure_result(
                     planning_state,
                     failure,
                     now=now,
                     model_turns=turn,
-                    follow_up_calls=follow_up_calls,
+                    follow_up_calls=total_follow_up_calls,
                 )
 
             if result.tool_calls:
@@ -150,36 +222,39 @@ class Planner:
                         "planner model mixed tool calls with final output",
                         now=now,
                         model_turns=turn,
-                        follow_up_calls=follow_up_calls,
+                        follow_up_calls=total_follow_up_calls,
                     )
-                if follow_up_calls + len(result.tool_calls) > self._budget.max_follow_up_calls:
+                if (
+                    source_follow_up_calls + len(result.tool_calls)
+                    > self._budget.max_follow_up_calls
+                ):
                     return self._blocked_result(
                         planning_state,
-                        "planner follow-up call budget exhausted",
+                        "planner source follow-up call budget exhausted",
                         now=now,
                         model_turns=turn,
-                        follow_up_calls=follow_up_calls,
+                        follow_up_calls=total_follow_up_calls,
                     )
                 for call in result.tool_calls:
-                    signature = (call.name, call.arguments_json)
-                    if signature in seen_calls or call.call_id in seen_call_ids:
+                    tool_signature = (call.name, call.arguments_json)
+                    if tool_signature in seen_calls or call.call_id in seen_call_ids:
                         return self._blocked_result(
                             planning_state,
                             "planner rejected a duplicate follow-up call",
                             now=now,
                             model_turns=turn,
-                            follow_up_calls=follow_up_calls,
+                            follow_up_calls=source_follow_up_calls + documentation_calls,
                         )
-                    seen_calls.add(signature)
+                    seen_calls.add(tool_signature)
                     seen_call_ids.add(call.call_id)
-                    remaining = self._budget.max_follow_up_evidence_chars - follow_up_chars
+                    remaining = self._budget.max_follow_up_evidence_chars - source_follow_up_chars
                     if remaining <= 0:
                         return self._blocked_result(
                             planning_state,
-                            "planner follow-up evidence budget exhausted",
+                            "planner source follow-up evidence budget exhausted",
                             now=now,
                             model_turns=turn,
-                            follow_up_calls=follow_up_calls,
+                            follow_up_calls=source_follow_up_calls + documentation_calls,
                         )
                     try:
                         follow_up_result = await execute_follow_up(
@@ -194,11 +269,12 @@ class Planner:
                             str(exc),
                             now=now,
                             model_turns=turn,
-                            follow_up_calls=follow_up_calls,
+                            follow_up_calls=source_follow_up_calls + documentation_calls,
                         )
-                    follow_up_calls += 1
-                    follow_up_chars += follow_up_result.chars
+                    source_follow_up_calls += 1
+                    source_follow_up_chars += follow_up_result.chars
                     follow_up.append(follow_up_result.evidence)
+                    seen_evidence_ids.add(follow_up_result.evidence.segment_id)
                     if follow_up_result.cancelled:
                         return self._non_plan_result(
                             planning_state,
@@ -206,7 +282,7 @@ class Planner:
                             "planner follow-up discovery was cancelled",
                             now=now,
                             model_turns=turn,
-                            follow_up_calls=follow_up_calls,
+                            follow_up_calls=source_follow_up_calls + documentation_calls,
                         )
                 continue
 
@@ -217,8 +293,129 @@ class Planner:
                     "planner model returned neither plan nor follow-up calls",
                     now=now,
                     model_turns=turn,
-                    follow_up_calls=follow_up_calls,
+                    follow_up_calls=source_follow_up_calls + documentation_calls,
                 )
+
+            try:
+                documentation_request = parse_documentation_request(payload)
+            except (PlannerValidationError, TypeError, ValueError) as exc:
+                return self._blocked_result(
+                    planning_state,
+                    f"planner documentation request validation failed: {exc}",
+                    now=now,
+                    model_turns=turn,
+                    follow_up_calls=source_follow_up_calls + documentation_calls,
+                )
+            if documentation_request is not None:
+                if self._documentation is None:
+                    return self._documentation_blocked_result(
+                        planning_state,
+                        "planner requires official 1C documentation but no runtime provider is configured",
+                        now=now,
+                        model_turns=turn,
+                        follow_up_calls=source_follow_up_calls + documentation_calls,
+                    )
+                if documentation_calls >= _MAX_DOCUMENTATION_CALLS:
+                    return self._blocked_result(
+                        planning_state,
+                        "planner official documentation lookup budget exhausted",
+                        now=now,
+                        model_turns=turn,
+                        follow_up_calls=source_follow_up_calls + documentation_calls,
+                    )
+                documentation_signature = (
+                    documentation_request.operation,
+                    documentation_request.query,
+                    documentation_request.locator,
+                )
+                if documentation_signature in seen_documentation_requests:
+                    return self._blocked_result(
+                        planning_state,
+                        "planner rejected a duplicate official documentation request",
+                        now=now,
+                        model_turns=turn,
+                        follow_up_calls=source_follow_up_calls + documentation_calls,
+                    )
+                if (
+                    documentation_request.operation is PlannerDocumentationOperation.READ
+                    and documentation_request.locator not in known_documentation_locators
+                ):
+                    return self._blocked_result(
+                        planning_state,
+                        "planner documentation read must use a locator from accepted task evidence",
+                        now=now,
+                        model_turns=turn,
+                        follow_up_calls=source_follow_up_calls + documentation_calls,
+                    )
+                seen_documentation_requests.add(documentation_signature)
+                try:
+                    documentation_result = await self._documentation.lookup(
+                        documentation_request,
+                        operation_controls,
+                    )
+                except asyncio.CancelledError:
+                    return self._non_plan_result(
+                        planning_state,
+                        PlanningDecision.CANCELLED,
+                        "official documentation retrieval was cancelled",
+                        now=now,
+                        model_turns=turn,
+                        follow_up_calls=source_follow_up_calls + documentation_calls,
+                    )
+                except DocumentationDependencyError as exc:
+                    return self._documentation_blocked_result(
+                        planning_state,
+                        str(exc),
+                        now=now,
+                        model_turns=turn,
+                        follow_up_calls=source_follow_up_calls + documentation_calls,
+                    )
+                except DocumentationEvidenceError as exc:
+                    return self._blocked_result(
+                        planning_state,
+                        str(exc),
+                        now=now,
+                        model_turns=turn,
+                        follow_up_calls=source_follow_up_calls + documentation_calls,
+                    )
+                documentation_calls += 1
+                if documentation_result.status is not DocumentationStatus.SUCCEEDED:
+                    detail = documentation_result.message or documentation_result.status.value
+                    return self._documentation_blocked_result(
+                        planning_state,
+                        (
+                            "required exact-version official 1C documentation is unavailable: "
+                            f"{documentation_result.status.value}: {detail}"
+                        ),
+                        now=now,
+                        model_turns=turn,
+                        follow_up_calls=source_follow_up_calls + documentation_calls,
+                    )
+                problem, new_evidence = _append_documentation_evidence(
+                    follow_up,
+                    documentation_result.snippets,
+                    seen_evidence_ids,
+                    documentation_evidence_ids,
+                    current_chars=documentation_chars,
+                )
+                if problem is not None:
+                    return self._blocked_result(
+                        planning_state,
+                        problem,
+                        now=now,
+                        model_turns=turn,
+                        follow_up_calls=source_follow_up_calls + documentation_calls,
+                    )
+                planning_state = _add_documentation_state_evidence(
+                    planning_state,
+                    documentation_result.snippets,
+                    now=now,
+                )
+                documentation_chars += sum(len(item.content) for item in new_evidence)
+                known_documentation_locators.update(
+                    item.canonical_locator for item in documentation_result.snippets
+                )
+                continue
 
             follow_up_evidence: EvidenceRefs = {
                 item.segment_id: frozenset(item.resource_refs) for item in follow_up
@@ -241,7 +438,7 @@ class Planner:
                     str(exc),
                     now=now,
                     model_turns=turn,
-                    follow_up_calls=follow_up_calls,
+                    follow_up_calls=source_follow_up_calls + documentation_calls,
                 )
             except PlannerAmbiguityError as exc:
                 return self._non_plan_result(
@@ -250,7 +447,7 @@ class Planner:
                     str(exc),
                     now=now,
                     model_turns=turn,
-                    follow_up_calls=follow_up_calls,
+                    follow_up_calls=source_follow_up_calls + documentation_calls,
                 )
             except (PlannerValidationError, TypeError, ValueError) as exc:
                 return self._blocked_result(
@@ -258,7 +455,7 @@ class Planner:
                     f"planner semantic validation failed: {exc}",
                     now=now,
                     model_turns=turn,
-                    follow_up_calls=follow_up_calls,
+                    follow_up_calls=source_follow_up_calls + documentation_calls,
                 )
 
             if decision is not PlanningDecision.PLAN:
@@ -268,7 +465,7 @@ class Planner:
                     reason,
                     now=now,
                     model_turns=turn,
-                    follow_up_calls=follow_up_calls,
+                    follow_up_calls=source_follow_up_calls + documentation_calls,
                 )
             assert plan is not None
             try:
@@ -279,14 +476,14 @@ class Planner:
                     f"planner state validation failed: {exc}",
                     now=now,
                     model_turns=turn,
-                    follow_up_calls=follow_up_calls,
+                    follow_up_calls=source_follow_up_calls + documentation_calls,
                 )
             return PlanningResult(
                 PlanningDecision.PLAN,
                 next_state,
                 plan,
                 turn,
-                follow_up_calls,
+                source_follow_up_calls + documentation_calls,
                 bound_reason(reason),
             )
 
@@ -295,7 +492,7 @@ class Planner:
             "planner model-turn budget exhausted before final decision",
             now=now,
             model_turns=self._budget.max_model_turns,
-            follow_up_calls=follow_up_calls,
+            follow_up_calls=source_follow_up_calls + documentation_calls,
         )
 
     def _model_failure_result(
@@ -340,6 +537,30 @@ class Planner:
             follow_up_calls=follow_up_calls,
         )
 
+    def _documentation_blocked_result(
+        self,
+        state: TaskState,
+        reason: str,
+        *,
+        now: str,
+        model_turns: int,
+        follow_up_calls: int,
+    ) -> PlanningResult:
+        bounded = bound_reason(reason)
+        next_state = state.transition(
+            TaskStatus.BLOCKED,
+            updated_at=now,
+            blocker=Blocker(BlockerKind.EXTERNAL_DEPENDENCY, bounded),
+        )
+        return PlanningResult(
+            PlanningDecision.BLOCKED,
+            next_state,
+            None,
+            model_turns,
+            follow_up_calls,
+            bounded,
+        )
+
     def _non_plan_result(
         self,
         state: TaskState,
@@ -367,6 +588,45 @@ class Planner:
             bounded_reason,
             model_failure=model_failure,
         )
+
+
+def _append_documentation_evidence(
+    follow_up: list[FollowUpEvidence],
+    snippets: tuple[DocumentationSnippet, ...],
+    seen_evidence_ids: set[str],
+    documentation_evidence_ids: set[str],
+    *,
+    current_chars: int,
+) -> tuple[str | None, tuple[FollowUpEvidence, ...]]:
+    evidence = documentation_follow_up_evidence(snippets)
+    unique = tuple(item for item in evidence if item.segment_id not in seen_evidence_ids)
+    added_chars = sum(len(item.content) for item in unique)
+    if (
+        len(documentation_evidence_ids) + len(unique) > _MAX_DOCUMENTATION_SNIPPETS
+        or current_chars + added_chars > _MAX_DOCUMENTATION_EVIDENCE_CHARS
+    ):
+        return "official documentation evidence exceeds the separate planner budget", ()
+    follow_up.extend(unique)
+    new_ids = {item.segment_id for item in unique}
+    seen_evidence_ids.update(new_ids)
+    documentation_evidence_ids.update(new_ids)
+    return None, unique
+
+
+def _add_documentation_state_evidence(
+    state: TaskState,
+    snippets: tuple[DocumentationSnippet, ...],
+    *,
+    now: str,
+) -> TaskState:
+    existing = {item.evidence_id for item in state.evidence}
+    updated = state
+    for evidence in documentation_state_evidence(snippets, recorded_at=now):
+        if evidence.evidence_id in existing:
+            continue
+        updated = updated.add_evidence(evidence, updated_at=now)
+        existing.add(evidence.evidence_id)
+    return updated
 
 
 def _validate_discovery_binding(

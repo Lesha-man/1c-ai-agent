@@ -1,10 +1,23 @@
 from __future__ import annotations
 
+import asyncio
+import os
+from collections.abc import Awaitable, Callable
+from dataclasses import replace
 from pathlib import Path
+from typing import Any, cast
 
+from agent._planner_documentation import DocumentationEvidenceError
 from agent.change_policy import ChangeMode, MutationTarget
-from agent.report import FinalReport, persist_final_report
+from agent.final_review_runtime import final_review_report_payload
+from agent.orchestrator import RepairOrchestrator
+from agent.planner import Planner
+from agent.report import FinalReport, ModelReportProvenance, persist_final_report
+from agent.retry import RetryController
 from agent.runtime import RuntimeRunResult
+from agent.state import TaskState
+from tools.model import ModelStage
+from tools.onec_docs import OfficialDocumentationProvider
 
 # Keep the previously shipped direct runtime implementation byte-for-byte in
 # local_runtime_base.py. This facade dispatches legacy/direct tasks to that path and
@@ -13,15 +26,37 @@ from . import local_runtime_base as _base
 from . import local_runtime_extension_mode as _extension
 from .local_runtime_base import LocalRuntimeError, LocalSessionFinalization
 from .local_runtime_config import LocalRuntimeConfig
+from .model_profiles import RuntimeModelPool, create_runtime_model_pool
+from .runtime_documentation import RuntimeDocumentationService
+from .runtime_final_review import RuntimeFinalReviewError, attach_runtime_final_review
+from .runtime_repair_documentation import (
+    RuntimeDocumentationOrchestrator,
+    RuntimeRepairDocumentation,
+    repair_documentation_report_payload,
+)
 
 LocalRuntimeSession = _base.LocalRuntimeSession
 _LocalRecovery = _extension._LocalRecovery
 _EnvironmentBindings = _base._EnvironmentBindings
 _build_onec_bindings = _base._build_onec_bindings
+_DOCUMENTATION_REPORT_ERROR = "persisted official documentation telemetry is unavailable or invalid"
+_REPAIR_REPORT_ERROR = "persisted repair documentation telemetry is unavailable or invalid"
+_MODEL_PROFILE_SCHEMA_VERSION = 3
 
 
 class _DirectLocalRuntimeSession(_base.LocalRuntimeSession):
-    """Legacy direct execution path with the new change-target report provenance."""
+    """Legacy direct execution path with change-target and runtime provenance."""
+
+    models: RuntimeModelPool | None = None
+
+    @property
+    def model_provenance(self) -> ModelReportProvenance:
+        if self.models is None:
+            return super().model_provenance
+        return _stage_model_provenance(self.models)
+
+    async def close(self) -> None:
+        await _close_profiled_session(self, super().close)
 
     def finalize(self, result: RuntimeRunResult) -> LocalSessionFinalization:
         finalized = super().finalize(result)
@@ -31,9 +66,89 @@ class _DirectLocalRuntimeSession(_base.LocalRuntimeSession):
             finalized.report.to_dict(),
             [item.path.value for item in diff.stats],
         )
+        _attach_model_profile_report(payload, self, result.state)
+        _attach_documentation_report(payload, self, result)
         report = FinalReport(payload)
         path = persist_final_report(self.paths.task_dir, report)
         return LocalSessionFinalization(report, path)
+
+
+class _ExtensionLocalRuntimeSession(_extension.LocalRuntimeSession):
+    """Extension runtime facade that adds stage/documentation report contracts."""
+
+    models: RuntimeModelPool | None = None
+
+    @property
+    def model_provenance(self) -> ModelReportProvenance:
+        if self.models is None:
+            return super().model_provenance
+        return _stage_model_provenance(self.models)
+
+    async def close(self) -> None:
+        await _close_profiled_session(self, super().close)
+
+    def finalize(self, result: RuntimeRunResult) -> LocalSessionFinalization:
+        finalized = super().finalize(result)
+        payload = finalized.report.to_dict()
+        _attach_model_profile_report(payload, self, result.state)
+        _attach_documentation_report(payload, self, result)
+        report = FinalReport(payload)
+        path = persist_final_report(self.paths.task_dir, report)
+        return LocalSessionFinalization(report, path)
+
+
+def _stage_model_provenance(models: RuntimeModelPool) -> ModelReportProvenance:
+    runtime_model = models.created_model(ModelStage.PLANNING)
+    if runtime_model is not None:
+        provenance = runtime_model.provenance()
+        return ModelReportProvenance(
+            provenance.provider,
+            provenance.model,
+            provenance.sdk_version,
+        )
+    profile = models.profile(ModelStage.PLANNING)
+    return ModelReportProvenance(profile.provider, profile.model)
+
+
+async def _close_profiled_session(
+    session: _DirectLocalRuntimeSession | _ExtensionLocalRuntimeSession,
+    close_base: Callable[[], Awaitable[None]],
+) -> None:
+    if session.models is None:
+        await close_base()
+        return
+    errors: list[Exception] = []
+    cancellation: asyncio.CancelledError | None = None
+    for cleanup_factory in (session.models.close, close_base):
+        cleanup = asyncio.ensure_future(cleanup_factory())
+        while True:
+            try:
+                await asyncio.shield(cleanup)
+                break
+            except asyncio.CancelledError as exc:
+                if cancellation is None:
+                    cancellation = exc
+                if cleanup.done():
+                    if not cleanup.cancelled():
+                        try:
+                            cleanup.result()
+                        except Exception as cleanup_exc:  # noqa: BLE001
+                            errors.append(cleanup_exc)
+                    break
+                continue
+            except Exception as exc:  # noqa: BLE001
+                errors.append(exc)
+                break
+    if cancellation is not None:
+        if errors:
+            cancellation.add_note(
+                f"{len(errors)} local runtime close error(s) also occurred during cancellation"
+            )
+        raise cancellation
+    if errors:
+        raise LocalRuntimeError(
+            "local runtime close failed: " + "; ".join(type(item).__name__ for item in errors)
+        ) from errors[0]
 
 
 def _direct_report_payload(
@@ -85,37 +200,318 @@ def _as_direct_session(session: _base.LocalRuntimeSession) -> _DirectLocalRuntim
     )
 
 
+def _as_extension_session(
+    session: _extension.LocalRuntimeSession,
+) -> _ExtensionLocalRuntimeSession:
+    return _ExtensionLocalRuntimeSession(
+        config=session.config,
+        paths=session.paths,
+        task_id=session.task_id,
+        goal=session.goal,
+        store=session.store,
+        runner=session.runner,
+        request=session.request,
+        workspace=session.workspace,
+        environment=session.environment,
+        model=session.model,
+        recovery=session.recovery,
+        initialized=session.initialized,
+        enterprise=session.enterprise,
+    )
+
+
 def create_new_local_session(
     config: LocalRuntimeConfig,
     *,
     task_id: str,
     goal: str,
     now: str,
+    documentation_provider: OfficialDocumentationProvider | None = None,
+    documentation_version_resolver: Callable[[Path], str] | None = None,
 ) -> _base.LocalRuntimeSession:
+    model_profiles_enabled = _uses_model_profiles(config)
+    composition_config = _model_composition_config(config)
+    if model_profiles_enabled:
+        _validate_stage_credentials(config)
     if config.change_mode is ChangeMode.DIRECT:
-        return _as_direct_session(
+        session: _base.LocalRuntimeSession = _as_direct_session(
             _base.create_new_local_session(
-                config,
+                composition_config,
                 task_id=task_id,
                 goal=goal,
                 now=now,
             )
         )
-    return _extension.create_new_local_session(
-        config,
-        task_id=task_id,
-        goal=goal,
-        now=now,
-    )
+    else:
+        session = _as_extension_session(
+            _extension.create_new_local_session(
+                composition_config,
+                task_id=task_id,
+                goal=goal,
+                now=now,
+            )
+        )
+    if isinstance(session, (_DirectLocalRuntimeSession, _ExtensionLocalRuntimeSession)):
+        session.config = config
+        if model_profiles_enabled:
+            _attach_runtime_model_profiles(session)
+        _attach_runtime_documentation(
+            session,
+            provider=documentation_provider,
+            version_resolver=documentation_version_resolver,
+        )
+    return session
 
 
 def resume_local_session(
     config: LocalRuntimeConfig,
     task_dir: Path,
+    *,
+    documentation_provider: OfficialDocumentationProvider | None = None,
+    documentation_version_resolver: Callable[[Path], str] | None = None,
 ) -> _base.LocalRuntimeSession:
+    model_profiles_enabled = _uses_model_profiles(config)
+    composition_config = _model_composition_config(config)
+    if model_profiles_enabled:
+        _validate_stage_credentials(config)
     if config.change_mode is ChangeMode.DIRECT:
-        return _as_direct_session(_base.resume_local_session(config, task_dir))
-    return _extension.resume_local_session(config, task_dir)
+        session: _base.LocalRuntimeSession = _as_direct_session(
+            _base.resume_local_session(composition_config, task_dir)
+        )
+    else:
+        session = _as_extension_session(
+            _extension.resume_local_session(composition_config, task_dir)
+        )
+    if isinstance(session, (_DirectLocalRuntimeSession, _ExtensionLocalRuntimeSession)):
+        session.config = config
+        if model_profiles_enabled:
+            _attach_runtime_model_profiles(session)
+        _attach_runtime_documentation(
+            session,
+            provider=documentation_provider,
+            version_resolver=documentation_version_resolver,
+        )
+    return session
+
+
+def _uses_model_profiles(config: object) -> bool:
+    schema_version = getattr(config, "schema_version", None)
+    return (
+        isinstance(schema_version, int)
+        and not isinstance(schema_version, bool)
+        and schema_version >= _MODEL_PROFILE_SCHEMA_VERSION
+    )
+
+
+def _model_composition_config(config: LocalRuntimeConfig) -> LocalRuntimeConfig:
+    if not _uses_model_profiles(config):
+        return config
+    effective = config.effective_model_profiles()
+    planning = effective[ModelStage.PLANNING]
+    return replace(
+        config,
+        provider=planning.provider,
+        model=planning.model,
+        api_key_env=planning.api_key_env,
+        reasoning_effort=planning.reasoning_effort,
+        model_profiles=tuple(effective.items()),
+    )
+
+
+def _validate_stage_credentials(config: LocalRuntimeConfig) -> None:
+    required = {profile.api_key_env for profile in config.effective_model_profiles().values()}
+    missing = sorted(name for name in required if not os.environ.get(name, "").strip())
+    if missing:
+        raise LocalRuntimeError(
+            "model credentials are missing from configured environment variable(s): "
+            + ", ".join(missing)
+        )
+
+
+def _attach_runtime_model_profiles(
+    session: _DirectLocalRuntimeSession | _ExtensionLocalRuntimeSession,
+) -> None:
+    planner = session.runner._planner
+    if not hasattr(planner, "_model"):
+        raise LocalRuntimeError("configured planner does not expose the stage model seam")
+    authoring_owner = _authoring_model_owner(session.runner._authoring)
+    controllers = _retry_controllers(session.runner._orchestrator)
+    planning_profile = session.config.effective_model_profiles()[ModelStage.PLANNING]
+    try:
+        pool = create_runtime_model_pool(
+            session.config.effective_model_profiles(),
+            existing_models={planning_profile: session.model},
+        )
+    except (TypeError, ValueError, RuntimeError) as exc:
+        raise LocalRuntimeError(f"cannot compose runtime model profiles: {exc}") from exc
+    planning_model = pool.model(ModelStage.PLANNING)
+    cast(Planner, planner)._model = planning_model
+    cast(Any, authoring_owner)._model = pool.model(ModelStage.AUTHORING)
+    repair_model = pool.model(ModelStage.REPAIR)
+    for controller in controllers:
+        controller._model = repair_model
+    try:
+        attach_runtime_final_review(
+            session.runner._orchestrator,
+            session.workspace,
+            pool.model(ModelStage.FINAL_REVIEW),
+        )
+    except RuntimeFinalReviewError as exc:
+        raise LocalRuntimeError(f"cannot compose final-review stage: {exc}") from exc
+    session.model = planning_model
+    session.models = pool
+
+
+def _authoring_model_owner(authoring: object) -> object:
+    current = authoring
+    seen: set[int] = set()
+    while True:
+        identity = id(current)
+        if identity in seen:
+            raise LocalRuntimeError("configured authoring wrappers contain a cycle")
+        seen.add(identity)
+        if hasattr(current, "_model"):
+            return current
+        inner = getattr(current, "_inner", None)
+        if inner is None:
+            raise LocalRuntimeError("configured authoring does not expose the stage model seam")
+        current = inner
+
+
+def _attach_runtime_documentation(
+    session: _base.LocalRuntimeSession,
+    *,
+    provider: OfficialDocumentationProvider | None,
+    version_resolver: Callable[[Path], str] | None,
+) -> None:
+    service = RuntimeDocumentationService(
+        task_dir=session.paths.task_dir,
+        onec_executable=session.environment.settings.onec_executable,
+        provider=provider,
+        version_resolver=version_resolver,
+    )
+    planner = session.runner._planner
+    if not hasattr(planner, "_documentation"):
+        raise LocalRuntimeError("configured planner does not expose the documentation seam")
+    cast(Planner, planner)._documentation = service
+
+    repair_documentation = RuntimeRepairDocumentation(
+        service,
+        task_dir=session.paths.task_dir,
+    )
+    orchestrator = session.runner._orchestrator
+    for controller in _retry_controllers(orchestrator):
+        controller.bind_documentation(repair_documentation)
+    if not isinstance(orchestrator, RuntimeDocumentationOrchestrator):
+        session.runner._orchestrator = RuntimeDocumentationOrchestrator(orchestrator)
+
+
+def _retry_controllers(orchestrator: object) -> tuple[RetryController, ...]:
+    controllers: tuple[RetryController, ...]
+    if isinstance(orchestrator, RepairOrchestrator):
+        controllers = (orchestrator._retry,)
+    else:
+        base = getattr(orchestrator, "_base", None)
+        extension = getattr(orchestrator, "_extension", None)
+        if not isinstance(base, RepairOrchestrator) or not isinstance(
+            extension,
+            RepairOrchestrator,
+        ):
+            raise LocalRuntimeError("configured orchestrator does not expose the repair seam")
+        controllers = (base._retry, extension._retry)
+    seen: set[int] = set()
+    unique: list[RetryController] = []
+    for controller in controllers:
+        if not isinstance(controller, RetryController):
+            raise LocalRuntimeError("configured retry controller does not expose runtime seams")
+        identity = id(controller)
+        if identity not in seen:
+            seen.add(identity)
+            unique.append(controller)
+    return tuple(unique)
+
+
+def _attach_model_profile_report(
+    payload: dict[str, object],
+    session: _DirectLocalRuntimeSession | _ExtensionLocalRuntimeSession,
+    state: TaskState,
+) -> None:
+    if session.models is None:
+        return
+    report = session.models.report_payload()
+    raw_stages = report["stages"]
+    if not isinstance(raw_stages, dict):
+        raise LocalRuntimeError("runtime model-stage report is invalid")
+    stages: dict[str, object] = {
+        str(name): dict(value) if isinstance(value, dict) else value
+        for name, value in raw_stages.items()
+    }
+    review_stage = stages.get(ModelStage.FINAL_REVIEW.value)
+    if not isinstance(review_stage, dict):
+        raise LocalRuntimeError("runtime final-review stage report is invalid")
+    review_summary = final_review_report_payload(state, stage_usage=review_stage)
+    review_stage["review"] = review_summary
+    payload["model_stages"] = stages
+    payload["model_usage"] = report["aggregate"]
+    payload["final_review"] = review_summary
+
+
+def _empty_documentation_report(*, reporting_error: str | None = None) -> dict[str, object]:
+    payload: dict[str, object] = {
+        "schema_version": 1,
+        "requested_version": None,
+        "searches": 0,
+        "reads": 0,
+        "accepted_snippets": 0,
+        "accepted_context_bytes": 0,
+        "cache_hits": 0,
+        "wrong_version_rejections": 0,
+        "unavailable_no_result": 0,
+        "evidence": [],
+    }
+    if reporting_error is not None:
+        payload["reporting_error"] = reporting_error
+    return payload
+
+
+def _attach_documentation_report(
+    payload: dict[str, object],
+    session: _base.LocalRuntimeSession,
+    result: RuntimeRunResult,
+) -> None:
+    planner = session.runner._planner
+    service = getattr(planner, "_documentation", None)
+    if not isinstance(service, RuntimeDocumentationService):
+        return
+    try:
+        documentation = service.report_payload(result.state)
+    except DocumentationEvidenceError:
+        documentation = _empty_documentation_report(reporting_error=_DOCUMENTATION_REPORT_ERROR)
+    try:
+        repair = repair_documentation_report_payload(session.paths.task_dir)
+    except DocumentationEvidenceError:
+        repair = {
+            "schema_version": 1,
+            "reporting_error": _REPAIR_REPORT_ERROR,
+        }
+    if documentation is None:
+        if repair is None:
+            return
+        documentation = _empty_documentation_report()
+    if repair is not None:
+        documentation["repair"] = repair
+        raw_used = repair.get("materially_used_evidence_ids")
+        used = set(raw_used) if isinstance(raw_used, list) else set()
+        evidence = documentation.get("evidence")
+        if isinstance(evidence, list):
+            for item in evidence:
+                if not isinstance(item, dict):
+                    continue
+                evidence_id = item.get("evidence_id")
+                repair_used = isinstance(evidence_id, str) and evidence_id in used
+                item["materially_used_by_repair"] = repair_used
+                item["materially_used"] = bool(item.get("materially_used_by_plan") or repair_used)
+    payload["official_documentation"] = documentation
 
 
 __all__ = [

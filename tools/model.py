@@ -29,10 +29,12 @@ from ._model_response import (
     normalize_response,
 )
 from ._model_semantic_tools import semantic_tool_schemas
+from ._model_stage import MODEL_STAGES, ModelStage
 
 __all__ = [
     "DEFAULT_MODEL_CONTROLS",
     "MODEL_GATEWAY_SCHEMA_VERSION",
+    "MODEL_STAGES",
     "ContextBudget",
     "ContextSegment",
     "ContextSegmentKind",
@@ -47,6 +49,7 @@ __all__ = [
     "ModelGateway",
     "ModelRequest",
     "ModelRetryability",
+    "ModelStage",
     "ModelStatus",
     "ModelTurnResult",
     "ModelUsage",

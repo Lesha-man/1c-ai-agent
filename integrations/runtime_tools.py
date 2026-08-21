@@ -1,15 +1,28 @@
 from __future__ import annotations
 
+import asyncio
+import hashlib
 from collections.abc import Sequence
+from datetime import datetime
+from pathlib import Path
 from time import perf_counter
 from typing import cast
 
+from integrations.metadata_inspection import inspect_metadata_source
+from tools.metadata_inspection import (
+    MetadataInspection,
+    MetadataInspectionError,
+    MetadataInspectionRequest,
+    MetadataInspectionTools,
+    MetadataOwnership,
+)
 from tools.onec import (
     DEFAULT_CONTROLS,
     Capability,
     CapabilityManifest,
     CapabilityName,
     ConfigurationTarget,
+    Diagnostic,
     FailureKind,
     MutationEffect,
     MutationState,
@@ -46,6 +59,14 @@ class ProductOneCTools:
         self._cli = cli
         self._workspace = workspace
         self._enterprise = enterprise
+        extension_root = getattr(workspace, "extension_root", None)
+        self._extension_source_root = extension_root if isinstance(extension_root, Path) else None
+        self._extension_source_revision = (
+            None
+            if self._extension_source_root is None
+            else "extension:"
+            + hashlib.sha256(f"{workspace.workspace_id}|extension".encode()).hexdigest()
+        )
 
     def replace_test_environment(self, *, mcp: OneCTools, cli: OneCTools) -> None:
         """Atomically rebind TEST-owned adapters after authoritative environment recreation."""
@@ -68,10 +89,29 @@ class ProductOneCTools:
         mcp = self._mcp.capabilities()
         cli = self._cli.capabilities()
         enterprise = None if self._enterprise is None else self._enterprise.capabilities()
+        inspection = _optional_read_only_capability(mcp, CapabilityName.INSPECT_METADATA)
+        if inspection.available and self._extension_source_root is not None:
+            inspection = Capability(
+                inspection.name,
+                True,
+                inspection.mutation_effect,
+                inspection.supports_partial,
+                inspection.requires_baseline,
+                inspection.supports_cancellation,
+                limitations=tuple(
+                    dict.fromkeys(
+                        (
+                            *inspection.limitations,
+                            "base and task-owned extension scopes; ambiguous unpinned ownership fails closed",
+                        )
+                    )
+                ),
+            )
         return CapabilityManifest(
             (
                 _capability(mcp, CapabilityName.SEARCH_CODE),
                 _capability(mcp, CapabilityName.READ_TEXT),
+                inspection,
                 Capability(
                     CapabilityName.WRITE_TEXT,
                     True,
@@ -106,6 +146,136 @@ class ProductOneCTools:
         controls: OperationControls = DEFAULT_CONTROLS,
     ) -> OperationResult[TextSnapshot]:
         return await self._mcp.read_text(path, controls)
+
+    async def inspect_metadata(
+        self,
+        request: MetadataInspectionRequest,
+        controls: OperationControls = DEFAULT_CONTROLS,
+    ) -> OperationResult[MetadataInspection]:
+        manifest = self._mcp.capabilities()
+        capability = manifest.get(CapabilityName.INSPECT_METADATA)
+        method = getattr(self._mcp, "inspect_metadata", None)
+        if capability is None or not capability.available or method is None:
+            reason = (
+                capability.unavailable_reason
+                if capability is not None and capability.unavailable_reason
+                else "semantic metadata inspection is not implemented by the configured source adapter"
+            )
+            return _unavailable_metadata_inspection(request, reason)
+        if request.ownership is MetadataOwnership.BASE or self._extension_source_root is None:
+            return await cast(MetadataInspectionTools, self._mcp).inspect_metadata(
+                request, controls
+            )
+        if request.ownership is MetadataOwnership.EXTENSION:
+            return await self._inspect_extension_metadata(request, controls)
+
+        base_request = MetadataInspectionRequest(request.target, MetadataOwnership.BASE)
+        extension_request = MetadataInspectionRequest(
+            request.target,
+            MetadataOwnership.EXTENSION,
+        )
+        base_result, extension_result = await asyncio.gather(
+            cast(MetadataInspectionTools, self._mcp).inspect_metadata(base_request, controls),
+            self._inspect_extension_metadata(extension_request, controls),
+        )
+        for result in (base_result, extension_result):
+            if result.status is OperationStatus.CANCELLED:
+                return result
+        base_ok = base_result.succeeded and base_result.value is not None
+        extension_ok = extension_result.succeeded and extension_result.value is not None
+        if base_ok and extension_ok:
+            return _metadata_failure(
+                request,
+                "metadata.ambiguous",
+                (
+                    f"metadata target {request.target.reference} exists in both base and extension; "
+                    "pin ownership explicitly"
+                ),
+            )
+        if base_ok:
+            return base_result if _is_metadata_not_found(extension_result) else extension_result
+        if extension_ok:
+            return extension_result if _is_metadata_not_found(base_result) else base_result
+        if not _is_metadata_not_found(base_result):
+            return base_result
+        if not _is_metadata_not_found(extension_result):
+            return extension_result
+        return _metadata_failure(
+            request,
+            "metadata.not_found",
+            f"metadata target not found in base or extension: {request.target.reference}",
+        )
+
+    async def _inspect_extension_metadata(
+        self,
+        request: MetadataInspectionRequest,
+        controls: OperationControls,
+    ) -> OperationResult[MetadataInspection]:
+        root = self._extension_source_root
+        revision = self._extension_source_revision
+        if root is None or revision is None:
+            return _unavailable_metadata_inspection(
+                request,
+                "task-owned extension metadata source is not configured",
+            )
+        scope = OperationScope.partial((ResourceRef.from_target(request.target),))
+        if controls.cancellation is not None and controls.cancellation.is_cancelled:
+            return OperationResult(
+                CapabilityName.INSPECT_METADATA,
+                OperationStatus.CANCELLED,
+                0.0,
+                scope,
+                failure=OperationFailure(
+                    FailureKind.CANCELLED,
+                    "extension metadata inspection was cancelled",
+                    Retryability.NEVER,
+                    MutationState.NOT_MUTATED,
+                ),
+            )
+        timeout = _remaining_timeout(controls)
+        if timeout <= 0:
+            return _metadata_timeout(scope, 0.0)
+        started = perf_counter()
+        try:
+            inspection = await asyncio.wait_for(
+                asyncio.to_thread(
+                    inspect_metadata_source,
+                    root,
+                    request,
+                    source_revision=revision,
+                    ownership=MetadataOwnership.EXTENSION,
+                ),
+                timeout=timeout,
+            )
+        except TimeoutError:
+            return _metadata_timeout(scope, perf_counter() - started)
+        except MetadataInspectionError as exc:
+            return _metadata_failure(
+                request,
+                f"metadata.{exc.kind.value}",
+                exc.message,
+                duration=perf_counter() - started,
+            )
+        if controls.cancellation is not None and controls.cancellation.is_cancelled:
+            return OperationResult(
+                CapabilityName.INSPECT_METADATA,
+                OperationStatus.CANCELLED,
+                perf_counter() - started,
+                scope,
+                failure=OperationFailure(
+                    FailureKind.CANCELLED,
+                    "extension metadata inspection was cancelled",
+                    Retryability.NEVER,
+                    MutationState.NOT_MUTATED,
+                ),
+            )
+        return OperationResult(
+            CapabilityName.INSPECT_METADATA,
+            OperationStatus.SUCCEEDED,
+            perf_counter() - started,
+            scope,
+            value=inspection,
+        )
 
     async def write_text(
         self,
@@ -237,6 +407,95 @@ def _capability(manifest: CapabilityManifest, name: CapabilityName) -> Capabilit
     if item is None:
         raise ValueError(f"semantic capability owner omitted {name.value}")
     return item
+
+
+def _optional_read_only_capability(
+    manifest: CapabilityManifest,
+    name: CapabilityName,
+) -> Capability:
+    item = manifest.get(name)
+    if item is not None:
+        return item
+    return Capability(
+        name,
+        False,
+        MutationEffect.READ_ONLY,
+        True,
+        False,
+        True,
+        unavailable_reason="configured source adapter does not implement this semantic capability",
+    )
+
+
+def _is_metadata_not_found(result: OperationResult[MetadataInspection]) -> bool:
+    return any(item.code == "metadata.not_found" for item in result.diagnostics)
+
+
+def _metadata_failure(
+    request: MetadataInspectionRequest,
+    code: str,
+    message: str,
+    *,
+    duration: float = 0.0,
+) -> OperationResult[MetadataInspection]:
+    return OperationResult(
+        CapabilityName.INSPECT_METADATA,
+        OperationStatus.FAILED,
+        duration,
+        OperationScope.partial((ResourceRef.from_target(request.target),)),
+        diagnostics=(Diagnostic.bounded(code, message),),
+        failure=OperationFailure(
+            FailureKind.SOURCE_VALIDATION,
+            message,
+            Retryability.NEVER,
+            MutationState.NOT_MUTATED,
+        ),
+    )
+
+
+def _metadata_timeout(
+    scope: OperationScope, duration: float
+) -> OperationResult[MetadataInspection]:
+    return OperationResult(
+        CapabilityName.INSPECT_METADATA,
+        OperationStatus.FAILED,
+        duration,
+        scope,
+        failure=OperationFailure(
+            FailureKind.TIMEOUT,
+            "extension metadata inspection exceeded its timeout/deadline",
+            Retryability.SAFE,
+            MutationState.NOT_MUTATED,
+        ),
+    )
+
+
+def _remaining_timeout(controls: OperationControls) -> float:
+    values: list[float] = []
+    if controls.timeout_seconds is not None:
+        values.append(controls.timeout_seconds)
+    if controls.deadline is not None:
+        values.append((controls.deadline - datetime.now(controls.deadline.tzinfo)).total_seconds())
+    return min(values) if values else 0.0
+
+
+def _unavailable_metadata_inspection(
+    request: MetadataInspectionRequest,
+    reason: str,
+) -> OperationResult[MetadataInspection]:
+    scope = OperationScope.partial((ResourceRef.from_target(request.target),))
+    return OperationResult(
+        CapabilityName.INSPECT_METADATA,
+        OperationStatus.UNAVAILABLE,
+        0.0,
+        scope,
+        failure=OperationFailure(
+            FailureKind.CAPABILITY_UNAVAILABLE,
+            reason,
+            Retryability.NEVER,
+            MutationState.NOT_MUTATED,
+        ),
+    )
 
 
 def _unavailable_run_test() -> Capability:

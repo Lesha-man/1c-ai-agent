@@ -7,10 +7,6 @@ on:
         description: Exact candidate full 40-hex commit SHA to validate
         required: true
         type: string
-      config_path:
-        description: Runner-local Product Alpha runtime config
-        required: true
-        type: string
       max_model_turns:
         description: Hard provider-transport dispatch limit
         required: true
@@ -131,6 +127,76 @@ jobs:
           path: .trusted-policy
           persist-credentials: false
 
+      - name: Prepare trusted run-owned Product Alpha runtime
+        shell: powershell
+        working-directory: .trusted-policy
+        run: |
+          $ErrorActionPreference = "Stop"
+          $runtimeRoot = Join-Path $env:RUNNER_TEMP (
+              "private-realistic-runtime-{0}-{1}" -f $env:GITHUB_RUN_ID, $env:GITHUB_RUN_ATTEMPT
+          )
+          if (Test-Path -LiteralPath $runtimeRoot) {
+              throw "Refusing to reuse private realistic runtime state."
+          }
+          $workspace = Join-Path $runtimeRoot "workspace"
+          $tasks = Join-Path $runtimeRoot "tasks"
+          $deps = Join-Path $runtimeRoot "deps"
+          foreach ($path in @($runtimeRoot, $workspace, $tasks, $deps)) {
+              New-Item -ItemType Directory -Path $path | Out-Null
+          }
+          "PRIVATE_REALISTIC_RUNTIME_ROOT=$runtimeRoot" |
+              Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          $mcp = Join-Path $deps "1C_mcp"
+          $skills = Join-Path $deps "cc-1c-skills"
+          $env:TRUSTED_MCP_ROOT = $mcp
+          $env:TRUSTED_SKILLS_ROOT = $skills
+          python -c @'
+          import os
+          from pathlib import Path
+
+          import integrations
+          from integrations.cc_1c_skills.bootstrap import materialize as materialize_skills
+          from integrations.onec_mcp.bootstrap import materialize as materialize_mcp
+
+          trusted = Path.cwd().resolve()
+          imported = Path(integrations.__file__).resolve()
+          if trusted not in imported.parents:
+              raise SystemExit("trusted dependency bootstrap imported candidate code")
+          materialize_mcp(Path(os.environ["TRUSTED_MCP_ROOT"]))
+          materialize_skills(Path(os.environ["TRUSTED_SKILLS_ROOT"]))
+          '@
+          if ($LASTEXITCODE -ne 0) {
+              throw "Trusted dependency materialization failed."
+          }
+          $env:TRUSTED_MCP_ROOT = $null
+          $env:TRUSTED_SKILLS_ROOT = $null
+
+          $config = [ordered]@{
+              schema_version = 3
+              workspace_root = $workspace
+              task_root = $tasks
+              mcp_root = $mcp
+              skills_root = $skills
+              provider = "openai"
+              model = "gpt-5.6-terra"
+              api_key_env = "OPENAI_API_KEY"
+              reasoning_effort = "high"
+              source_origin = "owner-real-cf"
+              source_revision = "trusted-private-source"
+              max_attempts = 3
+              model_timeout_seconds = 120
+              operation_timeout_seconds = 180
+              max_cycles = 4
+              change_mode = "direct"
+              allow_direct_fallback = $false
+          }
+          $configPath = Join-Path $runtimeRoot "runtime.realistic.json"
+          $json = ($config | ConvertTo-Json -Depth 8) + [Environment]::NewLine
+          $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+          [IO.File]::WriteAllText($configPath, $json, $utf8NoBom)
+          "PRIVATE_REALISTIC_CONFIG=$configPath" |
+              Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
       - name: Prepare sole realistic source from owner CF
         shell: powershell
         env:
@@ -164,7 +230,6 @@ jobs:
       - name: Run candidate through trusted private-source broker
         shell: powershell
         env:
-          CONFIG_PATH: ${{ inputs.config_path }}
           PRODUCT_COMMIT: ${{ inputs.product_ref }}
           MODEL_TURNS: ${{ inputs.max_model_turns }}
           PAID_INPUT: ${{ inputs.max_paid_input_tokens }}
@@ -173,11 +238,16 @@ jobs:
           OUTPUT_PER_CALL: ${{ inputs.output_token_allowance_per_call }}
           PAID_PROXY_OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
           PAID_PROXY_DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
+          OPENAI_PROXY_URL: ${{ secrets.OPENAI_PROXY_URL }}
+          PAID_PROXY_OPENAI_MODEL: gpt-5.6-terra
+          PAID_PROXY_OPENAI_REASONING_EFFORT: high
+          NO_PROXY: ''
+          no_proxy: ''
         run: |
           $ErrorActionPreference = "Stop"
           & .\.trusted-policy\scripts\ci\run-private-realistic-paid.ps1 `
               -CandidateRoot .\candidate `
-              -ConfigPath $env:CONFIG_PATH `
+              -ConfigPath $env:PRIVATE_REALISTIC_CONFIG `
               -ProductCommit $env:PRODUCT_COMMIT `
               -PreparedManifest $env:PRIVATE_CF_PREP_MANIFEST `
               -EvidenceRoot $env:PRIVATE_REALISTIC_EVIDENCE `
@@ -186,6 +256,24 @@ jobs:
               -MaxPaidOutputTokens ([int64]$env:PAID_OUTPUT) `
               -InputTokenAllowancePerCall ([int64]$env:INPUT_PER_CALL) `
               -OutputTokenAllowancePerCall ([int64]$env:OUTPUT_PER_CALL)
+
+      - name: Remove run-owned Product Alpha runtime
+        if: always() && env.PRIVATE_REALISTIC_RUNTIME_ROOT != ''
+        shell: powershell
+        run: |
+          $ErrorActionPreference = "Stop"
+          $root = [IO.Path]::GetFullPath($env:PRIVATE_REALISTIC_RUNTIME_ROOT)
+          $temp = [IO.Path]::GetFullPath($env:RUNNER_TEMP).TrimEnd('\') + '\'
+          if (-not $root.StartsWith($temp, [StringComparison]::OrdinalIgnoreCase)) {
+              throw "Refusing to clean realistic runtime state outside RUNNER_TEMP."
+          }
+          if (Test-Path -LiteralPath $root) {
+              $item = Get-Item -LiteralPath $root -Force
+              if (-not $item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+                  throw "Refusing to clean unsafe realistic runtime state."
+              }
+              Remove-Item -LiteralPath $root -Recurse -Force
+          }
 
       - name: Publish sanitized realistic summary
         if: always()
@@ -277,7 +365,8 @@ jobs:
         with:
           script: |
             const fs = require('fs');
-            const report = JSON.parse(fs.readFileSync(process.env.REPORT_PATH, 'utf8'));
+            const reportText = fs.readFileSync(process.env.REPORT_PATH, 'utf8').replace(/^\uFEFF/, '');
+            const report = JSON.parse(reportText);
             const expectedSha = process.env.EXPECTED_CANDIDATE_SHA;
             if (report.product_commit !== expectedSha || report?.source?.profile !== 'owner-real-cf') {
               throw new Error('Sanitized report provenance differs from trusted inputs.');

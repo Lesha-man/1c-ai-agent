@@ -104,6 +104,7 @@ class TaskBenchmarkRecord:
     fault_profile: str | None = None
     fault_injected: bool = False
     documentation: DocumentationEvalGrade | None = None
+    model_stages: dict[str, object] | None = None
 
     def __post_init__(self) -> None:
         if not self.task_id.strip() or not self.family.strip():
@@ -172,9 +173,17 @@ class TaskBenchmarkRecord:
             raise ValueError("full_load_operations cannot exceed load_operations")
         if self.fault_profile is not None and not self.fault_profile.strip():
             raise ValueError("fault_profile must be non-empty when present")
+        if self.model_stages is not None and (
+            not isinstance(self.model_stages, dict)
+            or any(
+                not isinstance(key, str) or not key.strip() or not isinstance(value, dict)
+                for key, value in self.model_stages.items()
+            )
+        ):
+            raise ValueError("model_stages must be a string-to-object mapping when present")
 
     def to_dict(self) -> dict[str, object]:
-        return {
+        payload: dict[str, object] = {
             "task_id": self.task_id,
             "family": self.family,
             "outcome": self.outcome,
@@ -235,6 +244,9 @@ class TaskBenchmarkRecord:
             "failure_reasons": list(self.failure_reasons),
             "documentation": (None if self.documentation is None else self.documentation.to_dict()),
         }
+        if self.model_stages is not None:
+            payload["model_stages"] = dict(self.model_stages)
+        return payload
 
 
 @dataclass(frozen=True, slots=True)

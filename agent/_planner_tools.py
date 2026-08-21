@@ -1,11 +1,21 @@
 from __future__ import annotations
 
+import hashlib
 import json
 from dataclasses import dataclass
+from typing import Any, cast
 
+from tools.metadata_inspection import (
+    MetadataInspection,
+    MetadataInspectionRequest,
+    MetadataInspectionTools,
+    MetadataMember,
+    MetadataOwnership,
+)
 from tools.model import ToolCallIntent
 from tools.onec import (
     CapabilityName,
+    ConfigurationTarget,
     OneCTools,
     OperationControls,
     OperationResult,
@@ -19,7 +29,13 @@ from ._planner_context import FollowUpEvidence
 from ._planner_types import PlannerValidationError
 from .discovery import resolve_source_resource
 
-_READ_ONLY_FOLLOW_UPS = frozenset({CapabilityName.SEARCH_CODE, CapabilityName.READ_TEXT})
+_READ_ONLY_FOLLOW_UPS = frozenset(
+    {
+        CapabilityName.SEARCH_CODE,
+        CapabilityName.READ_TEXT,
+        CapabilityName.INSPECT_METADATA,
+    }
+)
 _MAX_SEARCH_MATCHES = 32
 _MAX_SEARCH_EXCERPT_CHARS = 1024
 
@@ -56,7 +72,7 @@ async def execute_follow_up(
             for match in search_result.value[:_MAX_SEARCH_MATCHES]:
                 refs.update(_path_refs(match.path))
         cancelled = search_result.status is OperationStatus.CANCELLED
-    else:
+    elif call.name is CapabilityName.READ_TEXT:
         path = _source_path_argument(args, "path")
         read_result = await tools.read_text(path, controls)
         payload = _read_payload(read_result, max_chars=max_chars)
@@ -64,14 +80,27 @@ async def execute_follow_up(
         if read_result.succeeded and read_result.value is not None:
             refs.update(_path_refs(read_result.value.path))
         cancelled = read_result.status is OperationStatus.CANCELLED
+    else:
+        request = _metadata_request_argument(args, "target")
+        inspection_result = await cast(MetadataInspectionTools, tools).inspect_metadata(
+            request,
+            controls,
+        )
+        payload = _metadata_payload(inspection_result)
+        ownership_hint = "any" if request.ownership is None else request.ownership.value
+        provenance = f"inspect_metadata:{request.target.reference}:{ownership_hint}"
+        if inspection_result.succeeded and inspection_result.value is not None:
+            inspection = inspection_result.value
+            provenance += (
+                f":{inspection.ownership.value}:{inspection.provenance.source_revision}:"
+                f"{inspection.provenance.source_sha256}"
+            )
+            refs.add(inspection.target.reference)
+            refs.add(inspection.provenance.source_path.value)
+            refs.update(item.source_path.value for item in inspection.modules)
+        cancelled = inspection_result.status is OperationStatus.CANCELLED
 
-    content = json.dumps(
-        payload,
-        ensure_ascii=False,
-        sort_keys=True,
-        separators=(",", ":"),
-    )
-    bounded = content[:max_chars]
+    bounded = _bounded_payload(payload, max_chars=max_chars)
     evidence = FollowUpEvidence(
         segment_id=f"followup-{call.call_id}",
         content=bounded,
@@ -89,12 +118,7 @@ def _search_payload(
     result: OperationResult[tuple[SearchMatch, ...]],
 ) -> dict[str, object]:
     payload: dict[str, object] = {"status": result.status.value}
-    if result.failure is not None:
-        payload["failure"] = {
-            "kind": result.failure.kind.value,
-            "message": result.failure.message,
-            "retryability": result.failure.retryability.value,
-        }
+    _attach_failure(payload, result)
     if result.value is not None:
         payload["matches"] = [
             {
@@ -113,12 +137,7 @@ def _read_payload(
     max_chars: int,
 ) -> dict[str, object]:
     payload: dict[str, object] = {"status": result.status.value}
-    if result.failure is not None:
-        payload["failure"] = {
-            "kind": result.failure.kind.value,
-            "message": result.failure.message,
-            "retryability": result.failure.retryability.value,
-        }
+    _attach_failure(payload, result)
     if result.value is not None:
         snapshot = result.value
         payload["snapshot"] = {
@@ -129,12 +148,166 @@ def _read_payload(
     return payload
 
 
+def _metadata_payload(result: OperationResult[MetadataInspection]) -> dict[str, object]:
+    payload: dict[str, object] = {"status": result.status.value}
+    _attach_failure(payload, result)
+    if result.diagnostics:
+        payload["diagnostics"] = [
+            {"code": item.code, "message": item.message} for item in result.diagnostics
+        ]
+    inspection = result.value
+    if inspection is None:
+        return payload
+    payload["inspection"] = {
+        "target": inspection.target.reference,
+        "kind": inspection.object_kind.value,
+        "ownership": inspection.ownership.value,
+        "provenance": {
+            "path": inspection.provenance.source_path.value,
+            "revision": inspection.provenance.source_revision,
+            "sha256": inspection.provenance.source_sha256,
+        },
+        "attributes": [_member_payload(item) for item in inspection.attributes],
+        "tabular_sections": [
+            {
+                "name": section.name,
+                "attributes": [_member_payload(item) for item in section.attributes],
+                "omitted_attribute_count": section.omitted_attribute_count,
+            }
+            for section in inspection.tabular_sections
+        ],
+        "dimensions": [_member_payload(item) for item in inspection.dimensions],
+        "resources": [_member_payload(item) for item in inspection.resources],
+        "forms": list(inspection.forms),
+        "modules": [
+            {
+                "name": item.name,
+                "owner": item.owner,
+                "identity": item.identity,
+                "path": item.source_path.value,
+                "sha256": item.source_sha256,
+            }
+            for item in inspection.modules
+        ],
+        "register": {
+            "periodicity": inspection.periodicity,
+            "write_mode": inspection.write_mode,
+            "register_type": inspection.register_type,
+            "recorders": list(inspection.recorders),
+        },
+        "common_module_execution": (
+            None
+            if inspection.common_module_execution is None
+            else {
+                "global": inspection.common_module_execution.global_,
+                "client_managed_application": (
+                    inspection.common_module_execution.client_managed_application
+                ),
+                "server": inspection.common_module_execution.server,
+                "external_connection": inspection.common_module_execution.external_connection,
+                "client_ordinary_application": (
+                    inspection.common_module_execution.client_ordinary_application
+                ),
+                "server_call": inspection.common_module_execution.server_call,
+                "privileged": inspection.common_module_execution.privileged,
+                "return_values_reuse": inspection.common_module_execution.return_values_reuse,
+            }
+        ),
+        "truncated": inspection.truncated,
+        "omitted_member_count": inspection.omitted_member_count,
+    }
+    return payload
+
+
+def _member_payload(item: MetadataMember) -> dict[str, object]:
+    return {
+        "name": item.name,
+        "kind": item.kind.value,
+        "type": item.type_summary,
+    }
+
+
+def _attach_failure(payload: dict[str, object], result: OperationResult[Any]) -> None:
+    if result.failure is not None:
+        payload["failure"] = {
+            "kind": result.failure.kind.value,
+            "message": result.failure.message,
+            "retryability": result.failure.retryability.value,
+        }
+
+
+def _bounded_payload(payload: dict[str, object], *, max_chars: int) -> str:
+    content = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    if len(content) <= max_chars:
+        return content
+    digest = hashlib.sha256(content.encode("utf-8")).hexdigest()
+    prefix_chars = max_chars
+    while prefix_chars >= 0:
+        bounded = json.dumps(
+            {
+                "context_truncated": True,
+                "full_payload_sha256": digest,
+                "payload_prefix": content[:prefix_chars],
+            },
+            ensure_ascii=False,
+            sort_keys=True,
+            separators=(",", ":"),
+        )
+        if len(bounded) <= max_chars:
+            return bounded
+        prefix_chars -= max(1, len(bounded) - max_chars)
+    raise PlannerValidationError("planner follow-up budget cannot encode truncation metadata")
+
+
 def _path_refs(path: SourcePath) -> set[str]:
     refs = {path.value}
     _, target = resolve_source_resource(path)
     if target is not None:
         refs.add(target.reference)
     return refs
+
+
+def _metadata_request_argument(
+    args: dict[str, object],
+    name: str,
+) -> MetadataInspectionRequest:
+    raw = args.get(name)
+    if not isinstance(raw, dict) or any(not isinstance(key, str) for key in raw):
+        raise PlannerValidationError(f"planner tool argument {name!r} must be an object")
+    required = {"object_type", "name"}
+    allowed = {*required, "ownership"}
+    if not required.issubset(raw) or not set(raw).issubset(allowed):
+        raise PlannerValidationError(
+            f"planner tool argument {name!r} requires object_type/name and optional ownership"
+        )
+    object_type = raw.get("object_type")
+    object_name = raw.get("name")
+    if not isinstance(object_type, str) or not isinstance(object_name, str):
+        raise PlannerValidationError(
+            f"planner tool argument {name!r} object_type/name must be strings"
+        )
+    ownership: MetadataOwnership | None = None
+    ownership_raw = raw.get("ownership")
+    if ownership_raw is not None:
+        if not isinstance(ownership_raw, str):
+            raise PlannerValidationError(
+                f"planner tool argument {name!r} ownership must be a string"
+            )
+        try:
+            ownership = MetadataOwnership(ownership_raw)
+        except ValueError as exc:
+            raise PlannerValidationError(
+                f"planner tool argument {name!r} ownership must be base or extension"
+            ) from exc
+    try:
+        return MetadataInspectionRequest(
+            ConfigurationTarget(object_type, object_name),
+            ownership,
+        )
+    except (TypeError, ValueError) as exc:
+        raise PlannerValidationError(
+            f"planner tool argument {name!r} is not a valid top-level metadata target"
+        ) from exc
 
 
 def _string_argument(args: dict[str, object], name: str) -> str:
