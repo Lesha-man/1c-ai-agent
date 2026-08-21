@@ -120,6 +120,20 @@ def test_preflight_cleanup_is_run_owned_and_fail_closed() -> None:
     assert validator.count("Get-FileHash -LiteralPath $ExpectedCfPath -Algorithm SHA256") == 2
 
 
+def test_validator_binds_cleanup_root_before_fallible_candidate_checks() -> None:
+    text = _validator()
+    run_root = text.index(
+        '$runRoot = Assert-ContainedPath ([string]$prepared.run_root) $runnerTemp "prepared run root"'
+    )
+    lifecycle = text.index("try {", run_root)
+    product = text.index("if ($ProductCommit -notmatch", lifecycle)
+    candidate = text.index('$candidate = Assert-RealDirectory $CandidateRoot "candidate checkout"', lifecycle)
+    runtime = text.index("$runtime = Get-Content -LiteralPath $config -Raw | ConvertFrom-Json", lifecycle)
+    cleanup = text.index("Remove-OwnedPreparedRun $runRoot $runnerTemp", lifecycle)
+    assert run_root < lifecycle < product < candidate < runtime < cleanup
+    assert text.index("if ($null -ne $cleanupFailure)") < text.index("if ($null -ne $failure)")
+
+
 def test_preflight_validates_materialized_infobase_source_and_runtime_contract() -> None:
     text = _validator()
     assert '$ExpectedProfile = "owner-real-cf"' in text

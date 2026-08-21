@@ -111,46 +111,50 @@ function Remove-OwnedPreparedRun {
     Remove-Item -LiteralPath $run -Recurse -Force -ErrorAction Stop
 }
 
-if ($ProductCommit -notmatch '^[0-9a-f]{40}$') {
-    throw "ProductCommit must be one full lowercase 40-hex SHA."
-}
-
-$candidate = Assert-RealDirectory $CandidateRoot "candidate checkout"
-$config = Get-FullPath $ConfigPath "runtime config"
-if (-not (Test-Path -LiteralPath $config -PathType Leaf)) {
-    throw "Runner-local runtime config is unavailable."
-}
-$configItem = Get-Item -LiteralPath $config -Force -ErrorAction Stop
-if ($configItem.Attributes -band $ReparsePoint) {
-    throw "Runner-local runtime config must be a real file."
-}
-$runtime = Get-Content -LiteralPath $config -Raw | ConvertFrom-Json
-if (
-    [string]$runtime.source_origin -ne $ExpectedProfile -or
-    [string]$runtime.provider -ne "openai" -or
-    [string]$runtime.model -ne "gpt-5.6-terra" -or
-    [string]$runtime.reasoning_effort -ne "high" -or
-    [string]$runtime.change_mode -ne "direct"
-) {
-    throw "Trusted runtime policy differs from the realistic benchmark contract."
-}
-$candidatePrefix = $candidate.TrimEnd('\', '/') + [IO.Path]::DirectorySeparatorChar
-if ($config.StartsWith($candidatePrefix, [StringComparison]::OrdinalIgnoreCase)) {
-    throw "Trusted runtime config cannot be candidate-owned."
-}
-
+# The trusted preparation script writes the local manifest before it defers cleanup.
+# Resolve only the minimum cleanup identity first. Once a contained run root is known,
+# every remaining validation is inside the lifecycle try/finally so a validation error
+# cannot strand the preserved disposable TEST/source on the self-hosted runner.
+$runnerTemp = Assert-RealDirectory $env:RUNNER_TEMP "RUNNER_TEMP"
 $manifestPath = Get-FullPath $PreparedManifest "prepared private CF manifest"
 $manifestItem = Get-Item -LiteralPath $manifestPath -Force -ErrorAction Stop
 if ($manifestItem.PSIsContainer -or ($manifestItem.Attributes -band $ReparsePoint)) {
     throw "Prepared private CF manifest must be a real file."
 }
 $prepared = Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json
-$runnerTemp = Assert-RealDirectory $env:RUNNER_TEMP "RUNNER_TEMP"
 $runRoot = Assert-ContainedPath ([string]$prepared.run_root) $runnerTemp "prepared run root"
 $failure = $null
 $cleanupFailure = $null
 
 try {
+    if ($ProductCommit -notmatch '^[0-9a-f]{40}$') {
+        throw "ProductCommit must be one full lowercase 40-hex SHA."
+    }
+
+    $candidate = Assert-RealDirectory $CandidateRoot "candidate checkout"
+    $config = Get-FullPath $ConfigPath "runtime config"
+    if (-not (Test-Path -LiteralPath $config -PathType Leaf)) {
+        throw "Runner-local runtime config is unavailable."
+    }
+    $configItem = Get-Item -LiteralPath $config -Force -ErrorAction Stop
+    if ($configItem.Attributes -band $ReparsePoint) {
+        throw "Runner-local runtime config must be a real file."
+    }
+    $runtime = Get-Content -LiteralPath $config -Raw | ConvertFrom-Json
+    if (
+        [string]$runtime.source_origin -ne $ExpectedProfile -or
+        [string]$runtime.provider -ne "openai" -or
+        [string]$runtime.model -ne "gpt-5.6-terra" -or
+        [string]$runtime.reasoning_effort -ne "high" -or
+        [string]$runtime.change_mode -ne "direct"
+    ) {
+        throw "Trusted runtime policy differs from the realistic benchmark contract."
+    }
+    $candidatePrefix = $candidate.TrimEnd('\', '/') + [IO.Path]::DirectorySeparatorChar
+    if ($config.StartsWith($candidatePrefix, [StringComparison]::OrdinalIgnoreCase)) {
+        throw "Trusted runtime config cannot be candidate-owned."
+    }
+
     if ([string]$prepared.profile -ne $ExpectedProfile) {
         throw "Prepared private CF profile is not trusted."
     }
@@ -201,10 +205,10 @@ finally {
     }
 }
 
-if ($null -ne $failure) {
-    throw "Unpaid realistic preflight failed trusted integrity validation."
-}
 if ($null -ne $cleanupFailure) {
     throw "Unpaid realistic preflight cleanup failed."
+}
+if ($null -ne $failure) {
+    throw "Unpaid realistic preflight failed trusted integrity validation."
 }
 Write-Host "Trusted unpaid realistic preflight completed without starting a model broker."
