@@ -404,6 +404,7 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
+      pull-requests: read
       issues: write
     steps:
       - name: Publish sanitized preflight result to PR
@@ -422,6 +423,15 @@ jobs:
             if (!Number.isInteger(prNumber) || prNumber < 1 || !/^[0-9a-f]{40}$/.test(candidateSha)) {
               throw new Error('Trusted preflight report provenance is invalid.');
             }
+            const { data: pr } = await github.rest.pulls.get({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              pull_number: prNumber,
+            });
+            const finalHeadCurrent =
+              pr.state === 'open' &&
+              pr.head?.repo?.full_name === `${context.repo.owner}/${context.repo.repo}` &&
+              pr.head?.sha === candidateSha;
             const allowedPhases = new Set([
               'complete',
               'stale-policy-cleanup',
@@ -440,16 +450,22 @@ jobs:
             const allowedCategories = new Set(['none', 'benchmark-environment']);
             const status =
               process.env.PREFLIGHT_RESULT === 'success' &&
-              process.env.PREFLIGHT_STATUS === 'success'
+              process.env.PREFLIGHT_STATUS === 'success' &&
+              finalHeadCurrent
                 ? 'success'
                 : 'failed';
             let phase = String(process.env.PREFLIGHT_PHASE ?? '');
             let category = String(process.env.PREFLIGHT_CATEGORY ?? '');
-            if (!allowedPhases.has(phase)) {
-              phase = 'runner-or-job';
-            }
-            if (!allowedCategories.has(category) || status === 'failed' && category === 'none') {
-              category = status === 'success' ? 'none' : 'benchmark-environment';
+            if (!finalHeadCurrent) {
+              phase = 'head-recheck';
+              category = 'benchmark-environment';
+            } else {
+              if (!allowedPhases.has(phase)) {
+                phase = 'runner-or-job';
+              }
+              if (!allowedCategories.has(category) || status === 'failed' && category === 'none') {
+                category = status === 'success' ? 'none' : 'benchmark-environment';
+              }
             }
             const runUrl =
               `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`;

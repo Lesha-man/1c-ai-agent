@@ -71,12 +71,14 @@ agent can inspect the exact run even when Actions run-list discovery is unavaila
 The Windows job mirrors the non-paid portion of the protected realistic benchmark: exact candidate
 checkout and dependency preparation happen before private-source access, trusted policy/runtime
 materialization comes from the default-branch workflow SHA, and the PR head is re-read immediately
-before private-source access so a queued run cannot silently validate a stale candidate. Known
-provider/broker credential environment variables are explicitly cleared on this unpaid job, including
-ambient self-hosted-runner values. `owner-real-cf` is then loaded into a fresh disposable TEST,
-updated, checked and dumped hierarchically. A trusted validator rechecks the prepared manifest,
-source/infobase containment, owner-CF hash and source-tree integrity, then removes the prepared
-TEST/source. Runtime and local diagnostics cleanup are also run-owned and fail closed.
+before private-source access so a queued run cannot silently validate a stale candidate. The report
+job re-reads the PR once more before publishing success, so a head change during the long 1C
+preparation also invalidates the result. Known provider/broker credential environment variables are
+explicitly cleared on this unpaid job, including ambient self-hosted-runner values. `owner-real-cf`
+is then loaded into a fresh disposable TEST, updated, checked and dumped hierarchically. A trusted
+validator rechecks the prepared manifest, source/infobase containment, owner-CF hash and source-tree
+integrity, then removes the prepared TEST/source. Runtime and local diagnostics cleanup are also
+run-owned and fail closed.
 
 This workflow has no provider secrets, does not start the paid-budget broker and cannot execute the
 candidate realistic model loop. It reports only the exact candidate SHA, pass/fail, a bounded safe

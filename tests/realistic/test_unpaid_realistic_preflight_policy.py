@@ -143,6 +143,10 @@ def test_preflight_pr_feedback_is_bounded_to_safe_fields() -> None:
     assert "PREFLIGHT_CATEGORY" in report
     assert "allowedPhases" in report
     assert "allowedCategories" in report
+    assert "finalHeadCurrent" in report
+    assert "github.rest.pulls.get" in report
+    assert "pr.head?.sha === candidateSha" in report
+    assert "phase = 'head-recheck'" in report
     assert "Candidate: \\`${candidateSha}\\`" in report
     assert "Run: ${runUrl}" in report
     assert "cf_sha256" not in report
