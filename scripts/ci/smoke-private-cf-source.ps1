@@ -89,6 +89,10 @@ $beforeHash = ""
 $afterHash = ""
 $fileCount = 0
 $totalBytes = [int64]0
+$createLog = ""
+$createResult = ""
+$createExit = $null
+$createNative = "<not-run>"
 
 function Get-NativeResult {
     param([string]$Path)
@@ -178,6 +182,21 @@ function Assert-TreeHasNoLinksAndMeasure {
     return @($count, $bytes)
 }
 
+function Copy-CreateInfobaseDiagnostics {
+    if ([string]::IsNullOrWhiteSpace($DiagnosticsDir)) {
+        return
+    }
+    foreach ($entry in @(
+        @($createLog, "00-create-infobase.log"),
+        @($createResult, "00-create-infobase.result")
+    )) {
+        $source = [string]$entry[0]
+        if (-not [string]::IsNullOrWhiteSpace($source) -and (Test-Path -LiteralPath $source -PathType Leaf)) {
+            Copy-Item -LiteralPath $source -Destination (Join-Path $DiagnosticsDir $entry[1]) -Force
+        }
+    }
+}
+
 function Remove-OwnedRunRoot {
     if (-not (Test-Path -LiteralPath $RunRoot)) {
         return
@@ -215,10 +234,12 @@ try {
     $createExit = Invoke-OwnedProcess $phase $oneCExe @(
         "CREATEINFOBASE",
         $connection,
-        "/Out", "`"$createLog`"",
-        "/DumpResult", "`"$createResult`""
+        "/Out", $createLog,
+        "/DumpResult", $createResult
     )
-    if ($createExit -ne 0 -or (Get-NativeResult $createResult) -ne "0") {
+    $createNative = Get-NativeResult $createResult
+    if ($createExit -ne 0 -or $createNative -ne "0") {
+        Write-Host "CREATEINFOBASE failed: process_exit=$createExit dump_result=$createNative"
         throw "Disposable private CF infobase creation failed."
     }
     if (-not (Test-Path -LiteralPath (Join-Path $infobaseDir "1Cv8.1CD") -PathType Leaf)) {
@@ -280,6 +301,7 @@ try {
 catch {
     $failure = $_
     try {
+        Copy-CreateInfobaseDiagnostics
         if (Test-Path -LiteralPath $RunRoot) {
             Remove-OwnedRunRoot
         }
@@ -301,6 +323,8 @@ finally {
             cf_sha256 = $safeHash
             dumped_file_count = $fileCount
             dumped_total_bytes = $totalBytes
+            create_infobase_exit_code = $createExit
+            create_infobase_result = $createNative
             cleanup = $cleanup
             timings_seconds = $timings
         } | ConvertTo-Json -Depth 4 |
