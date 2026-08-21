@@ -286,7 +286,13 @@ class OneCOfficialDocsProvider:
                 return target, fetched
 
             tasks = [asyncio.create_task(fetch_target(target)) for target in batch]
-            done, overdue = await asyncio.wait(tasks, timeout=remaining)
+            try:
+                done, overdue = await asyncio.wait(tasks, timeout=remaining)
+            except asyncio.CancelledError:
+                for task in tasks:
+                    task.cancel()
+                await asyncio.gather(*tasks, return_exceptions=True)
+                raise
             pages += len(batch)
             for task in tasks:
                 if task not in done:
@@ -306,12 +312,22 @@ class OneCOfficialDocsProvider:
                         )
                     )
                     continue
-                if resolved_version(fetched.url, fetched.body) != request.requested_version:
+                resolved = resolved_version(fetched.url, fetched.body)
+                if resolved is None:
+                    failures.append(
+                        _failure(
+                            DocumentationStatus.VERSION_AMBIGUOUS,
+                            request.requested_version,
+                            "nested official documentation page did not uniquely prove a version",
+                        )
+                    )
+                    continue
+                if resolved != request.requested_version:
                     failures.append(
                         _failure(
                             DocumentationStatus.VERSION_UNAVAILABLE,
                             request.requested_version,
-                            "nested official documentation page did not prove the requested version",
+                            f"nested official page resolved to {resolved}, not requested version",
                         )
                     )
                     continue
