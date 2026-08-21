@@ -52,29 +52,52 @@ def test_preflight_has_no_paid_or_provider_secret_boundary() -> None:
     assert "run-private-realistic-paid.ps1" not in text
     assert "run-realistic-benchmark.py" not in text
     assert "confirm-paid-live-run" not in text
-    assert "OPENAI_API_KEY: ''" in text
-    assert "DEEPSEEK_API_KEY: ''" in text
-    assert "OPENAI_PROXY_URL: ''" in text
-    assert "ONEC_PAID_MODEL_BROKER_URL: ''" in text
-    assert "PAID_PROXY_OPENAI_API_KEY: ''" in text
-    assert "PAID_PROXY_DEEPSEEK_API_KEY: ''" in text
+    assert text.count("OPENAI_API_KEY: ''") >= 2
+    assert text.count("DEEPSEEK_API_KEY: ''") >= 2
+    assert text.count("OPENAI_PROXY_URL: ''") >= 2
+    assert text.count("ONEC_PAID_MODEL_BROKER_URL: ''") >= 2
+    assert text.count("PAID_PROXY_OPENAI_API_KEY: ''") >= 2
+    assert text.count("PAID_PROXY_DEEPSEEK_API_KEY: ''") >= 2
     assert "No paid model/provider call is part of this workflow." in text
+
+
+def test_candidate_dependency_code_is_isolated_from_private_self_hosted_runner() -> None:
+    text = _workflow()
+    isolated_start = text.index("  candidate_prepare:")
+    private_start = text.index("  preflight:")
+    report_start = text.index("  report:")
+    isolated = text[isolated_start:private_start]
+    private = text[private_start:report_start]
+
+    assert "runs-on: windows-latest" in isolated
+    assert "self-hosted" not in isolated
+    assert "Checkout exact candidate for isolated dependency preparation" in isolated
+    assert 'python -m pip install -e ".[dev]"' in isolated
+    assert "persist-credentials: false" in isolated
+    assert "needs: [authorize, candidate_prepare]" in private
+    assert 'python -m pip install -e ".[dev]"' not in private
+    assert "Checkout exact candidate before private source access" in private
+    assert "Candidate checkout created the trusted-policy destination." in private
+    assert "Checkout trusted default-branch policy after candidate checkout" in private
+    assert "ONEC_BIN: 'C:\\Program Files\\1cv8\\8.3.27.1644\\bin'" in private
+    assert "CANDIDATE_PREP_RESULT: ${{ needs.candidate_prepare.result }}" in text
+    assert "candidatePrepResult !== 'success'" in text
 
 
 def test_preflight_mirrors_non_paid_candidate_trusted_runtime_source_order() -> None:
     text = _workflow()
-    candidate = text.index("- name: Checkout exact candidate before private source access")
-    install = text.index(
-        "- name: Install candidate dependencies without private source or paid credentials"
-    )
-    guard = text.index("- name: Require clean trusted-policy destination")
-    trusted = text.index("- name: Checkout trusted default-branch policy after candidate install")
-    runtime = text.index("- name: Prepare trusted run-owned Product Alpha runtime")
-    recheck = text.index("- name: Reconfirm exact current PR head before private source access")
-    source = text.index("- name: Prepare sole realistic source from owner CF")
-    validate = text.index("- name: Validate prepared source integrity without paid broker")
-    assert candidate < install < guard < trusted < runtime < recheck < source < validate
-    assert "ref: ${{ needs.authorize.outputs.candidate_sha }}" in text
+    isolated = text.index("- name: Checkout exact candidate for isolated dependency preparation")
+    install = text.index("- name: Install candidate dependencies without private source or paid credentials")
+    private_job = text.index("  preflight:")
+    candidate = text.index("- name: Checkout exact candidate before private source access", private_job)
+    guard = text.index("- name: Require clean trusted-policy destination", candidate)
+    trusted = text.index("- name: Checkout trusted default-branch policy after candidate checkout", guard)
+    runtime = text.index("- name: Prepare trusted run-owned Product Alpha runtime", trusted)
+    recheck = text.index("- name: Reconfirm exact current PR head before private source access", runtime)
+    source = text.index("- name: Prepare sole realistic source from owner CF", recheck)
+    validate = text.index("- name: Validate prepared source integrity without paid broker", source)
+    assert isolated < install < private_job < candidate < guard < trusted < runtime < recheck < source < validate
+    assert text.count("ref: ${{ needs.authorize.outputs.candidate_sha }}") >= 2
     assert "ref: ${{ needs.authorize.outputs.trusted_sha }}" in text
     assert "PRIVATE_CF_PROFILE: owner-real-cf" in text
     assert r"PRIVATE_CF_PATH: 'C:\1c-ai-sources\1Cv8.cf'" in text
@@ -142,6 +165,9 @@ def test_preflight_has_independent_idempotent_prepared_run_cleanup_barrier() -> 
     assert '@("prepared-run-cleanup", $env:PREPARED_CLEANUP)' in workflow
     assert "'prepared-run-cleanup'" in workflow
 
+    classifier = workflow[workflow.index("# Cleanup failures take precedence") : workflow.index("  report:")]
+    assert classifier.index('prepared-run-cleanup') < classifier.index('prepared-source-integrity')
+
     cleanup_only = validator.index("if ($CleanupOnly) {")
     lifecycle = validator.index("try {", cleanup_only)
     product = validator.index("if ($ProductCommit -notmatch", lifecycle)
@@ -192,12 +218,14 @@ def test_preflight_pr_feedback_is_bounded_to_safe_fields() -> None:
     assert "PREFLIGHT_STATUS" in report
     assert "PREFLIGHT_PHASE" in report
     assert "PREFLIGHT_CATEGORY" in report
+    assert "CANDIDATE_PREP_RESULT" in report
     assert "allowedPhases" in report
     assert "allowedCategories" in report
     assert "finalHeadCurrent" in report
     assert "github.rest.pulls.get" in report
     assert "pr.head?.sha === candidateSha" in report
     assert "phase = 'head-recheck'" in report
+    assert "phase = 'candidate-dependencies'" in report
     assert "Candidate: \\`${candidateSha}\\`" in report
     assert "Run: ${runUrl}" in report
     assert "cf_sha256" not in report
