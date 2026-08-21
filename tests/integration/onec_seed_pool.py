@@ -409,7 +409,11 @@ class _CiSeedSession:
         )
         native = _read_native_result(result) if result.is_file() else "<missing>"
         if code != 0 or native != "0":
-            tail = log.read_text(encoding="utf-8", errors="replace")[-4000:] if log.is_file() else ""
+            tail = (
+                log.read_text(encoding="utf-8", errors="replace")[-4000:]
+                if log.is_file()
+                else ""
+            )
             raise SeedError(
                 f"{phase} failed: process={code}; native={native}; "
                 f"stdout={stdout[-1000:]}; stderr={stderr[-1000:]}; out={tail}"
