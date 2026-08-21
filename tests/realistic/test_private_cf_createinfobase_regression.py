@@ -125,13 +125,15 @@ def test_private_cf_diagnostics_finalizer_is_wired_to_terminal_gates() -> None:
 @pytest.mark.integration
 @pytest.mark.onec
 def test_private_cf_summary_persistence_failure_executes_owned_cleanup(tmp_path: Path) -> None:
-    powershell = shutil.which("powershell.exe") or shutil.which("powershell") or shutil.which("pwsh")
+    powershell = (
+        shutil.which("powershell.exe") or shutil.which("powershell") or shutil.which("pwsh")
+    )
     if powershell is None:
         pytest.skip("PowerShell is required for the private-CF lifecycle fault injection")
 
     harness = tmp_path / "private-cf-lifecycle-fault.ps1"
     harness.write_text(
-        r'''$ErrorActionPreference = "Stop"
+        r"""$ErrorActionPreference = "Stop"
 $tokens = $null
 $errors = $null
 $ast = [System.Management.Automation.Language.Parser]::ParseFile(
@@ -198,7 +200,7 @@ if (Test-Path -LiteralPath $owned) {
     throw "Owned private-CF run survived summary persistence failure."
 }
 Write-Output "lifecycle_fault_injection=passed"
-''',
+""",
         encoding="utf-8",
     )
     env = os.environ.copy()
