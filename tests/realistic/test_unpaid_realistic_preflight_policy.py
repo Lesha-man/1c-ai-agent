@@ -5,6 +5,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 WORKFLOW = ROOT / ".github" / "workflows" / "realistic-preflight.yml"
 VALIDATOR = ROOT / "scripts" / "ci" / "validate-private-realistic-preflight.ps1"
+PAID_WORKFLOW = ROOT / ".github" / "workflows" / "realistic-benchmark.yml"
 
 
 def _workflow() -> str:
@@ -26,7 +27,8 @@ def test_preflight_is_owner_pr_comment_only_and_exact_head_bound() -> None:
     assert "pr.state !== 'open'" in text
     assert "pr.head?.repo?.full_name" in text
     assert "Fork PRs cannot reach the private realistic preflight." in text
-    assert "pr.head?.sha !== candidateSha" in text
+    assert text.count("pr.head?.sha !== candidateSha") >= 2
+    assert "Reconfirm exact current PR head before private source access" in text
     assert r"/^\/realistic-preflight ([0-9a-f]{40})$/" in text
     assert "trusted_sha" in text
     assert "String(context.sha)" in text
@@ -49,10 +51,13 @@ def test_preflight_has_no_paid_or_provider_secret_boundary() -> None:
     assert "paid_model_budget_proxy.py" not in text
     assert "run-private-realistic-paid.ps1" not in text
     assert "run-realistic-benchmark.py" not in text
-    assert "confirm-paid-live_run" not in text
     assert "confirm-paid-live-run" not in text
-    assert "ONEC_PAID_MODEL_BROKER_URL" not in text
-    assert "PAID_PROXY_" not in text
+    assert "OPENAI_API_KEY: ''" in text
+    assert "DEEPSEEK_API_KEY: ''" in text
+    assert "OPENAI_PROXY_URL: ''" in text
+    assert "ONEC_PAID_MODEL_BROKER_URL: ''" in text
+    assert "PAID_PROXY_OPENAI_API_KEY: ''" in text
+    assert "PAID_PROXY_DEEPSEEK_API_KEY: ''" in text
     assert "No paid model/provider call is part of this workflow." in text
 
 
@@ -65,9 +70,10 @@ def test_preflight_mirrors_non_paid_candidate_trusted_runtime_source_order() -> 
     guard = text.index("- name: Require clean trusted-policy destination")
     trusted = text.index("- name: Checkout trusted default-branch policy after candidate install")
     runtime = text.index("- name: Prepare trusted run-owned Product Alpha runtime")
+    recheck = text.index("- name: Reconfirm exact current PR head before private source access")
     source = text.index("- name: Prepare sole realistic source from owner CF")
     validate = text.index("- name: Validate prepared source integrity without paid broker")
-    assert candidate < install < guard < trusted < runtime < source < validate
+    assert candidate < install < guard < trusted < runtime < recheck < source < validate
     assert "ref: ${{ needs.authorize.outputs.candidate_sha }}" in text
     assert "ref: ${{ needs.authorize.outputs.trusted_sha }}" in text
     assert "PRIVATE_CF_PROFILE: owner-real-cf" in text
@@ -75,6 +81,27 @@ def test_preflight_mirrors_non_paid_candidate_trusted_runtime_source_order() -> 
     assert "smoke-private-cf-source.ps1" in text
     assert "-PreservePreparedRun" in text
     assert "validate-private-realistic-preflight.ps1" in text
+
+
+def test_preflight_matches_paid_non_paid_policy_contract() -> None:
+    preflight = _workflow()
+    paid = PAID_WORKFLOW.read_text(encoding="utf-8")
+    shared_tokens = (
+        "Checkout exact candidate before private source access",
+        "Install candidate dependencies without private source or paid credentials",
+        "Require clean trusted-policy destination",
+        "Prepare trusted run-owned Product Alpha runtime",
+        "Prepare sole realistic source from owner CF",
+        'provider = "openai"',
+        'model = "gpt-5.6-terra"',
+        'reasoning_effort = "high"',
+        'source_origin = "owner-real-cf"',
+        'change_mode = "direct"',
+        "-PreservePreparedRun",
+    )
+    for token in shared_tokens:
+        assert token in preflight
+        assert token in paid
 
 
 def test_preflight_cleanup_is_run_owned_and_fail_closed() -> None:
