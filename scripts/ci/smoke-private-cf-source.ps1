@@ -93,6 +93,7 @@ $createLog = ""
 $createResult = ""
 $createExit = $null
 $createNative = "<not-run>"
+$createMaterialized = $null
 
 function Get-NativeResult {
     param([string]$Path)
@@ -117,6 +118,20 @@ function Invoke-OwnedProcess {
             -ArgumentList $Arguments `
             -PassThru `
             -NoNewWindow
+
+        # Windows PowerShell can lose ExitCode for Start-Process -PassThru
+        # with -NoNewWindow unless the native process handle is cached before
+        # waiting. Keep that handle rooted until the process has finalized.
+        try {
+            $processHandle = $process.Handle
+        }
+        catch {
+            throw "$Name could not cache its native process handle: $($_.Exception.Message)"
+        }
+        if ($processHandle -eq [IntPtr]::Zero) {
+            throw "$Name returned an invalid native process handle."
+        }
+
         if (-not $process.WaitForExit($PhaseTimeoutMilliseconds)) {
             $ownedPid = $process.Id
             if (-not $process.HasExited) {
@@ -260,7 +275,8 @@ try {
         Write-Host "CREATEINFOBASE failed: process_exit=$createExit dump_result=$createNative"
         throw "Disposable private CF infobase creation failed."
     }
-    if (-not (Test-Path -LiteralPath (Join-Path $infobaseDir "1Cv8.1CD") -PathType Leaf)) {
+    $createMaterialized = Test-Path -LiteralPath (Join-Path $infobaseDir "1Cv8.1CD") -PathType Leaf
+    if (-not $createMaterialized) {
         throw "Disposable private CF infobase was not materialized."
     }
 
@@ -343,6 +359,7 @@ finally {
             dumped_total_bytes = $totalBytes
             create_infobase_exit_code = $createExit
             create_infobase_result = $createNative
+            create_infobase_materialized = $createMaterialized
             cleanup = $cleanup
             timings_seconds = $timings
         } | ConvertTo-Json -Depth 4 |
@@ -351,6 +368,17 @@ finally {
 }
 
 if ($null -ne $failure) {
+    if ($phase -eq "00-create-infobase") {
+        $materializedStatus = if ($null -eq $createMaterialized) {
+            "<unknown>"
+        } else {
+            [string]$createMaterialized
+        }
+        Write-Host (
+            "CREATEINFOBASE sanitized failure: process_exit={0} dump_result={1} materialized={2}" -f `
+                $createExit, $createNative, $materializedStatus
+        )
+    }
     throw "Private CF source smoke failed in phase '$phase'."
 }
 if ($cleanup -notin @("success", "deferred")) {
