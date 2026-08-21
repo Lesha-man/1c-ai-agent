@@ -19,16 +19,14 @@ def test_private_cf_createinfobase_matches_proven_platform_argument_shape() -> N
     assert '"/Out", "`"$createLog`""' not in create
     assert '"/DumpResult", "`"$createResult`""' not in create
     assert "$createNative = Get-NativeResult $createResult" in create
-    assert "$createExit -ne 0 -or $createNative -ne \"0\"" in create
+    assert '$createExit -ne 0 -or $createNative -ne "0"' in create
     assert "process_exit=$createExit dump_result=$createNative" in create
 
 
 def test_owned_process_finalizes_state_and_requires_explicit_exit_code() -> None:
     text = SCRIPT.read_text(encoding="utf-8")
     owned = text[
-        text.index("function Invoke-OwnedProcess") : text.index(
-            "function Invoke-DesignerPhase"
-        )
+        text.index("function Invoke-OwnedProcess") : text.index("function Invoke-DesignerPhase")
     ]
 
     timed_wait = "$process.WaitForExit($PhaseTimeoutMilliseconds)"
@@ -39,12 +37,20 @@ def test_owned_process_finalizes_state_and_requires_explicit_exit_code() -> None
     null_guard = "if ($null -eq $exitCode)"
     explicit_return = "return [int]$exitCode"
 
-    assert owned.index(timed_wait) < owned.index(final_wait)
-    assert owned.index(final_wait) < owned.index(refresh)
-    assert owned.index(refresh) < owned.index(has_exited)
-    assert owned.index(has_exited) < owned.index(read_exit)
-    assert owned.index(read_exit) < owned.index(null_guard)
-    assert owned.index(null_guard) < owned.index(explicit_return)
+    timed_wait_index = owned.index(timed_wait)
+    final_wait_index = owned.index(final_wait)
+    refresh_index = owned.index(refresh)
+    finalized_has_exited_index = owned.index(has_exited, refresh_index)
+    read_exit_index = owned.index(read_exit)
+    null_guard_index = owned.index(null_guard)
+    explicit_return_index = owned.index(explicit_return)
+
+    assert timed_wait_index < final_wait_index
+    assert final_wait_index < refresh_index
+    assert refresh_index < finalized_has_exited_index
+    assert finalized_has_exited_index < read_exit_index
+    assert read_exit_index < null_guard_index
+    assert null_guard_index < explicit_return_index
     assert "completed but its process exit code is unavailable" in owned
     assert "return $process.ExitCode" not in owned
 
