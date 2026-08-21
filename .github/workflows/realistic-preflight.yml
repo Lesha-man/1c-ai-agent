@@ -1,0 +1,439 @@
+name: Unpaid Realistic Preflight
+
+on:
+  issue_comment:
+    types: [created]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: realistic-unpaid-preflight-${{ github.repository }}-${{ github.event.issue.number }}
+  cancel-in-progress: false
+
+jobs:
+  authorize:
+    if: >-
+      github.event.issue.pull_request &&
+      startsWith(github.event.comment.body, '/realistic-preflight ')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+      issues: write
+    outputs:
+      candidate_sha: ${{ steps.authorize.outputs.candidate_sha }}
+      pr_number: ${{ steps.authorize.outputs.pr_number }}
+      trusted_sha: ${{ steps.authorize.outputs.trusted_sha }}
+    steps:
+      - name: Authorize exact current PR head and publish run URL
+        id: authorize
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const body = String(context.payload.comment?.body ?? '').trim();
+            const match = body.match(/^\/realistic-preflight ([0-9a-f]{40})$/);
+            if (!match) {
+              core.setFailed('Command must be exactly /realistic-preflight <lowercase-40-hex-sha>.');
+              return;
+            }
+            if (!context.payload.issue?.pull_request) {
+              core.setFailed('Unpaid realistic preflight is PR-only.');
+              return;
+            }
+            if (context.actor !== context.repo.owner ||
+                context.payload.comment?.user?.login !== context.repo.owner) {
+              core.setFailed('Only the repository owner may authorize unpaid realistic preflight.');
+              return;
+            }
+
+            const candidateSha = match[1];
+            const prNumber = Number(context.payload.issue.number);
+            const { data: pr } = await github.rest.pulls.get({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              pull_number: prNumber,
+            });
+            if (pr.state !== 'open') {
+              core.setFailed('Unpaid realistic preflight requires an open PR.');
+              return;
+            }
+            if (pr.head?.repo?.full_name !== `${context.repo.owner}/${context.repo.repo}`) {
+              core.setFailed('Fork PRs cannot reach the private realistic preflight.');
+              return;
+            }
+            if (pr.head?.sha !== candidateSha) {
+              core.setFailed('Requested candidate SHA is stale or is not the PR current head.');
+              return;
+            }
+            if (!/^[0-9a-f]{40}$/.test(String(context.sha))) {
+              core.setFailed('Trusted default-branch workflow SHA is unavailable.');
+              return;
+            }
+
+            const runUrl =
+              `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`;
+            await github.rest.issues.createComment({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: prNumber,
+              body: [
+                '<!-- REALISTIC_UNPAID_PREFLIGHT_START -->',
+                'Unpaid realistic preflight started.',
+                `Candidate: \`${candidateSha}\``,
+                `Run: ${runUrl}`,
+                '',
+                'This path has no provider credentials and cannot start paid model calls.',
+              ].join('\n'),
+            });
+            core.setOutput('candidate_sha', candidateSha);
+            core.setOutput('pr_number', String(prNumber));
+            core.setOutput('trusted_sha', String(context.sha));
+
+  preflight:
+    needs: authorize
+    runs-on: [self-hosted, Windows, X64, onec, integration]
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    outputs:
+      status: ${{ steps.result.outputs.status }}
+      phase: ${{ steps.result.outputs.phase }}
+      category: ${{ steps.result.outputs.category }}
+    env:
+      ONEC_BIN: 'C:\Program Files\1cv8\8.3.27.1644\bin'
+    steps:
+      - name: Remove stale trusted-policy checkout from previous self-hosted run
+        id: stale_cleanup
+        shell: powershell
+        run: |
+          $ErrorActionPreference = "Stop"
+          $workspace = [IO.Path]::GetFullPath($env:GITHUB_WORKSPACE).TrimEnd('\')
+          $root = [IO.Path]::GetFullPath((Join-Path $workspace ".trusted-policy"))
+          $expected = $workspace + '\.trusted-policy'
+          if (-not [string]::Equals($root, $expected, [StringComparison]::OrdinalIgnoreCase)) {
+              throw "Refusing to clean trusted-policy state outside GITHUB_WORKSPACE."
+          }
+          if (-not (Test-Path -LiteralPath $root)) {
+              return
+          }
+          $item = Get-Item -LiteralPath $root -Force
+          if (-not $item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+              throw "Refusing to clean unsafe stale trusted-policy state."
+          }
+          $pending = New-Object System.Collections.Generic.Stack[string]
+          $pending.Push($root)
+          while ($pending.Count -gt 0) {
+              $directory = $pending.Pop()
+              foreach ($child in Get-ChildItem -LiteralPath $directory -Force) {
+                  if ($child.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+                      throw "Refusing to clean stale trusted-policy state containing a reparse point."
+                  }
+                  if ($child.PSIsContainer) {
+                      $pending.Push($child.FullName)
+                  }
+              }
+          }
+          Remove-Item -LiteralPath $root -Recurse -Force
+
+      - name: Checkout exact candidate before private source access
+        id: candidate_checkout
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.authorize.outputs.candidate_sha }}
+          path: candidate
+          persist-credentials: false
+
+      - name: Install candidate dependencies without private source or paid credentials
+        id: candidate_dependencies
+        shell: powershell
+        working-directory: candidate
+        run: |
+          python -m pip install -e ".[dev]" -r .\integrations\onec_mcp\requirements.txt
+          if ($LASTEXITCODE -ne 0) {
+              throw "Benchmark dependency install failed."
+          }
+
+      - name: Require clean trusted-policy destination
+        id: policy_guard
+        shell: powershell
+        run: |
+          if (Test-Path -LiteralPath .\.trusted-policy) {
+              throw "Candidate preparation created the trusted-policy destination."
+          }
+
+      - name: Checkout trusted default-branch policy after candidate install
+        id: trusted_checkout
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.authorize.outputs.trusted_sha }}
+          path: .trusted-policy
+          persist-credentials: false
+
+      - name: Prepare trusted run-owned Product Alpha runtime
+        id: runtime
+        shell: powershell
+        working-directory: .trusted-policy
+        run: |
+          $ErrorActionPreference = "Stop"
+          $runtimeRoot = Join-Path $env:RUNNER_TEMP (
+              "private-realistic-preflight-runtime-{0}-{1}" -f $env:GITHUB_RUN_ID, $env:GITHUB_RUN_ATTEMPT
+          )
+          if (Test-Path -LiteralPath $runtimeRoot) {
+              throw "Refusing to reuse private realistic preflight runtime state."
+          }
+          $workspace = Join-Path $runtimeRoot "workspace"
+          $tasks = Join-Path $runtimeRoot "tasks"
+          $deps = Join-Path $runtimeRoot "deps"
+          foreach ($path in @($runtimeRoot, $workspace, $tasks, $deps)) {
+              New-Item -ItemType Directory -Path $path | Out-Null
+          }
+          "PRIVATE_REALISTIC_RUNTIME_ROOT=$runtimeRoot" |
+              Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+          $mcp = Join-Path $deps "1C_mcp"
+          $skills = Join-Path $deps "cc-1c-skills"
+          $env:TRUSTED_MCP_ROOT = $mcp
+          $env:TRUSTED_SKILLS_ROOT = $skills
+          $bootstrap = @'
+          import os
+          from pathlib import Path
+
+          import integrations
+          from integrations.cc_1c_skills.bootstrap import materialize as materialize_skills
+          from integrations.onec_mcp.bootstrap import materialize as materialize_mcp
+
+          trusted = Path.cwd().resolve()
+          imported = Path(integrations.__file__).resolve()
+          if trusted not in imported.parents:
+              raise SystemExit("trusted dependency bootstrap imported candidate code")
+          materialize_mcp(Path(os.environ["TRUSTED_MCP_ROOT"]))
+          materialize_skills(Path(os.environ["TRUSTED_SKILLS_ROOT"]))
+          '@
+          $bootstrap | python -
+          if ($LASTEXITCODE -ne 0) {
+              throw "Trusted dependency materialization failed."
+          }
+          $env:TRUSTED_MCP_ROOT = $null
+          $env:TRUSTED_SKILLS_ROOT = $null
+
+          $config = [ordered]@{
+              schema_version = 3
+              workspace_root = $workspace
+              task_root = $tasks
+              mcp_root = $mcp
+              skills_root = $skills
+              provider = "openai"
+              model = "gpt-5.6-terra"
+              api_key_env = "OPENAI_API_KEY"
+              reasoning_effort = "high"
+              source_origin = "owner-real-cf"
+              source_revision = "trusted-private-source"
+              max_attempts = 3
+              model_timeout_seconds = 120
+              operation_timeout_seconds = 180
+              max_cycles = 4
+              change_mode = "direct"
+              allow_direct_fallback = $false
+          }
+          $configPath = Join-Path $runtimeRoot "runtime.realistic.json"
+          $json = ($config | ConvertTo-Json -Depth 8) + [Environment]::NewLine
+          $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+          [IO.File]::WriteAllText($configPath, $json, $utf8NoBom)
+          "PRIVATE_REALISTIC_CONFIG=$configPath" |
+              Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - name: Prepare sole realistic source from owner CF
+        id: private_source
+        shell: powershell
+        env:
+          PRIVATE_CF_PROFILE: owner-real-cf
+          PRIVATE_CF_PATH: 'C:\1c-ai-sources\1Cv8.cf'
+        run: |
+          $ErrorActionPreference = "Stop"
+          $prep = Join-Path $env:RUNNER_TEMP (
+              "private-realistic-preflight-prep-{0}-{1}" -f $env:GITHUB_RUN_ID, $env:GITHUB_RUN_ATTEMPT
+          )
+          if (Test-Path -LiteralPath $prep) {
+              throw "Refusing to reuse private realistic preflight preparation state."
+          }
+          New-Item -ItemType Directory -Path $prep | Out-Null
+          "PRIVATE_CF_PREP_ROOT=$prep" |
+              Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+          & .\.trusted-policy\scripts\ci\smoke-private-cf-source.ps1 `
+              -DiagnosticsDir $prep `
+              -PreservePreparedRun
+          $manifest = Join-Path $prep "private-cf-prepared-local.json"
+          if (-not (Test-Path -LiteralPath $manifest -PathType Leaf)) {
+              throw "Trusted CF preparation did not produce its local manifest."
+          }
+          "PRIVATE_CF_PREP_MANIFEST=$manifest" |
+              Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - name: Validate prepared source integrity without paid broker
+        id: validate
+        shell: powershell
+        env:
+          PRODUCT_COMMIT: ${{ needs.authorize.outputs.candidate_sha }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          & .\.trusted-policy\scripts\ci\validate-private-realistic-preflight.ps1 `
+              -CandidateRoot .\candidate `
+              -ConfigPath $env:PRIVATE_REALISTIC_CONFIG `
+              -ProductCommit $env:PRODUCT_COMMIT `
+              -PreparedManifest $env:PRIVATE_CF_PREP_MANIFEST
+
+      - name: Remove run-owned Product Alpha runtime
+        id: runtime_cleanup
+        if: always() && env.PRIVATE_REALISTIC_RUNTIME_ROOT != ''
+        shell: powershell
+        run: |
+          $ErrorActionPreference = "Stop"
+          $root = [IO.Path]::GetFullPath($env:PRIVATE_REALISTIC_RUNTIME_ROOT)
+          $temp = [IO.Path]::GetFullPath($env:RUNNER_TEMP).TrimEnd('\') + '\'
+          if (-not $root.StartsWith($temp, [StringComparison]::OrdinalIgnoreCase)) {
+              throw "Refusing to clean realistic preflight runtime state outside RUNNER_TEMP."
+          }
+          if (Test-Path -LiteralPath $root) {
+              $item = Get-Item -LiteralPath $root -Force
+              if (-not $item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+                  throw "Refusing to clean unsafe realistic preflight runtime state."
+              }
+              Remove-Item -LiteralPath $root -Recurse -Force
+          }
+
+      - name: Remove local preparation diagnostics
+        id: prep_cleanup
+        if: always() && env.PRIVATE_CF_PREP_ROOT != ''
+        shell: powershell
+        run: |
+          $ErrorActionPreference = "Stop"
+          $root = [IO.Path]::GetFullPath($env:PRIVATE_CF_PREP_ROOT)
+          $temp = [IO.Path]::GetFullPath($env:RUNNER_TEMP).TrimEnd('\') + '\'
+          if (-not $root.StartsWith($temp, [StringComparison]::OrdinalIgnoreCase)) {
+              throw "Refusing to clean private preflight preparation state outside RUNNER_TEMP."
+          }
+          if (Test-Path -LiteralPath $root) {
+              $item = Get-Item -LiteralPath $root -Force
+              if (-not $item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+                  throw "Refusing to clean unsafe private preflight preparation state."
+              }
+              Remove-Item -LiteralPath $root -Recurse -Force
+          }
+
+      - name: Classify sanitized preflight result
+        id: result
+        if: always()
+        shell: powershell
+        env:
+          STALE_CLEANUP: ${{ steps.stale_cleanup.outcome }}
+          CANDIDATE_CHECKOUT: ${{ steps.candidate_checkout.outcome }}
+          CANDIDATE_DEPENDENCIES: ${{ steps.candidate_dependencies.outcome }}
+          POLICY_GUARD: ${{ steps.policy_guard.outcome }}
+          TRUSTED_CHECKOUT: ${{ steps.trusted_checkout.outcome }}
+          RUNTIME: ${{ steps.runtime.outcome }}
+          PRIVATE_SOURCE: ${{ steps.private_source.outcome }}
+          VALIDATE: ${{ steps.validate.outcome }}
+          RUNTIME_CLEANUP: ${{ steps.runtime_cleanup.outcome }}
+          PREP_CLEANUP: ${{ steps.prep_cleanup.outcome }}
+        run: |
+          $ordered = @(
+              @("stale-policy-cleanup", $env:STALE_CLEANUP),
+              @("candidate-checkout", $env:CANDIDATE_CHECKOUT),
+              @("candidate-dependencies", $env:CANDIDATE_DEPENDENCIES),
+              @("trusted-policy-guard", $env:POLICY_GUARD),
+              @("trusted-policy-checkout", $env:TRUSTED_CHECKOUT),
+              @("trusted-runtime", $env:RUNTIME),
+              @("private-source", $env:PRIVATE_SOURCE),
+              @("prepared-source-integrity", $env:VALIDATE),
+              @("runtime-cleanup", $env:RUNTIME_CLEANUP),
+              @("preparation-cleanup", $env:PREP_CLEANUP)
+          )
+          $phase = "complete"
+          $status = "success"
+          foreach ($entry in $ordered) {
+              if ($entry[1] -and $entry[1] -notin @("success", "skipped")) {
+                  $phase = $entry[0]
+                  $status = "failed"
+                  break
+              }
+          }
+          if ($status -eq "success" -and $env:VALIDATE -ne "success") {
+              $phase = "prepared-source-integrity"
+              $status = "failed"
+          }
+          $category = if ($status -eq "success") { "none" } else { "benchmark-environment" }
+          "status=$status" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          "phase=$phase" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          "category=$category" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+
+  report:
+    needs: [authorize, preflight]
+    if: always() && needs.authorize.result == 'success'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - name: Publish sanitized preflight result to PR
+        uses: actions/github-script@v7
+        env:
+          PR_NUMBER: ${{ needs.authorize.outputs.pr_number }}
+          CANDIDATE_SHA: ${{ needs.authorize.outputs.candidate_sha }}
+          PREFLIGHT_RESULT: ${{ needs.preflight.result }}
+          PREFLIGHT_STATUS: ${{ needs.preflight.outputs.status }}
+          PREFLIGHT_PHASE: ${{ needs.preflight.outputs.phase }}
+          PREFLIGHT_CATEGORY: ${{ needs.preflight.outputs.category }}
+        with:
+          script: |
+            const prNumber = Number(process.env.PR_NUMBER);
+            const candidateSha = String(process.env.CANDIDATE_SHA ?? '');
+            if (!Number.isInteger(prNumber) || prNumber < 1 || !/^[0-9a-f]{40}$/.test(candidateSha)) {
+              throw new Error('Trusted preflight report provenance is invalid.');
+            }
+            const allowedPhases = new Set([
+              'complete',
+              'stale-policy-cleanup',
+              'candidate-checkout',
+              'candidate-dependencies',
+              'trusted-policy-guard',
+              'trusted-policy-checkout',
+              'trusted-runtime',
+              'private-source',
+              'prepared-source-integrity',
+              'runtime-cleanup',
+              'preparation-cleanup',
+              'runner-or-job',
+            ]);
+            const allowedCategories = new Set(['none', 'benchmark-environment']);
+            const status =
+              process.env.PREFLIGHT_RESULT === 'success' &&
+              process.env.PREFLIGHT_STATUS === 'success'
+                ? 'success'
+                : 'failed';
+            let phase = String(process.env.PREFLIGHT_PHASE ?? '');
+            let category = String(process.env.PREFLIGHT_CATEGORY ?? '');
+            if (!allowedPhases.has(phase)) {
+              phase = 'runner-or-job';
+            }
+            if (!allowedCategories.has(category) || status === 'failed' && category === 'none') {
+              category = status === 'success' ? 'none' : 'benchmark-environment';
+            }
+            const runUrl =
+              `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`;
+            await github.rest.issues.createComment({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: prNumber,
+              body: [
+                '<!-- REALISTIC_UNPAID_PREFLIGHT_RESULT -->',
+                `Unpaid realistic preflight: **${status.toUpperCase()}**`,
+                `Candidate: \`${candidateSha}\``,
+                `Phase: \`${phase}\``,
+                `Category: \`${category}\``,
+                `Run: ${runUrl}`,
+                '',
+                'No paid model/provider call is part of this workflow.',
+              ].join('\n'),
+            });

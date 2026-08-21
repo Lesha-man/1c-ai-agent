@@ -1,0 +1,124 @@
+from __future__ import annotations
+
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+WORKFLOW = ROOT / ".github" / "workflows" / "realistic-preflight.yml"
+VALIDATOR = ROOT / "scripts" / "ci" / "validate-private-realistic-preflight.ps1"
+
+
+def _workflow() -> str:
+    return WORKFLOW.read_text(encoding="utf-8")
+
+
+def _validator() -> str:
+    return VALIDATOR.read_text(encoding="utf-8")
+
+
+def test_preflight_is_owner_pr_comment_only_and_exact_head_bound() -> None:
+    text = _workflow()
+    assert "issue_comment:" in text
+    assert "pull_request:" not in text
+    assert "workflow_dispatch:" not in text
+    assert "context.actor !== context.repo.owner" in text
+    assert "context.payload.comment?.user?.login !== context.repo.owner" in text
+    assert "context.payload.issue?.pull_request" in text
+    assert "pr.state !== 'open'" in text
+    assert "pr.head?.repo?.full_name" in text
+    assert "Fork PRs cannot reach the private realistic preflight." in text
+    assert "pr.head?.sha !== candidateSha" in text
+    assert r"/^\/realistic-preflight ([0-9a-f]{40})$/" in text
+    assert "trusted_sha" in text
+    assert "String(context.sha)" in text
+
+
+def test_preflight_publishes_run_url_before_private_windows_job() -> None:
+    text = _workflow()
+    authorize = text.index("Authorize exact current PR head and publish run URL")
+    start_comment = text.index("REALISTIC_UNPAID_PREFLIGHT_START")
+    windows_job = text.index("  preflight:")
+    private_source = text.index("- name: Prepare sole realistic source from owner CF")
+    assert authorize < start_comment < windows_job < private_source
+    assert "actions/runs/${context.runId}" in text
+    assert "Candidate: \\`${candidateSha}\\`" in text
+
+
+def test_preflight_has_no_paid_or_provider_secret_boundary() -> None:
+    text = _workflow()
+    assert "secrets." not in text
+    assert "paid_model_budget_proxy.py" not in text
+    assert "run-private-realistic-paid.ps1" not in text
+    assert "run-realistic-benchmark.py" not in text
+    assert "confirm-paid-live_run" not in text
+    assert "confirm-paid-live-run" not in text
+    assert "ONEC_PAID_MODEL_BROKER_URL" not in text
+    assert "PAID_PROXY_" not in text
+    assert "No paid model/provider call is part of this workflow." in text
+
+
+def test_preflight_mirrors_non_paid_candidate_trusted_runtime_source_order() -> None:
+    text = _workflow()
+    candidate = text.index("- name: Checkout exact candidate before private source access")
+    install = text.index(
+        "- name: Install candidate dependencies without private source or paid credentials"
+    )
+    guard = text.index("- name: Require clean trusted-policy destination")
+    trusted = text.index("- name: Checkout trusted default-branch policy after candidate install")
+    runtime = text.index("- name: Prepare trusted run-owned Product Alpha runtime")
+    source = text.index("- name: Prepare sole realistic source from owner CF")
+    validate = text.index("- name: Validate prepared source integrity without paid broker")
+    assert candidate < install < guard < trusted < runtime < source < validate
+    assert "ref: ${{ needs.authorize.outputs.candidate_sha }}" in text
+    assert "ref: ${{ needs.authorize.outputs.trusted_sha }}" in text
+    assert "PRIVATE_CF_PROFILE: owner-real-cf" in text
+    assert r"PRIVATE_CF_PATH: 'C:\1c-ai-sources\1Cv8.cf'" in text
+    assert "smoke-private-cf-source.ps1" in text
+    assert "-PreservePreparedRun" in text
+    assert "validate-private-realistic-preflight.ps1" in text
+
+
+def test_preflight_cleanup_is_run_owned_and_fail_closed() -> None:
+    text = _workflow()
+    validator = _validator()
+    assert "PRIVATE_REALISTIC_RUNTIME_ROOT" in text
+    assert "PRIVATE_CF_PREP_ROOT" in text
+    assert "outside RUNNER_TEMP" in text
+    assert "IO.FileAttributes]::ReparsePoint" in text
+    assert "if: always() && env.PRIVATE_REALISTIC_RUNTIME_ROOT != ''" in text
+    assert "if: always() && env.PRIVATE_CF_PREP_ROOT != ''" in text
+    assert "Remove-OwnedPreparedRun $runRoot $runnerTemp" in validator
+    assert "Private CF prepared run ownership marker is invalid" in validator
+    assert "Assert-ContainedPath" in validator
+    assert "Get-TreeFingerprint" in validator
+    assert validator.count("Get-FileHash -LiteralPath $ExpectedCfPath -Algorithm SHA256") == 2
+
+
+def test_preflight_validates_materialized_infobase_source_and_runtime_contract() -> None:
+    text = _validator()
+    assert '$ExpectedProfile = "owner-real-cf"' in text
+    assert r"$ExpectedCfPath = [IO.Path]::GetFullPath('C:\1c-ai-sources\1Cv8.cf')" in text
+    assert '"1Cv8.1CD"' in text
+    assert '"Configuration.xml"' in text
+    assert '[string]$runtime.provider -ne "openai"' in text
+    assert '[string]$runtime.model -ne "gpt-5.6-terra"' in text
+    assert '[string]$runtime.reasoning_effort -ne "high"' in text
+    assert '[string]$runtime.change_mode -ne "direct"' in text
+    assert "Owner CF changed after trusted preparation." in text
+    assert "Prepared private source changed during unpaid validation." in text
+
+
+def test_preflight_pr_feedback_is_bounded_to_safe_fields() -> None:
+    text = _workflow()
+    report = text[text.index("  report:") :]
+    assert "REALISTIC_UNPAID_PREFLIGHT_RESULT" in report
+    assert "PREFLIGHT_STATUS" in report
+    assert "PREFLIGHT_PHASE" in report
+    assert "PREFLIGHT_CATEGORY" in report
+    assert "allowedPhases" in report
+    assert "allowedCategories" in report
+    assert "Candidate: \\`${candidateSha}\\`" in report
+    assert "Run: ${runUrl}" in report
+    assert "cf_sha256" not in report
+    assert "PRIVATE_CF_PATH" not in report
+    assert "source_root" not in report
+    assert "object" not in report.casefold()
