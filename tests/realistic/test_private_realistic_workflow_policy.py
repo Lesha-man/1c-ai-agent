@@ -43,6 +43,9 @@ def test_paid_workflow_uses_only_trusted_owner_cf_source() -> None:
 
 def test_candidate_install_happens_before_trusted_policy_and_private_source() -> None:
     text = WORKFLOW.read_text(encoding="utf-8")
+    stale_cleanup = text.index(
+        "- name: Remove stale trusted-policy checkout from previous self-hosted run"
+    )
     candidate = text.index("- name: Checkout exact candidate before private source access")
     install = text.index(
         "- name: Install candidate dependencies without private source or paid credentials"
@@ -52,7 +55,7 @@ def test_candidate_install_happens_before_trusted_policy_and_private_source() ->
     runtime = text.index("- name: Prepare trusted run-owned Product Alpha runtime")
     prepare = text.index("- name: Prepare sole realistic source from owner CF")
     run = text.index("- name: Run candidate through trusted private-source broker")
-    assert candidate < install < clean < trusted < runtime < prepare < run
+    assert stale_cleanup < candidate < install < clean < trusted < runtime < prepare < run
     assert text.index("PRIVATE_CF_PREP_MANIFEST=") > install
     assert text.count("${{ secrets.OPENAI_API_KEY }}") == 1
     assert text.count("${{ secrets.DEEPSEEK_API_KEY }}") == 1
@@ -60,6 +63,29 @@ def test_candidate_install_happens_before_trusted_policy_and_private_source() ->
     assert text.index("${{ secrets.OPENAI_API_KEY }}") > prepare
     assert text.index("${{ secrets.OPENAI_PROXY_URL }}") > prepare
     assert "Candidate preparation created the trusted-policy destination." in text
+
+
+def test_stale_trusted_policy_cleanup_is_contained_and_fail_closed() -> None:
+    text = WORKFLOW.read_text(encoding="utf-8")
+    cleanup_start = text.index(
+        "- name: Remove stale trusted-policy checkout from previous self-hosted run"
+    )
+    candidate = text.index("- name: Checkout exact candidate before private source access")
+    cleanup = text[cleanup_start:candidate]
+
+    assert "$env:GITHUB_WORKSPACE" in cleanup
+    assert '[IO.Path]::GetFullPath((Join-Path $workspace ".trusted-policy"))' in cleanup
+    assert "$expected = $workspace + '\\.trusted-policy'" in cleanup
+    assert "Refusing to clean trusted-policy state outside GITHUB_WORKSPACE." in cleanup
+    assert "[IO.FileAttributes]::ReparsePoint" in cleanup
+    assert "Get-ChildItem -LiteralPath $directory -Force" in cleanup
+    assert "containing a reparse point" in cleanup
+    assert "Remove-Item -LiteralPath $root -Recurse -Force" in cleanup
+
+    guard_start = text.index("- name: Require clean trusted-policy destination")
+    trusted_start = text.index("- name: Checkout trusted workflow policy after candidate install")
+    guard = text[guard_start:trusted_start]
+    assert "Candidate preparation created the trusted-policy destination." in guard
 
 
 def test_workflow_builds_bomless_run_owned_runtime_with_one_trusted_model_policy() -> None:
