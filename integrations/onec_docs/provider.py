@@ -160,7 +160,7 @@ class OneCOfficialDocsProvider:
                 allow_navigation=self._navigation_depth >= 1,
             )
 
-        await self._traverse_navigation(
+        traversal_timed_out = await self._traverse_navigation(
             request,
             terms,
             source_rank,
@@ -186,6 +186,12 @@ class OneCOfficialDocsProvider:
         if not selected:
             if successful_roots == 0 and failures:
                 return _preferred_root_failure(failures, request.requested_version)
+            if traversal_timed_out:
+                return _failure(
+                    DocumentationStatus.TIMEOUT,
+                    request.requested_version,
+                    "bounded official documentation navigation timed out before a match",
+                )
             return _failure(
                 DocumentationStatus.NO_RESULT,
                 request.requested_version,
@@ -237,9 +243,14 @@ class OneCOfficialDocsProvider:
         pending: list[_NavigationTarget],
         queued: set[tuple[str, str]],
         semaphore: asyncio.Semaphore,
-    ) -> None:
+    ) -> bool:
         pages = 0
+        timed_out = False
+        deadline = monotonic() + request.budget.timeout_seconds
         while pending and pages < self._navigation_pages:
+            remaining = deadline - monotonic()
+            if remaining <= 0:
+                return True
             batch_size = min(
                 len(pending),
                 request.budget.max_concurrency,
@@ -256,10 +267,17 @@ class OneCOfficialDocsProvider:
                     fetched = await self._fetch(locator, spec, request.budget)
                 return target, fetched
 
-            results = await asyncio.gather(*(fetch_target(target) for target in batch))
+            try:
+                results = await asyncio.wait_for(
+                    asyncio.gather(*(fetch_target(target) for target in batch)),
+                    timeout=remaining,
+                )
+            except TimeoutError:
+                return True
             pages += len(batch)
             for target, fetched in results:
                 if isinstance(fetched, DocumentationResult):
+                    timed_out = timed_out or fetched.status is DocumentationStatus.TIMEOUT
                     continue
                 spec, identity, depth = target
                 page = parse_page(fetched.body)
@@ -288,6 +306,7 @@ class OneCOfficialDocsProvider:
                     next_depth=depth + 1,
                     allow_navigation=depth < self._navigation_depth,
                 )
+        return timed_out
 
     def _collect_navigation_links(
         self,

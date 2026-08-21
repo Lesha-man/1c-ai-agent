@@ -23,7 +23,7 @@ async def test_public_its_8327_deep_search_smoke() -> None:
 
     result = await OneCOfficialDocsProvider().search(
         DocumentationSearchRequest(
-            "СрезПоследних",
+            "Безопасный режим работы",
             "8.3.27",
             source_policy=DocumentationSourcePolicy((DocumentationSource.ITS,)),
             budget=DocumentationBudget(
@@ -40,5 +40,5 @@ async def test_public_its_8327_deep_search_smoke() -> None:
     assert snippet.requested_version == "8.3.27"
     assert snippet.resolved_version == "8.3.27"
     assert snippet.source is DocumentationSource.ITS
-    assert "срезпоследних" in snippet.text.casefold()
+    assert "безопасн" in snippet.text.casefold()
     assert snippet.content_sha256
