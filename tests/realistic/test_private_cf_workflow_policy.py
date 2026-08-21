@@ -27,7 +27,7 @@ def test_private_cf_workflow_is_trusted_main_only_and_has_no_path_input() -> Non
     assert r"PRIVATE_CF_PATH: 'C:\1c-ai-sources\1Cv8.cf'" in text
 
 
-def test_private_cf_workflow_never_uploads_private_source_or_diagnostics() -> None:
+def test_private_cf_workflow_never_uploads_private_source_or_raw_diagnostics() -> None:
     text = _workflow_text()
     assert "actions/upload-artifact" not in text
     assert "actions/cache" not in text
@@ -37,6 +37,22 @@ def test_private_cf_workflow_never_uploads_private_source_or_diagnostics() -> No
     assert "persist-credentials: false" in text
     assert "-PreservePreparedRun" not in text
     assert "$LASTEXITCODE" not in text
+
+
+def test_private_cf_workflow_publishes_bounded_sanitized_create_evidence() -> None:
+    text = _workflow_text()
+    publish = text[
+        text.index("- name: Publish sanitized private CF summary") : text.index(
+            "- name: Remove local sanitized evidence"
+        )
+    ]
+
+    assert "create_infobase_exit_code" in publish
+    assert "create_infobase_result" in publish
+    assert "create_infobase_evidence" in publish
+    assert "create_infobase_log_tail" in publish
+    assert "[System.Net.WebUtility]::HtmlEncode" in publish
+    assert "Sanitized CREATEINFOBASE log tail" in publish
 
 
 def test_private_cf_script_is_fixed_profile_fail_closed_and_read_only() -> None:

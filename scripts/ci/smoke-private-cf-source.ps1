@@ -16,6 +16,7 @@ $TrustedRoot = [System.IO.Path]::GetFullPath('C:\1c-ai-sources')
 $RunMarkerName = ".onec-ai-private-cf-run"
 $RunMarkerValue = "onec-ai-private-cf-run-v1"
 $ReparsePoint = [IO.FileAttributes]::ReparsePoint
+$MaxSanitizedCreateLogChars = 4000
 
 if ($Profile -ne $ExpectedProfile) {
     throw "Private CF profile is not trusted."
@@ -93,6 +94,9 @@ $createLog = ""
 $createResult = ""
 $createExit = $null
 $createNative = "<not-run>"
+$createEvidenceStatus = "not-run"
+$createLogTail = ""
+$summaryPersistence = if ([string]::IsNullOrWhiteSpace($DiagnosticsDir)) { "not-requested" } else { "pending" }
 
 function Get-NativeResult {
     param([string]$Path)
@@ -182,19 +186,26 @@ function Assert-TreeHasNoLinksAndMeasure {
     return @($count, $bytes)
 }
 
-function Copy-CreateInfobaseDiagnostics {
-    if ([string]::IsNullOrWhiteSpace($DiagnosticsDir)) {
-        return
+function Get-SanitizedCreateInfobaseLogTail {
+    if ([string]::IsNullOrWhiteSpace($createLog) -or -not (Test-Path -LiteralPath $createLog -PathType Leaf)) {
+        return ""
     }
-    foreach ($entry in @(
-        @($createLog, "00-create-infobase.log"),
-        @($createResult, "00-create-infobase.result")
-    )) {
-        $source = [string]$entry[0]
-        if (-not [string]::IsNullOrWhiteSpace($source) -and (Test-Path -LiteralPath $source -PathType Leaf)) {
-            Copy-Item -LiteralPath $source -Destination (Join-Path $DiagnosticsDir $entry[1]) -Force
+
+    $text = Get-Content -LiteralPath $createLog -Raw
+    foreach ($sensitivePath in @($resolvedCf, $TrustedRoot, $RunRoot, $infobaseDir, $dumpDir)) {
+        if (-not [string]::IsNullOrWhiteSpace($sensitivePath)) {
+            $text = [regex]::Replace(
+                $text,
+                [regex]::Escape($sensitivePath),
+                "<redacted-path>",
+                [System.Text.RegularExpressions.RegexOptions]::IgnoreCase
+            )
         }
     }
+    if ($text.Length -gt $MaxSanitizedCreateLogChars) {
+        return $text.Substring($text.Length - $MaxSanitizedCreateLogChars)
+    }
+    return $text
 }
 
 function Remove-OwnedRunRoot {
@@ -301,7 +312,15 @@ try {
 catch {
     $failure = $_
     try {
-        Copy-CreateInfobaseDiagnostics
+        $createLogTail = Get-SanitizedCreateInfobaseLogTail
+        $createEvidenceStatus = "success"
+    }
+    catch {
+        $createEvidenceStatus = "failed"
+        $createLogTail = ""
+    }
+
+    try {
         if (Test-Path -LiteralPath $RunRoot) {
             Remove-OwnedRunRoot
         }
@@ -315,28 +334,41 @@ finally {
     if (-not [string]::IsNullOrWhiteSpace($DiagnosticsDir)) {
         $status = if ($null -eq $failure) { "success" } else { "failed" }
         $safeHash = if ($afterHash) { $afterHash } else { $beforeHash }
-        [ordered]@{
-            schema_version = 1
-            profile = $ExpectedProfile
-            status = $status
-            failed_phase = if ($null -eq $failure) { $null } else { $phase }
-            cf_sha256 = $safeHash
-            dumped_file_count = $fileCount
-            dumped_total_bytes = $totalBytes
-            create_infobase_exit_code = $createExit
-            create_infobase_result = $createNative
-            cleanup = $cleanup
-            timings_seconds = $timings
-        } | ConvertTo-Json -Depth 4 |
-            Set-Content -LiteralPath (Join-Path $DiagnosticsDir "private-cf-summary.json") -Encoding UTF8
+        try {
+            [ordered]@{
+                schema_version = 1
+                profile = $ExpectedProfile
+                status = $status
+                failed_phase = if ($null -eq $failure) { $null } else { $phase }
+                cf_sha256 = $safeHash
+                dumped_file_count = $fileCount
+                dumped_total_bytes = $totalBytes
+                create_infobase_exit_code = $createExit
+                create_infobase_result = $createNative
+                create_infobase_evidence = $createEvidenceStatus
+                create_infobase_log_tail = $createLogTail
+                cleanup = $cleanup
+                timings_seconds = $timings
+            } | ConvertTo-Json -Depth 4 |
+                Set-Content -LiteralPath (Join-Path $DiagnosticsDir "private-cf-summary.json") -Encoding UTF8
+            $summaryPersistence = "success"
+        }
+        catch {
+            $summaryPersistence = "failed"
+            Write-Warning "Private CF sanitized summary persistence failed after cleanup attempt."
+        }
     }
 }
 
+Write-Host "Private CF diagnostics: create_evidence=$createEvidenceStatus summary_persistence=$summaryPersistence cleanup=$cleanup"
 if ($null -ne $failure) {
     throw "Private CF source smoke failed in phase '$phase'."
 }
 if ($cleanup -notin @("success", "deferred")) {
     throw "Private CF source cleanup failed."
+}
+if ($summaryPersistence -eq "failed") {
+    throw "Private CF sanitized diagnostics persistence failed."
 }
 if ($PreservePreparedRun) {
     Write-Host "Private CF source preparation passed for trusted profile '$ExpectedProfile'."

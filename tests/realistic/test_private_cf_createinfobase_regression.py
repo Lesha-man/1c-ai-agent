@@ -22,21 +22,49 @@ def test_private_cf_createinfobase_matches_proven_platform_argument_shape() -> N
     assert "process_exit=$createExit dump_result=$createNative" in create
 
 
-def test_private_cf_createinfobase_diagnostics_are_copied_before_owned_cleanup() -> None:
+def test_private_cf_createinfobase_evidence_cannot_prevent_owned_cleanup() -> None:
     text = SCRIPT.read_text(encoding="utf-8")
-    copier = text[
-        text.index("function Copy-CreateInfobaseDiagnostics") : text.index(
-            "function Remove-OwnedRunRoot"
-        )
-    ]
     catch_start = text.index("catch {\n    $failure = $_")
     finally_start = text.index("finally {", catch_start)
     catch = text[catch_start:finally_start]
 
-    assert '"00-create-infobase.log"' in copier
-    assert '"00-create-infobase.result"' in copier
-    assert "Copy-Item -LiteralPath $source" in copier
-    assert catch.index("Copy-CreateInfobaseDiagnostics") < catch.index("Remove-OwnedRunRoot")
-    assert "create_infobase_exit_code = $createExit" in text
-    assert "create_infobase_result = $createNative" in text
-    assert "$resolvedCf" not in copier
+    evidence = catch.index("$createLogTail = Get-SanitizedCreateInfobaseLogTail")
+    evidence_catch = catch.index("catch {", evidence)
+    cleanup = catch.index("Remove-OwnedRunRoot", evidence_catch)
+
+    assert evidence < evidence_catch < cleanup
+    assert '$createEvidenceStatus = "failed"' in catch
+    assert '$cleanup = "failed"' in catch
+    assert "Copy-CreateInfobaseDiagnostics" not in text
+
+
+def test_private_cf_createinfobase_log_tail_is_bounded_and_path_sanitized() -> None:
+    text = SCRIPT.read_text(encoding="utf-8")
+    helper = text[
+        text.index("function Get-SanitizedCreateInfobaseLogTail") : text.index(
+            "function Remove-OwnedRunRoot"
+        )
+    ]
+
+    assert "$MaxSanitizedCreateLogChars = 4000" in text
+    assert "[regex]::Escape($sensitivePath)" in helper
+    assert '"<redacted-path>"' in helper
+    assert "$resolvedCf" in helper
+    assert "$TrustedRoot" in helper
+    assert "$RunRoot" in helper
+    assert "$infobaseDir" in helper
+    assert "$dumpDir" in helper
+    assert "Substring($text.Length - $MaxSanitizedCreateLogChars)" in helper
+
+
+def test_private_cf_summary_contains_only_sanitized_create_evidence() -> None:
+    text = SCRIPT.read_text(encoding="utf-8")
+    summary = text[text.rindex("[ordered]@{") :]
+
+    assert "create_infobase_exit_code = $createExit" in summary
+    assert "create_infobase_result = $createNative" in summary
+    assert "create_infobase_evidence = $createEvidenceStatus" in summary
+    assert "create_infobase_log_tail = $createLogTail" in summary
+    assert "summary_persistence=$summaryPersistence" in text
+    assert "00-create-infobase.log" not in summary
+    assert "$resolvedCf" not in summary
