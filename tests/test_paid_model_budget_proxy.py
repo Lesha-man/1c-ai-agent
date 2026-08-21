@@ -6,7 +6,7 @@ import sys
 import urllib.request
 from pathlib import Path
 from types import ModuleType
-from typing import Any, cast
+from typing import Any, Protocol, cast
 
 import pytest
 
@@ -76,10 +76,18 @@ def _base_environment(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
         monkeypatch.setenv(name, value)
 
 
+class _OpenerWithHandlers(Protocol):
+    handlers: list[urllib.request.BaseHandler]
+
+
+class _ProxyHandlerWithMapping(Protocol):
+    proxies: dict[str, str]
+
+
 def _proxy_mappings(opener: urllib.request.OpenerDirector) -> list[dict[str, str]]:
-    handlers = cast(list[urllib.request.BaseHandler], getattr(opener, "handlers"))
+    handlers = cast(_OpenerWithHandlers, opener).handlers
     return [
-        cast(dict[str, str], getattr(handler, "proxies"))
+        cast(_ProxyHandlerWithMapping, handler).proxies
         for handler in handlers
         if isinstance(handler, urllib.request.ProxyHandler)
     ]
