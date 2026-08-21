@@ -93,7 +93,7 @@ $createLog = ""
 $createResult = ""
 $createExit = $null
 $createNative = "<not-run>"
-$createMaterialized = $false
+$createMaterialized = $null
 
 function Get-NativeResult {
     param([string]$Path)
@@ -369,9 +369,14 @@ finally {
 
 if ($null -ne $failure) {
     if ($phase -eq "00-create-infobase") {
+        $materializedStatus = if ($null -eq $createMaterialized) {
+            "<unknown>"
+        } else {
+            [string]$createMaterialized
+        }
         Write-Host (
             "CREATEINFOBASE sanitized failure: process_exit={0} dump_result={1} materialized={2}" -f `
-                $createExit, $createNative, $createMaterialized
+                $createExit, $createNative, $materializedStatus
         )
     }
     throw "Private CF source smoke failed in phase '$phase'."

@@ -43,11 +43,13 @@ def test_fixture_owned_process_uses_same_exit_code_invariant() -> None:
 def test_create_infobase_failure_diagnostics_are_sanitized_and_actionable() -> None:
     text = PRIVATE_SCRIPT.read_text(encoding="utf-8")
 
+    assert "$createMaterialized = $null" in text
     assert "create_infobase_materialized = $createMaterialized" in text
     assert "CREATEINFOBASE sanitized failure:" in text
     assert "process_exit={0}" in text
     assert "dump_result={1}" in text
     assert "materialized={2}" in text
+    assert '"<unknown>"' in text
 
     failure = text[text.index('if ($null -ne $failure) {') :]
     assert "$resolvedCf" not in failure
