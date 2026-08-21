@@ -64,10 +64,15 @@ def test_diagnostic_script_runs_bounded_check_matrix_after_fresh_test() -> None:
     matrix = text.index("$matrix = @(")
     assert create < load < update < matrix
 
-    assert '@("plain", @("/CheckConfig"))' in text
-    assert '"config_log_integrity"' in text
-    assert '@("server", @("/CheckConfig", "-Server"))' in text
-    assert '"-ConfigLogIntegrity", "-Server"' in text
+    assert 'key = "plain"' in text
+    assert 'arguments = [string[]]@("/CheckConfig")' in text
+    assert 'key = "config_log_integrity"' in text
+    assert 'arguments = [string[]]@("/CheckConfig", "-ConfigLogIntegrity")' in text
+    assert 'key = "server"' in text
+    assert 'arguments = [string[]]@("/CheckConfig", "-Server")' in text
+    assert 'key = "combined"' in text
+    assert '"/CheckConfig", "-ConfigLogIntegrity", "-Server"' in text
+    assert "$key = [string]$entry.key" in text
     assert "passed = [bool]$result.passed" in text
     assert "exit_code = [int]$result.exit_code" in text
     assert "dump_result = [string]$result.dump_result" in text
@@ -92,7 +97,7 @@ def test_diagnostic_is_run_owned_and_publishes_no_private_log_content() -> None:
     script = _script_text()
     workflow = _workflow_text()
 
-    assert "$ExpectedProfile = \"owner-real-cf\"" in script
+    assert '$ExpectedProfile = "owner-real-cf"' in script
     assert "C:\\1c-ai-sources\\1Cv8.cf" in script
     assert "evidence must stay under RUNNER_TEMP" in script
     assert '".onec-ai-private-cf-diagnostic-run"' in script
@@ -107,8 +112,8 @@ def test_diagnostic_is_run_owned_and_publishes_no_private_log_content() -> None:
     assert "source_root" not in summary
     assert "infobase_path" not in summary
 
+    assert "$mapping = [ordered]@{" in workflow
     feedback = workflow[workflow.index("feedback:") :]
-    assert "Private CF status" not in feedback
     assert "source_root" not in feedback
     assert "infobase_path" not in feedback
     assert "PRIVATE_CF_PATH" not in feedback

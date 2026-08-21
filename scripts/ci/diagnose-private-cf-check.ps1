@@ -267,15 +267,26 @@ try {
     Require-DesignerPhase "20-update-database" @("/UpdateDBCfg")
 
     $matrix = @(
-        @("plain", @("/CheckConfig")),
-        @("config_log_integrity", @("/CheckConfig", "-ConfigLogIntegrity")),
-        @("server", @("/CheckConfig", "-Server")),
-        @("combined", @("/CheckConfig", "-ConfigLogIntegrity", "-Server"))
+        [pscustomobject]@{
+            key = "plain"
+            arguments = [string[]]@("/CheckConfig")
+        },
+        [pscustomobject]@{
+            key = "config_log_integrity"
+            arguments = [string[]]@("/CheckConfig", "-ConfigLogIntegrity")
+        },
+        [pscustomobject]@{
+            key = "server"
+            arguments = [string[]]@("/CheckConfig", "-Server")
+        },
+        [pscustomobject]@{
+            key = "combined"
+            arguments = [string[]]@("/CheckConfig", "-ConfigLogIntegrity", "-Server")
+        }
     )
     foreach ($entry in $matrix) {
-        $key = [string]$entry[0]
-        $arguments = [string[]]$entry[1]
-        $result = Invoke-DesignerProbe ("30-check-" + $key) $arguments
+        $key = [string]$entry.key
+        $result = Invoke-DesignerProbe ("30-check-" + $key) ([string[]]$entry.arguments)
         $probes[$key] = [ordered]@{
             passed = [bool]$result.passed
             exit_code = [int]$result.exit_code

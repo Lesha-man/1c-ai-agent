@@ -235,15 +235,14 @@ jobs:
           "cleanup=$(Safe-Scalar $data.cleanup)" |
               Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
 
-          $mapping = @(
-              @("plain", "plain"),
-              @("config_log_integrity", "integrity"),
-              @("server", "server"),
-              @("combined", "combined")
-          )
-          foreach ($entry in $mapping) {
-              $source = [string]$entry[0]
-              $target = [string]$entry[1]
+          $mapping = [ordered]@{
+              plain = "plain"
+              config_log_integrity = "integrity"
+              server = "server"
+              combined = "combined"
+          }
+          foreach ($source in $mapping.Keys) {
+              $target = [string]$mapping[$source]
               $probe = $data.probes.$source
               if ($null -eq $probe) {
                   "$target=<not-run>" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
