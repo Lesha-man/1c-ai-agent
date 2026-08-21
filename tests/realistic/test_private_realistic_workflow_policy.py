@@ -62,7 +62,7 @@ def test_candidate_install_happens_before_trusted_policy_and_private_source() ->
     assert "Candidate preparation created the trusted-policy destination." in text
 
 
-def test_workflow_builds_run_owned_runtime_without_manual_config() -> None:
+def test_workflow_builds_bomless_run_owned_runtime_with_one_trusted_model_policy() -> None:
     text = WORKFLOW.read_text(encoding="utf-8")
     runtime = text[
         text.index("- name: Prepare trusted run-owned Product Alpha runtime") : text.index(
@@ -77,9 +77,13 @@ def test_workflow_builds_run_owned_runtime_without_manual_config() -> None:
     assert "integrations.cc_1c_skills.bootstrap" in runtime
     assert 'model = "gpt-5.6-terra"' in runtime
     assert 'provider = "openai"' in runtime
+    assert 'reasoning_effort = "high"' in runtime
+    assert "model_profiles" not in runtime
     assert 'change_mode = "direct"' in runtime
-    assert 'final_review = [ordered]@{ reasoning_effort = "max" }' in runtime
     assert "PRIVATE_REALISTIC_CONFIG=$configPath" in runtime
+    assert "System.Text.UTF8Encoding($false)" in runtime
+    assert "[IO.File]::WriteAllText($configPath, $json, $utf8NoBom)" in runtime
+    assert "Set-Content -LiteralPath $configPath -Encoding utf8" not in runtime
     assert runtime.index("PRIVATE_REALISTIC_RUNTIME_ROOT=$runtimeRoot") < runtime.index(
         "materialize_mcp"
     )
@@ -100,9 +104,10 @@ def test_paid_workflow_uploads_only_sanitized_summary_and_cleans_local_state() -
     assert "Remove-Item -LiteralPath $root -Recurse -Force" in text[runtime_cleanup:]
     assert "PRIVATE_REALISTIC_RUNTIME_ROOT" in text
     assert text.count("issues: write") == 1
+    assert r"replace(/^\uFEFF/, '')" in text
 
 
-def test_workflow_passes_proxy_only_to_trusted_broker_boundary() -> None:
+def test_workflow_passes_proxy_and_model_policy_only_to_trusted_broker_boundary() -> None:
     text = WORKFLOW.read_text(encoding="utf-8")
     run = text[
         text.index("- name: Run candidate through trusted private-source broker") : text.index(
@@ -111,13 +116,16 @@ def test_workflow_passes_proxy_only_to_trusted_broker_boundary() -> None:
     ]
     assert "OPENAI_PROXY_URL: ${{ secrets.OPENAI_PROXY_URL }}" in run
     assert "PAID_PROXY_OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}" in run
+    assert "PAID_PROXY_OPENAI_MODEL: gpt-5.6-terra" in run
+    assert "PAID_PROXY_OPENAI_REASONING_EFFORT: high" in run
+    assert "NO_PROXY: ''" in run
+    assert "no_proxy: ''" in run
     assert "-ConfigPath $env:PRIVATE_REALISTIC_CONFIG" in run
-    assert (
-        "OPENAI_PROXY_URL"
-        not in WORKFLOW.read_text(encoding="utf-8")[
-            : text.index("- name: Run candidate through trusted private-source broker")
-        ]
-    )
+    before_run = WORKFLOW.read_text(encoding="utf-8")[
+        : text.index("- name: Run candidate through trusted private-source broker")
+    ]
+    assert "OPENAI_PROXY_URL" not in before_run
+    assert "PAID_PROXY_OPENAI_MODEL" not in before_run
 
 
 def test_trusted_runner_keeps_real_keys_proxy_and_private_source_out_of_candidate_contract() -> (

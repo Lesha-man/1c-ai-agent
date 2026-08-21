@@ -3,20 +3,29 @@ from __future__ import annotations
 import hmac
 import json
 import os
+import ssl
 import threading
-import urllib.error
-import urllib.request
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, cast
 from urllib.parse import urlsplit
 
+from openai import DefaultHttpxClient
+
 _MAX_BODY_BYTES = 16 * 1024 * 1024
 _MAX_RESPONSE_BYTES = 32 * 1024 * 1024
 _INPUT_TOKEN_OVERHEAD_RESERVATION = 4096
 _UPSTREAM_TIMEOUT_SECONDS = 180.0
 _BUDGET_PATH = "/__budget"
+_MAX_PROXY_URL_CHARS = 4096
+_MAX_MODEL_ID_CHARS = 256
+_MAX_REASONING_EFFORT_CHARS = 32
+_PROXY_SCHEMES = frozenset({"http", "https"})
+_HEX_DIGITS = frozenset("0123456789abcdefABCDEF")
+_ALLOWED_REASONING_EFFORTS = frozenset({"none", "minimal", "low", "medium", "high", "xhigh", "max"})
+_TRANSPORT_MODULE_PREFIXES = ("httpx", "httpcore")
 _PROVIDER_TARGETS = {
     "/openai/v1/responses": ("openai", "https://api.openai.com/v1/responses"),
     "/deepseek/chat/completions": (
@@ -77,11 +86,36 @@ class ProxyLimits:
         }
 
 
+@dataclass(frozen=True, slots=True)
+class OpenAIRequestPolicy:
+    model: str
+    reasoning_effort: str
+
+    def __post_init__(self) -> None:
+        model = self.model.strip()
+        effort = self.reasoning_effort.strip().casefold()
+        if not model or len(model) > _MAX_MODEL_ID_CHARS:
+            raise ProxyConfigurationError("trusted OpenAI model policy is invalid")
+        if (
+            not effort
+            or len(effort) > _MAX_REASONING_EFFORT_CHARS
+            or effort not in _ALLOWED_REASONING_EFFORTS
+        ):
+            raise ProxyConfigurationError("trusted OpenAI reasoning policy is invalid")
+        object.__setattr__(self, "model", model)
+        object.__setattr__(self, "reasoning_effort", effort)
+
+
 class BudgetAuthority:
     """Trusted per-transport reservation authority for one protected paid workflow."""
 
-    def __init__(self, limits: ProxyLimits) -> None:
+    def __init__(
+        self,
+        limits: ProxyLimits,
+        openai_policy: OpenAIRequestPolicy | None = None,
+    ) -> None:
         self._limits = limits
+        self._openai_policy = openai_policy
         self._lock = threading.Lock()
         self._dispatched_calls = 0
         self._prevented_calls = 0
@@ -91,7 +125,9 @@ class BudgetAuthority:
 
     def authorize(self, provider: str, body: bytes) -> None:
         try:
-            requested_output = _declared_output_limit(provider, body)
+            payload = _provider_request_payload(body)
+            _enforce_provider_policy(provider, payload, self._openai_policy)
+            requested_output = _declared_output_limit(provider, payload)
             input_reservation = max(
                 self._limits.input_token_allowance_per_call,
                 len(body) + _INPUT_TOKEN_OVERHEAD_RESERVATION,
@@ -152,6 +188,7 @@ class ProxyConfig:
     openai_api_key: str | None = field(repr=False)
     deepseek_api_key: str | None = field(repr=False)
     openai_proxy_url: str | None = field(repr=False)
+    openai_policy: OpenAIRequestPolicy | None
 
     @classmethod
     def from_environ(cls) -> ProxyConfig:
@@ -170,8 +207,26 @@ class ProxyConfig:
         openai_key = os.environ.pop("PAID_PROXY_OPENAI_API_KEY", "").strip() or None
         deepseek_key = os.environ.pop("PAID_PROXY_DEEPSEEK_API_KEY", "").strip() or None
         openai_proxy_url = _optional_openai_proxy_url()
+        openai_model = _consumed_optional_text("PAID_PROXY_OPENAI_MODEL")
+        openai_reasoning = _consumed_optional_text("PAID_PROXY_OPENAI_REASONING_EFFORT")
         if openai_key is None and deepseek_key is None:
             raise ProxyConfigurationError("paid proxy requires at least one provider credential")
+        if openai_key is None:
+            if openai_model is not None or openai_reasoning is not None:
+                raise ProxyConfigurationError(
+                    "trusted OpenAI policy cannot be configured without an OpenAI credential"
+                )
+            openai_policy = None
+        else:
+            if openai_proxy_url is None:
+                raise ProxyConfigurationError(
+                    "OPENAI_PROXY_URL is required when the trusted OpenAI credential is configured"
+                )
+            if openai_model is None or openai_reasoning is None:
+                raise ProxyConfigurationError(
+                    "trusted OpenAI model and reasoning policy are required"
+                )
+            openai_policy = OpenAIRequestPolicy(openai_model, openai_reasoning)
         return cls(
             token,
             ready_file,
@@ -180,25 +235,28 @@ class ProxyConfig:
             openai_key,
             deepseek_key,
             openai_proxy_url,
+            openai_policy,
         )
 
 
-class _NoRedirects(urllib.request.HTTPRedirectHandler):
-    def redirect_request(
-        self,
-        req: urllib.request.Request,
-        fp: Any,
-        code: int,
-        msg: str,
-        headers: Any,
-        newurl: str,
-    ) -> None:
-        del req, fp, code, msg, headers, newurl
-
-
-def _build_upstream_opener(proxy_url: str | None) -> urllib.request.OpenerDirector:
-    proxies = {} if proxy_url is None else {"http": proxy_url, "https": proxy_url}
-    return urllib.request.build_opener(urllib.request.ProxyHandler(proxies), _NoRedirects)
+def _build_upstream_client(
+    proxy_url: str | None,
+    *,
+    environment: Mapping[str, str] | None = None,
+) -> Any:
+    options: dict[str, Any] = {
+        "proxy": proxy_url,
+        "trust_env": False,
+        "follow_redirects": False,
+        "timeout": _UPSTREAM_TIMEOUT_SECONDS,
+    }
+    tls_context = _proxy_tls_context(os.environ if environment is None else environment)
+    if tls_context is not None:
+        options["verify"] = tls_context
+    try:
+        return DefaultHttpxClient(**options)
+    except Exception:  # noqa: BLE001 - transport errors may echo proxy credentials
+        raise ProxyConfigurationError("trusted provider transport could not be configured") from None
 
 
 class _ProxyServer(ThreadingHTTPServer):
@@ -207,10 +265,10 @@ class _ProxyServer(ThreadingHTTPServer):
 
     def __init__(self, config: ProxyConfig) -> None:
         self.config = config
-        self.authority = BudgetAuthority(config.limits)
-        self._openers = {
-            "openai": _build_upstream_opener(config.openai_proxy_url),
-            "deepseek": _build_upstream_opener(None),
+        self.authority = BudgetAuthority(config.limits, config.openai_policy)
+        self._clients = {
+            "openai": _build_upstream_client(config.openai_proxy_url),
+            "deepseek": _build_upstream_client(None),
         }
         super().__init__(("127.0.0.1", 0), _ProxyHandler)
 
@@ -221,11 +279,21 @@ class _ProxyServer(ThreadingHTTPServer):
             return self.config.deepseek_api_key
         raise AssertionError("unsupported provider route")
 
-    def provider_opener(self, provider: str) -> urllib.request.OpenerDirector:
+    def provider_client(self, provider: str) -> Any:
         try:
-            return self._openers[provider]
+            return self._clients[provider]
         except KeyError:
             raise AssertionError("unsupported provider route") from None
+
+    def close_upstreams(self) -> None:
+        failures = 0
+        for client in self._clients.values():
+            try:
+                client.close()
+            except Exception:  # noqa: BLE001 - never expose transport internals or credentials
+                failures += 1
+        if failures:
+            raise RuntimeError(f"failed closing {failures} trusted provider transport(s)")
 
 
 class _ProxyHandler(BaseHTTPRequestHandler):
@@ -294,34 +362,31 @@ class _ProxyHandler(BaseHTTPRequestHandler):
         return body
 
     def _forward(self, provider: str, upstream: str, api_key: str, body: bytes) -> None:
-        request = urllib.request.Request(
-            upstream,
-            data=body,
-            method="POST",
-            headers={
-                "Authorization": f"Bearer {api_key}",
-                "Content-Type": self.headers.get("Content-Type", "application/json"),
-                "Accept": self.headers.get("Accept", "application/json"),
-                "User-Agent": "1c-ai-agent-paid-budget-broker/1",
-            },
-        )
+        headers = {
+            "Authorization": f"Bearer {api_key}",
+            "Content-Type": self.headers.get("Content-Type", "application/json"),
+            "Accept": self.headers.get("Accept", "application/json"),
+            "User-Agent": "1c-ai-agent-paid-budget-broker/1",
+        }
         try:
-            with self._proxy.provider_opener(provider).open(
-                request,
-                timeout=_UPSTREAM_TIMEOUT_SECONDS,
+            with self._proxy.provider_client(provider).stream(
+                "POST",
+                upstream,
+                content=body,
+                headers=headers,
             ) as response:
-                payload = _bounded_read(response, _MAX_RESPONSE_BYTES)
-                headers = _response_headers(response.headers)
-                self._raw_response(response.status, payload, headers)
-        except urllib.error.HTTPError as exc:
-            if provider == "openai" and exc.code == 407:
+                status = int(response.status_code)
+                if provider == "openai" and status == 407:
+                    self._json_error(502, "provider-transport-failed")
+                    return
+                payload = _bounded_response_read(response, _MAX_RESPONSE_BYTES)
+                response_headers = _response_headers(response.headers)
+                self._raw_response(status, payload, response_headers)
+        except Exception as exc:  # noqa: BLE001 - redact provider/proxy transport failures
+            if isinstance(exc, OSError) or _is_transport_exception(exc):
                 self._json_error(502, "provider-transport-failed")
                 return
-            payload = _bounded_read(exc, _MAX_RESPONSE_BYTES)
-            headers = _response_headers(exc.headers)
-            self._raw_response(exc.code, payload, headers)
-        except OSError:
-            self._json_error(502, "provider-transport-failed")
+            raise
 
     def _raw_response(
         self,
@@ -351,7 +416,7 @@ class _ProxyHandler(BaseHTTPRequestHandler):
         self._json_response(status, {"error": {"message": message}})
 
 
-def _declared_output_limit(provider: str, body: bytes) -> int:
+def _provider_request_payload(body: bytes) -> dict[str, object]:
     try:
         value = json.loads(
             body,
@@ -362,8 +427,31 @@ def _declared_output_limit(provider: str, body: bytes) -> int:
         raise BudgetDenied("provider-request-json-invalid") from None
     if not isinstance(value, dict):
         raise BudgetDenied("provider-request-json-invalid")
+    return cast(dict[str, object], value)
+
+
+def _enforce_provider_policy(
+    provider: str,
+    payload: Mapping[str, object],
+    openai_policy: OpenAIRequestPolicy | None,
+) -> None:
+    if provider != "openai":
+        return
+    if openai_policy is None:
+        raise BudgetDenied("provider-policy-missing")
+    if payload.get("model") != openai_policy.model:
+        raise BudgetDenied("provider-model-policy-mismatch")
+    reasoning = payload.get("reasoning")
+    if (
+        not isinstance(reasoning, dict)
+        or reasoning.get("effort") != openai_policy.reasoning_effort
+    ):
+        raise BudgetDenied("provider-reasoning-policy-mismatch")
+
+
+def _declared_output_limit(provider: str, payload: Mapping[str, object]) -> int:
     field = _PROVIDER_OUTPUT_FIELDS[provider]
-    output = value.get(field)
+    output = payload.get(field)
     if isinstance(output, bool) or not isinstance(output, int) or output <= 0:
         raise BudgetDenied("provider-output-limit-missing")
     return output
@@ -382,11 +470,15 @@ def _reject_json_constant(value: str) -> None:
     raise ValueError(f"non-standard JSON constant is not allowed: {value}")
 
 
-def _bounded_read(stream: Any, limit: int) -> bytes:
-    data: bytes = stream.read(limit + 1)
-    if len(data) > limit:
-        raise OSError("provider response exceeds bound")
-    return data
+def _bounded_response_read(response: Any, limit: int) -> bytes:
+    chunks: list[bytes] = []
+    total = 0
+    for chunk in response.iter_bytes():
+        total += len(chunk)
+        if total > limit:
+            raise OSError("provider response exceeds bound")
+        chunks.append(bytes(chunk))
+    return b"".join(chunks)
 
 
 def _response_headers(headers: Any) -> dict[str, str]:
@@ -398,11 +490,20 @@ def _response_headers(headers: Any) -> dict[str, str]:
     return result
 
 
+def _is_transport_exception(exc: BaseException) -> bool:
+    return exc.__class__.__module__.startswith(_TRANSPORT_MODULE_PREFIXES)
+
+
 def _required_text(name: str) -> str:
     value = os.environ.get(name, "").strip()
     if not value:
         raise ProxyConfigurationError(f"{name} is required")
     return value
+
+
+def _consumed_optional_text(name: str) -> str | None:
+    value = os.environ.pop(name, "").strip()
+    return value or None
 
 
 def _positive_int(name: str) -> int:
@@ -420,23 +521,54 @@ def _optional_openai_proxy_url() -> str | None:
     value = os.environ.pop("OPENAI_PROXY_URL", "").strip()
     if not value:
         return None
+    if (
+        len(value) > _MAX_PROXY_URL_CHARS
+        or any(char.isspace() or ord(char) < 32 or ord(char) == 127 for char in value)
+        or _has_invalid_percent_escape(value)
+    ):
+        raise ProxyConfigurationError("OPENAI_PROXY_URL is not a valid HTTP(S) proxy URL")
     try:
         parsed = urlsplit(value)
         port = parsed.port
     except ValueError:
         raise ProxyConfigurationError("OPENAI_PROXY_URL is not a valid HTTP(S) proxy URL") from None
     if (
-        parsed.scheme.casefold() not in {"http", "https"}
+        parsed.scheme.casefold() not in _PROXY_SCHEMES
+        or not parsed.netloc
         or parsed.hostname is None
         or parsed.query
         or parsed.fragment
         or parsed.path not in {"", "/"}
-        or any(character.isspace() for character in value)
+        or ("@" in parsed.netloc and not parsed.username)
     ):
         raise ProxyConfigurationError("OPENAI_PROXY_URL is not a valid HTTP(S) proxy URL")
     if port is not None and not 1 <= port <= 65535:
         raise ProxyConfigurationError("OPENAI_PROXY_URL is not a valid HTTP(S) proxy URL")
     return value
+
+
+def _has_invalid_percent_escape(value: str) -> bool:
+    index = 0
+    while index < len(value):
+        if value[index] != "%":
+            index += 1
+            continue
+        if (
+            index + 2 >= len(value)
+            or value[index + 1] not in _HEX_DIGITS
+            or value[index + 2] not in _HEX_DIGITS
+        ):
+            return True
+        index += 3
+    return False
+
+
+def _proxy_tls_context(environment: Mapping[str, str]) -> ssl.SSLContext | None:
+    cert_file = environment.get("SSL_CERT_FILE", "").strip() or None
+    cert_dir = environment.get("SSL_CERT_DIR", "").strip() or None
+    if cert_file is None and cert_dir is None:
+        return None
+    return ssl.create_default_context(cafile=cert_file, capath=cert_dir)
 
 
 def _write_ready(path: Path, port: int) -> None:
@@ -466,7 +598,10 @@ def main() -> int:
         server.serve_forever(poll_interval=0.25)
     finally:
         timer.cancel()
-        server.server_close()
+        try:
+            server.close_upstreams()
+        finally:
+            server.server_close()
     return 0
 
 
