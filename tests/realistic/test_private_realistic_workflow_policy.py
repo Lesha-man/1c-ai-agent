@@ -119,8 +119,15 @@ def test_workflow_passes_proxy_and_model_policy_only_to_trusted_broker_boundary(
     assert "PAID_PROXY_OPENAI_MODEL: gpt-5.6-terra" in run
     assert "PAID_PROXY_OPENAI_REASONING_EFFORT: high" in run
     assert "NO_PROXY: ''" in run
-    assert "no_proxy: ''" in run
+    assert "no_proxy: ''" not in run
     assert "-ConfigPath $env:PRIVATE_REALISTIC_CONFIG" in run
+    env_block = run[run.index("        env:\n") : run.index("        run: |\n")]
+    env_keys = [
+        line.strip().split(":", 1)[0].casefold()
+        for line in env_block.splitlines()[1:]
+        if line.strip()
+    ]
+    assert len(env_keys) == len(set(env_keys))
     before_run = WORKFLOW.read_text(encoding="utf-8")[
         : text.index("- name: Run candidate through trusted private-source broker")
     ]
