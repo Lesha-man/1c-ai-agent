@@ -6,7 +6,7 @@ import os
 import threading
 import urllib.error
 import urllib.request
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, cast
@@ -145,15 +145,16 @@ class BudgetAuthority:
 
 @dataclass(frozen=True, slots=True)
 class ProxyConfig:
-    token: str
+    token: str = field(repr=False)
     ready_file: Path
     limits: ProxyLimits
     max_lifetime_seconds: int
-    openai_api_key: str | None
-    deepseek_api_key: str | None
+    openai_api_key: str | None = field(repr=False)
+    deepseek_api_key: str | None = field(repr=False)
+    openai_proxy_url: str | None = field(repr=False)
 
     @classmethod
-    def from_environ(cls) -> ProxyConfig:
+    def from_environ(cls) -> "ProxyConfig":
         token = _required_text("PAID_PROXY_TOKEN")
         ready_file = Path(_required_text("PAID_PROXY_READY_FILE"))
         limits = ProxyLimits(
@@ -168,9 +169,18 @@ class ProxyConfig:
             raise ProxyConfigurationError("paid proxy lifetime cannot exceed 7200 seconds")
         openai_key = os.environ.pop("PAID_PROXY_OPENAI_API_KEY", "").strip() or None
         deepseek_key = os.environ.pop("PAID_PROXY_DEEPSEEK_API_KEY", "").strip() or None
+        openai_proxy_url = _optional_openai_proxy_url()
         if openai_key is None and deepseek_key is None:
             raise ProxyConfigurationError("paid proxy requires at least one provider credential")
-        return cls(token, ready_file, limits, lifetime, openai_key, deepseek_key)
+        return cls(
+            token,
+            ready_file,
+            limits,
+            lifetime,
+            openai_key,
+            deepseek_key,
+            openai_proxy_url,
+        )
 
 
 class _NoRedirects(urllib.request.HTTPRedirectHandler):
@@ -186,6 +196,11 @@ class _NoRedirects(urllib.request.HTTPRedirectHandler):
         del req, fp, code, msg, headers, newurl
 
 
+def _build_upstream_opener(proxy_url: str | None) -> urllib.request.OpenerDirector:
+    proxies = {} if proxy_url is None else {"http": proxy_url, "https": proxy_url}
+    return urllib.request.build_opener(urllib.request.ProxyHandler(proxies), _NoRedirects)
+
+
 class _ProxyServer(ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = False
@@ -193,7 +208,10 @@ class _ProxyServer(ThreadingHTTPServer):
     def __init__(self, config: ProxyConfig) -> None:
         self.config = config
         self.authority = BudgetAuthority(config.limits)
-        self.opener = urllib.request.build_opener(_NoRedirects)
+        self._openers = {
+            "openai": _build_upstream_opener(config.openai_proxy_url),
+            "deepseek": _build_upstream_opener(None),
+        }
         super().__init__(("127.0.0.1", 0), _ProxyHandler)
 
     def provider_key(self, provider: str) -> str | None:
@@ -202,6 +220,12 @@ class _ProxyServer(ThreadingHTTPServer):
         if provider == "deepseek":
             return self.config.deepseek_api_key
         raise AssertionError("unsupported provider route")
+
+    def provider_opener(self, provider: str) -> urllib.request.OpenerDirector:
+        try:
+            return self._openers[provider]
+        except KeyError:
+            raise AssertionError("unsupported provider route") from None
 
 
 class _ProxyHandler(BaseHTTPRequestHandler):
@@ -241,7 +265,7 @@ class _ProxyHandler(BaseHTTPRequestHandler):
         except ValueError:
             self._json_error(400, "invalid-provider-request")
             return
-        self._forward(upstream, api_key, body)
+        self._forward(provider, upstream, api_key, body)
 
     def log_message(self, format_: str, *args: object) -> None:
         del format_, args
@@ -269,7 +293,7 @@ class _ProxyHandler(BaseHTTPRequestHandler):
             raise ValueError("provider request body ended early")
         return body
 
-    def _forward(self, upstream: str, api_key: str, body: bytes) -> None:
+    def _forward(self, provider: str, upstream: str, api_key: str, body: bytes) -> None:
         request = urllib.request.Request(
             upstream,
             data=body,
@@ -282,7 +306,7 @@ class _ProxyHandler(BaseHTTPRequestHandler):
             },
         )
         try:
-            with self._proxy.opener.open(
+            with self._proxy.provider_opener(provider).open(
                 request,
                 timeout=_UPSTREAM_TIMEOUT_SECONDS,
             ) as response:
@@ -290,6 +314,9 @@ class _ProxyHandler(BaseHTTPRequestHandler):
                 headers = _response_headers(response.headers)
                 self._raw_response(response.status, payload, headers)
         except urllib.error.HTTPError as exc:
+            if provider == "openai" and exc.code == 407:
+                self._json_error(502, "provider-transport-failed")
+                return
             payload = _bounded_read(exc, _MAX_RESPONSE_BYTES)
             headers = _response_headers(exc.headers)
             self._raw_response(exc.code, payload, headers)
@@ -387,6 +414,29 @@ def _positive_int(name: str) -> int:
     if parsed <= 0:
         raise ProxyConfigurationError(f"{name} must be positive")
     return parsed
+
+
+def _optional_openai_proxy_url() -> str | None:
+    value = os.environ.pop("OPENAI_PROXY_URL", "").strip()
+    if not value:
+        return None
+    try:
+        parsed = urlsplit(value)
+        port = parsed.port
+    except ValueError:
+        raise ProxyConfigurationError("OPENAI_PROXY_URL is not a valid HTTP(S) proxy URL") from None
+    if (
+        parsed.scheme.casefold() not in {"http", "https"}
+        or parsed.hostname is None
+        or parsed.query
+        or parsed.fragment
+        or parsed.path not in {"", "/"}
+        or any(character.isspace() for character in value)
+    ):
+        raise ProxyConfigurationError("OPENAI_PROXY_URL is not a valid HTTP(S) proxy URL")
+    if port is not None and not 1 <= port <= 65535:
+        raise ProxyConfigurationError("OPENAI_PROXY_URL is not a valid HTTP(S) proxy URL")
+    return value
 
 
 def _write_ready(path: Path, port: int) -> None:

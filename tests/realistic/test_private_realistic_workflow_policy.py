@@ -49,14 +49,41 @@ def test_candidate_install_happens_before_trusted_policy_and_private_source() ->
     )
     clean = text.index("- name: Require clean trusted-policy destination")
     trusted = text.index("- name: Checkout trusted workflow policy after candidate install")
+    runtime = text.index("- name: Prepare trusted run-owned Product Alpha runtime")
     prepare = text.index("- name: Prepare sole realistic source from owner CF")
     run = text.index("- name: Run candidate through trusted private-source broker")
-    assert candidate < install < clean < trusted < prepare < run
+    assert candidate < install < clean < trusted < runtime < prepare < run
     assert text.index("PRIVATE_CF_PREP_MANIFEST=") > install
     assert text.count("${{ secrets.OPENAI_API_KEY }}") == 1
     assert text.count("${{ secrets.DEEPSEEK_API_KEY }}") == 1
+    assert text.count("${{ secrets.OPENAI_PROXY_URL }}") == 1
     assert text.index("${{ secrets.OPENAI_API_KEY }}") > prepare
+    assert text.index("${{ secrets.OPENAI_PROXY_URL }}") > prepare
     assert "Candidate preparation created the trusted-policy destination." in text
+
+
+def test_workflow_builds_run_owned_runtime_without_manual_config() -> None:
+    text = WORKFLOW.read_text(encoding="utf-8")
+    runtime = text[
+        text.index("- name: Prepare trusted run-owned Product Alpha runtime") :
+        text.index("- name: Prepare sole realistic source from owner CF")
+    ]
+    run = text[text.index("- name: Run candidate through trusted private-source broker") :]
+
+    assert "config_path:" not in text
+    assert "private-realistic-runtime-" in runtime
+    assert "integrations.onec_mcp.bootstrap" in runtime
+    assert "integrations.cc_1c_skills.bootstrap" in runtime
+    assert 'model = "gpt-5.6-terra"' in runtime
+    assert 'provider = "openai"' in runtime
+    assert 'change_mode = "direct"' in runtime
+    assert 'final_review = [ordered]@{ reasoning_effort = "max" }' in runtime
+    assert "PRIVATE_REALISTIC_CONFIG=$configPath" in runtime
+    assert runtime.index("PRIVATE_REALISTIC_RUNTIME_ROOT=$runtimeRoot") < runtime.index(
+        "materialize_mcp"
+    )
+    assert "-ConfigPath $env:PRIVATE_REALISTIC_CONFIG" in run
+    assert "${{ inputs.config_path }}" not in text
 
 
 def test_paid_workflow_uploads_only_sanitized_summary_and_cleans_local_state() -> None:
@@ -65,29 +92,38 @@ def test_paid_workflow_uploads_only_sanitized_summary_and_cleans_local_state() -
     assert "path: ${{ env.PRIVATE_REALISTIC_EVIDENCE }}/trusted-realistic-summary.json" in text
     assert "realistic-benchmark.json" not in text
     assert "private-cf-prepared-local.json" in text
+    runtime_cleanup = text.index("- name: Remove run-owned Product Alpha runtime")
     upload = text.index("- name: Upload sanitized benchmark evidence only")
     cleanup = text.index("- name: Remove local sanitized evidence")
-    assert upload < cleanup
-    assert "Remove-Item -LiteralPath $root -Recurse -Force" in text[cleanup:]
+    assert runtime_cleanup < upload < cleanup
+    assert "Remove-Item -LiteralPath $root -Recurse -Force" in text[runtime_cleanup:]
+    assert "PRIVATE_REALISTIC_RUNTIME_ROOT" in text
     assert text.count("issues: write") == 1
 
 
-def test_workflow_passes_runtime_config_via_environment_not_shell_interpolation() -> None:
+def test_workflow_passes_proxy_only_to_trusted_broker_boundary() -> None:
     text = WORKFLOW.read_text(encoding="utf-8")
-    run = text[text.index("- name: Run candidate through trusted private-source broker") :]
-    assert "CONFIG_PATH: ${{ inputs.config_path }}" in run
-    assert "-ConfigPath $env:CONFIG_PATH" in run
-    assert "-ConfigPath '${{ inputs.config_path }}'" not in run
+    run = text[
+        text.index("- name: Run candidate through trusted private-source broker") :
+        text.index("- name: Remove run-owned Product Alpha runtime")
+    ]
+    assert "OPENAI_PROXY_URL: ${{ secrets.OPENAI_PROXY_URL }}" in run
+    assert "PAID_PROXY_OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}" in run
+    assert "-ConfigPath $env:PRIVATE_REALISTIC_CONFIG" in run
+    assert "OPENAI_PROXY_URL" not in WORKFLOW.read_text(encoding="utf-8")[: text.index(
+        "- name: Run candidate through trusted private-source broker"
+    )]
 
 
-def test_trusted_runner_keeps_real_keys_and_private_source_out_of_candidate_contract() -> None:
+def test_trusted_runner_keeps_real_keys_proxy_and_private_source_out_of_candidate_contract() -> None:
     text = RUNNER.read_text(encoding="utf-8")
     assert '$ExpectedProfile = "owner-real-cf"' in text
     assert "C:\\1c-ai-sources\\1Cv8.cf" in text
     broker = text.index('Start-Process -FilePath "python"')
     clear_openai = text.index("$env:PAID_PROXY_OPENAI_API_KEY = $null")
+    clear_proxy = text.index("$env:OPENAI_PROXY_URL = $null")
     candidate = text.index("run-realistic-benchmark.py")
-    assert broker < clear_openai < candidate
+    assert broker < clear_openai < clear_proxy < candidate
     assert "$sourceBefore = Get-TreeFingerprint $sourceRoot" in text
     assert "$sourceAfter = Get-TreeFingerprint $sourceRoot" in text
     assert "Owner CF changed during candidate execution." in text
