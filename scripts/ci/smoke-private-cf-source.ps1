@@ -94,6 +94,7 @@ $createLog = ""
 $createResult = ""
 $createExit = $null
 $createNative = "<not-run>"
+$createMaterialized = $null
 $createEvidenceStatus = "not-run"
 $createLogTail = ""
 $summaryPersistence = if ([string]::IsNullOrWhiteSpace($DiagnosticsDir)) { "not-requested" } else { "pending" }
@@ -121,6 +122,20 @@ function Invoke-OwnedProcess {
             -ArgumentList $Arguments `
             -PassThru `
             -NoNewWindow
+
+        # Windows PowerShell can lose ExitCode for Start-Process -PassThru
+        # with -NoNewWindow unless the native process handle is cached before
+        # waiting. Keep that handle rooted until the process has finalized.
+        try {
+            $processHandle = $process.Handle
+        }
+        catch {
+            throw "$Name could not cache its native process handle: $($_.Exception.Message)"
+        }
+        if ($processHandle -eq [IntPtr]::Zero) {
+            throw "$Name returned an invalid native process handle."
+        }
+
         if (-not $process.WaitForExit($PhaseTimeoutMilliseconds)) {
             $ownedPid = $process.Id
             if (-not $process.HasExited) {
@@ -129,7 +144,25 @@ function Invoke-OwnedProcess {
             [void]$process.WaitForExit(5000)
             throw "$Name timed out."
         }
-        return $process.ExitCode
+
+        # PowerShell 5.1 can return from the timed wait before the Process wrapper has
+        # refreshed all terminal state. Finalize and refresh explicitly so a successful
+        # native 1C batch cannot be misclassified as a blank process exit code.
+        $process.WaitForExit()
+        $process.Refresh()
+        if (-not $process.HasExited) {
+            throw "$Name completed its timed wait without a finalized process state."
+        }
+        try {
+            $exitCode = $process.ExitCode
+        }
+        catch {
+            throw "$Name completed but its process exit code is unavailable: $($_.Exception.Message)"
+        }
+        if ($null -eq $exitCode) {
+            throw "$Name completed but its process exit code is unavailable."
+        }
+        return [int]$exitCode
     }
     finally {
         $watch.Stop()
@@ -253,7 +286,8 @@ try {
         Write-Host "CREATEINFOBASE failed: process_exit=$createExit dump_result=$createNative"
         throw "Disposable private CF infobase creation failed."
     }
-    if (-not (Test-Path -LiteralPath (Join-Path $infobaseDir "1Cv8.1CD") -PathType Leaf)) {
+    $createMaterialized = Test-Path -LiteralPath (Join-Path $infobaseDir "1Cv8.1CD") -PathType Leaf
+    if (-not $createMaterialized) {
         throw "Disposable private CF infobase was not materialized."
     }
 
@@ -345,6 +379,7 @@ finally {
                 dumped_total_bytes = $totalBytes
                 create_infobase_exit_code = $createExit
                 create_infobase_result = $createNative
+                create_infobase_materialized = $createMaterialized
                 create_infobase_evidence = $createEvidenceStatus
                 create_infobase_log_tail = $createLogTail
                 cleanup = $cleanup
@@ -362,6 +397,17 @@ finally {
 
 Write-Host "Private CF diagnostics: create_evidence=$createEvidenceStatus summary_persistence=$summaryPersistence cleanup=$cleanup"
 if ($null -ne $failure) {
+    if ($phase -eq "00-create-infobase") {
+        $materializedStatus = if ($null -eq $createMaterialized) {
+            "<unknown>"
+        } else {
+            [string]$createMaterialized
+        }
+        Write-Host (
+            "CREATEINFOBASE sanitized failure: process_exit={0} dump_result={1} materialized={2}" -f `
+                $createExit, $createNative, $materializedStatus
+        )
+    }
     throw "Private CF source smoke failed in phase '$phase'."
 }
 if ($cleanup -notin @("success", "deferred")) {
