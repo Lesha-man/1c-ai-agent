@@ -89,3 +89,22 @@ def test_private_cf_summary_contains_only_sanitized_create_evidence() -> None:
     assert "summary_persistence=$summaryPersistence" in text
     assert "00-create-infobase.log" not in summary
     assert "$resolvedCf" not in summary
+
+
+def test_private_cf_summary_failure_cleans_deferred_prepared_run() -> None:
+    text = SCRIPT.read_text(encoding="utf-8")
+    finally_start = text.index("finally {")
+    final = text[finally_start:]
+
+    persistence_failure = final.index('$summaryPersistence = "failed"')
+    deferred_cleanup = final.index(
+        'if ($summaryPersistence -eq "failed" -and $cleanup -eq "deferred")'
+    )
+    remove = final.index("Remove-OwnedRunRoot", deferred_cleanup)
+    cleanup_failure = final.index('$cleanup = "failed"', remove)
+    diagnostics = final.index('Write-Host "Private CF diagnostics:', cleanup_failure)
+    cleanup_gate = final.index('if ($cleanup -notin @("success", "deferred"))', diagnostics)
+    persistence_gate = final.index('if ($summaryPersistence -eq "failed")', cleanup_gate)
+
+    assert persistence_failure < deferred_cleanup < remove < cleanup_failure
+    assert cleanup_failure < diagnostics < cleanup_gate < persistence_gate

@@ -401,7 +401,19 @@ finally {
         }
         catch {
             $summaryPersistence = "failed"
-            Write-Warning "Private CF sanitized summary persistence failed after cleanup attempt."
+            Write-Warning "Private CF sanitized summary persistence failed."
+        }
+    }
+
+    if ($summaryPersistence -eq "failed" -and $cleanup -eq "deferred") {
+        try {
+            if (Test-Path -LiteralPath $RunRoot) {
+                Remove-OwnedRunRoot
+            }
+            $cleanup = "success"
+        }
+        catch {
+            $cleanup = "failed"
         }
     }
 }
