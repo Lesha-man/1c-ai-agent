@@ -117,9 +117,7 @@ class OneCOfficialDocsProvider:
             *(get_root(spec, root) for spec in specs for root in spec.roots)
         )
         terms = query_terms(request.query)
-        source_rank = {
-            source: index for index, source in enumerate(request.source_policy.sources)
-        }
+        source_rank = {source: index for index, source in enumerate(request.source_policy.sources)}
         matches: _SearchMatchMap = {}
         failures: list[DocumentationResult] = []
         successful_roots = 0
@@ -610,18 +608,10 @@ def _label_matches_all_terms(label: str, terms: tuple[str, ...]) -> bool:
 
 
 def _page_match_score(page: ParsedPage, terms: tuple[str, ...]) -> int:
-    score = max(
+    return max(
         (match_score(label, terms) for label in (page.title, *page.headings)),
         default=0,
     )
-    if terms:
-        folded = page.text.casefold()
-        if all(term in folded for term in terms):
-            # Prefer a direct link/title/heading of equal term coverage over a
-            # whole-page body match, while still allowing giant official manual
-            # pages to become a bounded candidate.
-            score = max(score, len(terms) * 100 - 99)
-    return score
 
 
 def _record_match(

@@ -44,9 +44,7 @@ def _response(
 
 
 def _roots() -> tuple[str, ...]:
-    return tuple(
-        f"https://its.1c.ru/db/v8327doc/browse/13/-1/{index}" for index in range(1, 5)
-    )
+    return tuple(f"https://its.1c.ru/db/v8327doc/browse/13/-1/{index}" for index in range(1, 5))
 
 
 def _its(suffix: str) -> str:
@@ -82,17 +80,17 @@ async def test_deep_search_finds_hit_below_two_unmatched_navigation_levels() -> 
         {
             chapter: _response(
                 chapter,
-                '<title>Работа с запросами :: 1С:Предприятие 8.3.27. Документация</title>'
+                "<title>Работа с запросами :: 1С:Предприятие 8.3.27. Документация</title>"
                 f'<a href="{section}">Регистры сведений</a>',
             ),
             section: _response(
                 section,
-                '<title>Регистры сведений :: 1С:Предприятие 8.3.27. Документация</title>'
+                "<title>Регистры сведений :: 1С:Предприятие 8.3.27. Документация</title>"
                 f'<a href="{hit}">СрезПоследних виртуальная таблица</a>',
             ),
             hit: _response(
                 hit,
-                '<title>1С:Предприятие 8.3.27. Документация</title>'
+                "<title>1С:Предприятие 8.3.27. Документация</title>"
                 "<h1>СрезПоследних</h1>"
                 "<p>Виртуальная таблица возвращает последние записи регистра.</p>",
             ),
@@ -122,12 +120,12 @@ async def test_partial_parent_match_still_traverses_for_more_specific_topic() ->
         {
             chapter: _response(
                 chapter,
-                '<title>Расширение конфигурации :: 1С:Предприятие 8.3.27. Документация</title>'
+                "<title>Расширение конфигурации :: 1С:Предприятие 8.3.27. Документация</title>"
                 f'<a href="{hit}">Расширение безопасный режим</a>',
             ),
             hit: _response(
                 hit,
-                '<title>1С:Предприятие 8.3.27. Документация</title>'
+                "<title>1С:Предприятие 8.3.27. Документация</title>"
                 "<h1>Безопасный режим расширения</h1>"
                 "<p>Официальные правила безопасного режима расширения.</p>",
             ),
@@ -153,7 +151,7 @@ async def test_deep_search_depth_budget_can_truthfully_stop_before_hit() -> None
         {
             chapter: _response(
                 chapter,
-                '<title>Работа с запросами :: 1С:Предприятие 8.3.27. Документация</title>'
+                "<title>Работа с запросами :: 1С:Предприятие 8.3.27. Документация</title>"
                 f'<a href="{section}">Регистры сведений</a>',
             ),
         }
@@ -176,23 +174,22 @@ async def test_deep_search_page_budget_is_hard_and_deterministic() -> None:
     second = _its("content/53/hdoc")
     hit = _its("bookmark/dev/TI000009002")
     responses = _base_responses(
-        f'<a href="{first}">Первый раздел</a>'
-        f'<a href="{second}">Работа с запросами</a>'
+        f'<a href="{first}">Первый раздел</a><a href="{second}">Работа с запросами</a>'
     )
     responses.update(
         {
             first: _response(
                 first,
-                '<title>Первый раздел :: 1С:Предприятие 8.3.27. Документация</title>',
+                "<title>Первый раздел :: 1С:Предприятие 8.3.27. Документация</title>",
             ),
             second: _response(
                 second,
-                '<title>Работа с запросами :: 1С:Предприятие 8.3.27. Документация</title>'
+                "<title>Работа с запросами :: 1С:Предприятие 8.3.27. Документация</title>"
                 f'<a href="{hit}">СрезПоследних</a>',
             ),
             hit: _response(
                 hit,
-                '<title>1С:Предприятие 8.3.27. Документация</title>'
+                "<title>1С:Предприятие 8.3.27. Документация</title>"
                 "<h1>СрезПоследних</h1><p>Official evidence.</p>",
             ),
         }
@@ -218,7 +215,7 @@ async def test_deep_search_deduplicates_cycles_and_never_refetches_roots() -> No
     responses = _base_responses(f'<a href="{chapter}">Работа с запросами</a>')
     responses[chapter] = _response(
         chapter,
-        '<title>Работа с запросами :: 1С:Предприятие 8.3.27. Документация</title>'
+        "<title>Работа с запросами :: 1С:Предприятие 8.3.27. Документация</title>"
         f'<a href="{roots[0]}">Назад к содержанию</a>'
         f'<a href="{chapter}">Этот же раздел</a>',
     )
@@ -240,7 +237,7 @@ async def test_deep_search_never_fetches_wrong_version_or_unofficial_nested_link
     responses = _base_responses(f'<a href="{chapter}">Работа с запросами</a>')
     responses[chapter] = _response(
         chapter,
-        '<title>Работа с запросами :: 1С:Предприятие 8.3.27. Документация</title>'
+        "<title>Работа с запросами :: 1С:Предприятие 8.3.27. Документация</title>"
         f'<a href="{wrong}">СрезПоследних</a>'
         f'<a href="{unofficial}">СрезПоследних</a>',
     )
@@ -264,7 +261,7 @@ async def test_deep_matched_candidate_auth_redirect_is_reported_without_followin
         {
             chapter: _response(
                 chapter,
-                '<title>Работа с запросами :: 1С:Предприятие 8.3.27. Документация</title>'
+                "<title>Работа с запросами :: 1С:Предприятие 8.3.27. Документация</title>"
                 f'<a href="{hit}">СрезПоследних</a>',
             ),
             hit: _response(hit, "", status=302, headers={"Location": login}),
@@ -307,7 +304,7 @@ async def test_deep_page_heading_can_become_candidate_without_matching_incoming_
     responses = _base_responses(f'<a href="{chapter}">Работа с запросами</a>')
     responses[chapter] = _response(
         chapter,
-        '<title>1С:Предприятие 8.3.27. Документация</title>'
+        "<title>1С:Предприятие 8.3.27. Документация</title>"
         "<h1>СрезПоследних виртуальная таблица</h1>"
         "<p>Семантика параметров виртуальной таблицы.</p>",
     )

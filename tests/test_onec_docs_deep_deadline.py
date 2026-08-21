@@ -40,9 +40,7 @@ def _response(url: str, body: str) -> HttpResponse:
 
 @pytest.mark.asyncio
 async def test_deep_navigation_timeout_is_truthful_and_bounded() -> None:
-    roots = tuple(
-        f"https://its.1c.ru/db/v8327doc/browse/13/-1/{index}" for index in range(1, 5)
-    )
+    roots = tuple(f"https://its.1c.ru/db/v8327doc/browse/13/-1/{index}" for index in range(1, 5))
     slow = "https://its.1c.ru/db/v8327doc/content/53/hdoc"
     responses = {
         roots[0]: _response(roots[0], f'<a href="{slow}">Работа с запросами</a>'),
@@ -51,7 +49,7 @@ async def test_deep_navigation_timeout_is_truthful_and_bounded() -> None:
         roots[3]: _response(roots[3], "<p>user</p>"),
         slow: _response(
             slow,
-            '<title>Работа с запросами :: 1С:Предприятие 8.3.27. Документация</title>',
+            "<title>Работа с запросами :: 1С:Предприятие 8.3.27. Документация</title>",
         ),
     }
     transport = SlowNestedTransport(responses, slow, [])
