@@ -51,7 +51,7 @@ def test_create_infobase_failure_diagnostics_are_sanitized_and_actionable() -> N
     assert "materialized={2}" in text
     assert '"<unknown>"' in text
 
-    failure = text[text.index('if ($null -ne $failure) {') :]
+    failure = text[text.index("if ($null -ne $failure) {") :]
     assert "$resolvedCf" not in failure
     assert "$createLog" not in failure
     assert "$createResult" not in failure
