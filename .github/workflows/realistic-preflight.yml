@@ -206,14 +206,14 @@ jobs:
           if (Test-Path -LiteralPath $runtimeRoot) {
               throw "Refusing to reuse private realistic preflight runtime state."
           }
+          "PRIVATE_REALISTIC_RUNTIME_ROOT=$runtimeRoot" |
+              Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           $workspace = Join-Path $runtimeRoot "workspace"
           $tasks = Join-Path $runtimeRoot "tasks"
           $deps = Join-Path $runtimeRoot "deps"
           foreach ($path in @($runtimeRoot, $workspace, $tasks, $deps)) {
               New-Item -ItemType Directory -Path $path | Out-Null
           }
-          "PRIVATE_REALISTIC_RUNTIME_ROOT=$runtimeRoot" |
-              Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
           $mcp = Join-Path $deps "1C_mcp"
           $skills = Join-Path $deps "cc-1c-skills"
@@ -303,19 +303,28 @@ jobs:
           if (Test-Path -LiteralPath $prep) {
               throw "Refusing to reuse private realistic preflight preparation state."
           }
-          New-Item -ItemType Directory -Path $prep | Out-Null
+          $manifest = Join-Path $prep "private-cf-prepared-local.json"
           "PRIVATE_CF_PREP_ROOT=$prep" |
               Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "PRIVATE_CF_PREP_MANIFEST=$manifest" |
+              Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          New-Item -ItemType Directory -Path $prep | Out-Null
 
-          & .\.trusted-policy\scripts\ci\smoke-private-cf-source.ps1 `
-              -DiagnosticsDir $prep `
-              -PreservePreparedRun
-          $manifest = Join-Path $prep "private-cf-prepared-local.json"
+          $runnerTemp = $env:RUNNER_TEMP
+          try {
+              # Keep any partially prepared private CF run inside the independently
+              # tracked preparation root so final cleanup does not depend on a manifest.
+              $env:RUNNER_TEMP = $prep
+              & .\.trusted-policy\scripts\ci\smoke-private-cf-source.ps1 `
+                  -DiagnosticsDir $prep `
+                  -PreservePreparedRun
+          }
+          finally {
+              $env:RUNNER_TEMP = $runnerTemp
+          }
           if (-not (Test-Path -LiteralPath $manifest -PathType Leaf)) {
               throw "Trusted CF preparation did not produce its local manifest."
           }
-          "PRIVATE_CF_PREP_MANIFEST=$manifest" |
-              Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
       - name: Validate prepared source integrity without paid broker
         id: validate
@@ -324,11 +333,18 @@ jobs:
           PRODUCT_COMMIT: ${{ needs.authorize.outputs.candidate_sha }}
         run: |
           $ErrorActionPreference = "Stop"
-          & .\.trusted-policy\scripts\ci\validate-private-realistic-preflight.ps1 `
-              -CandidateRoot .\candidate `
-              -ConfigPath $env:PRIVATE_REALISTIC_CONFIG `
-              -ProductCommit $env:PRODUCT_COMMIT `
-              -PreparedManifest $env:PRIVATE_CF_PREP_MANIFEST
+          $runnerTemp = $env:RUNNER_TEMP
+          try {
+              $env:RUNNER_TEMP = $env:PRIVATE_CF_PREP_ROOT
+              & .\.trusted-policy\scripts\ci\validate-private-realistic-preflight.ps1 `
+                  -CandidateRoot .\candidate `
+                  -ConfigPath $env:PRIVATE_REALISTIC_CONFIG `
+                  -ProductCommit $env:PRODUCT_COMMIT `
+                  -PreparedManifest $env:PRIVATE_CF_PREP_MANIFEST
+          }
+          finally {
+              $env:RUNNER_TEMP = $runnerTemp
+          }
 
       - name: Ensure prepared private CF run cleanup
         id: prepared_cleanup
@@ -336,9 +352,20 @@ jobs:
         shell: powershell
         run: |
           $ErrorActionPreference = "Stop"
-          & .\.trusted-policy\scripts\ci\validate-private-realistic-preflight.ps1 `
-              -PreparedManifest $env:PRIVATE_CF_PREP_MANIFEST `
-              -CleanupOnly
+          if (-not (Test-Path -LiteralPath $env:PRIVATE_CF_PREP_MANIFEST -PathType Leaf)) {
+              Write-Host "Prepared manifest is absent; preparation-root cleanup remains authoritative."
+              return
+          }
+          $runnerTemp = $env:RUNNER_TEMP
+          try {
+              $env:RUNNER_TEMP = $env:PRIVATE_CF_PREP_ROOT
+              & .\.trusted-policy\scripts\ci\validate-private-realistic-preflight.ps1 `
+                  -PreparedManifest $env:PRIVATE_CF_PREP_MANIFEST `
+                  -CleanupOnly
+          }
+          finally {
+              $env:RUNNER_TEMP = $runnerTemp
+          }
 
       - name: Remove run-owned Product Alpha runtime
         id: runtime_cleanup
@@ -347,14 +374,32 @@ jobs:
         run: |
           $ErrorActionPreference = "Stop"
           $root = [IO.Path]::GetFullPath($env:PRIVATE_REALISTIC_RUNTIME_ROOT)
-          $temp = [IO.Path]::GetFullPath($env:RUNNER_TEMP).TrimEnd('\') + '\'
-          if (-not $root.StartsWith($temp, [StringComparison]::OrdinalIgnoreCase)) {
-              throw "Refusing to clean realistic preflight runtime state outside RUNNER_TEMP."
+          $temp = [IO.Path]::GetFullPath($env:RUNNER_TEMP).TrimEnd('\')
+          $parent = [IO.Path]::GetDirectoryName($root.TrimEnd('\'))
+          $leaf = [IO.Path]::GetFileName($root.TrimEnd('\'))
+          if (
+              -not [string]::Equals($parent, $temp, [StringComparison]::OrdinalIgnoreCase) -or
+              $leaf -notmatch '^private-realistic-preflight-runtime-[0-9]+-[0-9]+$'
+          ) {
+              throw "Refusing to clean realistic preflight runtime state outside its owned path contract."
           }
           if (Test-Path -LiteralPath $root) {
               $item = Get-Item -LiteralPath $root -Force
               if (-not $item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
                   throw "Refusing to clean unsafe realistic preflight runtime state."
+              }
+              $pending = New-Object System.Collections.Generic.Stack[string]
+              $pending.Push($root)
+              while ($pending.Count -gt 0) {
+                  $directory = $pending.Pop()
+                  foreach ($child in Get-ChildItem -LiteralPath $directory -Force) {
+                      if ($child.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+                          throw "Refusing to clean realistic preflight runtime state containing a reparse point."
+                      }
+                      if ($child.PSIsContainer) {
+                          $pending.Push($child.FullName)
+                      }
+                  }
               }
               Remove-Item -LiteralPath $root -Recurse -Force
           }
@@ -366,14 +411,32 @@ jobs:
         run: |
           $ErrorActionPreference = "Stop"
           $root = [IO.Path]::GetFullPath($env:PRIVATE_CF_PREP_ROOT)
-          $temp = [IO.Path]::GetFullPath($env:RUNNER_TEMP).TrimEnd('\') + '\'
-          if (-not $root.StartsWith($temp, [StringComparison]::OrdinalIgnoreCase)) {
-              throw "Refusing to clean private preflight preparation state outside RUNNER_TEMP."
+          $temp = [IO.Path]::GetFullPath($env:RUNNER_TEMP).TrimEnd('\')
+          $parent = [IO.Path]::GetDirectoryName($root.TrimEnd('\'))
+          $leaf = [IO.Path]::GetFileName($root.TrimEnd('\'))
+          if (
+              -not [string]::Equals($parent, $temp, [StringComparison]::OrdinalIgnoreCase) -or
+              $leaf -notmatch '^private-realistic-preflight-prep-[0-9]+-[0-9]+$'
+          ) {
+              throw "Refusing to clean private preflight preparation state outside its owned path contract."
           }
           if (Test-Path -LiteralPath $root) {
               $item = Get-Item -LiteralPath $root -Force
               if (-not $item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
                   throw "Refusing to clean unsafe private preflight preparation state."
+              }
+              $pending = New-Object System.Collections.Generic.Stack[string]
+              $pending.Push($root)
+              while ($pending.Count -gt 0) {
+                  $directory = $pending.Pop()
+                  foreach ($child in Get-ChildItem -LiteralPath $directory -Force) {
+                      if ($child.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+                          throw "Refusing to clean private preflight preparation state containing a reparse point."
+                      }
+                      if ($child.PSIsContainer) {
+                          $pending.Push($child.FullName)
+                      }
+                  }
               }
               Remove-Item -LiteralPath $root -Recurse -Force
           }
