@@ -44,8 +44,18 @@ Patch = tuple[ModuleType, str, object]
 
 
 def _loaded_module(name: str) -> ModuleType | None:
-    module = sys.modules.get(name)
-    return module if isinstance(module, ModuleType) else None
+    stem = name.rsplit(".", 1)[-1]
+    expected = (ROOT / "tests" / "integration" / f"{stem}.py").resolve()
+    for candidate_name in (name, stem):
+        module = sys.modules.get(candidate_name)
+        if not isinstance(module, ModuleType):
+            continue
+        module_file = getattr(module, "__file__", None)
+        if module_file is None:
+            continue
+        if Path(module_file).resolve() == expected:
+            return module
+    return None
 
 
 def _patch_helpers() -> list[Patch]:

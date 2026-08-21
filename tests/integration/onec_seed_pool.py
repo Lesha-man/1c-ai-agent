@@ -248,11 +248,17 @@ class RunOwnedSeedStore:
         self._copy(name, destination)
 
     def matches(self, name: str, path: Path) -> bool:
-        try:
-            self.verify(name)
-            return tree_manifest(path) == self._records[name]
-        except (OSError, SeedError):
+        self.verify(name)
+        path = _absolute(path)
+        if path.is_symlink():
+            raise SeedError(f"seed candidate path for {name!r} is unsafe or unreadable")
+        if not path.exists():
             return False
+        try:
+            actual = tree_manifest(path)
+        except (OSError, SeedError) as exc:
+            raise SeedError(f"seed candidate path for {name!r} is unsafe or unreadable") from exc
+        return actual == self._records[name]
 
     def replace_matching(self, expected: str, replacement: str, path: Path) -> bool:
         path = _absolute(path)

@@ -146,6 +146,24 @@ jobs:
               if ($exitCode -ne 0) {
                   throw "real 1C pytest failed with exit code $exitCode"
               }
+
+              $seedSummary = Join-Path $env:CI_RESULTS_DIR "seed-session\seed-session-summary.json"
+              if (-not (Test-Path -LiteralPath $seedSummary -PathType Leaf)) {
+                  throw "real 1C seed preparation summary was not produced"
+              }
+              $seedData = Get-Content -LiteralPath $seedSummary -Raw | ConvertFrom-Json
+              $profileNames = @($seedData.profiles.PSObject.Properties.Name)
+              foreach ($requiredProfile in @(
+                  "onec-empty",
+                  "onec-loaded",
+                  "onec-ready",
+                  "enterprise-cc-skills",
+                  "enterprise-runtime"
+              )) {
+                  if ($profileNames -notcontains $requiredProfile) {
+                      throw "real 1C seed preparation did not exercise required profile '$requiredProfile'"
+                  }
+              }
           }
           catch {
               if ($stopwatch.IsRunning) {

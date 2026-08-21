@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import shutil
+import sys
 from pathlib import Path
+from types import ModuleType
 
 import pytest
 
@@ -114,6 +116,24 @@ def test_missing_or_stale_seed_fails_closed(tmp_path: Path, mode: str) -> None:
     store.close()
 
 
+def test_replace_matching_does_not_fallback_when_seed_is_stale(tmp_path: Path) -> None:
+    store, allowed = _store(tmp_path)
+    _capture_fixture(store, tmp_path)
+    run = allowed / "run"
+    run.mkdir()
+    store.register_consumer_root(run)
+    target = run / "test"
+    store.clone("fixture", target)
+
+    seed_file = store.root / "seeds" / "fixture" / "state.txt"
+    seed_file.write_text("tampered", encoding="utf-8")
+    with pytest.raises(SeedError, match="missing or stale"):
+        store.replace_matching("fixture", "fixture", target)
+
+    seed_file.write_text("baseline", encoding="utf-8")
+    store.close()
+
+
 def test_clone_copy_failure_is_not_reused(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -162,8 +182,31 @@ def test_partial_collection_does_not_require_uncollected_real_onec_modules(
     assert integration_conftest._patch_helpers() == []
 
 
-def test_onec_workflow_retains_duration_telemetry() -> None:
+def test_loaded_module_accepts_pytest_bare_module_name(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    qualified = "tests.integration.test_executor_onec_integration"
+    stem = "test_executor_onec_integration"
+    expected = ROOT / "tests" / "integration" / f"{stem}.py"
+    module = ModuleType(stem)
+    module.__file__ = str(expected)
+    monkeypatch.delitem(sys.modules, qualified, raising=False)
+    monkeypatch.setitem(sys.modules, stem, module)
+
+    assert integration_conftest._loaded_module(qualified) is module
+
+
+def test_onec_workflow_retains_duration_and_seed_usage_evidence() -> None:
     text = WORKFLOW.read_text(encoding="utf-8")
     assert "--durations=10" in text
     assert "integration_seconds=" in text
     assert "onec-slowest-tests.txt" in text
+    assert "seed-session-summary.json" in text
+    for required in (
+        "onec-empty",
+        "onec-loaded",
+        "onec-ready",
+        "enterprise-cc-skills",
+        "enterprise-runtime",
+    ):
+        assert required in text
