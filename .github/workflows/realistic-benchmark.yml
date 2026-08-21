@@ -97,6 +97,38 @@ jobs:
               throw "Requested paid budget exceeds the trusted workflow ceiling."
           }
 
+      - name: Remove stale trusted-policy checkout from previous self-hosted run
+        shell: powershell
+        run: |
+          $ErrorActionPreference = "Stop"
+          $workspace = [IO.Path]::GetFullPath($env:GITHUB_WORKSPACE).TrimEnd('\')
+          $root = [IO.Path]::GetFullPath((Join-Path $workspace ".trusted-policy"))
+          $expected = $workspace + '\.trusted-policy'
+          if (-not [string]::Equals($root, $expected, [StringComparison]::OrdinalIgnoreCase)) {
+              throw "Refusing to clean trusted-policy state outside GITHUB_WORKSPACE."
+          }
+          if (-not (Test-Path -LiteralPath $root)) {
+              return
+          }
+          $item = Get-Item -LiteralPath $root -Force
+          if (-not $item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+              throw "Refusing to clean unsafe stale trusted-policy state."
+          }
+          $pending = New-Object System.Collections.Generic.Stack[string]
+          $pending.Push($root)
+          while ($pending.Count -gt 0) {
+              $directory = $pending.Pop()
+              foreach ($child in Get-ChildItem -LiteralPath $directory -Force) {
+                  if ($child.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+                      throw "Refusing to clean stale trusted-policy state containing a reparse point."
+                  }
+                  if ($child.PSIsContainer) {
+                      $pending.Push($child.FullName)
+                  }
+              }
+          }
+          Remove-Item -LiteralPath $root -Recurse -Force
+
       - name: Checkout exact candidate before private source access
         uses: actions/checkout@v4
         with:
