@@ -31,7 +31,7 @@ def test_summary_step_tolerates_failure_before_evidence_initialization() -> None
         )
     ]
 
-    guard = '[string]::IsNullOrWhiteSpace($env:PRIVATE_REALISTIC_EVIDENCE)'
+    guard = "[string]::IsNullOrWhiteSpace($env:PRIVATE_REALISTIC_EVIDENCE)"
     assert guard in summary
     assert summary.index(guard) < summary.index(
         '$summary = Join-Path $env:PRIVATE_REALISTIC_EVIDENCE "trusted-realistic-summary.json"'
