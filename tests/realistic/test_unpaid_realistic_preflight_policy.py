@@ -65,7 +65,9 @@ def test_unpaid_preflight_reuses_trusted_private_cf_preparation_phases() -> None
     script = _private_cf_text()
 
     candidate = workflow.index("Checkout exact candidate before private source access")
-    dependencies = workflow.index("Install candidate dependencies without private source or paid credentials")
+    dependencies = workflow.index(
+        "Install candidate dependencies without private source or paid credentials"
+    )
     trusted = workflow.index("Checkout trusted workflow policy after candidate install")
     runtime = workflow.index("Prepare trusted run-owned Product Alpha runtime")
     private_cf = workflow.index("Prepare sole realistic source from owner CF")

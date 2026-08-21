@@ -1,0 +1,332 @@
+name: Realistic 1C Unpaid Check Diagnostic
+
+on:
+  issue_comment:
+    types: [created]
+
+permissions:
+  contents: read
+  issues: write
+  pull-requests: read
+
+concurrency:
+  group: realistic-unpaid-diagnose-${{ github.repository }}-${{ github.event.issue.number }}
+  cancel-in-progress: false
+
+jobs:
+  authorize:
+    if: >-
+      github.event.issue.pull_request != null &&
+      startsWith(github.event.comment.body, '/realistic-diagnose ')
+    runs-on: ubuntu-latest
+    outputs:
+      candidate_sha: ${{ steps.authorize.outputs.candidate_sha }}
+      pr_number: ${{ steps.authorize.outputs.pr_number }}
+    steps:
+      - name: Authorize exact same-repository PR head
+        id: authorize
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const command = String(context.payload.comment.body ?? '').trim();
+            const match = command.match(/^\/realistic-diagnose ([0-9a-f]{40})$/);
+            if (!match) {
+              core.setFailed('Use exactly: /realistic-diagnose <40-hex-pr-head>');
+              return;
+            }
+
+            const candidate = match[1];
+            const owner = context.repo.owner;
+            const repo = context.repo.repo;
+            const actor = String(context.payload.comment.user?.login ?? '');
+            const association = String(context.payload.comment.author_association ?? '');
+            if (actor !== owner || association !== 'OWNER') {
+              core.setFailed('Only the repository owner may request private realistic diagnostics.');
+              return;
+            }
+            if (!context.payload.issue.pull_request) {
+              core.setFailed('Private realistic diagnostics require a pull request.');
+              return;
+            }
+            if (String(context.payload.repository.default_branch ?? '') !== 'main') {
+              core.setFailed('Private realistic diagnostics require protected main.');
+              return;
+            }
+
+            const { data: pull } = await github.rest.pulls.get({
+              owner,
+              repo,
+              pull_number: context.issue.number,
+            });
+            if (pull.state !== 'open') {
+              core.setFailed('Private realistic diagnostics require an open pull request.');
+              return;
+            }
+            if (pull.head.repo?.full_name !== `${owner}/${repo}`) {
+              core.setFailed('Private realistic diagnostics reject fork pull requests.');
+              return;
+            }
+            if (pull.head.sha !== candidate) {
+              core.setFailed('Requested diagnostic candidate is not the pull request current head.');
+              return;
+            }
+
+            core.setOutput('candidate_sha', candidate);
+            core.setOutput('pr_number', String(pull.number));
+            const runUrl = `${context.serverUrl}/${owner}/${repo}/actions/runs/${context.runId}`;
+            await github.rest.issues.createComment({
+              owner,
+              repo,
+              issue_number: pull.number,
+              body: [
+                '<!-- REALISTIC_UNPAID_DIAGNOSTIC_START -->',
+                'Unpaid realistic CheckConfig diagnostic started.',
+                '',
+                `Exact candidate: \`${candidate}\``,
+                `Trusted policy: \`${String(process.env.GITHUB_SHA ?? '')}\``,
+                `Run: ${runUrl}`,
+                '',
+                'Only bounded pass/fail + ExitCode/DumpResult probe evidence is published.',
+                'No provider/model call or provider credential is part of this workflow.',
+              ].join('\n'),
+            });
+
+  diagnose:
+    needs: authorize
+    runs-on: [self-hosted, Windows, X64, onec, integration]
+    timeout-minutes: 90
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      diagnostic_status: ${{ steps.evidence.outputs.diagnostic_status }}
+      failed_phase: ${{ steps.evidence.outputs.failed_phase }}
+      cleanup: ${{ steps.evidence.outputs.cleanup }}
+      plain: ${{ steps.evidence.outputs.plain }}
+      plain_exit: ${{ steps.evidence.outputs.plain_exit }}
+      plain_result: ${{ steps.evidence.outputs.plain_result }}
+      integrity: ${{ steps.evidence.outputs.integrity }}
+      integrity_exit: ${{ steps.evidence.outputs.integrity_exit }}
+      integrity_result: ${{ steps.evidence.outputs.integrity_result }}
+      server: ${{ steps.evidence.outputs.server }}
+      server_exit: ${{ steps.evidence.outputs.server_exit }}
+      server_result: ${{ steps.evidence.outputs.server_result }}
+      combined: ${{ steps.evidence.outputs.combined }}
+      combined_exit: ${{ steps.evidence.outputs.combined_exit }}
+      combined_result: ${{ steps.evidence.outputs.combined_result }}
+    env:
+      ONEC_BIN: 'C:\Program Files\1cv8\8.3.27.1644\bin'
+      OPENAI_API_KEY: ''
+      DEEPSEEK_API_KEY: ''
+      PAID_PROXY_OPENAI_API_KEY: ''
+      PAID_PROXY_DEEPSEEK_API_KEY: ''
+      OPENAI_PROXY_URL: ''
+    steps:
+      - name: Remove stale trusted-policy checkout
+        shell: powershell
+        run: |
+          $ErrorActionPreference = "Stop"
+          $workspace = [IO.Path]::GetFullPath($env:GITHUB_WORKSPACE).TrimEnd('\')
+          $root = [IO.Path]::GetFullPath((Join-Path $workspace ".trusted-policy"))
+          $expected = $workspace + '\.trusted-policy'
+          if (-not [string]::Equals($root, $expected, [StringComparison]::OrdinalIgnoreCase)) {
+              throw "Refusing to clean trusted-policy state outside GITHUB_WORKSPACE."
+          }
+          if (-not (Test-Path -LiteralPath $root)) {
+              return
+          }
+          $item = Get-Item -LiteralPath $root -Force
+          if (-not $item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+              throw "Refusing to clean unsafe stale trusted-policy state."
+          }
+          $pending = New-Object System.Collections.Generic.Stack[string]
+          $pending.Push($root)
+          while ($pending.Count -gt 0) {
+              $directory = $pending.Pop()
+              foreach ($child in Get-ChildItem -LiteralPath $directory -Force) {
+                  if ($child.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+                      throw "Refusing to clean stale trusted-policy state containing a reparse point."
+                  }
+                  if ($child.PSIsContainer) {
+                      $pending.Push($child.FullName)
+                  }
+              }
+          }
+          Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction Stop
+
+      - name: Checkout trusted main diagnostic code
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          path: .trusted-policy
+          persist-credentials: false
+
+      - name: Revalidate exact PR head before private source access
+        uses: actions/github-script@v7
+        env:
+          PR_NUMBER: ${{ needs.authorize.outputs.pr_number }}
+          CANDIDATE_SHA: ${{ needs.authorize.outputs.candidate_sha }}
+        with:
+          script: |
+            const { data: pull } = await github.rest.pulls.get({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              pull_number: Number(process.env.PR_NUMBER),
+            });
+            if (
+              pull.state !== 'open' ||
+              pull.head.repo?.full_name !== `${context.repo.owner}/${context.repo.repo}` ||
+              pull.head.sha !== String(process.env.CANDIDATE_SHA ?? '')
+            ) {
+              core.setFailed('Pull request head changed before private source diagnostics.');
+            }
+
+      - name: Run bounded private CF CheckConfig diagnostic matrix
+        id: matrix
+        shell: powershell
+        env:
+          PRIVATE_CF_PROFILE: owner-real-cf
+          PRIVATE_CF_PATH: 'C:\1c-ai-sources\1Cv8.cf'
+        run: |
+          $ErrorActionPreference = "Stop"
+          $diagnostics = Join-Path $env:RUNNER_TEMP (
+              "private-realistic-check-diagnostic-{0}-{1}" -f $env:GITHUB_RUN_ID, $env:GITHUB_RUN_ATTEMPT
+          )
+          if (Test-Path -LiteralPath $diagnostics) {
+              throw "Refusing to reuse private diagnostic state."
+          }
+          New-Item -ItemType Directory -Path $diagnostics | Out-Null
+          "PRIVATE_CHECK_DIAGNOSTICS=$diagnostics" |
+              Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+          & .\.trusted-policy\scripts\ci\diagnose-private-cf-check.ps1 `
+              -DiagnosticsDir $diagnostics
+
+      - name: Read bounded diagnostic evidence
+        id: evidence
+        if: always() && env.PRIVATE_CHECK_DIAGNOSTICS != ''
+        shell: powershell
+        run: |
+          $summary = Join-Path $env:PRIVATE_CHECK_DIAGNOSTICS "private-cf-check-diagnostic.json"
+          if (-not (Test-Path -LiteralPath $summary -PathType Leaf)) {
+              "diagnostic_status=<missing>" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+              "failed_phase=<missing>" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+              "cleanup=<missing>" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+              return
+          }
+          $data = Get-Content -LiteralPath $summary -Raw | ConvertFrom-Json
+
+          function Safe-Scalar {
+              param([object]$Value)
+              if ($null -eq $Value) {
+                  return "<none>"
+              }
+              $text = [string]$Value
+              if ($text.Length -gt 64) {
+                  $text = $text.Substring(0, 64)
+              }
+              return ($text -replace '[^A-Za-z0-9_.<>-]', '?')
+          }
+
+          "diagnostic_status=$(Safe-Scalar $data.status)" |
+              Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          "failed_phase=$(Safe-Scalar $data.failed_phase)" |
+              Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          "cleanup=$(Safe-Scalar $data.cleanup)" |
+              Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+
+          $mapping = @(
+              @("plain", "plain"),
+              @("config_log_integrity", "integrity"),
+              @("server", "server"),
+              @("combined", "combined")
+          )
+          foreach ($entry in $mapping) {
+              $source = [string]$entry[0]
+              $target = [string]$entry[1]
+              $probe = $data.probes.$source
+              if ($null -eq $probe) {
+                  "$target=<not-run>" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+                  "${target}_exit=<not-run>" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+                  "${target}_result=<not-run>" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+              } else {
+                  "$target=$(Safe-Scalar $probe.passed)" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+                  "${target}_exit=$(Safe-Scalar $probe.exit_code)" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+                  "${target}_result=$(Safe-Scalar $probe.dump_result)" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+              }
+          }
+
+      - name: Remove local bounded diagnostic evidence
+        if: always() && env.PRIVATE_CHECK_DIAGNOSTICS != ''
+        shell: powershell
+        run: |
+          $ErrorActionPreference = "Stop"
+          $root = [IO.Path]::GetFullPath($env:PRIVATE_CHECK_DIAGNOSTICS)
+          $temp = [IO.Path]::GetFullPath($env:RUNNER_TEMP).TrimEnd('\') + '\'
+          if (-not $root.StartsWith($temp, [StringComparison]::OrdinalIgnoreCase)) {
+              throw "Refusing to clean private diagnostic evidence outside RUNNER_TEMP."
+          }
+          if (Test-Path -LiteralPath $root) {
+              $item = Get-Item -LiteralPath $root -Force
+              if (-not $item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+                  throw "Private diagnostic evidence root is unsafe."
+              }
+              Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction Stop
+          }
+
+  feedback:
+    needs: [authorize, diagnose]
+    if: always() && needs.authorize.result == 'success'
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+      contents: read
+    steps:
+      - name: Publish bounded diagnostic matrix
+        uses: actions/github-script@v7
+        env:
+          PR_NUMBER: ${{ needs.authorize.outputs.pr_number }}
+          CANDIDATE_SHA: ${{ needs.authorize.outputs.candidate_sha }}
+          JOB_RESULT: ${{ needs.diagnose.result }}
+          DIAGNOSTIC_STATUS: ${{ needs.diagnose.outputs.diagnostic_status }}
+          FAILED_PHASE: ${{ needs.diagnose.outputs.failed_phase }}
+          CLEANUP: ${{ needs.diagnose.outputs.cleanup }}
+          PLAIN: ${{ needs.diagnose.outputs.plain }}
+          PLAIN_EXIT: ${{ needs.diagnose.outputs.plain_exit }}
+          PLAIN_RESULT: ${{ needs.diagnose.outputs.plain_result }}
+          INTEGRITY: ${{ needs.diagnose.outputs.integrity }}
+          INTEGRITY_EXIT: ${{ needs.diagnose.outputs.integrity_exit }}
+          INTEGRITY_RESULT: ${{ needs.diagnose.outputs.integrity_result }}
+          SERVER: ${{ needs.diagnose.outputs.server }}
+          SERVER_EXIT: ${{ needs.diagnose.outputs.server_exit }}
+          SERVER_RESULT: ${{ needs.diagnose.outputs.server_result }}
+          COMBINED: ${{ needs.diagnose.outputs.combined }}
+          COMBINED_EXIT: ${{ needs.diagnose.outputs.combined_exit }}
+          COMBINED_RESULT: ${{ needs.diagnose.outputs.combined_result }}
+        with:
+          script: |
+            const runUrl = `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`;
+            const jobResult = String(process.env.JOB_RESULT || 'unknown');
+            const status = jobResult === 'success' ? 'PASS' : 'FAIL';
+            await github.rest.issues.createComment({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: Number(process.env.PR_NUMBER),
+              body: [
+                '<!-- REALISTIC_UNPAID_DIAGNOSTIC_RESULT -->',
+                `Unpaid realistic CheckConfig diagnostic: **${status}**`,
+                '',
+                `Exact candidate: \`${String(process.env.CANDIDATE_SHA || '')}\``,
+                `Run: ${runUrl}`,
+                `Diagnostic status: \`${String(process.env.DIAGNOSTIC_STATUS || '<missing>')}\``,
+                `Failed phase: \`${String(process.env.FAILED_PHASE || '<missing>')}\``,
+                `Cleanup: \`${String(process.env.CLEANUP || '<missing>')}\``,
+                '',
+                `plain: pass=\`${String(process.env.PLAIN || '<not-run>')}\` exit=\`${String(process.env.PLAIN_EXIT || '<not-run>')}\` DumpResult=\`${String(process.env.PLAIN_RESULT || '<not-run>')}\``,
+                `ConfigLogIntegrity: pass=\`${String(process.env.INTEGRITY || '<not-run>')}\` exit=\`${String(process.env.INTEGRITY_EXIT || '<not-run>')}\` DumpResult=\`${String(process.env.INTEGRITY_RESULT || '<not-run>')}\``,
+                `Server: pass=\`${String(process.env.SERVER || '<not-run>')}\` exit=\`${String(process.env.SERVER_EXIT || '<not-run>')}\` DumpResult=\`${String(process.env.SERVER_RESULT || '<not-run>')}\``,
+                `combined: pass=\`${String(process.env.COMBINED || '<not-run>')}\` exit=\`${String(process.env.COMBINED_EXIT || '<not-run>')}\` DumpResult=\`${String(process.env.COMBINED_RESULT || '<not-run>')}\``,
+                '',
+                'No private path, object name, source content, provider credential or model call is published by this workflow.',
+              ].join('\n'),
+            });
