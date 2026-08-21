@@ -241,6 +241,23 @@ function Get-SanitizedCreateInfobaseLogTail {
     return $text
 }
 
+function Capture-CreateInfobaseEvidence {
+    if ($script:createEvidenceStatus -eq "success") {
+        return
+    }
+    if ([string]::IsNullOrWhiteSpace($createLog)) {
+        return
+    }
+    try {
+        $script:createLogTail = Get-SanitizedCreateInfobaseLogTail
+        $script:createEvidenceStatus = "success"
+    }
+    catch {
+        $script:createEvidenceStatus = "failed"
+        $script:createLogTail = ""
+    }
+}
+
 function Remove-OwnedRunRoot {
     if (-not (Test-Path -LiteralPath $RunRoot)) {
         return
@@ -290,6 +307,7 @@ try {
     if (-not $createMaterialized) {
         throw "Disposable private CF infobase was not materialized."
     }
+    Capture-CreateInfobaseEvidence
 
     Invoke-DesignerPhase "10-load-cf" @("/LoadCfg", "`"$resolvedCf`"")
     Invoke-DesignerPhase "20-update-database" @("/UpdateDBCfg")
@@ -345,14 +363,7 @@ try {
 }
 catch {
     $failure = $_
-    try {
-        $createLogTail = Get-SanitizedCreateInfobaseLogTail
-        $createEvidenceStatus = "success"
-    }
-    catch {
-        $createEvidenceStatus = "failed"
-        $createLogTail = ""
-    }
+    Capture-CreateInfobaseEvidence
 
     try {
         if (Test-Path -LiteralPath $RunRoot) {

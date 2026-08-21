@@ -22,18 +22,39 @@ def test_private_cf_createinfobase_matches_proven_platform_argument_shape() -> N
     assert "process_exit=$createExit dump_result=$createNative" in create
 
 
+def test_private_cf_createinfobase_evidence_is_captured_before_success_cleanup() -> None:
+    text = SCRIPT.read_text(encoding="utf-8")
+    create_start = text.index('$phase = "00-create-infobase"')
+    designer = text.index('Invoke-DesignerPhase "10-load-cf"', create_start)
+    create = text[create_start:designer]
+
+    materialized = create.index("$createMaterialized = Test-Path")
+    capture = create.index("Capture-CreateInfobaseEvidence")
+
+    assert materialized < capture
+    assert "Remove-OwnedRunRoot" not in create
+
+
 def test_private_cf_createinfobase_evidence_cannot_prevent_owned_cleanup() -> None:
     text = SCRIPT.read_text(encoding="utf-8")
+    helper_start = text.index("function Capture-CreateInfobaseEvidence")
+    helper_end = text.index("function Remove-OwnedRunRoot", helper_start)
+    helper = text[helper_start:helper_end]
+
+    assert "try {" in helper
+    assert "$script:createLogTail = Get-SanitizedCreateInfobaseLogTail" in helper
+    assert '$script:createEvidenceStatus = "success"' in helper
+    assert '$script:createEvidenceStatus = "failed"' in helper
+    assert '$script:createLogTail = ""' in helper
+
     catch_start = text.index("catch {\n    $failure = $_")
     finally_start = text.index("finally {", catch_start)
     catch = text[catch_start:finally_start]
 
-    evidence = catch.index("$createLogTail = Get-SanitizedCreateInfobaseLogTail")
-    evidence_catch = catch.index("catch {", evidence)
-    cleanup = catch.index("Remove-OwnedRunRoot", evidence_catch)
+    capture = catch.index("Capture-CreateInfobaseEvidence")
+    cleanup = catch.index("Remove-OwnedRunRoot", capture)
 
-    assert evidence < evidence_catch < cleanup
-    assert '$createEvidenceStatus = "failed"' in catch
+    assert capture < cleanup
     assert '$cleanup = "failed"' in catch
     assert "Copy-CreateInfobaseDiagnostics" not in text
 
@@ -42,7 +63,7 @@ def test_private_cf_createinfobase_log_tail_is_bounded_and_path_sanitized() -> N
     text = SCRIPT.read_text(encoding="utf-8")
     helper = text[
         text.index("function Get-SanitizedCreateInfobaseLogTail") : text.index(
-            "function Remove-OwnedRunRoot"
+            "function Capture-CreateInfobaseEvidence"
         )
     ]
 
