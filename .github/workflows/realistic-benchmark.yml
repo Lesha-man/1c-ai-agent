@@ -150,7 +150,7 @@ jobs:
           $skills = Join-Path $deps "cc-1c-skills"
           $env:TRUSTED_MCP_ROOT = $mcp
           $env:TRUSTED_SKILLS_ROOT = $skills
-          python -c @'
+          $bootstrap = @'
           import os
           from pathlib import Path
 
@@ -165,6 +165,7 @@ jobs:
           materialize_mcp(Path(os.environ["TRUSTED_MCP_ROOT"]))
           materialize_skills(Path(os.environ["TRUSTED_SKILLS_ROOT"]))
           '@
+          $bootstrap | python -
           if ($LASTEXITCODE -ne 0) {
               throw "Trusted dependency materialization failed."
           }
@@ -278,6 +279,11 @@ jobs:
         if: always()
         shell: powershell
         run: |
+          if ([string]::IsNullOrWhiteSpace($env:PRIVATE_REALISTIC_EVIDENCE)) {
+              "Trusted private realistic summary was not produced." |
+                  Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
+              return
+          }
           $summary = Join-Path $env:PRIVATE_REALISTIC_EVIDENCE "trusted-realistic-summary.json"
           if (Test-Path -LiteralPath $summary -PathType Leaf) {
               $data = Get-Content -LiteralPath $summary -Raw | ConvertFrom-Json
