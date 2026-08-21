@@ -90,12 +90,14 @@ It requires:
 
 - a full exact candidate `product_ref`;
 - explicit paid-run authorization;
-- an owner-controlled local runtime config;
+- a trusted run-owned Product Alpha runtime/config/dependency tree generated under
+  `RUNNER_TEMP` from protected `main` policy;
 - bounded model-turn and token allowances.
 
 The trusted loopback broker owns the actual provider keys and enforces the transport
 budget independently of candidate bookkeeping. Candidate code receives broker tokens,
-not provider credentials.
+not provider credentials. The protected workflow pins the acceptance run to
+`gpt-5.6-terra` with `reasoning_effort=high` at the broker boundary.
 
 A merge candidate for Issue #34 must have ordinary exact-HEAD Python/1C gates green
 and then an owner-authorized protected realistic run on that same SHA with at least
