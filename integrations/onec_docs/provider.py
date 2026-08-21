@@ -121,7 +121,7 @@ class OneCOfficialDocsProvider:
         matches: _SearchMatchMap = {}
         failures: list[DocumentationResult] = []
         successful_roots = 0
-        pending: list[_NavigationTarget] = []
+        root_pages: list[tuple[SourceSpec, HttpResponse, ParsedPage]] = []
         queued: set[tuple[str, str]] = {
             (spec.source.value, identity)
             for spec in specs
@@ -145,6 +145,20 @@ class OneCOfficialDocsProvider:
                 )
                 continue
             successful_roots += 1
+            root_pages.append((spec, response, page))
+
+        if not terms:
+            if successful_roots == 0 and failures:
+                return _preferred_root_failure(failures, request.requested_version)
+            return _failure(
+                DocumentationStatus.NO_RESULT,
+                request.requested_version,
+                "documentation query contained no searchable terms",
+            )
+
+        root_queues: list[list[_NavigationTarget]] = []
+        for spec, response, page in root_pages:
+            root_pending: list[_NavigationTarget] = []
             self._collect_navigation_links(
                 response,
                 page,
@@ -152,13 +166,15 @@ class OneCOfficialDocsProvider:
                 terms,
                 source_rank,
                 matches,
-                pending,
+                root_pending,
                 queued,
                 next_depth=1,
                 allow_navigation=self._navigation_depth >= 1,
             )
+            root_queues.append(root_pending)
+        pending = _interleave_navigation_targets(root_queues)
 
-        traversal_timed_out = await self._traverse_navigation(
+        navigation_failures = await self._traverse_navigation(
             request,
             terms,
             source_rank,
@@ -184,12 +200,8 @@ class OneCOfficialDocsProvider:
         if not selected:
             if successful_roots == 0 and failures:
                 return _preferred_root_failure(failures, request.requested_version)
-            if traversal_timed_out:
-                return _failure(
-                    DocumentationStatus.TIMEOUT,
-                    request.requested_version,
-                    "bounded official documentation navigation timed out before a match",
-                )
+            if navigation_failures:
+                return _preferred_failure(navigation_failures, request.requested_version)
             return _failure(
                 DocumentationStatus.NO_RESULT,
                 request.requested_version,
@@ -219,8 +231,9 @@ class OneCOfficialDocsProvider:
             if remaining <= 0:
                 break
         if not snippets:
-            if read_failures:
-                return _preferred_failure(read_failures, request.requested_version)
+            combined_failures = [*read_failures, *navigation_failures]
+            if combined_failures:
+                return _preferred_failure(combined_failures, request.requested_version)
             return _failure(
                 DocumentationStatus.NO_RESULT,
                 request.requested_version,
@@ -241,14 +254,21 @@ class OneCOfficialDocsProvider:
         pending: list[_NavigationTarget],
         queued: set[tuple[str, str]],
         semaphore: asyncio.Semaphore,
-    ) -> bool:
+    ) -> list[DocumentationResult]:
         pages = 0
-        timed_out = False
+        failures: list[DocumentationResult] = []
         deadline = monotonic() + request.budget.timeout_seconds
         while pending and pages < self._navigation_pages:
             remaining = deadline - monotonic()
             if remaining <= 0:
-                return True
+                failures.append(
+                    _failure(
+                        DocumentationStatus.TIMEOUT,
+                        request.requested_version,
+                        "bounded official documentation navigation timed out",
+                    )
+                )
+                break
             batch_size = min(
                 len(pending),
                 request.budget.max_concurrency,
@@ -265,23 +285,35 @@ class OneCOfficialDocsProvider:
                     fetched = await self._fetch(locator, spec, request.budget)
                 return target, fetched
 
-            try:
-                results = await asyncio.wait_for(
-                    asyncio.gather(*(fetch_target(target) for target in batch)),
-                    timeout=remaining,
-                )
-            except TimeoutError:
-                return True
+            tasks = [asyncio.create_task(fetch_target(target)) for target in batch]
+            done, overdue = await asyncio.wait(tasks, timeout=remaining)
             pages += len(batch)
-            for target, fetched in results:
+            for task in tasks:
+                if task not in done:
+                    continue
+                target, fetched = task.result()
                 if isinstance(fetched, DocumentationResult):
-                    timed_out = timed_out or fetched.status is DocumentationStatus.TIMEOUT
+                    failures.append(fetched)
                     continue
                 spec, identity, depth = target
                 page = parse_page(fetched.body)
                 if looks_like_authentication_page(page):
+                    failures.append(
+                        _failure(
+                            DocumentationStatus.ACCESS_REQUIRED,
+                            request.requested_version,
+                            "nested official documentation page required authentication",
+                        )
+                    )
                     continue
                 if resolved_version(fetched.url, fetched.body) != request.requested_version:
+                    failures.append(
+                        _failure(
+                            DocumentationStatus.VERSION_UNAVAILABLE,
+                            request.requested_version,
+                            "nested official documentation page did not prove the requested version",
+                        )
+                    )
                     continue
                 score = _page_match_score(page, terms)
                 if score:
@@ -304,7 +336,19 @@ class OneCOfficialDocsProvider:
                     next_depth=depth + 1,
                     allow_navigation=depth < self._navigation_depth,
                 )
-        return timed_out
+            if overdue:
+                failures.append(
+                    _failure(
+                        DocumentationStatus.TIMEOUT,
+                        request.requested_version,
+                        "bounded official documentation navigation timed out",
+                    )
+                )
+                for task in overdue:
+                    task.cancel()
+                await asyncio.gather(*overdue, return_exceptions=True)
+                break
+        return failures
 
     def _collect_navigation_links(
         self,
@@ -600,6 +644,20 @@ class OneCOfficialDocsProvider:
             for alias, target in tuple(self._aliases.items()):
                 if target == oldest:
                     self._aliases.pop(alias, None)
+
+
+def _interleave_navigation_targets(
+    queues: list[list[_NavigationTarget]],
+) -> list[_NavigationTarget]:
+    if not queues:
+        return []
+    pending: list[_NavigationTarget] = []
+    max_size = max((len(queue) for queue in queues), default=0)
+    for index in range(max_size):
+        for queue in queues:
+            if index < len(queue):
+                pending.append(queue[index])
+    return pending
 
 
 def _label_matches_all_terms(label: str, terms: tuple[str, ...]) -> bool:
