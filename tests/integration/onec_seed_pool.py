@@ -118,12 +118,17 @@ class RunOwnedSeedStore:
         self._clone_seconds: dict[str, float] = {}
         self._clone_counts: dict[str, int] = {}
         self._closed = False
-        self.root.mkdir()
-        (self.root / ".onec-ai-ci-seed-store").write_text(self._id, encoding="utf-8")
-        (self.root / "seeds").mkdir()
-        (self.root / "build").mkdir()
         self.diagnostics_root.mkdir(parents=True, exist_ok=True)
-        self._write_summary()
+        try:
+            self.root.mkdir()
+            (self.root / ".onec-ai-ci-seed-store").write_text(self._id, encoding="utf-8")
+            (self.root / "seeds").mkdir()
+            (self.root / "build").mkdir()
+            self._write_summary()
+        except OSError:
+            if self.root.exists() and not self.root.is_symlink():
+                _remove_tree(self.root)
+            raise
 
     def _check_open(self) -> None:
         marker = self.root / ".onec-ai-ci-seed-store"
@@ -277,14 +282,26 @@ class RunOwnedSeedStore:
                 self.verify(name)
         except (OSError, SeedError) as exc:
             failure = exc
+
+        owned = False
         try:
             marker = self.root / ".onec-ai-ci-seed-store"
             if not marker.is_file() or marker.read_text().strip() != self._id:
                 raise SeedError("refusing cleanup without the exact seed ownership marker")
-            self._write_summary()
-            _remove_tree(self.root)
+            owned = True
         except (OSError, SeedError) as exc:
             failure = failure or exc
+
+        if owned:
+            try:
+                self._write_summary()
+            except OSError as exc:
+                failure = failure or exc
+            try:
+                _remove_tree(self.root)
+            except OSError as exc:
+                failure = failure or exc
+
         self._closed = True
         if failure is not None:
             raise SeedError(f"seed verification/cleanup failed: {failure}") from failure
@@ -425,10 +442,10 @@ class _CiSeedSession:
 
     def ensure_onec(self, profile: str, executable: Path) -> None:
         with self.lock:
+            executable = self._bind_executable(executable)
             if self.store.has(profile):
                 self.store.verify(profile)
                 return
-            executable = self._bind_executable(executable)
             build = self.store.root / "build" / f"{profile}-{uuid4().hex}"
             build.mkdir()
             infobase = build / "infobase"
