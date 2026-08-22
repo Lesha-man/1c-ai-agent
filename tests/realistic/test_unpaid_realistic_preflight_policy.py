@@ -51,7 +51,7 @@ def test_preflight_has_no_paid_or_provider_secret_boundary() -> None:
     assert "paid_model_budget_proxy.py" not in text
     assert "run-private-realistic-paid.ps1" not in text
     assert "run-realistic-benchmark.py" not in text
-    assert "confirm-paid-live-run" not in text
+    assert "confirm_paid_live_run" not in text
     assert text.count("OPENAI_API_KEY: ''") >= 2
     assert text.count("DEEPSEEK_API_KEY: ''") >= 2
     assert text.count("OPENAI_PROXY_URL: ''") >= 2
@@ -144,6 +144,23 @@ def test_preflight_matches_paid_non_paid_policy_contract() -> None:
     for token in shared_tokens:
         assert token in preflight
         assert token in paid
+
+
+def test_paid_workflow_remains_explicitly_authorized_and_bounded() -> None:
+    paid = PAID_WORKFLOW.read_text(encoding="utf-8")
+    assert "workflow_dispatch:" in paid
+    assert "issue_comment:" not in paid
+    assert "confirm_paid_live_run:" in paid
+    assert 'if ($env:GITHUB_REF -ne "refs/heads/main")' in paid
+    assert "$env:CANDIDATE_SHA -notmatch '^[0-9a-f]{40}$'" in paid
+    assert '$env:CONFIRM_PAID_RUN -ne "true"' in paid
+    assert "Realistic paid run was not explicitly authorized." in paid
+    assert "MAX_WORKFLOW_TURNS: '60'" in paid
+    assert "MAX_WORKFLOW_INPUT_TOKENS: '4000000'" in paid
+    assert "MAX_WORKFLOW_OUTPUT_TOKENS: '800000'" in paid
+    assert "MAX_WORKFLOW_INPUT_PER_CALL: '250000'" in paid
+    assert "MAX_WORKFLOW_OUTPUT_PER_CALL: '64000'" in paid
+    assert "Requested paid budget exceeds the trusted workflow ceiling." in paid
 
 
 def test_preflight_cleanup_is_run_owned_and_fail_closed() -> None:
