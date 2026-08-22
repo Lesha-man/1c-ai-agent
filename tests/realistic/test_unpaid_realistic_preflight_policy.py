@@ -151,7 +151,11 @@ def test_preflight_cleanup_is_run_owned_and_fail_closed() -> None:
     validator = _validator()
     assert "PRIVATE_REALISTIC_RUNTIME_ROOT" in text
     assert "PRIVATE_CF_PREP_ROOT" in text
-    assert "outside RUNNER_TEMP" in text
+    assert text.count(
+        "[string]::Equals($parent, $temp, [StringComparison]::OrdinalIgnoreCase)"
+    ) == 2
+    assert "^private-realistic-preflight-runtime-[0-9]+-[0-9]+$" in text
+    assert "^private-realistic-preflight-prep-[0-9]+-[0-9]+$" in text
     assert "IO.FileAttributes]::ReparsePoint" in text
     assert "if: always() && env.PRIVATE_REALISTIC_RUNTIME_ROOT != ''" in text
     assert "if: always() && env.PRIVATE_CF_PREP_ROOT != ''" in text

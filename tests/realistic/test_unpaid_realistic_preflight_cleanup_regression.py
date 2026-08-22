@@ -23,9 +23,11 @@ def test_preflight_registers_owned_roots_before_materialization() -> None:
         "- name: Prepare trusted run-owned Product Alpha runtime",
         "- name: Reconfirm exact current PR head before private source access",
     )
-    assert runtime.index("if (Test-Path -LiteralPath $runtimeRoot)") < runtime.index(
-        '"PRIVATE_REALISTIC_RUNTIME_ROOT=$runtimeRoot"'
-    ) < runtime.index("New-Item -ItemType Directory -Path $path")
+    assert (
+        runtime.index("if (Test-Path -LiteralPath $runtimeRoot)")
+        < runtime.index('"PRIVATE_REALISTIC_RUNTIME_ROOT=$runtimeRoot"')
+        < runtime.index("New-Item -ItemType Directory -Path $path")
+    )
 
     source = _step(
         text,
