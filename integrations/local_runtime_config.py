@@ -16,17 +16,26 @@ from agent.runtime_store import config_fingerprint
 from tools.model import MODEL_STAGES, ModelControls, ModelStage
 from tools.onec import OperationControls
 
+from .effective_configuration import (
+    EffectiveConfigurationError,
+    EffectiveConfigurationManifest,
+    ExistingExtensionInput,
+    normalize_existing_extensions,
+    parse_existing_extensions,
+)
 from .llm import provider_spec
 from .model_profiles import ModelProfile
 
 _LEGACY_CONFIG_SCHEMA_VERSION = 1
 _CHANGE_POLICY_CONFIG_SCHEMA_VERSION = 2
 _MODEL_PROFILE_CONFIG_SCHEMA_VERSION = 3
+_EFFECTIVE_CONFIGURATION_CONFIG_SCHEMA_VERSION = 4
 _SUPPORTED_CONFIG_SCHEMA_VERSIONS = frozenset(
     {
         _LEGACY_CONFIG_SCHEMA_VERSION,
         _CHANGE_POLICY_CONFIG_SCHEMA_VERSION,
         _MODEL_PROFILE_CONFIG_SCHEMA_VERSION,
+        _EFFECTIVE_CONFIGURATION_CONFIG_SCHEMA_VERSION,
     }
 )
 _TASK_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{7,127}$")
@@ -56,6 +65,7 @@ _ALLOWED_KEYS = frozenset(
         "allow_direct_fallback",
         "extension_source_root",
         "extension_name",
+        "preexisting_extensions",
     }
 )
 _PROFILE_KEYS = frozenset({"provider", "model", "api_key_env", "reasoning_effort"})
@@ -73,6 +83,7 @@ class LocalTaskPaths:
     evidence_root: Path
     extension_source_root: Path | None = None
     extension_state_root: Path | None = None
+    effective_extension_source_root: Path | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -99,6 +110,7 @@ class LocalRuntimeConfig:
     extension_name: str = "OneCAIAgent"
     schema_version: int = _CHANGE_POLICY_CONFIG_SCHEMA_VERSION
     model_profiles: tuple[tuple[ModelStage, ModelProfile], ...] = ()
+    preexisting_extensions: tuple[ExistingExtensionInput, ...] = ()
 
     def __post_init__(self) -> None:
         if self.schema_version not in _SUPPORTED_CONFIG_SCHEMA_VERSIONS:
@@ -114,6 +126,13 @@ class LocalRuntimeConfig:
         if self.schema_version < _MODEL_PROFILE_CONFIG_SCHEMA_VERSION and self.model_profiles:
             raise LocalRuntimeConfigError(
                 "model_profiles requires local runtime config schema version 3"
+            )
+        if (
+            self.schema_version < _EFFECTIVE_CONFIGURATION_CONFIG_SCHEMA_VERSION
+            and self.preexisting_extensions
+        ):
+            raise LocalRuntimeConfigError(
+                "preexisting_extensions requires local runtime config schema version 4"
             )
         for name in ("provider", "model", "api_key_env", "source_origin", "source_revision"):
             value = getattr(self, name)
@@ -146,9 +165,11 @@ class LocalRuntimeConfig:
         object.__setattr__(self, "source_revision", self.source_revision.strip())
         try:
             normalized_profiles = _normalize_stage_profiles(self.model_profiles)
-        except (TypeError, ValueError) as exc:
+            normalized_extensions = normalize_existing_extensions(self.preexisting_extensions)
+        except (TypeError, ValueError, EffectiveConfigurationError) as exc:
             raise LocalRuntimeConfigError(str(exc)) from None
         object.__setattr__(self, "model_profiles", normalized_profiles)
+        object.__setattr__(self, "preexisting_extensions", normalized_extensions)
 
         if self.max_attempts < 1 or self.max_attempts > 12:
             raise LocalRuntimeConfigError("max_attempts must be between 1 and 12")
@@ -173,6 +194,25 @@ class LocalRuntimeConfig:
             raise LocalRuntimeConfigError(
                 "extension_source_root template must be separate from the base mutable workspace"
             )
+        for item in normalized_extensions:
+            if _paths_overlap(item.source_root, self.workspace_root) or _paths_overlap(
+                item.source_root, self.task_root
+            ):
+                raise LocalRuntimeConfigError(
+                    "pre-existing extension source must be separate from mutable base/task state"
+                )
+            if self.extension_source_root is not None and _paths_overlap(
+                item.source_root, self.extension_source_root
+            ):
+                raise LocalRuntimeConfigError(
+                    "pre-existing extension source must be separate from task extension template"
+                )
+        if self.change_mode is not ChangeMode.DIRECT and any(
+            item.name.casefold() == extension_name.casefold() for item in normalized_extensions
+        ):
+            raise LocalRuntimeConfigError(
+                "task-owned extension name collides with a pre-existing extension"
+            )
 
     @property
     def runtime_identity(self) -> RuntimeIdentity:
@@ -188,6 +228,14 @@ class LocalRuntimeConfig:
             model=ModelControls(timeout_seconds=self.model_timeout_seconds),
             operation=OperationControls(timeout_seconds=self.operation_timeout_seconds),
             max_cycles=self.max_cycles,
+        )
+
+    @property
+    def effective_configuration_manifest(self) -> EffectiveConfigurationManifest:
+        return EffectiveConfigurationManifest(
+            self.source_origin,
+            self.source_revision,
+            self.preexisting_extensions,
         )
 
     def effective_model_profiles(self) -> dict[ModelStage, ModelProfile]:
@@ -244,6 +292,8 @@ class LocalRuntimeConfig:
                 stage.value: profile.identity_payload()
                 for stage, profile in self.effective_model_profiles().items()
             }
+        if self.schema_version >= _EFFECTIVE_CONFIGURATION_CONFIG_SCHEMA_VERSION:
+            payload["effective_configuration"] = self.effective_configuration_manifest.to_dict()
         return payload
 
     def with_overrides(
@@ -263,6 +313,7 @@ class LocalRuntimeConfig:
         allow_direct_fallback: bool | None = None,
         extension_source_root: Path | None = None,
         extension_name: str | None = None,
+        preexisting_extensions: tuple[ExistingExtensionInput, ...] | None = None,
     ) -> LocalRuntimeConfig:
         if (
             self.schema_version >= _MODEL_PROFILE_CONFIG_SCHEMA_VERSION
@@ -302,6 +353,11 @@ class LocalRuntimeConfig:
             if extension_source_root is None
             else Path(os.path.abspath(extension_source_root))
         )
+        selected_existing = (
+            self.preexisting_extensions
+            if preexisting_extensions is None
+            else normalize_existing_extensions(preexisting_extensions)
+        )
         selected_schema = self.schema_version
         if self.schema_version == _LEGACY_CONFIG_SCHEMA_VERSION and (
             selected_change_mode is not ChangeMode.DIRECT
@@ -309,6 +365,8 @@ class LocalRuntimeConfig:
             or selected_extension_source is not None
         ):
             selected_schema = _CHANGE_POLICY_CONFIG_SCHEMA_VERSION
+        if selected_existing and selected_schema < _EFFECTIVE_CONFIGURATION_CONFIG_SCHEMA_VERSION:
+            selected_schema = _EFFECTIVE_CONFIGURATION_CONFIG_SCHEMA_VERSION
         updated = replace(
             self,
             workspace_root=(
@@ -338,6 +396,7 @@ class LocalRuntimeConfig:
             extension_source_root=selected_extension_source,
             extension_name=self.extension_name if extension_name is None else extension_name,
             schema_version=selected_schema,
+            preexisting_extensions=selected_existing,
         )
         _validate_input_paths(updated)
         return updated
@@ -354,6 +413,7 @@ class LocalRuntimeConfig:
             evidence_root=task_dir / "evidence",
             extension_source_root=root / f".extension-source-{task_id}",
             extension_state_root=root / f".extension-workspace-{task_id}",
+            effective_extension_source_root=root / f".effective-extensions-{task_id}",
         )
 
 
@@ -383,6 +443,13 @@ def load_local_runtime_config(path: Path) -> LocalRuntimeConfig:
     if schema < _MODEL_PROFILE_CONFIG_SCHEMA_VERSION and "model_profiles" in value:
         raise LocalRuntimeConfigError(
             "model_profiles requires local runtime config schema version 3"
+        )
+    if (
+        schema < _EFFECTIVE_CONFIGURATION_CONFIG_SCHEMA_VERSION
+        and "preexisting_extensions" in value
+    ):
+        raise LocalRuntimeConfigError(
+            "preexisting_extensions requires local runtime config schema version 4"
         )
     base = config_path.parent
     workspace = _path(value, "workspace_root", base=base, required=True)
@@ -414,6 +481,13 @@ def load_local_runtime_config(path: Path) -> LocalRuntimeConfig:
         value.get("model_profiles"),
         fallback=fallback_profile,
     )
+    try:
+        existing_extensions = parse_existing_extensions(
+            value.get("preexisting_extensions"),
+            base=base,
+        )
+    except EffectiveConfigurationError as exc:
+        raise LocalRuntimeConfigError(str(exc)) from None
     source_origin = _string(value, "source_origin", default="local-workspace")
     source_revision = _string(value, "source_revision", default="local")
     default_mode = (
@@ -450,6 +524,7 @@ def load_local_runtime_config(path: Path) -> LocalRuntimeConfig:
         extension_name=extension_name,
         schema_version=schema,
         model_profiles=profiles,
+        preexisting_extensions=existing_extensions,
     )
     _validate_input_paths(config)
     return config
