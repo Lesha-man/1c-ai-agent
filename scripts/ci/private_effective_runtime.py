@@ -13,9 +13,9 @@ from uuid import uuid4
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
-import integrations  # noqa: E402
-from integrations import effective_configuration as effective_configuration_module  # noqa: E402
-from integrations.effective_configuration import (  # noqa: E402
+import integrations
+from integrations import effective_configuration as effective_configuration_module
+from integrations.effective_configuration import (
     EffectiveConfigurationError,
     ExistingExtensionInput,
     normalize_existing_extensions,

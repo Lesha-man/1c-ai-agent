@@ -16,10 +16,10 @@ def test_trusted_runtime_bootstrap_avoids_powershell_python_c_quote_rewriting() 
 
     assert "python -c @'" not in runtime
     assert "$bootstrap = @'" in runtime
-    assert "$bootstrap | python -" in runtime
-    assert 'raise SystemExit("trusted dependency bootstrap imported candidate code")' in runtime
+    assert "$bootstrap | python -S -" in runtime
+    assert 'raise SystemExit(f"trusted dependency bootstrap imported candidate {label}")' in runtime
     assert runtime.index("PRIVATE_REALISTIC_RUNTIME_ROOT=$runtimeRoot") < runtime.index(
-        "$bootstrap | python -"
+        "$bootstrap | python -S -"
     )
 
 
