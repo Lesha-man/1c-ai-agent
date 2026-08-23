@@ -5,7 +5,7 @@ import os
 import re
 import stat
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from agent._planner_types import Plan
@@ -46,6 +46,13 @@ from .cc_1c_skills import SkillCatalog
 from .cc_1c_skills.forms import PinnedFormEditor
 from .cc_1c_skills.metadata import PinnedMetadataEditor
 from .disposable_onec import DisposableOneCEnvironment, DisposableOneCSettings
+from .effective_configuration import (
+    EffectiveConfigurationError,
+    cleanup_existing_extension_snapshot,
+    prepare_existing_extension_snapshot,
+    reopen_existing_extension_snapshot,
+    source_tree_fingerprint,
+)
 from .enterprise import (
     EnterpriseAcceptanceAdapter,
     LocalCc1cWebTestBackend,
@@ -316,6 +323,7 @@ class LocalRuntimeSession:
         if self.environment.settings.run_root.exists():
             self.environment.cleanup()
         self.workspace.cleanup()
+        _cleanup_effective_extension_snapshot(self.paths)
 
     async def close(self) -> None:
         errors: list[tuple[str, Exception]] = []
@@ -382,6 +390,12 @@ def create_new_local_session(
             workspace.cleanup()
         except Exception as cleanup_exc:  # noqa: BLE001
             exc.add_note(f"workspace cleanup also failed: {type(cleanup_exc).__name__}")
+        try:
+            _cleanup_effective_extension_snapshot(paths)
+        except Exception as cleanup_exc:  # noqa: BLE001
+            exc.add_note(
+                f"effective-extension cleanup also failed: {type(cleanup_exc).__name__}"
+            )
         raise
 
 
@@ -421,6 +435,43 @@ def _build_session(
     initialized: bool,
     store: TaskRunStore | None = None,
 ) -> LocalRuntimeSession:
+    runtime_config, created_snapshot = _materialize_effective_runtime_config(
+        config,
+        paths,
+        initialized=initialized,
+    )
+    try:
+        return _build_effective_session(
+            runtime_config,
+            paths,
+            task_id=task_id,
+            goal=goal,
+            workspace=workspace,
+            initialized=initialized,
+            store=store,
+        )
+    except BaseException as exc:
+        if created_snapshot:
+            try:
+                _cleanup_effective_extension_snapshot(paths)
+            except Exception as cleanup_exc:  # noqa: BLE001
+                exc.add_note(
+                    "effective-extension cleanup after session build also failed: "
+                    + type(cleanup_exc).__name__
+                )
+        raise
+
+
+def _build_effective_session(
+    config: LocalRuntimeConfig,
+    paths: LocalTaskPaths,
+    *,
+    task_id: str,
+    goal: str,
+    workspace: ResumableFilesystemWorkspace,
+    initialized: bool,
+    store: TaskRunStore | None = None,
+) -> LocalRuntimeSession:
     executable, reason = resolve_onec_executable(config.onec_executable)
     if executable is None:
         raise LocalRuntimeError(reason or "1C executable is not configured")
@@ -442,6 +493,7 @@ def _build_session(
             workspace.root,
             paths.onec_run_root,
             paths.evidence_root / "bootstrap",
+            config.preexisting_extensions,
         )
     )
     bindings = _build_onec_bindings(config, paths, workspace, environment)
@@ -512,6 +564,65 @@ def _build_session(
         initialized,
         enterprise,
     )
+
+
+def _materialize_effective_runtime_config(
+    config: LocalRuntimeConfig,
+    paths: LocalTaskPaths,
+    *,
+    initialized: bool,
+) -> tuple[LocalRuntimeConfig, bool]:
+    root = paths.effective_extension_source_root
+    if root is None:
+        if config.preexisting_extensions:
+            raise LocalRuntimeError(
+                "local task paths do not define an effective-extension snapshot root"
+            )
+        return config, False
+
+    if not config.preexisting_extensions:
+        if root.exists() or root.is_symlink():
+            raise LocalRuntimeError(
+                "effective-extension snapshot exists but the configured manifest is empty"
+            )
+        return config, False
+
+    for extension in config.preexisting_extensions:
+        expected = extension.source_fingerprint
+        if expected is None:
+            raise LocalRuntimeError(
+                f"pre-existing extension '{extension.name}' has no source fingerprint"
+            )
+        try:
+            actual = source_tree_fingerprint(extension.source_root)
+        except EffectiveConfigurationError as exc:
+            raise LocalRuntimeError(
+                f"pre-existing extension '{extension.name}' source is unavailable or unsafe"
+            ) from exc
+        if actual != expected:
+            raise LocalRuntimeError(
+                f"pre-existing extension '{extension.name}' source changed since configuration capture"
+            )
+
+    try:
+        prepared = (
+            reopen_existing_extension_snapshot(config.preexisting_extensions, root)
+            if initialized
+            else prepare_existing_extension_snapshot(config.preexisting_extensions, root)
+        )
+    except EffectiveConfigurationError as exc:
+        action = "reopen" if initialized else "capture"
+        raise LocalRuntimeError(
+            f"could not {action} immutable effective-extension snapshot: {exc}"
+        ) from exc
+    return replace(config, preexisting_extensions=prepared), not initialized
+
+
+def _cleanup_effective_extension_snapshot(paths: LocalTaskPaths) -> None:
+    root = paths.effective_extension_source_root
+    if root is None or not (root.exists() or root.is_symlink()):
+        return
+    cleanup_existing_extension_snapshot(root)
 
 
 def _effective_runtime_identity(

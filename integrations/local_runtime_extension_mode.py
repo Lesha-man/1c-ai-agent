@@ -263,6 +263,12 @@ def create_new_local_session(
             remove_task_extension_source(extension_source)
         except Exception as cleanup_exc:  # noqa: BLE001
             exc.add_note(f"extension-source cleanup also failed: {type(cleanup_exc).__name__}")
+        try:
+            _base._cleanup_effective_extension_snapshot(paths)
+        except Exception as cleanup_exc:  # noqa: BLE001
+            exc.add_note(
+                f"effective-extension cleanup also failed: {type(cleanup_exc).__name__}"
+            )
         raise
 
 
