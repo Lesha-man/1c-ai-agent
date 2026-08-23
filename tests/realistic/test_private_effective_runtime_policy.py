@@ -279,7 +279,7 @@ def test_trusted_effective_preparer_uses_fixed_owner_paths_and_authoritative_res
     assert "Effective extension manifest does not match the trusted fixed path." in text
     assert "Prepared effective manifest must use its trusted local diagnostics path." in text
     assert "Assert-ContainedPath ([string]$entry.source_root) $trustedExtensionRoot" in text
-    assert "Trusted extension source roots must not overlap." in text
+    assert "Trusted extension source must be a direct child of the fixed extension root." in text
     assert "[Array]::Sort($orderedRecords, [StringComparer]::Ordinal)" in text
     load = text.index('Invoke-ExtensionDesignerPhase "load"')
     check = text.index('Invoke-ExtensionDesignerPhase "check"')

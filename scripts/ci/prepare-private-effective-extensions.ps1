@@ -276,21 +276,13 @@ try {
         }
         $privateSource = Assert-ContainedPath ([string]$entry.source_root) $trustedExtensionRoot "trusted extension source"
         [void](Assert-RealDirectory $privateSource "trusted extension source")
-        foreach ($prior in $sourceChecks) {
-            $priorRoot = ([string]$prior.root).TrimEnd('\', '/')
-            $currentRoot = $privateSource.TrimEnd('\', '/')
-            if (
-                $currentRoot.StartsWith(
-                    $priorRoot + [IO.Path]::DirectorySeparatorChar,
-                    [StringComparison]::OrdinalIgnoreCase
-                ) -or
-                $priorRoot.StartsWith(
-                    $currentRoot + [IO.Path]::DirectorySeparatorChar,
-                    [StringComparison]::OrdinalIgnoreCase
-                )
-            ) {
-                throw "Trusted extension source roots must not overlap."
-            }
+        $privateParent = [IO.Path]::GetDirectoryName($privateSource.TrimEnd('\', '/'))
+        if (-not [string]::Equals(
+            $privateParent,
+            $trustedExtensionRoot.TrimEnd('\', '/'),
+            [StringComparison]::OrdinalIgnoreCase
+        )) {
+            throw "Trusted extension source must be a direct child of the fixed extension root."
         }
         if (-not (Test-Path -LiteralPath (Join-Path $privateSource "Configuration.xml") -PathType Leaf)) {
             throw "Trusted extension source is not a hierarchical 1C source dump."

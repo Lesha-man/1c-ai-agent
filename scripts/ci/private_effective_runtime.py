@@ -111,7 +111,7 @@ def _identity(value: object, label: str) -> str:
 
 def _base_run_root(prepared_manifest: Path) -> Path:
     prepared = _load_object(_absolute(prepared_manifest), "prepared private source manifest")
-    if set(prepared).issuperset({"schema_version", "profile", "run_root"}) is False:
+    if not {"schema_version", "profile", "run_root"}.issubset(prepared):
         raise EffectiveRuntimePolicyError("prepared private source manifest is incomplete")
     if prepared.get("schema_version") != 1 or prepared.get("profile") != EXPECTED_BASE_PROFILE:
         raise EffectiveRuntimePolicyError("prepared private source manifest is not trusted")
