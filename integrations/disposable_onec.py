@@ -27,6 +27,7 @@ from .onec_extension import OneCExtensionAdapter, OneCExtensionSettings
 _MARKER = ".onec-ai-disposable-test"
 _MARKER_VALUE = "onec-ai-disposable-test-v1\n"
 _READY_MARKER = ".onec-ai-ready"
+_READY_LEGACY_VALUE = "onec-ai-disposable-test-ready-v1\n"
 _READY_PREFIX = "onec-ai-disposable-test-ready-v2:"
 _REPARSE_POINT = 0x400
 
@@ -84,9 +85,7 @@ class DisposableOneCSettings:
                     "pre-existing extension source must be outside the disposable run root"
                 )
             if _paths_overlap(extension.source_root, evidence):
-                raise ValueError(
-                    "pre-existing extension source must be outside the evidence root"
-                )
+                raise ValueError("pre-existing extension source must be outside the evidence root")
         object.__setattr__(self, "onec_executable", executable)
         object.__setattr__(self, "source_root", source)
         object.__setattr__(self, "run_root", run)
@@ -103,7 +102,9 @@ class DisposableOneCEnvironment:
         *,
         runner: ProcessRunner | None = None,
         cli_factory: Callable[[OneCCliSettings], _DatabaseUpdater] = OneCCliAdapter,
-        extension_factory: Callable[[OneCExtensionSettings], _ExtensionRestorer] = OneCExtensionAdapter,
+        extension_factory: Callable[
+            [OneCExtensionSettings], _ExtensionRestorer
+        ] = OneCExtensionAdapter,
     ) -> None:
         self.settings = settings
         self._runner = runner or AsyncOwnedProcessRunner()
@@ -291,6 +292,8 @@ class DisposableOneCEnvironment:
             )
 
     def _ready_value(self) -> str:
+        if not self.settings.preexisting_extensions:
+            return _READY_LEGACY_VALUE
         payload = [item.manifest_payload() for item in self.settings.preexisting_extensions]
         encoded = json.dumps(
             payload,
@@ -387,11 +390,7 @@ def _validate_tree_without_links(root: Path) -> None:
 def _paths_overlap(left: Path, right: Path) -> bool:
     left_abs = Path(os.path.abspath(left))
     right_abs = Path(os.path.abspath(right))
-    return (
-        left_abs == right_abs
-        or left_abs in right_abs.parents
-        or right_abs in left_abs.parents
-    )
+    return left_abs == right_abs or left_abs in right_abs.parents or right_abs in left_abs.parents
 
 
 def _is_reparse(info: os.stat_result) -> bool:

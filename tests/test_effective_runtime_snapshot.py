@@ -63,7 +63,7 @@ def test_new_task_captures_immutable_extension_snapshot_without_changing_identit
     config = _config(tmp_path)
     paths = config.task_paths("task-12345678")
 
-    runtime, created = local_runtime_base._materialize_effective_runtime_config(
+    prepared, created = local_runtime_base._materialize_effective_runtime_extensions(
         config,
         paths,
         initialized=False,
@@ -72,13 +72,9 @@ def test_new_task_captures_immutable_extension_snapshot_without_changing_identit
     assert created
     snapshot = paths.effective_extension_source_root
     assert snapshot is not None and snapshot.is_dir()
-    assert runtime.identity_payload() == config.identity_payload()
-    assert runtime.preexisting_extensions[0].source_root.is_relative_to(snapshot)
-    assert runtime.preexisting_extensions[0].source_root != config.preexisting_extensions[0].source_root
-    assert (
-        runtime.preexisting_extensions[0].source_fingerprint
-        == config.preexisting_extensions[0].source_fingerprint
-    )
+    assert prepared[0].source_root.is_relative_to(snapshot)
+    assert prepared[0].source_root != config.preexisting_extensions[0].source_root
+    assert prepared[0].manifest_payload() == config.preexisting_extensions[0].manifest_payload()
     local_runtime_base._cleanup_effective_extension_snapshot(paths)
     assert not snapshot.exists()
 
@@ -86,24 +82,24 @@ def test_new_task_captures_immutable_extension_snapshot_without_changing_identit
 def test_resume_reopens_exact_snapshot_and_rejects_missing_snapshot(tmp_path: Path) -> None:
     config = _config(tmp_path)
     paths = config.task_paths("task-12345678")
-    first, created = local_runtime_base._materialize_effective_runtime_config(
+    first, created = local_runtime_base._materialize_effective_runtime_extensions(
         config,
         paths,
         initialized=False,
     )
     assert created
 
-    resumed, created_again = local_runtime_base._materialize_effective_runtime_config(
+    resumed, created_again = local_runtime_base._materialize_effective_runtime_extensions(
         config,
         paths,
         initialized=True,
     )
 
     assert not created_again
-    assert resumed.preexisting_extensions[0].source_root == first.preexisting_extensions[0].source_root
+    assert resumed[0].source_root == first[0].source_root
     local_runtime_base._cleanup_effective_extension_snapshot(paths)
     with pytest.raises(LocalRuntimeError, match="could not reopen"):
-        local_runtime_base._materialize_effective_runtime_config(
+        local_runtime_base._materialize_effective_runtime_extensions(
             config,
             paths,
             initialized=True,
@@ -113,7 +109,7 @@ def test_resume_reopens_exact_snapshot_and_rejects_missing_snapshot(tmp_path: Pa
 def test_resume_fails_closed_when_configured_extension_source_drifted(tmp_path: Path) -> None:
     config = _config(tmp_path)
     paths = config.task_paths("task-12345678")
-    local_runtime_base._materialize_effective_runtime_config(
+    local_runtime_base._materialize_effective_runtime_extensions(
         config,
         paths,
         initialized=False,
@@ -122,7 +118,7 @@ def test_resume_fails_closed_when_configured_extension_source_drifted(tmp_path: 
     source.write_text("changed after task creation", encoding="utf-8")
 
     with pytest.raises(LocalRuntimeError, match="source changed since configuration capture"):
-        local_runtime_base._materialize_effective_runtime_config(
+        local_runtime_base._materialize_effective_runtime_extensions(
             config,
             paths,
             initialized=True,
@@ -139,7 +135,7 @@ def test_empty_manifest_rejects_unexpected_persisted_extension_snapshot(tmp_path
     snapshot.mkdir()
 
     with pytest.raises(LocalRuntimeError, match="configured manifest is empty"):
-        local_runtime_base._materialize_effective_runtime_config(
+        local_runtime_base._materialize_effective_runtime_extensions(
             config,
             paths,
             initialized=True,

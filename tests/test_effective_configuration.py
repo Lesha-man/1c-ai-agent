@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from typing import cast
 
 import pytest
 
@@ -40,8 +41,9 @@ def test_manifest_orders_extensions_and_never_persists_local_paths(tmp_path: Pat
 
     manifest = EffectiveConfigurationManifest("base-origin", "base-rev", (beta, alpha))
     payload = manifest.to_dict()
+    extensions = cast(list[dict[str, object]], payload["extensions"])
 
-    assert [item["name"] for item in payload["extensions"]] == ["Alpha", "Beta"]
+    assert [item["name"] for item in extensions] == ["Alpha", "Beta"]
     serialized = json.dumps(payload, ensure_ascii=False)
     assert str(tmp_path) not in serialized
     assert len(manifest.fingerprint) == 64
@@ -130,13 +132,7 @@ def test_reopen_rejects_changed_or_missing_snapshot_layer(tmp_path: Path) -> Non
     destination = tmp_path / "effective"
     prepare_existing_extension_snapshot((extension,), destination)
     module = (
-        destination
-        / "Extensions"
-        / "Existing"
-        / "CommonModules"
-        / "Shared"
-        / "Ext"
-        / "Module.bsl"
+        destination / "Extensions" / "Existing" / "CommonModules" / "Shared" / "Ext" / "Module.bsl"
     )
     module.write_text("changed", encoding="utf-8")
 

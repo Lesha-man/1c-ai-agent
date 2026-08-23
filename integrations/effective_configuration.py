@@ -71,9 +71,7 @@ class ExistingExtensionInput:
         actual = source_tree_fingerprint(root)
         expected = actual if self.source_fingerprint is None else _digest(self.source_fingerprint)
         if actual != expected:
-            raise EffectiveConfigurationError(
-                f"extension source fingerprint mismatch for {name}"
-            )
+            raise EffectiveConfigurationError(f"extension source fingerprint mismatch for {name}")
         object.__setattr__(self, "name", name)
         object.__setattr__(self, "source_root", root)
         object.__setattr__(self, "source_origin", origin)
@@ -146,14 +144,10 @@ def normalize_existing_extensions(
     by_name: dict[str, ExistingExtensionInput] = {}
     for item in extensions:
         if not isinstance(item, ExistingExtensionInput):
-            raise EffectiveConfigurationError(
-                "pre-existing extensions contain an invalid value"
-            )
+            raise EffectiveConfigurationError("pre-existing extensions contain an invalid value")
         key = item.name.casefold()
         if key in by_name:
-            raise EffectiveConfigurationError(
-                f"duplicate pre-existing extension name: {item.name}"
-            )
+            raise EffectiveConfigurationError(f"duplicate pre-existing extension name: {item.name}")
         by_name[key] = item
     ordered = tuple(sorted(by_name.values(), key=lambda item: (item.name.casefold(), item.name)))
     for index, left in enumerate(ordered):
@@ -177,14 +171,10 @@ def parse_existing_extensions(
     items: list[ExistingExtensionInput] = []
     for value in raw:
         if not isinstance(value, dict) or any(not isinstance(key, str) for key in value):
-            raise EffectiveConfigurationError(
-                "preexisting_extensions entries must be objects"
-            )
+            raise EffectiveConfigurationError("preexisting_extensions entries must be objects")
         unknown = sorted(set(value) - _EXTENSION_KEYS)
         if unknown:
-            raise EffectiveConfigurationError(
-                f"unknown pre-existing extension fields: {unknown}"
-            )
+            raise EffectiveConfigurationError(f"unknown pre-existing extension fields: {unknown}")
         name = _required_string(value, "name")
         origin = _required_string(value, "source_origin")
         revision = _required_string(value, "source_revision")
@@ -226,13 +216,9 @@ def prepare_existing_extension_snapshot(
         return ()
     root = Path(os.path.abspath(destination))
     if root.exists() or root.is_symlink():
-        raise EffectiveConfigurationError(
-            "effective extension snapshot destination already exists"
-        )
+        raise EffectiveConfigurationError("effective extension snapshot destination already exists")
     if not _real_directory(root.parent):
-        raise EffectiveConfigurationError(
-            "effective extension snapshot parent is unavailable"
-        )
+        raise EffectiveConfigurationError("effective extension snapshot parent is unavailable")
     root.mkdir()
     try:
         (root / _OWNERSHIP_MARKER).write_text(_OWNERSHIP_VALUE, encoding="ascii")
@@ -349,13 +335,9 @@ def source_tree_fingerprint(root: Path) -> str:
                     raise EffectiveConfigurationError(
                         "extension source file cannot be read"
                     ) from exc
-                records.append(
-                    f"F|{relative}|{len(data)}|{hashlib.sha256(data).hexdigest()}"
-                )
+                records.append(f"F|{relative}|{len(data)}|{hashlib.sha256(data).hexdigest()}")
             else:
-                raise EffectiveConfigurationError(
-                    "extension source tree contains a non-file entry"
-                )
+                raise EffectiveConfigurationError("extension source tree contains a non-file entry")
     payload = "\n".join(sorted(records)).encode("utf-8")
     return hashlib.sha256(payload).hexdigest()
 
@@ -455,11 +437,7 @@ def _link_like(info: os.stat_result) -> bool:
 def _paths_overlap(left: Path, right: Path) -> bool:
     left_abs = Path(os.path.abspath(left))
     right_abs = Path(os.path.abspath(right))
-    return (
-        left_abs == right_abs
-        or left_abs in right_abs.parents
-        or right_abs in left_abs.parents
-    )
+    return left_abs == right_abs or left_abs in right_abs.parents or right_abs in left_abs.parents
 
 
 def _digest(value: str) -> str:

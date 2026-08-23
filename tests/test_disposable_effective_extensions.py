@@ -14,6 +14,8 @@ from integrations.onec_cli.process import ProcessOutcome, ProcessRequest
 from integrations.onec_extension import OneCExtensionSettings
 from tools.onec import (
     CapabilityName,
+    EvidenceKind,
+    EvidenceRef,
     FailureKind,
     MutationState,
     OperationControls,
@@ -86,22 +88,41 @@ class _ExtensionRestorer:
 
 
 def _success(capability: CapabilityName) -> OperationResult[None]:
+    evidence = ()
+    if capability in {
+        CapabilityName.LOAD_CHANGES,
+        CapabilityName.CHECK_CONFIGURATION,
+        CapabilityName.UPDATE_DATABASE,
+    }:
+        evidence = (
+            EvidenceRef(
+                f"fixture-{capability.value}",
+                EvidenceKind.NATIVE_RESULT,
+                f"fixture://{capability.value}",
+            ),
+        )
     return OperationResult(
         capability,
         OperationStatus.SUCCEEDED,
         0.01,
         OperationScope.full(),
+        evidence=evidence,
     )
 
 
 def _failed(capability: CapabilityName) -> OperationResult[None]:
+    failure_kind = {
+        CapabilityName.LOAD_CHANGES: FailureKind.LOAD,
+        CapabilityName.CHECK_CONFIGURATION: FailureKind.CONFIGURATION_CHECK,
+        CapabilityName.UPDATE_DATABASE: FailureKind.DATABASE_UPDATE,
+    }[capability]
     return OperationResult(
         capability,
         OperationStatus.FAILED,
         0.01,
         OperationScope.full(),
         failure=OperationFailure(
-            FailureKind.CONFIGURATION_CHECK,
+            failure_kind,
             "simulated extension restore failure",
             Retryability.NEVER,
             MutationState.NOT_MUTATED,

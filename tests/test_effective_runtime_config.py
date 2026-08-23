@@ -72,7 +72,10 @@ def test_schema_v4_runtime_identity_changes_when_effective_layer_changes(tmp_pat
     second = ExistingExtensionInput("Existing", extension_root, "origin", "revision")
     second_config = _config(tmp_path / "second", (second,))
 
-    assert first_config.runtime_identity.config_fingerprint != second_config.runtime_identity.config_fingerprint
+    assert (
+        first_config.runtime_identity.config_fingerprint
+        != second_config.runtime_identity.config_fingerprint
+    )
 
 
 def test_schema_v4_identity_has_sanitized_effective_manifest_without_customer_path(
@@ -82,10 +85,12 @@ def test_schema_v4_identity_has_sanitized_effective_manifest_without_customer_pa
     config = _config(tmp_path / "runtime", (extension,))
     payload = config.identity_payload()
     serialized = json.dumps(payload, ensure_ascii=False)
+    fingerprint = extension.source_fingerprint
 
+    assert fingerprint is not None
     assert payload["effective_configuration"] == config.effective_configuration_manifest.to_dict()
     assert str(extension.source_root) not in serialized
-    assert extension.source_fingerprint in serialized
+    assert fingerprint in serialized
 
 
 def test_legacy_schemas_remain_base_only_and_unchanged_by_default(tmp_path: Path) -> None:
