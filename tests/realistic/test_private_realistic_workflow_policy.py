@@ -113,7 +113,7 @@ def test_workflow_builds_bomless_run_owned_runtime_with_one_trusted_model_policy
     assert runtime.index("PRIVATE_REALISTIC_RUNTIME_ROOT=$runtimeRoot") < runtime.index(
         "materialize_mcp"
     )
-    assert "-ConfigPath $env:PRIVATE_REALISTIC_CONFIG" in run
+    assert "-ConfigPath $configPath" in run
     assert "${{ inputs.config_path }}" not in text
 
 
@@ -146,7 +146,7 @@ def test_workflow_passes_proxy_and_model_policy_only_to_trusted_broker_boundary(
     assert "PAID_PROXY_OPENAI_REASONING_EFFORT: high" in run
     assert "NO_PROXY: ''" in run
     assert "no_proxy: ''" not in run
-    assert "-ConfigPath $env:PRIVATE_REALISTIC_CONFIG" in run
+    assert "-ConfigPath $configPath" in run
     env_block = run[run.index("        env:\n") : run.index("        run: |\n")]
     env_keys = [
         line.strip().split(":", 1)[0].casefold()

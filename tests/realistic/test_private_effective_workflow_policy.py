@@ -33,15 +33,18 @@ def test_paid_realistic_effective_stack_uses_only_fixed_trusted_owner_manifest()
     )
 
 
-def test_paid_realistic_effective_sidecar_is_local_and_cleanup_remains_base_manifest_owned() -> None:
+def test_paid_realistic_effective_sidecar_is_local_and_cleanup_remains_base_manifest_owned() -> (
+    None
+):
     text = WORKFLOW.read_text(encoding="utf-8")
     assert 'Join-Path $prep "private-effective-prepared-local.json"' in text
     assert "PRIVATE_CF_PREP_MANIFEST=$manifest" in text
     assert "-PreparedManifest $env:PRIVATE_CF_PREP_MANIFEST" in text
     assert "-CleanupOnly" in text
-    assert "private-effective-prepared-local.json" not in text[
-        text.index("- name: Upload sanitized benchmark evidence only") :
-    ]
+    assert (
+        "private-effective-prepared-local.json"
+        not in text[text.index("- name: Upload sanitized benchmark evidence only") :]
+    )
     broker = text.index("- name: Run candidate through trusted private-source broker")
     prepared_cleanup = text.index("- name: Ensure prepared private CF run cleanup")
     runtime_cleanup = text.index("- name: Remove run-owned Product Alpha runtime")
@@ -58,8 +61,8 @@ def test_sanitized_realistic_summary_attests_effective_profile_without_extension
             "- name: Remove local preparation manifest"
         )
     ]
-    assert 'effective_profile -NotePropertyValue $effectiveProfile' in summary
-    assert 'extension_count -NotePropertyValue $extensionCount' in summary
+    assert "effective_profile -NotePropertyValue $effectiveProfile" in summary
+    assert "extension_count -NotePropertyValue $extensionCount" in summary
     assert '$effectiveProfile = "base-only"' in summary
     assert '"owner-real-effective-v1"' in summary
     assert "@($effective.extensions).Count" in summary
@@ -82,6 +85,8 @@ def test_trusted_effective_runtime_helper_and_preparer_share_profile_contract() 
     assert '$ExpectedBaseProfile = "owner-real-cf"' in preparer
     assert '$ExpectedEffectiveProfile = "owner-real-effective-v1"' in preparer
     assert "effective runtime policy imported non-trusted integrations code" in runtime
-    assert "runtime pre-existing extension inputs differ from the trusted prepared manifest" in runtime
+    assert (
+        "runtime pre-existing extension inputs differ from the trusted prepared manifest" in runtime
+    )
     assert 'result["schema_version"] = 4' in runtime
     assert 'result["preexisting_extensions"] = list(extensions)' in runtime

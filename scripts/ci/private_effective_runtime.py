@@ -13,8 +13,8 @@ from uuid import uuid4
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
-import integrations  # noqa: E402
-from integrations.effective_configuration import (  # noqa: E402
+import integrations
+from integrations.effective_configuration import (
     EffectiveConfigurationError,
     ExistingExtensionInput,
     normalize_existing_extensions,
@@ -39,9 +39,7 @@ _EXTENSION_KEYS = frozenset(
         "safe_mode",
     }
 )
-_EFFECTIVE_KEYS = frozenset(
-    {"schema_version", "profile", "base_profile", "run_root", "extensions"}
-)
+_EFFECTIVE_KEYS = frozenset({"schema_version", "profile", "base_profile", "run_root", "extensions"})
 
 
 class EffectiveRuntimePolicyError(RuntimeError):
@@ -152,18 +150,14 @@ def _effective_extensions(
     parsed: list[ExistingExtensionInput] = []
     for index, item in enumerate(raw):
         if not isinstance(item, dict) or any(not isinstance(key, str) for key in item):
-            raise EffectiveRuntimePolicyError(
-                f"prepared extension {index} must be one JSON object"
-            )
+            raise EffectiveRuntimePolicyError(f"prepared extension {index} must be one JSON object")
         if set(item) != _EXTENSION_KEYS:
             raise EffectiveRuntimePolicyError(
                 f"prepared extension {index} fields differ from the trusted schema"
             )
         name = item.get("name")
         if not isinstance(name, str) or _IDENTIFIER.fullmatch(name.strip()) is None:
-            raise EffectiveRuntimePolicyError(
-                f"prepared extension {index} has an invalid name"
-            )
+            raise EffectiveRuntimePolicyError(f"prepared extension {index} has an invalid name")
         name = name.strip()
         if item.get("active") is not True or item.get("safe_mode") is not True:
             raise EffectiveRuntimePolicyError(
@@ -173,14 +167,10 @@ def _effective_extensions(
         revision = _identity(item.get("source_revision"), f"prepared extension {name} revision")
         fingerprint = item.get("source_fingerprint")
         if not isinstance(fingerprint, str) or _SHA256.fullmatch(fingerprint) is None:
-            raise EffectiveRuntimePolicyError(
-                f"prepared extension {name} fingerprint is malformed"
-            )
+            raise EffectiveRuntimePolicyError(f"prepared extension {name} fingerprint is malformed")
         raw_source = item.get("source_root")
         if not isinstance(raw_source, str) or not raw_source.strip():
-            raise EffectiveRuntimePolicyError(
-                f"prepared extension {name} source root is missing"
-            )
+            raise EffectiveRuntimePolicyError(f"prepared extension {name} source root is missing")
         source = _contained(raw_source, run_root, f"prepared extension {name} source")
         if not _is_real_directory(source):
             raise EffectiveRuntimePolicyError(
