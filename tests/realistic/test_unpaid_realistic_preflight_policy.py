@@ -295,6 +295,7 @@ def test_preflight_pr_feedback_is_bounded_to_safe_fields() -> None:
     assert "source_root" not in report
     assert "object" not in report.casefold()
 
+
 def test_unpaid_preflight_documentation_stays_in_allowed_scope() -> None:
     text = DOCS.read_text(encoding="utf-8")
     assert "/realistic-preflight <lowercase-full-40-hex-PR-head>" in text
