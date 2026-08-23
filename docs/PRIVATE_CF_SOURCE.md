@@ -1,22 +1,23 @@
 # Private runner-local CF source
 
-The repository has exactly one realistic 1C configuration source:
+The repository has exactly one realistic base 1C configuration source:
 
-- profile: `owner-real-cf`
+- base profile: `owner-real-cf`
 - runner-local input: `C:\1c-ai-sources\1Cv8.cf`
 
 `fixtures/onec` remains a small deterministic Golden regression fixture. It is not treated as a
 realistic configuration source.
 
 The former public `1C-Gitter` source, fetch/provenance pipeline and source-specific task pack are
-removed. Realistic validation now starts from the owner CF only.
+removed. Realistic validation starts from the owner CF and may add a separately trusted immutable
+extension stack as described below.
 
 ## Trust boundary
 
 The CF path is fixed by trusted `main` code. No workflow input can select another filesystem path and
 no `pull_request` workflow reads the CF. Candidate checkout/dependency preparation happens before
 private-source access; the workflow then loads trusted policy from the protected default-branch SHA,
-and only that trusted policy may prepare or validate the runner-local CF.
+and only that trusted policy may prepare or validate runner-local private inputs.
 
 `1Cv8.cf` is read-only input. Trusted preparation:
 
@@ -36,23 +37,53 @@ against copies derived from that source, then trusted cleanup deletes the prepar
 
 No production infobase is opened or modified.
 
+### Optional effective-configuration profile
+
+The paid realistic path is also capable of reconstructing an immutable pre-existing extension stack.
+There is no workflow path input for this feature. Trusted `main` recognizes only:
+
+- effective profile: `owner-real-effective-v1`;
+- owner manifest: `C:\1c-ai-sources\effective-extensions.json`;
+- private extension sources below `C:\1c-ai-sources\extensions`.
+
+If the fixed manifest is absent, the benchmark remains the existing base-only `owner-real-cf` path.
+If the fixed path exists, it must be a real file with the trusted schema/profile and a bounded list of
+active, safe-mode extensions. Every entry has a sanitized name/provenance identity and exact SHA-256
+source-tree fingerprint. Private source roots must be real, non-overlapping descendants of the fixed
+extension root; links/reparse points, duplicate names, unsupported attachment state, malformed
+identity, drift or fingerprint mismatch fail closed.
+
+Trusted preparation copies each extension into the already owned prepared run, then performs
+authoritative Designer `LoadConfigFromFiles -Extension`, `CheckConfig`, `UpdateDBCfg` and a final
+`CheckConfig` in deterministic order. The original private extension trees are fingerprinted before
+and after preparation and are never modified. Only after those phases succeed does trusted policy
+write a local sidecar containing run-owned extension roots plus sanitized provenance/fingerprints.
+The base private-CF manifest stays schema-v1, so the existing cleanup ownership contract is unchanged.
+
+`private_effective_runtime.py` then binds that local sidecar into a schema-v4 Product Alpha runtime
+config and independently validates the exact run-owned extension set before the candidate benchmark
+starts. Candidate code receives the run-owned base/source inputs and runtime config, never the fixed
+owner manifest or original private extension paths.
+
 ## Confidentiality
 
-The CF, its hierarchical dump, raw local benchmark output and local paths are never uploaded as
-GitHub artifacts. The paid realistic workflow uploads only a trusted sanitized summary containing:
+The CF, its hierarchical dump, extension source trees, raw local benchmark output and local paths are
+never uploaded as GitHub artifacts. The paid realistic workflow uploads only a trusted sanitized
+summary containing:
 
-- source profile and CF SHA-256;
+- base source profile and CF SHA-256;
+- effective profile (`base-only` or `owner-real-effective-v1`) and extension count only;
 - exact candidate commit;
 - aggregate task/pass/performance metrics;
 - aggregate paid-budget accounting;
 - bounded opaque task IDs/categories for follow-up work.
 
-Source object names, BSL/XML contents, changed/discovered resource paths and the local prepared-run
-manifest stay on the self-hosted runner.
+Extension names, source origins/revisions, fingerprints, source object names, BSL/XML contents,
+changed/discovered resource paths and all local prepared manifests stay on the self-hosted runner.
 
 ## Workflows
 
-`Private CF Source Smoke` validates the source ingestion path from trusted `main`.
+`Private CF Source Smoke` validates the base source ingestion path from trusted `main`.
 
 ### Agent-triggerable unpaid realistic preflight
 
@@ -80,16 +111,19 @@ validator rechecks the prepared manifest, source/infobase containment, owner-CF 
 integrity, then removes the prepared TEST/source. Runtime and local diagnostics cleanup are also
 run-owned and fail closed.
 
-This workflow has no provider secrets, does not start the paid-budget broker and cannot execute the
-candidate realistic model loop. It reports only the exact candidate SHA, pass/fail, a bounded safe
-phase/category and its run URL to the PR. Paid model execution remains a separate explicit
-`Realistic 1C Paid Benchmark` dispatch with `confirm_paid_live_run=true`.
+The unpaid preflight deliberately remains base-only. It has no provider secrets, does not start the
+paid-budget broker and cannot execute the candidate realistic model loop. It reports only the exact
+candidate SHA, pass/fail, a bounded safe phase/category and its run URL to the PR. Paid model
+execution and effective-stack scoring remain a separate explicit `Realistic 1C Paid Benchmark`
+dispatch with `confirm_paid_live_run=true`.
 
-`Realistic 1C Paid Benchmark` is also dispatched only from trusted `main`. It requires an exact
-candidate SHA, explicit paid-run authorization and bounded model/token limits. The trusted workflow
-prepares `owner-real-cf`, checks out the exact candidate, starts the trusted loopback paid-budget
-broker, runs the candidate against the disposable source and independently rechecks source/CF
-integrity before cleanup.
+`Realistic 1C Paid Benchmark` is dispatched only from trusted `main`. It requires an exact candidate
+SHA, explicit paid-run authorization and bounded model/token limits. The trusted workflow prepares
+`owner-real-cf`, optionally restores `owner-real-effective-v1` when the fixed owner manifest is
+present, materializes the corresponding runtime config, starts the trusted loopback paid-budget
+broker, runs the candidate against the disposable source/effective stack and independently rechecks
+trusted base-source/CF integrity before cleanup. A separate always-run cleanup barrier reclaims a
+preserved prepared run if effective preparation or runtime materialization fails before the broker.
 
 A task failure is a benchmark result, not automatically an infrastructure failure. Trusted
 source/budget/provenance/cleanup failures fail the workflow. Scored task failures are recorded in the
@@ -102,7 +136,13 @@ The self-hosted Windows runner must have:
 - `C:\1c-ai-sources\1Cv8.cf`;
 - the configured 1C platform installation;
 - a runner-local Product Alpha runtime config for the paid benchmark;
-- enough free disk for a disposable infobase, full hierarchical dump and per-task copies.
+- enough free disk for a disposable infobase, full hierarchical dump, extension copies and per-task
+  copies.
 
-A missing CF is a benchmark-environment/setup failure, not evidence that the agent cannot solve a 1C
-task.
+For effective-stack scoring it additionally needs the fixed
+`C:\1c-ai-sources\effective-extensions.json` and the referenced immutable sources under
+`C:\1c-ai-sources\extensions`. If that fixed manifest is present but malformed, unsafe or stale, the
+paid benchmark fails as a benchmark-environment/setup error; it never silently drops an extension.
+
+A missing base CF is a benchmark-environment/setup failure, not evidence that the agent cannot solve
+a 1C task.

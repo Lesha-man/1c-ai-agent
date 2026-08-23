@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 from pathlib import Path
 
 import pytest
@@ -87,6 +88,25 @@ class _ExtensionRestorer:
         return _success(capability)
 
 
+class _CancellingExtensionRestorer:
+    def __init__(self, settings: OneCExtensionSettings, events: list[str]) -> None:
+        self._name = settings.extension_name
+        self._events = events
+
+    async def reload_source(self, controls: OperationControls) -> OperationResult[None]:
+        del controls
+        self._events.append(f"{self._name}:load")
+        return _cancelled(CapabilityName.LOAD_CHANGES)
+
+    async def check_configuration(self, controls: OperationControls) -> OperationResult[None]:
+        del controls
+        raise AssertionError("cancelled extension restore must not continue to CheckConfig")
+
+    async def update_database(self, controls: OperationControls) -> OperationResult[None]:
+        del controls
+        raise AssertionError("cancelled extension restore must not continue to UpdateDBCfg")
+
+
 def _success(capability: CapabilityName) -> OperationResult[None]:
     evidence: tuple[EvidenceRef, ...] = ()
     if capability in {
@@ -124,6 +144,21 @@ def _failed(capability: CapabilityName) -> OperationResult[None]:
         failure=OperationFailure(
             failure_kind,
             "simulated extension restore failure",
+            Retryability.NEVER,
+            MutationState.NOT_MUTATED,
+        ),
+    )
+
+
+def _cancelled(capability: CapabilityName) -> OperationResult[None]:
+    return OperationResult(
+        capability,
+        OperationStatus.CANCELLED,
+        0.01,
+        OperationScope.full(),
+        failure=OperationFailure(
+            FailureKind.CANCELLED,
+            "simulated extension restore cancellation",
             Retryability.NEVER,
             MutationState.NOT_MUTATED,
         ),
@@ -214,6 +249,35 @@ async def test_extension_restore_failure_deletes_partial_owned_test(tmp_path: Pa
 
     assert not environment.settings.run_root.exists()
     assert events[-1] == "Beta:update"
+
+
+@pytest.mark.asyncio
+async def test_extension_restore_cancellation_deletes_partial_owned_test(tmp_path: Path) -> None:
+    alpha = _extension(tmp_path / "private-alpha", "Alpha", "alpha")
+    beta = _extension(tmp_path / "private-beta", "Beta", "beta")
+    events: list[str] = []
+    environment = DisposableOneCEnvironment(
+        _settings(tmp_path, (alpha, beta)),
+        runner=_Runner(),
+        cli_factory=lambda _settings: _Updater(),
+        extension_factory=lambda item: (
+            _CancellingExtensionRestorer(item, events)
+            if item.extension_name == "Beta"
+            else _ExtensionRestorer(item, events)
+        ),
+    )
+
+    with pytest.raises(asyncio.CancelledError, match="Beta"):
+        await environment.ensure(OperationControls(timeout_seconds=30))
+
+    assert events == [
+        "Alpha:load",
+        "Alpha:check",
+        "Alpha:update",
+        "Alpha:check",
+        "Beta:load",
+    ]
+    assert not environment.settings.run_root.exists()
 
 
 @pytest.mark.asyncio
