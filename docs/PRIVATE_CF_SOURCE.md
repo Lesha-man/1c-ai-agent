@@ -14,8 +14,9 @@ removed. Realistic validation now starts from the owner CF only.
 ## Trust boundary
 
 The CF path is fixed by trusted `main` code. No workflow input can select another filesystem path and
-no `pull_request` workflow reads the CF. Candidate code is checked out only after trusted code has
-created a disposable source copy.
+no `pull_request` workflow reads the CF. Candidate checkout and dependency installation happen
+before private-source access. The workflow then loads trusted policy from its exact trusted workflow
+SHA; only that policy may prepare or validate the runner-local CF.
 
 `1Cv8.cf` is read-only input. Trusted preparation:
 
@@ -55,9 +56,10 @@ manifest stay on the self-hosted runner.
 
 `Realistic 1C Paid Benchmark` is also dispatched only from trusted `main`. It requires an exact
 candidate SHA, explicit paid-run authorization and bounded model/token limits. The trusted workflow
-prepares `owner-real-cf`, checks out the exact candidate, starts the trusted loopback paid-budget
-broker, runs the candidate against the disposable source and independently rechecks source/CF
-integrity before cleanup.
+checks out the exact candidate and installs its dependencies before private-source access, loads
+policy/runtime from the exact trusted workflow SHA, prepares `owner-real-cf`, starts the trusted
+loopback paid-budget broker, runs the candidate against the disposable source and independently
+rechecks source/CF integrity before cleanup.
 
 A task failure is a benchmark result, not automatically an infrastructure failure. Trusted
 source/budget/provenance/cleanup failures fail the workflow. Scored task failures are recorded in the
