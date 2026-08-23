@@ -12,10 +12,10 @@ from uuid import uuid4
 
 import pytest
 
+from tests.integration.onec_enterprise_seed import try_materialize_enterprise_runtime
 from tests.integration.onec_seed_pool import (
     close_ci_seed_session,
     configure_ci_seed_session,
-    try_materialize_enterprise_runtime,
     try_seed_setup_phase,
 )
 
