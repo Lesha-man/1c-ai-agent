@@ -210,6 +210,7 @@ async def test_extension_edit_executes_effective_behavior_without_mutating_base_
             timeout_seconds=30.0,
         )
         assert effective.started
+        assert not effective.timed_out
         assert not effective.cancelled
         assert effective.termination_confirmed
         assert sentinel.read_text(encoding="utf-8-sig").strip() == _BEHAVIOR_TOKEN
