@@ -44,11 +44,15 @@ def _link_runtime_tree(source: Path, destination: Path) -> tuple[int, int, int]:
                 if item.read_bytes() != target.read_bytes():
                     raise SeedError("mutable enterprise runtime file was not copied exactly")
                 if os.path.samefile(item, target):
-                    raise SeedError("mutable enterprise runtime file unexpectedly shares seed storage")
+                    raise SeedError(
+                        "mutable enterprise runtime file unexpectedly shares seed storage"
+                    )
             else:
                 os.link(item, target)
                 if not os.path.samefile(item, target):
-                    raise SeedError("enterprise runtime hardlink does not reference the immutable seed")
+                    raise SeedError(
+                        "enterprise runtime hardlink does not reference the immutable seed"
+                    )
                 linked += 1
             if target.stat().st_size != size:
                 raise SeedError("enterprise runtime materialization changed file size")

@@ -86,7 +86,9 @@ def test_link_materialization_failure_removes_partial_destination(
     original_link = os.link
     calls = 0
 
-    def fail_second_link(src: str | bytes | os.PathLike[str], dst: str | bytes | os.PathLike[str]) -> None:
+    def fail_second_link(
+        src: str | bytes | os.PathLike[str], dst: str | bytes | os.PathLike[str]
+    ) -> None:
         nonlocal calls
         calls += 1
         if calls == 1:
