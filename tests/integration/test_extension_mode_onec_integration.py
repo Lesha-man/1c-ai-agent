@@ -30,9 +30,16 @@ _BASE_BEHAVIOR_PROBE = f"""Процедура ПередНачаломРабот
 \tКонецЕсли;
 КонецПроцедуры
 """
-_EXTENSION_BEHAVIOR_PROBE = f"""&Вместо(\"ПередНачаломРаботыСистемы\")
+
+
+def _extension_behavior_probe(sentinel: Path) -> str:
+    path = str(sentinel).replace('"', '""')
+    return f"""&Вместо(\"ПередНачаломРаботыСистемы\")
 Процедура OneCAITest_ПередНачаломРаботыСистемы(Отказ)
 \tЕсли ПараметрЗапуска = \"{_DISABLED_TOKEN}\" Тогда
+\t\tЗапись = Новый ЗаписьТекста(\"{path}\", КодировкаТекста.UTF8);
+\t\tЗапись.ЗаписатьСтроку(\"{_BEHAVIOR_TOKEN}\");
+\t\tЗапись.Закрыть();
 \t\tЗавершитьРаботуСистемы();
 \t\tВозврат;
 \tКонецЕсли;
@@ -107,13 +114,15 @@ async def test_extension_edit_executes_effective_behavior_without_mutating_base_
     executable = _require_windows_onec()
     base_source = tmp_path / "base-source"
     extension_source = tmp_path / "extension-source"
+    sentinel = tmp_path / "extension-behavior.txt"
     shutil.copytree(BASE_FIXTURE, base_source)
     shutil.copytree(EXTENSION_FIXTURE, extension_source)
 
     # Root modules are external properties under Ext/ in a hierarchical source dump. The base
     # handler intentionally leaves the client open for the probe token. The extension template
-    # initially listens for a different token; the authored extension edit changes only that token
-    # so clean Enterprise termination proves execution of the exact task-owned extension change.
+    # initially listens for a different token; the authored edit changes only that condition.
+    # A run-owned sentinel proves the exact extension behavior executed even if the 1C client
+    # delays its own shutdown and the owned process runner must terminate it at the test bound.
     base_ext = base_source / "Ext"
     extension_ext = extension_source / "Ext"
     base_ext.mkdir()
@@ -123,7 +132,7 @@ async def test_extension_edit_executes_effective_behavior_without_mutating_base_
         encoding="utf-8",
     )
     (extension_ext / "ManagedApplicationModule.bsl").write_text(
-        _EXTENSION_BEHAVIOR_PROBE,
+        _extension_behavior_probe(sentinel),
         encoding="utf-8",
     )
 
@@ -166,6 +175,7 @@ async def test_extension_edit_executes_effective_behavior_without_mutating_base_
         assert control.timed_out
         assert not control.cancelled
         assert control.termination_confirmed
+        assert not sentinel.exists()
     finally:
         if control_environment.settings.run_root.exists():
             control_environment.cleanup()
@@ -199,9 +209,9 @@ async def test_extension_edit_executes_effective_behavior_without_mutating_base_
             timeout_seconds=30.0,
         )
         assert effective.started
-        assert not effective.timed_out
         assert not effective.cancelled
         assert effective.termination_confirmed
+        assert sentinel.read_text(encoding="utf-8-sig").strip() == _BEHAVIOR_TOKEN
 
         dump_root = tmp_path / "dumped-extension"
         result_path = tmp_path / "extension-dump.result"
@@ -234,6 +244,7 @@ async def test_extension_edit_executes_effective_behavior_without_mutating_base_
         dumped = dumped_module.read_text(encoding="utf-8-sig")
         assert 'Вместо("ПередНачаломРаботыСистемы")' in dumped
         assert f'ПараметрЗапуска = "{_BEHAVIOR_TOKEN}"' in dumped
+        assert "ЗаписьТекста" in dumped
         assert "ЗавершитьРаботуСистемы();" in dumped
         assert _tree_digest(base_source) == base_before
     finally:
