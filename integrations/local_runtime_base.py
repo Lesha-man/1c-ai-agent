@@ -54,6 +54,7 @@ from .effective_configuration import (
     reopen_existing_extension_snapshot,
     source_tree_fingerprint,
 )
+from .effective_source import EffectiveSourceTools
 from .enterprise import (
     EnterpriseAcceptanceAdapter,
     LocalCc1cWebTestBackend,
@@ -81,7 +82,7 @@ class LocalRuntimeError(RuntimeError):
 
 @dataclass(slots=True)
 class _EnvironmentBindings:
-    mcp: OneCMcpTools
+    mcp: EffectiveSourceTools
     cli: OneCCliAdapter
 
 
@@ -105,7 +106,7 @@ class _LocalRecovery(InterruptedRunRecovery):
         self._bindings = bindings
 
     @property
-    def mcp(self) -> OneCMcpTools:
+    def mcp(self) -> EffectiveSourceTools:
         return self._bindings.mcp
 
     async def recover_disposable_environment(
@@ -534,6 +535,7 @@ def _build_effective_session(
             tools,
             source_revision=config.source_revision,
             source_origin=config.source_origin,
+            source_provenance=bindings.mcp.source_provenance,
         ),
         Planner(model, tools, metadata_tools=metadata),
         InitialEditAuthor(model, workspace),
@@ -648,7 +650,7 @@ def _build_onec_bindings(
     executable, reason = resolve_onec_executable(config.onec_executable)
     if executable is None:
         raise LocalRuntimeError(reason or "1C executable is not configured")
-    mcp = OneCMcpTools(
+    base_mcp = OneCMcpTools(
         OneCMcpSettings(
             upstream_root=config.mcp_root,
             python_executable=config.python_executable,
@@ -659,6 +661,12 @@ def _build_onec_bindings(
             disposable_test_infobase=environment.infobase_path,
         ),
         source_revision=config.source_revision,
+    )
+    mcp = EffectiveSourceTools(
+        base_mcp,
+        extensions=environment.settings.preexisting_extensions,
+        base_origin=config.source_origin,
+        base_revision=config.source_revision,
     )
     cli = OneCCliAdapter(
         OneCCliSettings(
