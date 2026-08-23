@@ -40,6 +40,7 @@ from tools.onec import (
 
 from .effective_configuration import (
     EffectiveConfigurationError,
+    EffectiveConfigurationManifest,
     ExistingExtensionInput,
     normalize_existing_extensions,
     source_tree_fingerprint,
@@ -73,8 +74,14 @@ class EffectiveSourceTools:
         revision = base_revision.strip()
         if not origin or not revision:
             raise ValueError("effective source base provenance must be explicit")
+        normalized_extensions = normalize_existing_extensions(extensions)
+        if normalized_extensions:
+            manifest = EffectiveConfigurationManifest(origin, revision, normalized_extensions)
+            origin = manifest.base_source_origin
+            revision = manifest.base_source_revision
+            normalized_extensions = manifest.extensions
         self._base = base
-        self._extensions = normalize_existing_extensions(extensions)
+        self._extensions = normalized_extensions
         self._by_name = {item.name.casefold(): item for item in self._extensions}
         self._base_origin = origin
         self._base_revision = revision

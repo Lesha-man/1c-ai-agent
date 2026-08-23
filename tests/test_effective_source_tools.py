@@ -99,6 +99,38 @@ def _tools(
     )
 
 
+def test_effective_source_rejects_unsanitized_base_provenance_with_extensions(
+    tmp_path: Path,
+) -> None:
+    base_path = SourcePath("CommonModules/Shared/Ext/Module.bsl")
+    base = _BaseSource(base_path, "// base")
+    extension = _extension(tmp_path / "extension", "Existing", "extension")
+
+    with pytest.raises(ValueError, match="without paths or credentials"):
+        EffectiveSourceTools(
+            cast(OneCTools, base),
+            extensions=(extension,),
+            base_origin=r"C:\\private\\customer",
+            base_revision="release-42",
+        )
+
+
+def test_effective_source_preserves_legacy_base_provenance_without_extensions() -> None:
+    base_path = SourcePath("CommonModules/Shared/Ext/Module.bsl")
+    base = _BaseSource(base_path, "// base")
+    tools = EffectiveSourceTools(
+        cast(OneCTools, base),
+        extensions=(),
+        base_origin=r"C:\\legacy\\source",
+        base_revision="legacy revision",
+    )
+
+    assert tools.source_provenance(base_path) == (
+        r"C:\\legacy\\source",
+        "legacy revision",
+    )
+
+
 @pytest.mark.asyncio
 async def test_search_and_discovery_preserve_base_and_multiple_extension_ambiguity(
     tmp_path: Path,
