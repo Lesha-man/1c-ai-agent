@@ -49,6 +49,30 @@ def test_manifest_orders_extensions_and_never_persists_local_paths(tmp_path: Pat
     assert len(manifest.fingerprint) == 64
 
 
+@pytest.mark.parametrize(
+    ("origin", "revision"),
+    [
+        (r"C:\private\customer", "release-42"),
+        ("customer-export", "https://user:token@example.invalid/release"),
+        ("user:token@example.invalid", "release-42"),
+    ],
+)
+def test_provenance_identity_rejects_paths_and_credential_bearing_values(
+    tmp_path: Path,
+    origin: str,
+    revision: str,
+) -> None:
+    source = _source(tmp_path / "extension")
+
+    with pytest.raises(EffectiveConfigurationError, match="without paths or credentials"):
+        ExistingExtensionInput("Existing", source, origin, revision)
+
+
+def test_base_provenance_identity_is_sanitized() -> None:
+    with pytest.raises(EffectiveConfigurationError, match="without paths or credentials"):
+        EffectiveConfigurationManifest(r"C:\private\base", "release-42")
+
+
 def test_source_fingerprint_changes_with_any_material_layer_change(tmp_path: Path) -> None:
     source = _source(tmp_path / "extension")
     before = source_tree_fingerprint(source)

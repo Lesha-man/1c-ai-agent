@@ -7,6 +7,7 @@ from typing import cast
 import pytest
 
 from agent.discovery import DiscoveryEngine, DiscoveryRequest
+from integrations import effective_source as effective_source_module
 from integrations.effective_configuration import ExistingExtensionInput
 from integrations.effective_source import EffectiveSourceTools
 from tools.onec import (
@@ -184,3 +185,69 @@ async def test_search_fails_closed_if_immutable_extension_snapshot_changes(tmp_p
     assert result.status is OperationStatus.FAILED
     assert result.failure is not None
     assert "immutable source changed" in result.failure.message
+
+
+@pytest.mark.asyncio
+async def test_unknown_extension_namespace_never_falls_through_to_base(
+    tmp_path: Path,
+) -> None:
+    tools, _, _ = _tools(tmp_path)
+    unknown = SourcePath("Extensions/Missing/CommonModules/Shared/Ext/Module.bsl")
+
+    read = await tools.read_text(unknown)
+    write = await tools.write_text(unknown, "changed")
+    load = await tools.load_changes((unknown,), OperationScope.full())
+
+    for result in (read, write, load):
+        assert result.status is OperationStatus.FAILED
+        assert result.failure is not None
+        assert "unknown pre-existing extension layer" in result.failure.message
+    with pytest.raises(ValueError, match="unknown pre-existing extension layer"):
+        tools.source_provenance(unknown)
+
+
+@pytest.mark.asyncio
+async def test_extension_search_accumulation_is_bounded_per_layer(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def dense_extension(root: Path, name: str) -> ExistingExtensionInput:
+        module = root / "CommonModules" / "Shared" / "Ext"
+        module.mkdir(parents=True)
+        (module / "Module.bsl").write_text(
+            "\n".join(f"// BoundedNeedle {index}" for index in range(250)),
+            encoding="utf-8",
+        )
+        return ExistingExtensionInput(
+            name,
+            root,
+            f"fixture:{name}",
+            f"revision:{name}",
+        )
+
+    base_path = SourcePath("CommonModules/Shared/Ext/Module.bsl")
+    base = _BaseSource(base_path, "// no match")
+    alpha = dense_extension(tmp_path / "alpha-dense", "AlphaDense")
+    beta = dense_extension(tmp_path / "beta-dense", "BetaDense")
+    tools = EffectiveSourceTools(
+        cast(OneCTools, base),
+        extensions=(alpha, beta),
+        base_origin="fixture:base",
+        base_revision="revision:base",
+    )
+    captured: list[int] = []
+    original = effective_source_module._fair_bounded_matches
+
+    def capture(
+        base_matches: tuple[SearchMatch, ...],
+        extension_matches: tuple[SearchMatch, ...],
+        extensions: tuple[ExistingExtensionInput, ...],
+    ) -> tuple[SearchMatch, ...]:
+        captured.append(len(extension_matches))
+        return original(base_matches, extension_matches, extensions)
+
+    monkeypatch.setattr(effective_source_module, "_fair_bounded_matches", capture)
+    result = await tools.search_code("BoundedNeedle")
+
+    assert result.succeeded
+    assert captured == [100]

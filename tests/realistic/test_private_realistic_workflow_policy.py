@@ -99,8 +99,8 @@ def test_workflow_builds_bomless_run_owned_runtime_with_one_trusted_model_policy
 
     assert "config_path:" not in text
     assert "private-realistic-runtime-" in runtime
-    assert "integrations.onec_mcp.bootstrap" in runtime
-    assert "integrations.cc_1c_skills.bootstrap" in runtime
+    assert "from integrations.onec_mcp import bootstrap as mcp_bootstrap" in runtime
+    assert "from integrations.cc_1c_skills import bootstrap as skills_bootstrap" in runtime
     assert 'model = "gpt-5.6-terra"' in runtime
     assert 'provider = "openai"' in runtime
     assert 'reasoning_effort = "high"' in runtime
@@ -111,9 +111,11 @@ def test_workflow_builds_bomless_run_owned_runtime_with_one_trusted_model_policy
     assert "[IO.File]::WriteAllText($configPath, $json, $utf8NoBom)" in runtime
     assert "Set-Content -LiteralPath $configPath -Encoding utf8" not in runtime
     assert runtime.index("PRIVATE_REALISTIC_RUNTIME_ROOT=$runtimeRoot") < runtime.index(
-        "materialize_mcp"
+        "mcp_bootstrap.materialize"
     )
     assert "-ConfigPath $configPath" in run
+    assert "-EffectiveProfile $effectiveProfile" in run
+    assert "-ExtensionCount $extensionCount" in run
     assert "${{ inputs.config_path }}" not in text
 
 
@@ -179,3 +181,10 @@ def test_trusted_runner_keeps_real_keys_proxy_and_private_source_out_of_candidat
     assert "trusted-realistic-summary.json" in text
     assert "Remove-OwnedPreparedRun" in text
     assert "follow_up_candidates = $safeCandidates" in text
+    assert '[ValidateSet("base-only", "owner-real-effective-v1")]' in text
+    assert "[ValidateRange(0, 16)]" in text
+    assert "effective_profile = $EffectiveProfile" in text
+    assert "extension_count = $ExtensionCount" in text
+    summary = text.index("$summary = [ordered]@{")
+    cleanup = text.index("Remove-OwnedPreparedRun $runRoot $runnerTemp")
+    assert summary < cleanup

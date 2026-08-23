@@ -13,8 +13,9 @@ from uuid import uuid4
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
-import integrations
-from integrations.effective_configuration import (
+import integrations  # noqa: E402
+from integrations import effective_configuration as effective_configuration_module  # noqa: E402
+from integrations.effective_configuration import (  # noqa: E402
     EffectiveConfigurationError,
     ExistingExtensionInput,
     normalize_existing_extensions,
@@ -26,8 +27,8 @@ EXPECTED_EFFECTIVE_PROFILE = "owner-real-effective-v1"
 _REPARSE_POINT = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
 _IDENTIFIER = re.compile(r"[A-Za-zА-Яа-яЁё_][A-Za-zА-Яа-яЁё0-9_]{0,127}")
 _SHA256 = re.compile(r"[0-9a-f]{64}")
+_PROVENANCE_IDENTITY = re.compile(r"[A-Za-zА-Яа-яЁё0-9][A-Za-zА-Яа-яЁё0-9._:+-]{0,255}")
 _MAX_EXTENSIONS = 16
-_MAX_IDENTITY_CHARS = 256
 _EXTENSION_KEYS = frozenset(
     {
         "name",
@@ -96,13 +97,7 @@ def _identity(value: object, label: str) -> str:
     if not isinstance(value, str):
         raise EffectiveRuntimePolicyError(f"{label} must be a string")
     text = value.strip()
-    if (
-        not text
-        or len(text) > _MAX_IDENTITY_CHARS
-        or any(ord(char) < 32 for char in text)
-        or "/" in text
-        or "\\" in text
-    ):
+    if _PROVENANCE_IDENTITY.fullmatch(text) is None:
         raise EffectiveRuntimePolicyError(f"{label} is not a sanitized identity")
     return text
 
@@ -216,11 +211,15 @@ def _trusted_extensions(
     prepared_manifest: Path,
     effective_manifest: Path | None,
 ) -> tuple[dict[str, object], ...]:
-    imported = Path(integrations.__file__).resolve()
-    if ROOT not in imported.parents:
-        raise EffectiveRuntimePolicyError(
-            "effective runtime policy imported non-trusted integrations code"
-        )
+    for label, module in (
+        ("integrations package", integrations),
+        ("effective configuration module", effective_configuration_module),
+    ):
+        location = getattr(module, "__file__", None)
+        if not isinstance(location, str) or ROOT not in Path(location).resolve().parents:
+            raise EffectiveRuntimePolicyError(
+                f"effective runtime policy imported non-trusted {label}"
+            )
     run_root = _base_run_root(prepared_manifest)
     return _effective_extensions(effective_manifest, run_root=run_root)
 

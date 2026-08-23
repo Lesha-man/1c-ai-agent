@@ -104,22 +104,21 @@ function Get-SourceTreeFingerprint {
     return ([BitConverter]::ToString($digest)).Replace("-", "").ToLowerInvariant()
 }
 
+function Assert-StrictBoolean {
+    param([object]$Value, [string]$Label)
+    if ($Value -isnot [bool]) {
+        throw "$Label must be a JSON boolean."
+    }
+    return [bool]$Value
+}
+
 function Assert-SanitizedIdentity {
     param([object]$Value, [string]$Label)
     if ($Value -isnot [string]) {
         throw "$Label must be a string."
     }
     $text = ([string]$Value).Trim()
-    if (
-        [string]::IsNullOrWhiteSpace($text) -or
-        $text.Length -gt 256 -or
-        $text.Contains('\') -or
-        $text.Contains('/') -or
-        $text.IndexOf([char]0) -ge 0 -or
-        $text.IndexOf([char]9) -ge 0 -or
-        $text.IndexOf([char]10) -ge 0 -or
-        $text.IndexOf([char]13) -ge 0
-    ) {
+    if ($text -notmatch '^[\p{L}\p{N}][\p{L}\p{N}._:+-]{0,255}$') {
         throw "$Label is not a sanitized identity."
     }
     return $text
@@ -265,7 +264,9 @@ try {
             throw "Trusted extension names are duplicated."
         }
         $seen[$nameKey] = $true
-        if ([bool]$entry.active -ne $true -or [bool]$entry.safe_mode -ne $true) {
+        $active = Assert-StrictBoolean $entry.active "extension active"
+        $safeMode = Assert-StrictBoolean $entry.safe_mode "extension safe_mode"
+        if (-not $active -or -not $safeMode) {
             throw "Trusted effective extension weakens the supported attachment/security policy."
         }
         $origin = Assert-SanitizedIdentity $entry.source_origin "extension source origin"

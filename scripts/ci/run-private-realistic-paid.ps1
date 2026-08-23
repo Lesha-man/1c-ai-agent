@@ -7,6 +7,9 @@ param(
     [Parameter(Mandatory = $true)][int64]$MaxModelTurns,
     [Parameter(Mandatory = $true)][int64]$MaxPaidInputTokens,
     [Parameter(Mandatory = $true)][int64]$MaxPaidOutputTokens,
+    [Parameter(Mandatory = $true)][ValidateSet("base-only", "owner-real-effective-v1")]
+    [string]$EffectiveProfile,
+    [Parameter(Mandatory = $true)][ValidateRange(0, 16)][int]$ExtensionCount,
     [Parameter(Mandatory = $true)][int64]$InputTokenAllowancePerCall,
     [Parameter(Mandatory = $true)][int64]$OutputTokenAllowancePerCall
 )
@@ -127,6 +130,9 @@ function Remove-OwnedPreparedRun {
 
 if ($ProductCommit -notmatch '^[0-9a-f]{40}$') {
     throw "ProductCommit must be one full lowercase 40-hex SHA."
+}
+if (($EffectiveProfile -eq "base-only") -ne ($ExtensionCount -eq 0)) {
+    throw "Trusted effective profile/count disagree."
 }
 if (
     $MaxModelTurns -le 0 -or
@@ -342,6 +348,8 @@ try {
         product_commit = $ProductCommit
         source = [ordered]@{
             profile = $ExpectedProfile
+            effective_profile = $EffectiveProfile
+            extension_count = $ExtensionCount
             cf_sha256 = $cfHash
         }
         aggregate = [ordered]@{

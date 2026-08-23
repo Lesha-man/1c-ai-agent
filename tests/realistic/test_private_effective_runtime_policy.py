@@ -270,6 +270,27 @@ def test_effective_runtime_rejects_outside_source_and_unsanitized_provenance(
     assert unsafe_result.returncode == 2
     assert "sanitized identity" in unsafe_result.stderr
 
+    credential_payload = _extension_payload(inside, "Inside")
+    credential_payload["source_revision"] = "user:token@example.invalid"
+    credential = _effective_manifest(
+        tmp_path / "credential.json",
+        run_root,
+        [credential_payload],
+    )
+    credential_result = _run(
+        "materialize",
+        "--base-config",
+        str(base),
+        "--prepared-manifest",
+        str(manifest),
+        "--effective-manifest",
+        str(credential),
+        "--output-config",
+        str(tmp_path / "credential-runtime.json"),
+    )
+    assert credential_result.returncode == 2
+    assert "sanitized identity" in credential_result.stderr
+
 
 def test_trusted_effective_preparer_uses_fixed_owner_paths_and_authoritative_restore() -> None:
     text = PREPARER.read_text(encoding="utf-8")
@@ -295,3 +316,9 @@ def test_trusted_effective_preparer_uses_fixed_owner_paths_and_authoritative_res
     assert "source_root = $privateSource" not in text[sidecar:]
     assert "Set-Content -LiteralPath $privateSource" not in text
     assert "Remove-Item -LiteralPath $privateSource" not in text
+    assert "function Assert-StrictBoolean" in text
+    assert "$Value -isnot [bool]" in text
+    assert "Assert-StrictBoolean $entry.active" in text
+    assert "Assert-StrictBoolean $entry.safe_mode" in text
+    assert "[bool]$entry.active" not in text
+    assert "[bool]$entry.safe_mode" not in text

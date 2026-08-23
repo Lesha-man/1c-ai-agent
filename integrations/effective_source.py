@@ -193,11 +193,25 @@ class EffectiveSourceTools:
         path: SourcePath,
         controls: OperationControls = DEFAULT_CONTROLS,
     ) -> OperationResult[TextSnapshot]:
-        resolved = self._existing_extension_path(path)
-        if resolved is None:
-            return await self._base.read_text(path, controls)
         started = perf_counter()
         scope = OperationScope.partial((ResourceRef.from_source_path(path),))
+        try:
+            resolved = self._existing_extension_path(path)
+        except EffectiveConfigurationError as exc:
+            return cast(
+                OperationResult[TextSnapshot],
+                _failure(
+                    CapabilityName.READ_TEXT,
+                    OperationStatus.FAILED,
+                    FailureKind.INVALID_INPUT,
+                    Retryability.NEVER,
+                    str(exc),
+                    0.0,
+                    scope=scope,
+                ),
+            )
+        if resolved is None:
+            return await self._base.read_text(path, controls)
         if controls.cancellation is not None and controls.cancellation.is_cancelled:
             return OperationResult(
                 CapabilityName.READ_TEXT,
@@ -294,7 +308,22 @@ class EffectiveSourceTools:
         content: str,
         controls: OperationControls = DEFAULT_CONTROLS,
     ) -> OperationResult[None]:
-        if self._existing_extension_path(path) is not None:
+        try:
+            resolved = self._existing_extension_path(path)
+        except EffectiveConfigurationError as exc:
+            return cast(
+                OperationResult[None],
+                _failure(
+                    CapabilityName.WRITE_TEXT,
+                    OperationStatus.FAILED,
+                    FailureKind.INVALID_INPUT,
+                    Retryability.NEVER,
+                    str(exc),
+                    0.0,
+                    scope=OperationScope.partial((ResourceRef.from_source_path(path),)),
+                ),
+            )
+        if resolved is not None:
             return cast(
                 OperationResult[None],
                 _immutable_failure(CapabilityName.WRITE_TEXT, path),
@@ -315,7 +344,24 @@ class EffectiveSourceTools:
         scope: OperationScope,
         controls: OperationControls = DEFAULT_CONTROLS,
     ) -> OperationResult[None]:
-        immutable = next((path for path in paths if self._existing_extension_path(path)), None)
+        try:
+            immutable = next(
+                (path for path in paths if self._existing_extension_path(path)),
+                None,
+            )
+        except EffectiveConfigurationError as exc:
+            return cast(
+                OperationResult[None],
+                _failure(
+                    CapabilityName.LOAD_CHANGES,
+                    OperationStatus.FAILED,
+                    FailureKind.INVALID_INPUT,
+                    Retryability.NEVER,
+                    str(exc),
+                    0.0,
+                    scope=scope,
+                ),
+            )
         if immutable is not None:
             return cast(
                 OperationResult[None],
@@ -347,11 +393,15 @@ class EffectiveSourceTools:
         path: SourcePath,
     ) -> tuple[ExistingExtensionInput, SourcePath] | None:
         parts = path.value.split("/")
-        if len(parts) < 3 or parts[0].casefold() != "extensions":
+        if not parts or parts[0].casefold() != "extensions":
             return None
+        if len(parts) < 3:
+            raise EffectiveConfigurationError(
+                "pre-existing extension path must include a known layer and relative source path"
+            )
         extension = self._by_name.get(parts[1].casefold())
         if extension is None:
-            return None
+            raise EffectiveConfigurationError(f"unknown pre-existing extension layer: {parts[1]}")
         return extension, SourcePath("/".join(parts[2:]))
 
     def _search_extensions(
@@ -368,6 +418,7 @@ class EffectiveSourceTools:
         bytes_seen = 0
         for extension in self._extensions:
             root = extension.source_root
+            layer_matches = 0
             for current, directories, filenames in os.walk(root, followlinks=False):
                 if controls.cancellation is not None and controls.cancellation.is_cancelled:
                     raise _EffectiveSearchCancelled
@@ -404,9 +455,14 @@ class EffectiveSourceTools:
                         ) from exc
                     relative = path.relative_to(root).as_posix()
                     logical = SourcePath(f"Extensions/{extension.name}/{relative}")
+                    if layer_matches >= _MAX_SEARCH_RESULTS:
+                        continue
                     for line_number, line in enumerate(text.splitlines(), start=1):
                         if needle in line.casefold():
                             matches.append(SearchMatch(logical, line[:400], line_number))
+                            layer_matches += 1
+                            if layer_matches >= _MAX_SEARCH_RESULTS:
+                                break
         self._verify_extensions()
         return tuple(matches)
 

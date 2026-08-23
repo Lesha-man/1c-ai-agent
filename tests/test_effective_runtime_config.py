@@ -186,6 +186,50 @@ def test_preexisting_extension_cannot_overlap_mutable_base(tmp_path: Path) -> No
         )
 
 
+@pytest.mark.parametrize("dependency_name", ["mcp", "skills"])
+def test_preexisting_extension_cannot_overlap_dependency_roots(
+    tmp_path: Path,
+    dependency_name: str,
+) -> None:
+    workspace = _source(tmp_path / "base", "base")
+    tasks = tmp_path / "tasks"
+    mcp = tmp_path / "mcp"
+    skills = tmp_path / "skills"
+    tasks.mkdir()
+    mcp.mkdir()
+    skills.mkdir()
+    dependency_root = mcp if dependency_name == "mcp" else skills
+    extension = ExistingExtensionInput(
+        "Existing",
+        _source(dependency_root / "extension"),
+        "origin",
+        "revision",
+    )
+
+    dependency_label = "MCP" if dependency_name == "mcp" else "skills"
+    with pytest.raises(
+        LocalRuntimeConfigError,
+        match=f"separate from {dependency_label}",
+    ):
+        LocalRuntimeConfig(
+            workspace_root=workspace,
+            task_root=tasks,
+            mcp_root=mcp,
+            skills_root=skills,
+            python_executable=Path(sys.executable),
+            onec_executable=None,
+            provider="openai",
+            model="gpt-test",
+            api_key_env="OPENAI_API_KEY",
+            reasoning_effort=None,
+            source_origin="origin",
+            source_revision="revision",
+            change_mode=ChangeMode.DIRECT,
+            schema_version=4,
+            preexisting_extensions=(extension,),
+        )
+
+
 def test_loader_accepts_sanitized_multiple_extension_manifest(tmp_path: Path) -> None:
     base = _source(tmp_path / "base", "base")
     alpha = _source(tmp_path / "alpha", "alpha")

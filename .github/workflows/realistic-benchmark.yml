@@ -187,17 +187,22 @@ jobs:
           from pathlib import Path
 
           import integrations
-          from integrations.cc_1c_skills.bootstrap import materialize as materialize_skills
-          from integrations.onec_mcp.bootstrap import materialize as materialize_mcp
+          from integrations.cc_1c_skills import bootstrap as skills_bootstrap
+          from integrations.onec_mcp import bootstrap as mcp_bootstrap
 
           trusted = Path.cwd().resolve()
-          imported = Path(integrations.__file__).resolve()
-          if trusted not in imported.parents:
-              raise SystemExit("trusted dependency bootstrap imported candidate code")
-          materialize_mcp(Path(os.environ["TRUSTED_MCP_ROOT"]))
-          materialize_skills(Path(os.environ["TRUSTED_SKILLS_ROOT"]))
+          for label, module in (
+              ("integrations package", integrations),
+              ("1C MCP bootstrap", mcp_bootstrap),
+              ("cc-1c-skills bootstrap", skills_bootstrap),
+          ):
+              location = getattr(module, "__file__", None)
+              if not isinstance(location, str) or trusted not in Path(location).resolve().parents:
+                  raise SystemExit(f"trusted dependency bootstrap imported candidate {label}")
+          mcp_bootstrap.materialize(Path(os.environ["TRUSTED_MCP_ROOT"]))
+          skills_bootstrap.materialize(Path(os.environ["TRUSTED_SKILLS_ROOT"]))
           '@
-          $bootstrap | python -
+          $bootstrap | python -S -
           if ($LASTEXITCODE -ne 0) {
               throw "Trusted dependency materialization failed."
           }
@@ -263,6 +268,8 @@ jobs:
           $effectiveOwnerManifest = 'C:\1c-ai-sources\effective-extensions.json'
           $effectivePrepared = Join-Path $prep "private-effective-prepared-local.json"
           $effectiveConfig = Join-Path $env:PRIVATE_REALISTIC_RUNTIME_ROOT "runtime.effective.json"
+          $effectiveProfile = "base-only"
+          $extensionCount = 0
           if (Test-Path -LiteralPath $effectiveOwnerManifest) {
               if (-not (Test-Path -LiteralPath $effectiveOwnerManifest -PathType Leaf)) {
                   throw "Trusted effective extension manifest path is not a file."
@@ -271,7 +278,7 @@ jobs:
                   -PreparedManifest $manifest `
                   -ExtensionsManifest $effectiveOwnerManifest `
                   -OutputManifest $effectivePrepared
-              & python .\.trusted-policy\scripts\ci\private_effective_runtime.py materialize `
+              & python -S .\.trusted-policy\scripts\ci\private_effective_runtime.py materialize `
                   --base-config $env:PRIVATE_REALISTIC_CONFIG `
                   --prepared-manifest $manifest `
                   --effective-manifest $effectivePrepared `
@@ -279,29 +286,42 @@ jobs:
               if ($LASTEXITCODE -ne 0) {
                   throw "Trusted effective runtime materialization failed."
               }
-              & python .\.trusted-policy\scripts\ci\private_effective_runtime.py validate `
+              & python -S .\.trusted-policy\scripts\ci\private_effective_runtime.py validate `
                   --runtime-config $effectiveConfig `
                   --prepared-manifest $manifest `
                   --effective-manifest $effectivePrepared
               if ($LASTEXITCODE -ne 0) {
                   throw "Trusted effective runtime validation failed."
               }
+              $effectiveSummary = Get-Content -LiteralPath $effectivePrepared -Raw | ConvertFrom-Json
+              if ([string]$effectiveSummary.profile -ne "owner-real-effective-v1") {
+                  throw "Prepared effective summary provenance is not trusted."
+              }
+              $effectiveProfile = [string]$effectiveSummary.profile
+              $extensionCount = @($effectiveSummary.extensions).Count
+              if ($extensionCount -lt 1 -or $extensionCount -gt 16) {
+                  throw "Prepared effective summary extension count is outside policy."
+              }
           }
           else {
-              & python .\.trusted-policy\scripts\ci\private_effective_runtime.py materialize `
+              & python -S .\.trusted-policy\scripts\ci\private_effective_runtime.py materialize `
                   --base-config $env:PRIVATE_REALISTIC_CONFIG `
                   --prepared-manifest $manifest `
                   --output-config $effectiveConfig
               if ($LASTEXITCODE -ne 0) {
                   throw "Trusted base-only runtime materialization failed."
               }
-              & python .\.trusted-policy\scripts\ci\private_effective_runtime.py validate `
+              & python -S .\.trusted-policy\scripts\ci\private_effective_runtime.py validate `
                   --runtime-config $effectiveConfig `
                   --prepared-manifest $manifest
               if ($LASTEXITCODE -ne 0) {
                   throw "Trusted base-only runtime validation failed."
               }
           }
+          "PRIVATE_EFFECTIVE_PROFILE=$effectiveProfile" |
+              Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "PRIVATE_EFFECTIVE_EXTENSION_COUNT=$extensionCount" |
+              Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           "PRIVATE_REALISTIC_CONFIG=$effectiveConfig" |
               Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
@@ -325,11 +345,24 @@ jobs:
           $preparedManifest = $env:PRIVATE_CF_PREP_MANIFEST
           $configPath = $env:PRIVATE_REALISTIC_CONFIG
           $evidenceRoot = $env:PRIVATE_REALISTIC_EVIDENCE
+          $effectiveProfile = [string]$env:PRIVATE_EFFECTIVE_PROFILE
+          $extensionCount = 0
+          if (
+              [string]::IsNullOrWhiteSpace($effectiveProfile) -or
+              -not [int]::TryParse(
+                  [string]$env:PRIVATE_EFFECTIVE_EXTENSION_COUNT,
+                  [ref]$extensionCount
+              )
+          ) {
+              throw "Sanitized effective runner provenance is unavailable."
+          }
           $env:PRIVATE_CF_PREP_MANIFEST = $null
           $env:PRIVATE_CF_PREP_ROOT = $null
           $env:PRIVATE_REALISTIC_RUNTIME_ROOT = $null
           $env:PRIVATE_REALISTIC_CONFIG = $null
           $env:PRIVATE_REALISTIC_EVIDENCE = $null
+          $env:PRIVATE_EFFECTIVE_PROFILE = $null
+          $env:PRIVATE_EFFECTIVE_EXTENSION_COUNT = $null
           & .\.trusted-policy\scripts\ci\run-private-realistic-paid.ps1 `
               -CandidateRoot .\candidate `
               -ConfigPath $configPath `
@@ -339,6 +372,8 @@ jobs:
               -MaxModelTurns ([int64]$env:MODEL_TURNS) `
               -MaxPaidInputTokens ([int64]$env:PAID_INPUT) `
               -MaxPaidOutputTokens ([int64]$env:PAID_OUTPUT) `
+              -EffectiveProfile $effectiveProfile `
+              -ExtensionCount $extensionCount `
               -InputTokenAllowancePerCall ([int64]$env:INPUT_PER_CALL) `
               -OutputTokenAllowancePerCall ([int64]$env:OUTPUT_PER_CALL)
 
@@ -386,26 +421,16 @@ jobs:
           $summary = Join-Path $env:PRIVATE_REALISTIC_EVIDENCE "trusted-realistic-summary.json"
           if (Test-Path -LiteralPath $summary -PathType Leaf) {
               $data = Get-Content -LiteralPath $summary -Raw | ConvertFrom-Json
-              $effectivePrepared = if ([string]::IsNullOrWhiteSpace($env:PRIVATE_CF_PREP_ROOT)) {
-                  ""
-              } else {
-                  Join-Path $env:PRIVATE_CF_PREP_ROOT "private-effective-prepared-local.json"
+              $effectiveProfile = [string]$data.source.effective_profile
+              $extensionCount = [int]$data.source.extension_count
+              if ($effectiveProfile -notin @("base-only", "owner-real-effective-v1")) {
+                  throw "Sanitized effective summary profile is unsupported."
               }
-              $effectiveProfile = "base-only"
-              $extensionCount = 0
-              if (
-                  -not [string]::IsNullOrWhiteSpace($effectivePrepared) -and
-                  (Test-Path -LiteralPath $effectivePrepared -PathType Leaf)
-              ) {
-                  $effective = Get-Content -LiteralPath $effectivePrepared -Raw | ConvertFrom-Json
-                  if ([string]$effective.profile -ne "owner-real-effective-v1") {
-                      throw "Prepared effective summary provenance is not trusted."
-                  }
-                  $effectiveProfile = [string]$effective.profile
-                  $extensionCount = @($effective.extensions).Count
-                  if ($extensionCount -lt 1 -or $extensionCount -gt 16) {
-                      throw "Prepared effective summary extension count is outside policy."
-                  }
+              if ($extensionCount -lt 0 -or $extensionCount -gt 16) {
+                  throw "Sanitized effective summary extension count is outside policy."
+              }
+              if (($effectiveProfile -eq "base-only") -ne ($extensionCount -eq 0)) {
+                  throw "Sanitized effective summary profile/count disagree."
               }
               $data.source | Add-Member -NotePropertyName effective_profile -NotePropertyValue $effectiveProfile -Force
               $data.source | Add-Member -NotePropertyName extension_count -NotePropertyValue $extensionCount -Force

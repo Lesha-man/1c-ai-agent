@@ -49,9 +49,11 @@ There is no workflow path input for this feature. Trusted `main` recognizes only
 If the fixed manifest is absent, the benchmark remains the existing base-only `owner-real-cf` path.
 If the fixed path exists, it must be a real file with the trusted schema/profile and a bounded list of
 active, safe-mode extensions. Every entry has a sanitized name/provenance identity and exact SHA-256
-source-tree fingerprint. Private source roots must be real, non-overlapping descendants of the fixed
-extension root; links/reparse points, duplicate names, unsupported attachment state, malformed
-identity, drift or fingerprint mismatch fail closed.
+source-tree fingerprint. Provenance is a bounded opaque identifier made only from letters, digits,
+`.`, `_`, `:`, `+` and `-`; filesystem paths, URLs and credential-bearing user-info syntax are
+rejected. Private source roots must be real, non-overlapping descendants of the fixed extension root;
+links/reparse points, duplicate names, unsupported attachment state, malformed identity, drift or
+fingerprint mismatch fail closed.
 
 Trusted preparation copies each extension into the already owned prepared run, then performs
 authoritative Designer `LoadConfigFromFiles -Extension`, `CheckConfig`, `UpdateDBCfg` and a final
@@ -62,8 +64,11 @@ The base private-CF manifest stays schema-v1, so the existing cleanup ownership 
 
 `private_effective_runtime.py` then binds that local sidecar into a schema-v4 Product Alpha runtime
 config and independently validates the exact run-owned extension set before the candidate benchmark
-starts. Candidate code receives the run-owned base/source inputs and runtime config, never the fixed
-owner manifest or original private extension paths.
+starts. Trusted Python bootstrap/runtime helpers run with `-S` and attest the concrete trusted
+modules they import after candidate dependency preparation. Runtime validation also rejects any
+pre-existing extension source that overlaps the MCP or skills dependency roots. Candidate code
+receives the run-owned base/source inputs and runtime config, never the fixed owner manifest or
+original private extension paths.
 
 ## Confidentiality
 
@@ -72,7 +77,8 @@ never uploaded as GitHub artifacts. The paid realistic workflow uploads only a t
 summary containing:
 
 - base source profile and CF SHA-256;
-- effective profile (`base-only` or `owner-real-effective-v1`) and extension count only;
+- effective profile (`base-only` or `owner-real-effective-v1`) and extension count only, captured
+  immediately after trusted sidecar validation so later private-state cleanup cannot erase it;
 - exact candidate commit;
 - aggregate task/pass/performance metrics;
 - aggregate paid-budget accounting;

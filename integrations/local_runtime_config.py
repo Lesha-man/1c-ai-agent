@@ -166,6 +166,12 @@ class LocalRuntimeConfig:
         try:
             normalized_profiles = _normalize_stage_profiles(self.model_profiles)
             normalized_extensions = normalize_existing_extensions(self.preexisting_extensions)
+            if self.schema_version >= _EFFECTIVE_CONFIGURATION_CONFIG_SCHEMA_VERSION:
+                EffectiveConfigurationManifest(
+                    self.source_origin,
+                    self.source_revision,
+                    normalized_extensions,
+                )
         except (TypeError, ValueError, EffectiveConfigurationError) as exc:
             raise LocalRuntimeConfigError(str(exc)) from None
         object.__setattr__(self, "model_profiles", normalized_profiles)
@@ -207,6 +213,15 @@ class LocalRuntimeConfig:
                 raise LocalRuntimeConfigError(
                     "pre-existing extension source must be separate from task extension template"
                 )
+            for dependency_label, dependency_root in (
+                ("MCP", self.mcp_root),
+                ("skills", self.skills_root),
+            ):
+                if _paths_overlap(item.source_root, dependency_root):
+                    raise LocalRuntimeConfigError(
+                        "pre-existing extension source must be separate from "
+                        f"{dependency_label} dependency root"
+                    )
         if self.change_mode is not ChangeMode.DIRECT and any(
             item.name.casefold() == extension_name.casefold() for item in normalized_extensions
         ):
