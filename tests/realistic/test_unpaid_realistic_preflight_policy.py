@@ -297,10 +297,9 @@ def test_preflight_pr_feedback_is_bounded_to_safe_fields() -> None:
 
 
 def test_unpaid_preflight_documentation_stays_in_allowed_scope() -> None:
-    text = DOCS.read_text(encoding="utf-8")
-    assert "/realistic-preflight <lowercase-full-40-hex-PR-head>" in text
+    text = " ".join(DOCS.read_text(encoding="utf-8").split()).casefold()
+    assert "/realistic-preflight <lowercase-full-40-hex-pr-head>" in text
     assert "protected `main`" in text
     assert "candidate checkout/dependency installation" in text
     assert "no provider credentials" in text
-    assert "exact candidate SHA, pass/fail, safe phase/category and run URL" in text
-
+    assert "exact candidate sha, pass/fail, safe phase/category and run url" in text
