@@ -136,8 +136,7 @@ async def test_search_and_discovery_preserve_base_and_multiple_extension_ambigui
     assert provenance["CommonModules/Shared/Ext/Module.bsl"].origin == "fixture:base"
     assert provenance["CommonModules/Shared/Ext/Module.bsl"].revision == "revision:base"
     assert (
-        provenance["Extensions/Alpha/CommonModules/Shared/Ext/Module.bsl"].origin
-        == "fixture:Alpha"
+        provenance["Extensions/Alpha/CommonModules/Shared/Ext/Module.bsl"].origin == "fixture:Alpha"
     )
     assert alpha.source_fingerprint is not None
     assert (
@@ -145,8 +144,7 @@ async def test_search_and_discovery_preserve_base_and_multiple_extension_ambigui
         in provenance["Extensions/Alpha/CommonModules/Shared/Ext/Module.bsl"].revision
     )
     assert (
-        provenance["Extensions/Beta/CommonModules/Shared/Ext/Module.bsl"].origin
-        == "fixture:Beta"
+        provenance["Extensions/Beta/CommonModules/Shared/Ext/Module.bsl"].origin == "fixture:Beta"
     )
     assert beta.source_fingerprint is not None
     assert (
