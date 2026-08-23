@@ -424,7 +424,9 @@ class EffectiveSourceTools:
         try:
             info = target.lstat()
         except OSError as exc:
-            raise EffectiveConfigurationError("immutable extension source file is unavailable") from exc
+            raise EffectiveConfigurationError(
+                "immutable extension source file is unavailable"
+            ) from exc
         if _link_like(info) or not stat.S_ISREG(info.st_mode):
             raise EffectiveConfigurationError("immutable extension source path is not a real file")
         if info.st_size > _MAX_SOURCE_FILE_BYTES:
@@ -553,7 +555,9 @@ def _assert_real_directory(path: Path) -> None:
     try:
         info = path.lstat()
     except OSError as exc:
-        raise EffectiveConfigurationError("immutable extension source directory is unavailable") from exc
+        raise EffectiveConfigurationError(
+            "immutable extension source directory is unavailable"
+        ) from exc
     if _link_like(info) or not stat.S_ISDIR(info.st_mode):
         raise EffectiveConfigurationError("immutable extension source contains an unsafe directory")
 

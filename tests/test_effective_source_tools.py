@@ -31,7 +31,7 @@ class _BaseSource:
         self, query: str, controls: object = None
     ) -> OperationResult[tuple[SearchMatch, ...]]:
         del controls
-        matches = ()
+        matches: tuple[SearchMatch, ...] = ()
         for line_number, line in enumerate(self.content.splitlines(), start=1):
             if query.casefold() in line.casefold():
                 matches += (SearchMatch(self.path, line, line_number),)
@@ -76,7 +76,9 @@ def _extension(root: Path, name: str, value: str) -> ExistingExtensionInput:
     )
 
 
-def _tools(tmp_path: Path) -> tuple[EffectiveSourceTools, ExistingExtensionInput, ExistingExtensionInput]:
+def _tools(
+    tmp_path: Path,
+) -> tuple[EffectiveSourceTools, ExistingExtensionInput, ExistingExtensionInput]:
     base_path = SourcePath("CommonModules/Shared/Ext/Module.bsl")
     base = _BaseSource(
         base_path,
@@ -124,25 +126,39 @@ async def test_search_and_discovery_preserve_base_and_multiple_extension_ambigui
         "Extensions/Alpha/CommonModules/Shared/Ext/Module.bsl",
         "Extensions/Beta/CommonModules/Shared/Ext/Module.bsl",
     }
-    assert any("ambiguous" in item.casefold() for item in bundle.unresolved_questions)
+    ambiguity = "\n".join(bundle.unresolved_questions)
+    assert "matches multiple plausible resources" in ambiguity
+    assert "main:CommonModule.Shared" in ambiguity
+    assert "extension:Alpha:CommonModule.Shared" in ambiguity
+    assert "extension:Beta:CommonModule.Shared" in ambiguity
 
     provenance = {item.provenance.path: item.provenance for item in bundle.snippets}
     assert provenance["CommonModules/Shared/Ext/Module.bsl"].origin == "fixture:base"
     assert provenance["CommonModules/Shared/Ext/Module.bsl"].revision == "revision:base"
-    assert provenance["Extensions/Alpha/CommonModules/Shared/Ext/Module.bsl"].origin == "fixture:Alpha"
+    assert (
+        provenance["Extensions/Alpha/CommonModules/Shared/Ext/Module.bsl"].origin
+        == "fixture:Alpha"
+    )
     assert alpha.source_fingerprint is not None
-    assert alpha.source_fingerprint in provenance[
-        "Extensions/Alpha/CommonModules/Shared/Ext/Module.bsl"
-    ].revision
-    assert provenance["Extensions/Beta/CommonModules/Shared/Ext/Module.bsl"].origin == "fixture:Beta"
+    assert (
+        alpha.source_fingerprint
+        in provenance["Extensions/Alpha/CommonModules/Shared/Ext/Module.bsl"].revision
+    )
+    assert (
+        provenance["Extensions/Beta/CommonModules/Shared/Ext/Module.bsl"].origin
+        == "fixture:Beta"
+    )
     assert beta.source_fingerprint is not None
-    assert beta.source_fingerprint in provenance[
-        "Extensions/Beta/CommonModules/Shared/Ext/Module.bsl"
-    ].revision
+    assert (
+        beta.source_fingerprint
+        in provenance["Extensions/Beta/CommonModules/Shared/Ext/Module.bsl"].revision
+    )
 
 
 @pytest.mark.asyncio
-async def test_existing_extension_read_is_bounded_and_immutable_for_mutations(tmp_path: Path) -> None:
+async def test_existing_extension_read_is_bounded_and_immutable_for_mutations(
+    tmp_path: Path,
+) -> None:
     tools, _, _ = _tools(tmp_path)
     path = SourcePath("Extensions/Alpha/CommonModules/Shared/Ext/Module.bsl")
 

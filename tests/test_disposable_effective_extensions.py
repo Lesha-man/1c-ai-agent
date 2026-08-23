@@ -88,7 +88,7 @@ class _ExtensionRestorer:
 
 
 def _success(capability: CapabilityName) -> OperationResult[None]:
-    evidence = ()
+    evidence: tuple[EvidenceRef, ...] = ()
     if capability in {
         CapabilityName.LOAD_CHANGES,
         CapabilityName.CHECK_CONFIGURATION,
