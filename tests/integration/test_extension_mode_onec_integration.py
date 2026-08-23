@@ -25,7 +25,7 @@ _BEHAVIOR_TOKEN = "ONEC_AI_EXTENSION_E2E"
 _DISABLED_TOKEN = "ONEC_AI_EXTENSION_DISABLED"
 _BASE_BEHAVIOR_PROBE = f"""Процедура ПередНачаломРаботыСистемы(Отказ)
 \tЕсли ПараметрЗапуска = \"{_BEHAVIOR_TOKEN}\" Тогда
-\t\t// Control path deliberately leaves Enterprise running.
+\t\t// Control path deliberately leaves the client open.
 \t\tВозврат;
 \tКонецЕсли;
 КонецПроцедуры
@@ -82,6 +82,22 @@ async def _run_enterprise_probe(
     )
 
 
+def _environment(
+    executable: Path,
+    base_source: Path,
+    tmp_path: Path,
+    name: str,
+) -> DisposableOneCEnvironment:
+    return DisposableOneCEnvironment(
+        DisposableOneCSettings(
+            executable,
+            base_source,
+            tmp_path / f"{name}-test",
+            tmp_path / "evidence" / name / "bootstrap",
+        )
+    )
+
+
 @pytest.mark.integration
 @pytest.mark.onec
 @pytest.mark.asyncio
@@ -132,31 +148,33 @@ async def test_extension_edit_executes_effective_behavior_without_mutating_base_
     assert [item.path.value for item in diff.stats] == [f"extension/{MODULE.value}"]
     assert all(not item.path.value.startswith("base_configuration/") for item in diff.stats)
 
-    environment = DisposableOneCEnvironment(
-        DisposableOneCSettings(
-            executable,
-            base_source,
-            tmp_path / "owned-test",
-            tmp_path / "evidence" / "bootstrap",
-        )
-    )
     controls = OperationControls(timeout_seconds=180)
 
+    # The negative control intentionally force-terminates a non-exiting Enterprise client. Keep it
+    # on a separate disposable TEST so any transient session/lock/cache state from that kill cannot
+    # affect the authoritative extension behavior probe below.
+    control_environment = _environment(executable, base_source, tmp_path, "control")
     try:
-        created = await environment.ensure(controls)
-        assert created
-
-        # Independent control: with only the base configuration loaded, the same token leaves the
-        # client running and the owned runner must terminate it at the short test timeout.
+        control_created = await control_environment.ensure(controls)
+        assert control_created
         control = await _run_enterprise_probe(
             executable,
-            environment.infobase_path,
+            control_environment.infobase_path,
             timeout_seconds=8.0,
         )
         assert control.started
         assert control.timed_out
         assert not control.cancelled
         assert control.termination_confirmed
+    finally:
+        if control_environment.settings.run_root.exists():
+            control_environment.cleanup()
+    assert not control_environment.settings.run_root.exists()
+
+    environment = _environment(executable, base_source, tmp_path, "effective")
+    try:
+        created = await environment.ensure(controls)
+        assert created
 
         adapter = OneCExtensionAdapter(
             OneCExtensionSettings(
