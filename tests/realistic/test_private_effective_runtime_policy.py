@@ -322,3 +322,5 @@ def test_trusted_effective_preparer_uses_fixed_owner_paths_and_authoritative_res
     assert "Assert-StrictBoolean $entry.safe_mode" in text
     assert "[bool]$entry.active" not in text
     assert "[bool]$entry.safe_mode" not in text
+    assert "[A-Za-zА-Яа-яЁё0-9._:+-]{0,255}" in text
+    assert r"\\p{L}" not in text

@@ -118,7 +118,7 @@ function Assert-SanitizedIdentity {
         throw "$Label must be a string."
     }
     $text = ([string]$Value).Trim()
-    if ($text -notmatch '^[\p{L}\p{N}][\p{L}\p{N}._:+-]{0,255}$') {
+    if ($text -notmatch '^[A-Za-zА-Яа-яЁё0-9][A-Za-zА-Яа-яЁё0-9._:+-]{0,255}$') {
         throw "$Label is not a sanitized identity."
     }
     return $text
@@ -256,7 +256,7 @@ $sourceChecks = New-Object System.Collections.Generic.List[object]
 try {
     foreach ($entry in ($rawExtensions | Sort-Object { ([string]$_.name).ToLowerInvariant() }, name)) {
         $name = ([string]$entry.name).Trim()
-        if ($name -notmatch '^[\p{L}_][\p{L}\p{N}_]{0,127}$') {
+        if ($name -notmatch '^[A-Za-zА-Яа-яЁё_][A-Za-zА-Яа-яЁё0-9_]{0,127}$') {
             throw "Trusted extension name is invalid."
         }
         $nameKey = $name.ToLowerInvariant()
