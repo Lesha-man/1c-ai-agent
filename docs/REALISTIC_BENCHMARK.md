@@ -16,12 +16,14 @@ publishing the result. Native branch protection is not required, which keeps thi
 for a private repository on GitHub Free. Forks, closed PRs, non-PR comments, malformed commands,
 stale SHAs and a changed trusted `main` cannot reach the private CF.
 
-Candidate checkout/dependency installation runs first on an isolated GitHub-hosted Windows runner
-with no provider credentials. The self-hosted Windows job checks out candidate content without
-executing it, loads trusted policy/runtime from the pinned `main` workflow SHA, and prepares
-`owner-real-cf` in a fresh disposable TEST. Trusted steps run CREATEINFOBASE, `/LoadCfg`,
-`/UpdateDBCfg`, `/CheckConfig`, a hierarchical dump and integrity validation. Run-owned
-prepared source, TEST, runtime and diagnostics are cleaned on success and failure.
+Every preflight job runs on the local labelled self-hosted Windows runner; GitHub-hosted runners
+are not used. Authorization requires a successful exact-head CI run and verifies that the
+candidate preserved the trusted `.github/workflows/ci.yml` definition. The preflight then checks
+out candidate content as non-executed data, loads trusted policy/runtime from the pinned `main`
+workflow SHA, and prepares `owner-real-cf` in a fresh disposable TEST. Trusted steps run
+CREATEINFOBASE, `/LoadCfg`, `/UpdateDBCfg`, `/CheckConfig`, a hierarchical dump and integrity
+validation. Run-owned prepared source, TEST, runtime and diagnostics are cleaned on success and
+failure.
 
 The unpaid workflow has no provider secrets, paid broker or candidate benchmark model loop. PR
 feedback is limited to the exact candidate SHA, pass/fail, safe phase/category and run URL. Paid

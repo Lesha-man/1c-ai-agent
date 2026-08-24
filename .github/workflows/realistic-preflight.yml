@@ -7,6 +7,14 @@ on:
 permissions:
   contents: read
 
+env:
+  OPENAI_API_KEY: ''
+  DEEPSEEK_API_KEY: ''
+  OPENAI_PROXY_URL: ''
+  ONEC_PAID_MODEL_BROKER_URL: ''
+  PAID_PROXY_OPENAI_API_KEY: ''
+  PAID_PROXY_DEEPSEEK_API_KEY: ''
+
 concurrency:
   group: realistic-unpaid-preflight-${{ github.repository }}-${{ github.event.issue.number }}
   cancel-in-progress: false
@@ -16,8 +24,9 @@ jobs:
     if: >-
       github.event.issue.pull_request &&
       startsWith(github.event.comment.body, '/realistic-preflight ')
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, Windows, X64, onec, integration]
     permissions:
+      actions: read
       contents: read
       pull-requests: read
       issues: write
@@ -89,6 +98,46 @@ jobs:
               return;
             }
 
+            const [{ data: candidateCi }, { data: trustedCi }] = await Promise.all([
+              github.rest.repos.getContent({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                path: '.github/workflows/ci.yml',
+                ref: candidateSha,
+              }),
+              github.rest.repos.getContent({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                path: '.github/workflows/ci.yml',
+                ref: context.sha,
+              }),
+            ]);
+            if (Array.isArray(candidateCi) ||
+                Array.isArray(trustedCi) ||
+                candidateCi.sha !== trustedCi.sha) {
+              core.setFailed('Candidate must preserve the trusted CI workflow before private preflight.');
+              return;
+            }
+
+            const { data: ciRuns } = await github.rest.actions.listWorkflowRuns({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              workflow_id: 'ci.yml',
+              head_sha: candidateSha,
+              status: 'completed',
+              per_page: 100,
+            });
+            const exactHeadCiSucceeded = ciRuns.workflow_runs.some(
+              (run) =>
+                run.head_sha === candidateSha &&
+                run.status === 'completed' &&
+                run.conclusion === 'success'
+            );
+            if (!exactHeadCiSucceeded) {
+              core.setFailed('Exact-head CI must complete successfully before private preflight.');
+              return;
+            }
+
             const runUrl =
               `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`;
             await github.rest.issues.createComment({
@@ -108,35 +157,8 @@ jobs:
             core.setOutput('pr_number', String(prNumber));
             core.setOutput('trusted_sha', String(context.sha));
 
-  candidate_prepare:
-    needs: authorize
-    runs-on: windows-latest
-    permissions:
-      contents: read
-    env:
-      OPENAI_API_KEY: ''
-      DEEPSEEK_API_KEY: ''
-      OPENAI_PROXY_URL: ''
-      ONEC_PAID_MODEL_BROKER_URL: ''
-      PAID_PROXY_OPENAI_API_KEY: ''
-      PAID_PROXY_DEEPSEEK_API_KEY: ''
-    steps:
-      - name: Checkout exact candidate for isolated dependency preparation
-        uses: actions/checkout@v4
-        with:
-          ref: ${{ needs.authorize.outputs.candidate_sha }}
-          persist-credentials: false
-
-      - name: Install candidate dependencies without private source or paid credentials
-        shell: powershell
-        run: |
-          python -m pip install -e ".[dev]" -r .\integrations\onec_mcp\requirements.txt
-          if ($LASTEXITCODE -ne 0) {
-              throw "Benchmark dependency install failed."
-          }
-
   preflight:
-    needs: [authorize, candidate_prepare]
+    needs: authorize
     runs-on: [self-hosted, Windows, X64, onec, integration]
     timeout-minutes: 90
     permissions:
@@ -148,12 +170,6 @@ jobs:
       category: ${{ steps.result.outputs.category }}
     env:
       ONEC_BIN: 'C:\Program Files\1cv8\8.3.27.1644\bin'
-      OPENAI_API_KEY: ''
-      DEEPSEEK_API_KEY: ''
-      OPENAI_PROXY_URL: ''
-      ONEC_PAID_MODEL_BROKER_URL: ''
-      PAID_PROXY_OPENAI_API_KEY: ''
-      PAID_PROXY_DEEPSEEK_API_KEY: ''
     steps:
       - name: Remove stale trusted-policy checkout from previous self-hosted run
         id: stale_cleanup
@@ -536,9 +552,9 @@ jobs:
           "category=$category" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
 
   report:
-    needs: [authorize, candidate_prepare, preflight]
+    needs: [authorize, preflight]
     if: always() && needs.authorize.result == 'success'
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, Windows, X64, onec, integration]
     permissions:
       contents: read
       pull-requests: read
@@ -550,7 +566,6 @@ jobs:
           PR_NUMBER: ${{ needs.authorize.outputs.pr_number }}
           CANDIDATE_SHA: ${{ needs.authorize.outputs.candidate_sha }}
           TRUSTED_SHA: ${{ needs.authorize.outputs.trusted_sha }}
-          CANDIDATE_PREP_RESULT: ${{ needs.candidate_prepare.result }}
           PREFLIGHT_RESULT: ${{ needs.preflight.result }}
           PREFLIGHT_STATUS: ${{ needs.preflight.outputs.status }}
           PREFLIGHT_PHASE: ${{ needs.preflight.outputs.phase }}
@@ -596,10 +611,8 @@ jobs:
               pr.state === 'open' &&
               pr.head?.repo?.full_name === `${context.repo.owner}/${context.repo.repo}` &&
               pr.head?.sha === candidateSha;
-            const candidatePrepResult = String(process.env.CANDIDATE_PREP_RESULT ?? '');
             const allowedPhases = new Set([
               'complete',
-              'candidate-dependencies',
               'stale-policy-cleanup',
               'candidate-checkout',
               'trusted-policy-guard',
@@ -616,7 +629,6 @@ jobs:
             ]);
             const allowedCategories = new Set(['none', 'benchmark-environment']);
             const status =
-              candidatePrepResult === 'success' &&
               process.env.PREFLIGHT_RESULT === 'success' &&
               process.env.PREFLIGHT_STATUS === 'success' &&
               finalHeadCurrent &&
@@ -630,9 +642,6 @@ jobs:
               category = 'benchmark-environment';
             } else if (!finalHeadCurrent) {
               phase = 'head-recheck';
-              category = 'benchmark-environment';
-            } else if (candidatePrepResult !== 'success') {
-              phase = 'candidate-dependencies';
               category = 'benchmark-environment';
             } else {
               if (!allowedPhases.has(phase)) {
