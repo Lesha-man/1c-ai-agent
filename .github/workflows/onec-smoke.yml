@@ -5,6 +5,7 @@ on:
     branches: [main]
     paths:
       - ".github/workflows/onec-smoke.yml"
+      - ".github/workflows/realistic-preflight.yml"
       - "integrations/enterprise/**"
       - "integrations/onec_cli/**"
       - "integrations/onec_mcp/**"
@@ -18,6 +19,7 @@ on:
   pull_request:
     paths:
       - ".github/workflows/onec-smoke.yml"
+      - ".github/workflows/realistic-preflight.yml"
       - "integrations/enterprise/**"
       - "integrations/onec_cli/**"
       - "integrations/onec_mcp/**"

@@ -6,6 +6,7 @@ ROOT = Path(__file__).resolve().parents[2]
 WORKFLOW = ROOT / ".github" / "workflows" / "realistic-preflight.yml"
 VALIDATOR = ROOT / "scripts" / "ci" / "validate-private-realistic-preflight.ps1"
 PAID_WORKFLOW = ROOT / ".github" / "workflows" / "realistic-benchmark.yml"
+ONEC_WORKFLOW = ROOT / ".github" / "workflows" / "onec-smoke.yml"
 DOCS = ROOT / "docs" / "REALISTIC_BENCHMARK.md"
 
 
@@ -81,6 +82,8 @@ def test_preflight_jobs_are_local_and_candidate_ci_is_attested() -> None:
     assert "windows-latest" not in text
     assert text.count("runs-on: [self-hosted, Windows, X64, onec, integration]") == 3
     assert "candidate_prepare:" not in text
+    onec = ONEC_WORKFLOW.read_text(encoding="utf-8")
+    assert onec.count('- ".github/workflows/realistic-preflight.yml"') == 2
     assert "actions: read" in text
     assert "github.rest.repos.getContent" in text
     assert "path: '.github/workflows/ci.yml'" in text
