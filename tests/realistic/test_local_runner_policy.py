@@ -34,3 +34,20 @@ def test_realistic_workflow_changes_require_the_local_onec_gate() -> None:
     text = ONEC_SMOKE.read_text(encoding="utf-8")
 
     assert text.count('- ".github/workflows/realistic-benchmark.yml"') == 2
+
+
+def test_local_follow_up_validates_and_cleans_its_persistent_workspace() -> None:
+    text = WORKFLOW.read_text(encoding="utf-8")
+    follow_up = text[text.index("  follow-up-issues:") :]
+
+    prepare = follow_up.index("- name: Prepare clean trusted report destination")
+    download = follow_up.index("- name: Download sanitized realistic summary")
+    validate = follow_up.index("- name: Validate trusted report destination")
+    publish = follow_up.index("- name: Create bounded deduplicated follow-up Issues")
+    cleanup = follow_up.index("- name: Remove local trusted report")
+
+    assert prepare < download < validate < publish < cleanup
+    assert follow_up.count("Trusted report destination is outside GITHUB_WORKSPACE.") == 3
+    assert follow_up.count("[IO.FileAttributes]::ReparsePoint") >= 4
+    assert "Trusted report artifact must contain exactly one file." in follow_up
+    assert "if: always()" in follow_up[cleanup:]

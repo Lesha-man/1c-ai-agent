@@ -509,11 +509,70 @@ jobs:
     env:
       EXPECTED_CANDIDATE_SHA: ${{ inputs.product_ref }}
     steps:
+      - name: Prepare clean trusted report destination
+        shell: powershell
+        run: |
+          $ErrorActionPreference = "Stop"
+          $workspace = [IO.Path]::GetFullPath($env:GITHUB_WORKSPACE).TrimEnd('\')
+          $root = [IO.Path]::GetFullPath((Join-Path $workspace "trusted-report"))
+          $expected = $workspace + '\trusted-report'
+          if (-not [string]::Equals($root, $expected, [StringComparison]::OrdinalIgnoreCase)) {
+              throw "Trusted report destination is outside GITHUB_WORKSPACE."
+          }
+          if (Test-Path -LiteralPath $root) {
+              $item = Get-Item -LiteralPath $root -Force
+              if (-not $item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+                  throw "Refusing to clean unsafe trusted report destination."
+              }
+              $pending = New-Object System.Collections.Generic.Stack[string]
+              $pending.Push($root)
+              while ($pending.Count -gt 0) {
+                  $directory = $pending.Pop()
+                  foreach ($child in Get-ChildItem -LiteralPath $directory -Force) {
+                      if ($child.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+                          throw "Trusted report destination contains a reparse point."
+                      }
+                      if ($child.PSIsContainer) {
+                          $pending.Push($child.FullName)
+                      }
+                  }
+              }
+              Remove-Item -LiteralPath $root -Recurse -Force
+          }
+          New-Item -ItemType Directory -Path $root | Out-Null
+
       - name: Download sanitized realistic summary
         uses: actions/download-artifact@v4
         with:
           name: private-realistic-results-${{ github.run_id }}-${{ github.run_attempt }}
           path: trusted-report
+
+      - name: Validate trusted report destination
+        shell: powershell
+        run: |
+          $ErrorActionPreference = "Stop"
+          $workspace = [IO.Path]::GetFullPath($env:GITHUB_WORKSPACE).TrimEnd('\')
+          $root = [IO.Path]::GetFullPath((Join-Path $workspace "trusted-report"))
+          $expected = $workspace + '\trusted-report'
+          if (-not [string]::Equals($root, $expected, [StringComparison]::OrdinalIgnoreCase)) {
+              throw "Trusted report destination is outside GITHUB_WORKSPACE."
+          }
+          $item = Get-Item -LiteralPath $root -Force
+          if (-not $item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+              throw "Trusted report destination is unsafe."
+          }
+          $entries = @(Get-ChildItem -LiteralPath $root -Force -Recurse)
+          if ($entries.Count -ne 1) {
+              throw "Trusted report artifact must contain exactly one file."
+          }
+          $report = $entries[0]
+          if (
+              $report.PSIsContainer -or
+              ($report.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+              $report.Name -ne "trusted-realistic-summary.json"
+          ) {
+              throw "Trusted report artifact is unsafe."
+          }
 
       - name: Create bounded deduplicated follow-up Issues
         uses: actions/github-script@v7
@@ -581,3 +640,27 @@ jobs:
                 ].join('\n'),
               });
             }
+
+      - name: Remove local trusted report
+        if: always()
+        shell: powershell
+        run: |
+          $ErrorActionPreference = "Stop"
+          $workspace = [IO.Path]::GetFullPath($env:GITHUB_WORKSPACE).TrimEnd('\')
+          $root = [IO.Path]::GetFullPath((Join-Path $workspace "trusted-report"))
+          $expected = $workspace + '\trusted-report'
+          if (-not [string]::Equals($root, $expected, [StringComparison]::OrdinalIgnoreCase)) {
+              throw "Trusted report destination is outside GITHUB_WORKSPACE."
+          }
+          if (Test-Path -LiteralPath $root) {
+              $item = Get-Item -LiteralPath $root -Force
+              if (-not $item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+                  throw "Refusing to clean unsafe trusted report destination."
+              }
+              foreach ($child in Get-ChildItem -LiteralPath $root -Force -Recurse) {
+                  if ($child.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+                      throw "Trusted report destination contains a reparse point."
+                  }
+              }
+              Remove-Item -LiteralPath $root -Recurse -Force
+          }
