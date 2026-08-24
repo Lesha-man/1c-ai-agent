@@ -305,12 +305,19 @@ jobs:
             const prNumber = Number(process.env.PR_NUMBER);
             const candidateSha = String(process.env.CANDIDATE_SHA ?? '');
             const trustedSha = String(process.env.TRUSTED_SHA ?? '');
-            const { data: trustedBranch } = await github.rest.repos.getBranch({
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              branch: 'main',
-            });
+            const [{ data: repository }, { data: trustedBranch }] = await Promise.all([
+              github.rest.repos.get({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+              }),
+              github.rest.repos.getBranch({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                branch: 'main',
+              }),
+            ]);
             const trustedMainCurrent =
+              repository.default_branch === 'main' &&
               context.ref === 'refs/heads/main' &&
               trustedBranch.commit?.sha === trustedSha &&
               context.sha === trustedSha;

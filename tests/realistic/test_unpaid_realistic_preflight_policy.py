@@ -39,6 +39,8 @@ def test_preflight_is_owner_pr_comment_only_and_exact_head_bound() -> None:
     assert "trustedBranch.protected" not in text
     assert "trustedBranch.commit?.sha !== context.sha" in text
     assert "trustedMainCurrent" in text
+    assert text.count("repository.default_branch === 'main'") == 2
+    assert text.count("context.sha === trustedSha") == 2
     assert "Trusted main or PR head changed; private source access denied." in text
 
 
@@ -287,6 +289,8 @@ def test_preflight_pr_feedback_is_bounded_to_safe_fields() -> None:
     assert "trustedMainCurrent" in report
     assert "TRUSTED_SHA" in report
     assert "trustedBranch.commit?.sha === trustedSha" in report
+    assert "repository.default_branch === 'main'" in report
+    assert "context.sha === trustedSha" in report
     assert "github.rest.repos.getBranch" in report
     assert "phase = 'head-recheck'" in report
     assert "phase = 'candidate-dependencies'" in report
