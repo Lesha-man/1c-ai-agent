@@ -6,6 +6,7 @@ import os
 import re
 import shutil
 import stat
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -14,6 +15,9 @@ _EFFECTIVE_MANIFEST_SCHEMA_VERSION = 1
 _OWNERSHIP_MARKER = ".onec-ai-effective-extensions"
 _OWNERSHIP_VALUE = "onec-ai-effective-extensions-v1\n"
 _REPARSE_POINT = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
+_MAX_FINGERPRINT_ENTRIES = 100_000
+_MAX_FINGERPRINT_BYTES = 4 * 1024 * 1024 * 1024
+_HASH_CHUNK_BYTES = 1024 * 1024
 _IDENTIFIER = re.compile(r"[A-Za-zА-Яа-яЁё_][A-Za-zА-Яа-яЁё0-9_]{0,127}")
 _SHA256 = re.compile(r"[0-9a-f]{64}")
 _PROVENANCE_IDENTITY = re.compile(r"[A-Za-zА-Яа-яЁё0-9][A-Za-zА-Яа-яЁё0-9._:+-]{0,255}")
@@ -64,7 +68,7 @@ class ExistingExtensionInput:
             raise EffectiveConfigurationError(
                 "pre-existing extension safe mode cannot be disabled by this runtime"
             )
-        root = Path(os.path.abspath(self.source_root))
+        root = Path(os.path.realpath(os.path.abspath(self.source_root)))
         actual = source_tree_fingerprint(root)
         expected = actual if self.source_fingerprint is None else _digest(self.source_fingerprint)
         if actual != expected:
@@ -299,21 +303,38 @@ def cleanup_existing_extension_snapshot(destination: Path) -> None:
     shutil.rmtree(root)
 
 
-def source_tree_fingerprint(root: Path) -> str:
-    source = Path(os.path.abspath(root))
+def source_tree_fingerprint(
+    root: Path,
+    *,
+    cancelled: Callable[[], bool] | None = None,
+    max_entries: int = _MAX_FINGERPRINT_ENTRIES,
+    max_bytes: int = _MAX_FINGERPRINT_BYTES,
+) -> str:
+    if max_entries < 1 or max_bytes < 1:
+        raise EffectiveConfigurationError("extension fingerprint bounds must be positive")
+    source = Path(os.path.realpath(os.path.abspath(root)))
     if not _real_directory(source):
         raise EffectiveConfigurationError(
             f"extension source root must be an existing real directory: {source}"
         )
     records: list[str] = []
+    entries_seen = 0
+    bytes_seen = 0
     pending = [source]
     while pending:
+        _raise_if_fingerprint_cancelled(cancelled)
         directory = pending.pop()
         try:
             entries = sorted(os.scandir(directory), key=lambda item: item.name.casefold())
         except OSError as exc:
             raise EffectiveConfigurationError("extension source tree cannot be read") from exc
         for entry in entries:
+            _raise_if_fingerprint_cancelled(cancelled)
+            entries_seen += 1
+            if entries_seen > max_entries:
+                raise EffectiveConfigurationError(
+                    "extension source tree exceeds fingerprint entry limit"
+                )
             try:
                 info = entry.stat(follow_symlinks=False)
             except OSError as exc:
@@ -328,17 +349,38 @@ def source_tree_fingerprint(root: Path) -> str:
                 records.append(f"D|{relative}")
                 pending.append(path)
             elif stat.S_ISREG(info.st_mode):
+                digest = hashlib.sha256()
+                length = 0
                 try:
-                    data = path.read_bytes()
+                    with path.open("rb") as stream:
+                        while chunk := stream.read(_HASH_CHUNK_BYTES):
+                            _raise_if_fingerprint_cancelled(cancelled)
+                            length += len(chunk)
+                            bytes_seen += len(chunk)
+                            if bytes_seen > max_bytes:
+                                raise EffectiveConfigurationError(
+                                    "extension source tree exceeds fingerprint byte limit"
+                                )
+                            digest.update(chunk)
                 except OSError as exc:
                     raise EffectiveConfigurationError(
                         "extension source file cannot be read"
                     ) from exc
-                records.append(f"F|{relative}|{len(data)}|{hashlib.sha256(data).hexdigest()}")
+                if length != info.st_size:
+                    raise EffectiveConfigurationError(
+                        "extension source file changed during fingerprinting"
+                    )
+                records.append(f"F|{relative}|{length}|{digest.hexdigest()}")
             else:
                 raise EffectiveConfigurationError("extension source tree contains a non-file entry")
+    _raise_if_fingerprint_cancelled(cancelled)
     payload = "\n".join(sorted(records)).encode("utf-8")
     return hashlib.sha256(payload).hexdigest()
+
+
+def _raise_if_fingerprint_cancelled(cancelled: Callable[[], bool] | None) -> None:
+    if cancelled is not None and cancelled():
+        raise EffectiveConfigurationError("extension source fingerprinting was cancelled")
 
 
 def _copy_tree(source: Path, destination: Path) -> None:
@@ -371,10 +413,11 @@ def _copy_tree(source: Path, destination: Path) -> None:
                         "extension source tree contains an unsafe file"
                     )
                 target = target_dir / name
-                with target.open("xb") as stream:
-                    stream.write(child.read_bytes())
-                    stream.flush()
-                    os.fsync(stream.fileno())
+                with child.open("rb") as source_stream, target.open("xb") as target_stream:
+                    while chunk := source_stream.read(_HASH_CHUNK_BYTES):
+                        target_stream.write(chunk)
+                    target_stream.flush()
+                    os.fsync(target_stream.fileno())
     except BaseException:
         if destination.exists():
             shutil.rmtree(destination)
@@ -434,9 +477,13 @@ def _link_like(info: os.stat_result) -> bool:
 
 
 def _paths_overlap(left: Path, right: Path) -> bool:
-    left_abs = Path(os.path.abspath(left))
-    right_abs = Path(os.path.abspath(right))
-    return left_abs == right_abs or left_abs in right_abs.parents or right_abs in left_abs.parents
+    left_real = Path(os.path.realpath(os.path.abspath(left)))
+    right_real = Path(os.path.realpath(os.path.abspath(right)))
+    return (
+        left_real == right_real
+        or left_real in right_real.parents
+        or right_real in left_real.parents
+    )
 
 
 def _provenance_identity(value: str, label: str) -> str:

@@ -320,3 +320,24 @@ def test_settings_reject_existing_extension_source_inside_owned_runtime_paths(
             evidence,
             (extension,),
         )
+
+
+def test_settings_reject_base_alias_that_contains_extension_source(tmp_path: Path) -> None:
+    executable = tmp_path / "1cv8.exe"
+    executable.write_bytes(b"stub")
+    base = _source(tmp_path / "base-with-extension", "base")
+    extension = _extension(base / "existing-extension", "Existing", "extension")
+    alias = tmp_path / "base-alias"
+    try:
+        alias.symlink_to(base, target_is_directory=True)
+    except (OSError, NotImplementedError):
+        pytest.skip("directory symlink creation is unavailable")
+
+    with pytest.raises(ValueError, match="separate from the base source"):
+        DisposableOneCSettings(
+            executable,
+            alias,
+            tmp_path / "run",
+            tmp_path / "evidence",
+            (extension,),
+        )

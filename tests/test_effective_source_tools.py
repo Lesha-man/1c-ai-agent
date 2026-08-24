@@ -1,18 +1,26 @@
 from __future__ import annotations
 
 import hashlib
+import time
+from collections.abc import Callable
 from pathlib import Path
+from threading import Event
 from typing import cast
 
 import pytest
 
 from agent.discovery import DiscoveryEngine, DiscoveryRequest
 from integrations import effective_source as effective_source_module
-from integrations.effective_configuration import ExistingExtensionInput
+from integrations.effective_configuration import (
+    EffectiveConfigurationError,
+    ExistingExtensionInput,
+)
 from integrations.effective_source import EffectiveSourceTools
 from tools.onec import (
     CapabilityName,
+    FailureKind,
     OneCTools,
+    OperationControls,
     OperationResult,
     OperationScope,
     OperationStatus,
@@ -283,3 +291,36 @@ async def test_extension_search_accumulation_is_bounded_per_layer(
 
     assert result.succeeded
     assert captured == [100]
+
+
+@pytest.mark.asyncio
+async def test_fingerprint_timeout_stops_background_worker(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    tools, _, _ = _tools(tmp_path)
+    worker_stopped = Event()
+
+    def wait_for_cancel(
+        _root: Path,
+        *,
+        cancelled: Callable[[], bool] | None = None,
+        **_kwargs: object,
+    ) -> str:
+        assert cancelled is not None
+        while not cancelled():
+            time.sleep(0.001)
+        worker_stopped.set()
+        raise EffectiveConfigurationError("extension source fingerprinting was cancelled")
+
+    monkeypatch.setattr(effective_source_module, "source_tree_fingerprint", wait_for_cancel)
+
+    result = await tools.search_code(
+        "SharedSymbol",
+        OperationControls(timeout_seconds=0.02),
+    )
+
+    assert result.status is OperationStatus.FAILED
+    assert result.failure is not None
+    assert result.failure.kind is FailureKind.TIMEOUT
+    assert worker_stopped.wait(0.2)

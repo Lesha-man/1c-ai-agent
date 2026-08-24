@@ -194,3 +194,30 @@ def test_source_tree_rejects_symlink_when_platform_supports_it(tmp_path: Path) -
         pytest.skip("symlink creation is unavailable")
     with pytest.raises(EffectiveConfigurationError, match="link/reparse"):
         source_tree_fingerprint(source)
+
+
+def test_source_fingerprint_is_bounded_and_cancellable(tmp_path: Path) -> None:
+    source = _source(tmp_path / "bounded")
+
+    with pytest.raises(EffectiveConfigurationError, match="entry limit"):
+        source_tree_fingerprint(source, max_entries=1)
+    with pytest.raises(EffectiveConfigurationError, match="byte limit"):
+        source_tree_fingerprint(source, max_bytes=1)
+    with pytest.raises(EffectiveConfigurationError, match="cancelled"):
+        source_tree_fingerprint(source, cancelled=lambda: True)
+
+
+def test_extension_aliases_use_one_canonical_source_identity(tmp_path: Path) -> None:
+    source = _source(tmp_path / "shared")
+    alias = tmp_path / "alias"
+    try:
+        alias.symlink_to(source, target_is_directory=True)
+    except (OSError, NotImplementedError):
+        pytest.skip("directory symlink creation is unavailable")
+
+    direct = ExistingExtensionInput("Direct", source, "fixture:direct", "revision:direct")
+    through_alias = ExistingExtensionInput("Alias", alias, "fixture:alias", "revision:alias")
+
+    assert direct.source_root == through_alias.source_root
+    with pytest.raises(EffectiveConfigurationError, match="must not overlap"):
+        normalize_existing_extensions((direct, through_alias))

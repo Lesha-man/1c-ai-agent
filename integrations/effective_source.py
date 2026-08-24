@@ -5,8 +5,10 @@ import hashlib
 import os
 import stat
 from collections.abc import Sequence
+from contextlib import suppress
 from datetime import datetime
 from pathlib import Path
+from threading import Event
 from time import perf_counter
 from typing import cast
 
@@ -143,12 +145,19 @@ class EffectiveSourceTools:
                     perf_counter() - started,
                 ),
             )
+        stop = Event()
+        worker = asyncio.create_task(
+            asyncio.to_thread(self._search_extensions, query, controls, stop)
+        )
         try:
             extension_matches = await asyncio.wait_for(
-                asyncio.to_thread(self._search_extensions, query, controls),
+                asyncio.shield(worker),
                 timeout=remaining,
             )
         except TimeoutError:
+            stop.set()
+            with suppress(BaseException):
+                await worker
             return cast(
                 OperationResult[tuple[SearchMatch, ...]],
                 _failure(
@@ -160,7 +169,12 @@ class EffectiveSourceTools:
                     perf_counter() - started,
                 ),
             )
-        except _EffectiveSearchCancelled:
+        except asyncio.CancelledError:
+            stop.set()
+            with suppress(BaseException):
+                await worker
+            raise
+        except _EffectiveSourceCancelled:
             return cast(
                 OperationResult[tuple[SearchMatch, ...]],
                 _failure(
@@ -247,12 +261,26 @@ class EffectiveSourceTools:
                 ),
             )
         extension, relative = resolved
+        stop = Event()
+        worker = asyncio.create_task(
+            asyncio.to_thread(
+                self._read_extension,
+                extension,
+                relative,
+                path,
+                controls,
+                stop,
+            )
+        )
         try:
             snapshot = await asyncio.wait_for(
-                asyncio.to_thread(self._read_extension, extension, relative, path),
+                asyncio.shield(worker),
                 timeout=remaining,
             )
         except TimeoutError:
+            stop.set()
+            with suppress(BaseException):
+                await worker
             return cast(
                 OperationResult[TextSnapshot],
                 _failure(
@@ -263,6 +291,24 @@ class EffectiveSourceTools:
                     "effective source read exceeded its timeout/deadline",
                     perf_counter() - started,
                     scope=scope,
+                ),
+            )
+        except asyncio.CancelledError:
+            stop.set()
+            with suppress(BaseException):
+                await worker
+            raise
+        except _EffectiveSourceCancelled:
+            return OperationResult(
+                CapabilityName.READ_TEXT,
+                OperationStatus.CANCELLED,
+                perf_counter() - started,
+                scope,
+                failure=OperationFailure(
+                    FailureKind.CANCELLED,
+                    "effective source read was cancelled",
+                    Retryability.NEVER,
+                    MutationState.NOT_MUTATED,
                 ),
             )
         except EffectiveConfigurationError as exc:
@@ -415,11 +461,12 @@ class EffectiveSourceTools:
         self,
         query: str,
         controls: OperationControls,
+        stop: Event,
     ) -> tuple[SearchMatch, ...]:
         needle = query.casefold()
         if not needle:
             return ()
-        self._verify_extensions()
+        self._verify_extensions(controls, stop)
         matches: list[SearchMatch] = []
         files_seen = 0
         bytes_seen = 0
@@ -427,8 +474,8 @@ class EffectiveSourceTools:
             root = extension.source_root
             layer_matches = 0
             for current, directories, filenames in os.walk(root, followlinks=False):
-                if controls.cancellation is not None and controls.cancellation.is_cancelled:
-                    raise _EffectiveSearchCancelled
+                if _worker_cancelled(controls, stop):
+                    raise _EffectiveSourceCancelled
                 current_path = Path(current)
                 _assert_real_directory(current_path)
                 directories.sort(key=str.casefold)
@@ -436,6 +483,8 @@ class EffectiveSourceTools:
                 for name in list(directories):
                     _assert_real_directory(current_path / name)
                 for name in filenames:
+                    if _worker_cancelled(controls, stop):
+                        raise _EffectiveSourceCancelled
                     path = current_path / name
                     if path.suffix.casefold() not in _SEARCH_SUFFIXES:
                         continue
@@ -470,7 +519,7 @@ class EffectiveSourceTools:
                             layer_matches += 1
                             if layer_matches >= _MAX_SEARCH_RESULTS:
                                 break
-        self._verify_extensions()
+        self._verify_extensions(controls, stop)
         return tuple(matches)
 
     def _read_extension(
@@ -478,8 +527,10 @@ class EffectiveSourceTools:
         extension: ExistingExtensionInput,
         relative: SourcePath,
         logical: SourcePath,
+        controls: OperationControls,
+        stop: Event,
     ) -> TextSnapshot:
-        self._verify_extensions()
+        self._verify_extensions(controls, stop)
         root = extension.source_root
         target = Path(os.path.abspath(root / Path(relative.value)))
         if target == root or not target.is_relative_to(root):
@@ -501,25 +552,39 @@ class EffectiveSourceTools:
             raise EffectiveConfigurationError(
                 "immutable extension source file cannot be read as UTF-8"
             ) from exc
-        self._verify_extensions()
+        self._verify_extensions(controls, stop)
         return TextSnapshot(logical, content, hashlib.sha256(data).hexdigest())
 
-    def _verify_extensions(self) -> None:
+    def _verify_extensions(self, controls: OperationControls, stop: Event) -> None:
         for extension in self._extensions:
             expected = extension.source_fingerprint
             if expected is None:
                 raise EffectiveConfigurationError(
                     f"pre-existing extension '{extension.name}' has no source fingerprint"
                 )
-            actual = source_tree_fingerprint(extension.source_root)
+            try:
+                actual = source_tree_fingerprint(
+                    extension.source_root,
+                    cancelled=lambda: _worker_cancelled(controls, stop),
+                )
+            except EffectiveConfigurationError:
+                if _worker_cancelled(controls, stop):
+                    raise _EffectiveSourceCancelled from None
+                raise
             if actual != expected:
                 raise EffectiveConfigurationError(
                     f"pre-existing extension '{extension.name}' immutable source changed"
                 )
 
 
-class _EffectiveSearchCancelled(RuntimeError):
+class _EffectiveSourceCancelled(RuntimeError):
     pass
+
+
+def _worker_cancelled(controls: OperationControls, stop: Event) -> bool:
+    return stop.is_set() or (
+        controls.cancellation is not None and controls.cancellation.is_cancelled
+    )
 
 
 def _fair_bounded_matches(

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import sys
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -278,3 +279,21 @@ def test_loader_accepts_sanitized_multiple_extension_manifest(tmp_path: Path) ->
     loaded = load_local_runtime_config(config_path)
     assert [item.name for item in loaded.preexisting_extensions] == ["Alpha", "Beta"]
     assert loaded.task_paths("task-12345678").effective_extension_source_root is not None
+
+
+def test_dependency_alias_cannot_hide_extension_source_overlap(tmp_path: Path) -> None:
+    extension = ExistingExtensionInput(
+        "Existing",
+        _source(tmp_path / "private-extension"),
+        "fixture:existing",
+        "revision:existing",
+    )
+    config = _config(tmp_path / "runtime", (extension,))
+    alias = tmp_path / "dependency-alias"
+    try:
+        alias.symlink_to(extension.source_root, target_is_directory=True)
+    except (OSError, NotImplementedError):
+        pytest.skip("directory symlink creation is unavailable")
+
+    with pytest.raises(LocalRuntimeConfigError, match="MCP dependency root"):
+        replace(config, mcp_root=alias)
