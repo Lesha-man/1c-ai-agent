@@ -84,9 +84,7 @@ def test_private_cf_createinfobase_evidence_cannot_prevent_owned_cleanup() -> No
     result_sanitize = helper.index(
         "$script:createNative = Get-SanitizedCreateInfobaseResult $script:createNativeRaw"
     )
-    log_read = helper.index(
-        "$script:createLogTail = Get-SanitizedCreateInfobaseLogTail"
-    )
+    log_read = helper.index("$script:createLogTail = Get-SanitizedCreateInfobaseLogTail")
     assert result_read < result_sanitize < log_read
     assert '$script:createNativeRaw = "<unavailable>"' in helper
     assert '$script:createNative = "<unavailable>"' in helper
