@@ -49,15 +49,38 @@ def test_preflight_is_owner_pr_comment_only_and_exact_head_bound() -> None:
     assert "Trusted main or PR head changed; private source access denied." in text
 
 
-def test_preflight_publishes_run_url_before_private_windows_job() -> None:
+def test_preflight_publishes_discoverable_status_before_fallible_authorization() -> None:
     text = _workflow()
-    authorize = text.index("Authorize exact current PR head and publish run URL")
-    start_comment = text.index("REALISTIC_UNPAID_PREFLIGHT_START")
-    windows_job = text.index("  preflight:")
+    authorize = text.index(
+        "Authorize exact current PR head and publish discoverable run status"
+    )
+    owner_guard = text.index(
+        "context.payload.comment?.user?.login !== context.repo.owner", authorize
+    )
+    pending_status = text.index("publishStatus('pending'", owner_guard)
+    pr_lookup = text.index("github.rest.pulls.get", pending_status)
+    main_lookup = text.index("github.rest.repos.get", pr_lookup)
+    ci_attestation = text.index("github.rest.actions.listWorkflowRuns", main_lookup)
+    windows_job = text.index("  preflight:", ci_attestation)
     private_source = text.index("- name: Prepare sole realistic source from owner CF")
-    assert authorize < start_comment < windows_job < private_source
+    assert (
+        authorize
+        < owner_guard
+        < pending_status
+        < pr_lookup
+        < main_lookup
+        < ci_attestation
+        < windows_job
+        < private_source
+    )
     assert "actions/runs/${context.runId}" in text
-    assert "Candidate: \\`${candidateSha}\\`" in text
+    assert text.count("github.rest.repos.createCommitStatus") == 2
+    assert text.count("statuses: write") == 2
+    assert "target_url: runUrl" in text
+    assert "context: statusContext" in text
+    assert text.count("publishStatus('error'") == 2
+    assert "github.rest.issues.createComment" not in text
+    assert "issues: write" not in text
 
 
 def test_preflight_has_no_paid_or_provider_secret_boundary() -> None:
@@ -73,7 +96,6 @@ def test_preflight_has_no_paid_or_provider_secret_boundary() -> None:
     assert text.count("\n  ONEC_PAID_MODEL_BROKER_URL: ''") == 1
     assert text.count("\n  PAID_PROXY_OPENAI_API_KEY: ''") == 1
     assert text.count("\n  PAID_PROXY_DEEPSEEK_API_KEY: ''") == 1
-    assert "No paid model/provider call is part of this workflow." in text
 
 
 def test_preflight_jobs_are_local_and_candidate_ci_is_attested() -> None:
@@ -280,10 +302,9 @@ def test_preflight_validates_materialized_infobase_source_and_runtime_contract()
     assert "Prepared private source changed during unpaid validation." in text
 
 
-def test_preflight_pr_feedback_is_bounded_to_safe_fields() -> None:
+def test_preflight_commit_status_feedback_is_bounded_to_safe_fields() -> None:
     text = _workflow()
     report = text[text.index("  report:") :]
-    assert "REALISTIC_UNPAID_PREFLIGHT_RESULT" in report
     assert "PREFLIGHT_STATUS" in report
     assert "PREFLIGHT_PHASE" in report
     assert "PREFLIGHT_CATEGORY" in report
@@ -302,8 +323,13 @@ def test_preflight_pr_feedback_is_bounded_to_safe_fields() -> None:
     assert "github.rest.repos.getBranch" in report
     assert "phase = 'head-recheck'" in report
     assert "candidate-dependencies" not in report
-    assert "Candidate: \\`${candidateSha}\\`" in report
-    assert "Run: ${runUrl}" in report
+    assert "const state = status === 'success' ? 'success' : 'failure'" in report
+    assert "const description = `phase=${phase}; category=${category}`" in report
+    assert "github.rest.repos.createCommitStatus" in report
+    assert "sha: candidateSha" in report
+    assert "target_url: runUrl" in report
+    assert "context: 'realistic-preflight/local'" in report
+    assert "github.rest.issues.createComment" not in report
     assert "cf_sha256" not in report
     assert "PRIVATE_CF_PATH" not in report
     assert "source_root" not in report
@@ -318,4 +344,5 @@ def test_unpaid_preflight_documentation_stays_in_allowed_scope() -> None:
     assert "successful exact-head ci" in text
     assert "local labelled self-hosted windows runner" in text
     assert "no provider secrets" in text
-    assert "exact candidate sha, pass/fail, safe phase/category and run url" in text
+    assert "candidate commit exposes the run url" in text
+    assert "same `realistic-preflight/local` status with only pass/fail" in text

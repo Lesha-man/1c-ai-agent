@@ -25,7 +25,11 @@ CREATEINFOBASE, `/LoadCfg`, `/UpdateDBCfg`, `/CheckConfig`, a hierarchical dump 
 validation. Run-owned prepared source, TEST, runtime and diagnostics are cleaned on success and
 failure.
 
-The unpaid workflow has no provider secrets, paid broker or candidate benchmark model loop. PR
-feedback is limited to the exact candidate SHA, pass/fail, safe phase/category and run URL. Paid
-execution remains a separate explicitly owner-authorized `Realistic 1C Paid Benchmark` dispatch
-with its existing budget bounds.
+The unpaid workflow has no provider secrets, paid broker or candidate benchmark model loop. As
+soon as local authorization begins, a pending status on the candidate commit exposes the run URL
+before fallible PR, default-branch and CI attestation calls. Authorization errors and the final
+report update the same `realistic-preflight/local` status with only pass/fail, safe phase/category
+and run URL. This avoids making PR-comment permission a prerequisite for local execution and lets
+coding agents discover the run from the already-known candidate SHA. Paid execution remains a
+separate explicitly owner-authorized `Realistic 1C Paid Benchmark` dispatch with its existing
+budget bounds.
