@@ -5,6 +5,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 WORKFLOW = ROOT / ".github" / "workflows" / "realistic-benchmark.yml"
+ONEC_SMOKE = ROOT / ".github" / "workflows" / "onec-smoke.yml"
 LOCAL_RUNNER = "runs-on: [self-hosted, Windows, X64, onec, integration]"
 
 
@@ -27,3 +28,9 @@ def test_follow_up_write_permission_remains_isolated_from_paid_job() -> None:
     assert "issues: write" not in realistic
     assert follow_up.count("issues: write") == 1
     assert "needs: realistic" in follow_up
+
+
+def test_realistic_workflow_changes_require_the_local_onec_gate() -> None:
+    text = ONEC_SMOKE.read_text(encoding="utf-8")
+
+    assert text.count('- ".github/workflows/realistic-benchmark.yml"') == 2
