@@ -1,7 +1,10 @@
 from __future__ import annotations
 
 import hashlib
+from collections.abc import Callable
 from dataclasses import dataclass
+
+from tools.onec import SourcePath
 
 from .context_windows import source_windows
 from .model import (
@@ -14,6 +17,7 @@ from .model import (
 from .ranking import CandidateAccumulator
 
 _TOKEN_BYTES_ESTIMATE = 4
+SourceProvenanceResolver = Callable[[SourcePath], tuple[str, str]]
 
 
 @dataclass(slots=True)
@@ -55,6 +59,7 @@ def assemble_context(
     source_origin: str,
     source_revision: str,
     truncation: set[str],
+    source_provenance: SourceProvenanceResolver | None = None,
 ) -> tuple[tuple[DiscoverySnippet, ...], int, int]:
     state = ContextBudgetState(budget)
     snippets: list[DiscoverySnippet] = []
@@ -63,6 +68,12 @@ def assemble_context(
         content = snapshots.get(candidate.source_path.value)
         if content is None:
             continue
+        origin, revision = _source_identity(
+            candidate.source_path,
+            source_origin,
+            source_revision,
+            source_provenance,
+        )
         for excerpt, line_start, line_end in source_windows(
             content, candidate.lines, budget.context_lines
         ):
@@ -74,8 +85,8 @@ def assemble_context(
             if was_truncated:
                 line_end = min(line_end, line_start + bounded.count("\n"))
             provenance = DiscoveryProvenance(
-                source_origin,
-                source_revision,
+                origin,
+                revision,
                 candidate.source_path.value,
                 digests[candidate.source_path.value],
                 line_start,
@@ -148,6 +159,22 @@ def primary_reason(candidate: CandidateAccumulator) -> str:
 
 def external_sort_key(item: DiscoveryExternalContext) -> tuple[str, str, str]:
     return item.kind.value, item.context_id, item.provenance.path
+
+
+def _source_identity(
+    path: SourcePath,
+    default_origin: str,
+    default_revision: str,
+    resolver: SourceProvenanceResolver | None,
+) -> tuple[str, str]:
+    if resolver is None:
+        return default_origin, default_revision
+    origin, revision = resolver(path)
+    origin = origin.strip()
+    revision = revision.strip()
+    if not origin or not revision:
+        raise ValueError("resolved discovery source provenance must be explicit")
+    return origin, revision
 
 
 def _bounded_external_provenance(

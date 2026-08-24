@@ -22,10 +22,10 @@ from agent.state import (
 )
 from integrations import local_runtime
 from integrations.disposable_onec import DisposableOneCEnvironment
+from integrations.effective_source import EffectiveSourceTools
 from integrations.local_runtime import _EnvironmentBindings, _LocalRecovery
 from integrations.local_runtime_config import LocalRuntimeConfig, LocalTaskPaths
 from integrations.onec_cli import OneCCliAdapter
-from integrations.onec_mcp import OneCMcpTools
 from integrations.runtime_tools import ProductOneCTools
 from tests.executor_test_support import NOW, ORIGINAL, PATH, UPDATED, FakeWorkspace, _state_and_plan
 from tools.onec import CapabilityName, FailureKind, Retryability
@@ -154,7 +154,7 @@ async def test_local_reconciler_recreates_test_and_records_unknown_resolution(
     new_mcp = _FakeMcp()
     new_cli = _FakeCli()
     replacement = _EnvironmentBindings(
-        cast(OneCMcpTools, new_mcp),
+        cast(EffectiveSourceTools, new_mcp),
         cast(OneCCliAdapter, new_cli),
     )
     monkeypatch.setattr(local_runtime, "_build_onec_bindings", lambda *_args: replacement)
@@ -170,7 +170,7 @@ async def test_local_reconciler_recreates_test_and_records_unknown_resolution(
         ),
         cast(Workspace, workspace),
         _EnvironmentBindings(
-            cast(OneCMcpTools, old_mcp),
+            cast(EffectiveSourceTools, old_mcp),
             cast(OneCCliAdapter, _FakeCli()),
         ),
     )

@@ -46,6 +46,15 @@ from .cc_1c_skills import SkillCatalog
 from .cc_1c_skills.forms import PinnedFormEditor
 from .cc_1c_skills.metadata import PinnedMetadataEditor
 from .disposable_onec import DisposableOneCEnvironment, DisposableOneCSettings
+from .effective_configuration import (
+    EffectiveConfigurationError,
+    ExistingExtensionInput,
+    cleanup_existing_extension_snapshot,
+    prepare_existing_extension_snapshot,
+    reopen_existing_extension_snapshot,
+    source_tree_fingerprint,
+)
+from .effective_source import EffectiveSourceTools
 from .enterprise import (
     EnterpriseAcceptanceAdapter,
     LocalCc1cWebTestBackend,
@@ -73,7 +82,7 @@ class LocalRuntimeError(RuntimeError):
 
 @dataclass(slots=True)
 class _EnvironmentBindings:
-    mcp: OneCMcpTools
+    mcp: EffectiveSourceTools
     cli: OneCCliAdapter
 
 
@@ -97,7 +106,7 @@ class _LocalRecovery(InterruptedRunRecovery):
         self._bindings = bindings
 
     @property
-    def mcp(self) -> OneCMcpTools:
+    def mcp(self) -> EffectiveSourceTools:
         return self._bindings.mcp
 
     async def recover_disposable_environment(
@@ -316,6 +325,7 @@ class LocalRuntimeSession:
         if self.environment.settings.run_root.exists():
             self.environment.cleanup()
         self.workspace.cleanup()
+        _cleanup_effective_extension_snapshot(self.paths)
 
     async def close(self) -> None:
         errors: list[tuple[str, Exception]] = []
@@ -382,6 +392,10 @@ def create_new_local_session(
             workspace.cleanup()
         except Exception as cleanup_exc:  # noqa: BLE001
             exc.add_note(f"workspace cleanup also failed: {type(cleanup_exc).__name__}")
+        try:
+            _cleanup_effective_extension_snapshot(paths)
+        except Exception as cleanup_exc:  # noqa: BLE001
+            exc.add_note(f"effective-extension cleanup also failed: {type(cleanup_exc).__name__}")
         raise
 
 
@@ -421,6 +435,45 @@ def _build_session(
     initialized: bool,
     store: TaskRunStore | None = None,
 ) -> LocalRuntimeSession:
+    effective_extensions, created_snapshot = _materialize_effective_runtime_extensions(
+        config,
+        paths,
+        initialized=initialized,
+    )
+    try:
+        return _build_effective_session(
+            config,
+            paths,
+            task_id=task_id,
+            goal=goal,
+            workspace=workspace,
+            effective_extensions=effective_extensions,
+            initialized=initialized,
+            store=store,
+        )
+    except BaseException as exc:
+        if created_snapshot:
+            try:
+                _cleanup_effective_extension_snapshot(paths)
+            except Exception as cleanup_exc:  # noqa: BLE001
+                exc.add_note(
+                    "effective-extension cleanup after session build also failed: "
+                    + type(cleanup_exc).__name__
+                )
+        raise
+
+
+def _build_effective_session(
+    config: LocalRuntimeConfig,
+    paths: LocalTaskPaths,
+    *,
+    task_id: str,
+    goal: str,
+    workspace: ResumableFilesystemWorkspace,
+    effective_extensions: tuple[ExistingExtensionInput, ...],
+    initialized: bool,
+    store: TaskRunStore | None = None,
+) -> LocalRuntimeSession:
     executable, reason = resolve_onec_executable(config.onec_executable)
     if executable is None:
         raise LocalRuntimeError(reason or "1C executable is not configured")
@@ -442,6 +495,7 @@ def _build_session(
             workspace.root,
             paths.onec_run_root,
             paths.evidence_root / "bootstrap",
+            effective_extensions,
         )
     )
     bindings = _build_onec_bindings(config, paths, workspace, environment)
@@ -481,6 +535,7 @@ def _build_session(
             tools,
             source_revision=config.source_revision,
             source_origin=config.source_origin,
+            source_provenance=bindings.mcp.source_provenance,
         ),
         Planner(model, tools, metadata_tools=metadata),
         InitialEditAuthor(model, workspace),
@@ -514,6 +569,65 @@ def _build_session(
     )
 
 
+def _materialize_effective_runtime_extensions(
+    config: LocalRuntimeConfig,
+    paths: LocalTaskPaths,
+    *,
+    initialized: bool,
+) -> tuple[tuple[ExistingExtensionInput, ...], bool]:
+    root = paths.effective_extension_source_root
+    if root is None:
+        if config.preexisting_extensions:
+            raise LocalRuntimeError(
+                "local task paths do not define an effective-extension snapshot root"
+            )
+        return (), False
+
+    if not config.preexisting_extensions:
+        if root.exists() or root.is_symlink():
+            raise LocalRuntimeError(
+                "effective-extension snapshot exists but the configured manifest is empty"
+            )
+        return (), False
+
+    for extension in config.preexisting_extensions:
+        expected = extension.source_fingerprint
+        if expected is None:
+            raise LocalRuntimeError(
+                f"pre-existing extension '{extension.name}' has no source fingerprint"
+            )
+        try:
+            actual = source_tree_fingerprint(extension.source_root)
+        except EffectiveConfigurationError as exc:
+            raise LocalRuntimeError(
+                f"pre-existing extension '{extension.name}' source is unavailable or unsafe"
+            ) from exc
+        if actual != expected:
+            raise LocalRuntimeError(
+                f"pre-existing extension '{extension.name}' source changed since configuration capture"
+            )
+
+    try:
+        prepared = (
+            reopen_existing_extension_snapshot(config.preexisting_extensions, root)
+            if initialized
+            else prepare_existing_extension_snapshot(config.preexisting_extensions, root)
+        )
+    except EffectiveConfigurationError as exc:
+        action = "reopen" if initialized else "capture"
+        raise LocalRuntimeError(
+            f"could not {action} immutable effective-extension snapshot: {exc}"
+        ) from exc
+    return prepared, not initialized
+
+
+def _cleanup_effective_extension_snapshot(paths: LocalTaskPaths) -> None:
+    root = paths.effective_extension_source_root
+    if root is None or not (root.exists() or root.is_symlink()):
+        return
+    cleanup_existing_extension_snapshot(root)
+
+
 def _effective_runtime_identity(
     config: LocalRuntimeConfig,
     onec_executable: Path,
@@ -536,7 +650,7 @@ def _build_onec_bindings(
     executable, reason = resolve_onec_executable(config.onec_executable)
     if executable is None:
         raise LocalRuntimeError(reason or "1C executable is not configured")
-    mcp = OneCMcpTools(
+    base_mcp = OneCMcpTools(
         OneCMcpSettings(
             upstream_root=config.mcp_root,
             python_executable=config.python_executable,
@@ -547,6 +661,12 @@ def _build_onec_bindings(
             disposable_test_infobase=environment.infobase_path,
         ),
         source_revision=config.source_revision,
+    )
+    mcp = EffectiveSourceTools(
+        base_mcp,
+        extensions=environment.settings.preexisting_extensions,
+        base_origin=config.source_origin,
+        base_revision=config.source_revision,
     )
     cli = OneCCliAdapter(
         OneCCliSettings(

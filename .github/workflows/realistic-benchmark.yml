@@ -187,17 +187,22 @@ jobs:
           from pathlib import Path
 
           import integrations
-          from integrations.cc_1c_skills.bootstrap import materialize as materialize_skills
-          from integrations.onec_mcp.bootstrap import materialize as materialize_mcp
+          from integrations.cc_1c_skills import bootstrap as skills_bootstrap
+          from integrations.onec_mcp import bootstrap as mcp_bootstrap
 
           trusted = Path.cwd().resolve()
-          imported = Path(integrations.__file__).resolve()
-          if trusted not in imported.parents:
-              raise SystemExit("trusted dependency bootstrap imported candidate code")
-          materialize_mcp(Path(os.environ["TRUSTED_MCP_ROOT"]))
-          materialize_skills(Path(os.environ["TRUSTED_SKILLS_ROOT"]))
+          for label, module in (
+              ("integrations package", integrations),
+              ("1C MCP bootstrap", mcp_bootstrap),
+              ("cc-1c-skills bootstrap", skills_bootstrap),
+          ):
+              location = getattr(module, "__file__", None)
+              if not isinstance(location, str) or trusted not in Path(location).resolve().parents:
+                  raise SystemExit(f"trusted dependency bootstrap imported candidate {label}")
+          mcp_bootstrap.materialize(Path(os.environ["TRUSTED_MCP_ROOT"]))
+          skills_bootstrap.materialize(Path(os.environ["TRUSTED_SKILLS_ROOT"]))
           '@
-          $bootstrap | python -
+          $bootstrap | python -S -
           if ($LASTEXITCODE -ne 0) {
               throw "Trusted dependency materialization failed."
           }
@@ -260,6 +265,66 @@ jobs:
           "PRIVATE_CF_PREP_ROOT=$prep" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           "PRIVATE_REALISTIC_EVIDENCE=$evidence" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
+          $effectiveOwnerManifest = 'C:\1c-ai-sources\effective-extensions.json'
+          $effectivePrepared = Join-Path $prep "private-effective-prepared-local.json"
+          $effectiveConfig = Join-Path $env:PRIVATE_REALISTIC_RUNTIME_ROOT "runtime.effective.json"
+          $effectiveProfile = "base-only"
+          $extensionCount = 0
+          if (Test-Path -LiteralPath $effectiveOwnerManifest) {
+              if (-not (Test-Path -LiteralPath $effectiveOwnerManifest -PathType Leaf)) {
+                  throw "Trusted effective extension manifest path is not a file."
+              }
+              & .\.trusted-policy\scripts\ci\prepare-private-effective-extensions.ps1 `
+                  -PreparedManifest $manifest `
+                  -ExtensionsManifest $effectiveOwnerManifest `
+                  -OutputManifest $effectivePrepared
+              & python -S .\.trusted-policy\scripts\ci\private_effective_runtime.py materialize `
+                  --base-config $env:PRIVATE_REALISTIC_CONFIG `
+                  --prepared-manifest $manifest `
+                  --effective-manifest $effectivePrepared `
+                  --output-config $effectiveConfig
+              if ($LASTEXITCODE -ne 0) {
+                  throw "Trusted effective runtime materialization failed."
+              }
+              & python -S .\.trusted-policy\scripts\ci\private_effective_runtime.py validate `
+                  --runtime-config $effectiveConfig `
+                  --prepared-manifest $manifest `
+                  --effective-manifest $effectivePrepared
+              if ($LASTEXITCODE -ne 0) {
+                  throw "Trusted effective runtime validation failed."
+              }
+              $effectiveSummary = Get-Content -LiteralPath $effectivePrepared -Raw | ConvertFrom-Json
+              if ([string]$effectiveSummary.profile -ne "owner-real-effective-v1") {
+                  throw "Prepared effective summary provenance is not trusted."
+              }
+              $effectiveProfile = [string]$effectiveSummary.profile
+              $extensionCount = @($effectiveSummary.extensions).Count
+              if ($extensionCount -lt 1 -or $extensionCount -gt 16) {
+                  throw "Prepared effective summary extension count is outside policy."
+              }
+          }
+          else {
+              & python -S .\.trusted-policy\scripts\ci\private_effective_runtime.py materialize `
+                  --base-config $env:PRIVATE_REALISTIC_CONFIG `
+                  --prepared-manifest $manifest `
+                  --output-config $effectiveConfig
+              if ($LASTEXITCODE -ne 0) {
+                  throw "Trusted base-only runtime materialization failed."
+              }
+              & python -S .\.trusted-policy\scripts\ci\private_effective_runtime.py validate `
+                  --runtime-config $effectiveConfig `
+                  --prepared-manifest $manifest
+              if ($LASTEXITCODE -ne 0) {
+                  throw "Trusted base-only runtime validation failed."
+              }
+          }
+          "PRIVATE_EFFECTIVE_PROFILE=$effectiveProfile" |
+              Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "PRIVATE_EFFECTIVE_EXTENSION_COUNT=$extensionCount" |
+              Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "PRIVATE_REALISTIC_CONFIG=$effectiveConfig" |
+              Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
       - name: Run candidate through trusted private-source broker
         shell: powershell
         env:
@@ -277,17 +342,53 @@ jobs:
           NO_PROXY: ''
         run: |
           $ErrorActionPreference = "Stop"
+          $preparedManifest = $env:PRIVATE_CF_PREP_MANIFEST
+          $configPath = $env:PRIVATE_REALISTIC_CONFIG
+          $evidenceRoot = $env:PRIVATE_REALISTIC_EVIDENCE
+          $effectiveProfile = [string]$env:PRIVATE_EFFECTIVE_PROFILE
+          $extensionCount = 0
+          if (
+              [string]::IsNullOrWhiteSpace($effectiveProfile) -or
+              -not [int]::TryParse(
+                  [string]$env:PRIVATE_EFFECTIVE_EXTENSION_COUNT,
+                  [ref]$extensionCount
+              )
+          ) {
+              throw "Sanitized effective runner provenance is unavailable."
+          }
+          $env:PRIVATE_CF_PREP_MANIFEST = $null
+          $env:PRIVATE_CF_PREP_ROOT = $null
+          $env:PRIVATE_REALISTIC_RUNTIME_ROOT = $null
+          $env:PRIVATE_REALISTIC_CONFIG = $null
+          $env:PRIVATE_REALISTIC_EVIDENCE = $null
+          $env:PRIVATE_EFFECTIVE_PROFILE = $null
+          $env:PRIVATE_EFFECTIVE_EXTENSION_COUNT = $null
           & .\.trusted-policy\scripts\ci\run-private-realistic-paid.ps1 `
               -CandidateRoot .\candidate `
-              -ConfigPath $env:PRIVATE_REALISTIC_CONFIG `
+              -ConfigPath $configPath `
               -ProductCommit $env:PRODUCT_COMMIT `
-              -PreparedManifest $env:PRIVATE_CF_PREP_MANIFEST `
-              -EvidenceRoot $env:PRIVATE_REALISTIC_EVIDENCE `
+              -PreparedManifest $preparedManifest `
+              -EvidenceRoot $evidenceRoot `
               -MaxModelTurns ([int64]$env:MODEL_TURNS) `
               -MaxPaidInputTokens ([int64]$env:PAID_INPUT) `
               -MaxPaidOutputTokens ([int64]$env:PAID_OUTPUT) `
+              -EffectiveProfile $effectiveProfile `
+              -ExtensionCount $extensionCount `
               -InputTokenAllowancePerCall ([int64]$env:INPUT_PER_CALL) `
               -OutputTokenAllowancePerCall ([int64]$env:OUTPUT_PER_CALL)
+
+      - name: Ensure prepared private CF run cleanup
+        if: always() && env.PRIVATE_CF_PREP_MANIFEST != ''
+        shell: powershell
+        run: |
+          $ErrorActionPreference = "Stop"
+          if (-not (Test-Path -LiteralPath $env:PRIVATE_CF_PREP_MANIFEST -PathType Leaf)) {
+              Write-Host "Prepared manifest is absent; no preserved prepared run remains addressable."
+              return
+          }
+          & .\.trusted-policy\scripts\ci\validate-private-realistic-preflight.ps1 `
+              -PreparedManifest $env:PRIVATE_CF_PREP_MANIFEST `
+              -CleanupOnly
 
       - name: Remove run-owned Product Alpha runtime
         if: always() && env.PRIVATE_REALISTIC_RUNTIME_ROOT != ''
@@ -308,6 +409,7 @@ jobs:
           }
 
       - name: Publish sanitized realistic summary
+        id: sanitized_summary
         if: always()
         shell: powershell
         run: |
@@ -319,9 +421,27 @@ jobs:
           $summary = Join-Path $env:PRIVATE_REALISTIC_EVIDENCE "trusted-realistic-summary.json"
           if (Test-Path -LiteralPath $summary -PathType Leaf) {
               $data = Get-Content -LiteralPath $summary -Raw | ConvertFrom-Json
+              $effectiveProfile = [string]$data.source.effective_profile
+              $extensionCount = [int]$data.source.extension_count
+              if ($effectiveProfile -notin @("base-only", "owner-real-effective-v1")) {
+                  throw "Sanitized effective summary profile is unsupported."
+              }
+              if ($extensionCount -lt 0 -or $extensionCount -gt 16) {
+                  throw "Sanitized effective summary extension count is outside policy."
+              }
+              if (($effectiveProfile -eq "base-only") -ne ($extensionCount -eq 0)) {
+                  throw "Sanitized effective summary profile/count disagree."
+              }
+              $data.source | Add-Member -NotePropertyName effective_profile -NotePropertyValue $effectiveProfile -Force
+              $data.source | Add-Member -NotePropertyName extension_count -NotePropertyValue $extensionCount -Force
+              $json = ($data | ConvertTo-Json -Depth 12) + [Environment]::NewLine
+              $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+              [IO.File]::WriteAllText($summary, $json, $utf8NoBom)
               @"
           ### Private realistic benchmark
           - source: ``$($data.source.profile)``
+          - effective profile: ``$effectiveProfile``
+          - extension count: ``$extensionCount``
           - cf_sha256: ``$($data.source.cf_sha256)``
           - exact product: ``$($data.product_commit)``
           - tasks: ``$($data.aggregate.tasks_run)``
@@ -353,7 +473,7 @@ jobs:
           }
 
       - name: Upload sanitized benchmark evidence only
-        if: always() && env.PRIVATE_REALISTIC_EVIDENCE != ''
+        if: always() && steps.sanitized_summary.outcome == 'success' && env.PRIVATE_REALISTIC_EVIDENCE != ''
         uses: actions/upload-artifact@v4
         with:
           name: private-realistic-results-${{ github.run_id }}-${{ github.run_attempt }}
@@ -407,6 +527,17 @@ jobs:
             const expectedSha = process.env.EXPECTED_CANDIDATE_SHA;
             if (report.product_commit !== expectedSha || report?.source?.profile !== 'owner-real-cf') {
               throw new Error('Sanitized report provenance differs from trusted inputs.');
+            }
+            const effectiveProfile = String(report?.source?.effective_profile ?? '');
+            const extensionCount = Number(report?.source?.extension_count);
+            if (!['base-only', 'owner-real-effective-v1'].includes(effectiveProfile)) {
+              throw new Error('Sanitized effective profile is unsupported.');
+            }
+            if (!Number.isInteger(extensionCount) || extensionCount < 0 || extensionCount > 16) {
+              throw new Error('Sanitized extension count is outside policy.');
+            }
+            if ((effectiveProfile === 'base-only') !== (extensionCount === 0)) {
+              throw new Error('Sanitized effective profile/count disagree.');
             }
             if (Number(report?.aggregate?.tasks_run) < 5 || Number(report?.aggregate?.tasks_run) > 10) {
               throw new Error('Sanitized report task count is outside the benchmark bound.');
