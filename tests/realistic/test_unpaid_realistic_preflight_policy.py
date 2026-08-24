@@ -36,10 +36,10 @@ def test_preflight_is_owner_pr_comment_only_and_exact_head_bound() -> None:
     assert "context.ref !== 'refs/heads/main'" in text
     assert "github.rest.repos.getBranch" in text
     assert "repository.default_branch !== 'main'" in text
-    assert "!trustedBranch.protected" in text
+    assert "trustedBranch.protected" not in text
     assert "trustedBranch.commit?.sha !== context.sha" in text
     assert "trustedMainCurrent" in text
-    assert "Protected main or PR head changed; private source access denied." in text
+    assert "Trusted main or PR head changed; private source access denied." in text
 
 
 def test_preflight_publishes_run_url_before_private_windows_job() -> None:
@@ -284,7 +284,9 @@ def test_preflight_pr_feedback_is_bounded_to_safe_fields() -> None:
     assert "github.rest.pulls.get" in report
     assert "pr.head?.sha === candidateSha" in report
     assert "phase = 'trusted-main'" in report
-    assert "trustedMainProtected" in report
+    assert "trustedMainCurrent" in report
+    assert "TRUSTED_SHA" in report
+    assert "trustedBranch.commit?.sha === trustedSha" in report
     assert "github.rest.repos.getBranch" in report
     assert "phase = 'head-recheck'" in report
     assert "phase = 'candidate-dependencies'" in report
@@ -299,7 +301,8 @@ def test_preflight_pr_feedback_is_bounded_to_safe_fields() -> None:
 def test_unpaid_preflight_documentation_stays_in_allowed_scope() -> None:
     text = " ".join(DOCS.read_text(encoding="utf-8").split()).casefold()
     assert "/realistic-preflight <lowercase-full-40-hex-pr-head>" in text
-    assert "protected `main`" in text
+    assert "current default-branch `main`" in text
+    assert "native branch protection is not required" in text
     assert "candidate checkout/dependency installation" in text
     assert "no provider credentials" in text
     assert "exact candidate sha, pass/fail, safe phase/category and run url" in text

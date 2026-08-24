@@ -9,9 +9,12 @@ An owner can request the non-paid preparation boundary for an open same-reposito
 ```
 
 The command is accepted only from the repository owner and only when the supplied SHA is the PR's
-exact current head. The trusted workflow must be loaded from the current protected `main`; it
-rechecks both protected `main` and the PR head immediately before private-source access. Forks,
-closed PRs, non-PR comments, malformed commands and stale SHAs cannot reach the private CF.
+exact current head. GitHub loads the trusted `issue_comment` workflow from the current
+default-branch `main`, never from candidate workflow code. The workflow pins that exact `main`
+SHA and rechecks both it and the PR head immediately before private-source access and again before
+publishing the result. Native branch protection is not required, which keeps this path available
+for a private repository on GitHub Free. Forks, closed PRs, non-PR comments, malformed commands,
+stale SHAs and a changed trusted `main` cannot reach the private CF.
 
 Candidate checkout/dependency installation runs first on an isolated GitHub-hosted Windows runner
 with no provider credentials. The self-hosted Windows job checks out candidate content without

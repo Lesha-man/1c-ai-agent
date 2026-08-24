@@ -84,9 +84,8 @@ jobs:
               branch: 'main',
             });
             if (repository.default_branch !== 'main' ||
-                !trustedBranch.protected ||
                 trustedBranch.commit?.sha !== context.sha) {
-              core.setFailed('Unpaid realistic preflight requires the current protected main.');
+              core.setFailed('Unpaid realistic preflight requires the current default-branch main.');
               return;
             }
 
@@ -313,7 +312,6 @@ jobs:
             });
             const trustedMainCurrent =
               context.ref === 'refs/heads/main' &&
-              trustedBranch.protected === true &&
               trustedBranch.commit?.sha === trustedSha &&
               context.sha === trustedSha;
             const { data: pr } = await github.rest.pulls.get({
@@ -325,7 +323,7 @@ jobs:
                 pr.state !== 'open' ||
                 pr.head?.repo?.full_name !== `${context.repo.owner}/${context.repo.repo}` ||
                 pr.head?.sha !== candidateSha) {
-              core.setFailed('Protected main or PR head changed; private source access denied.');
+              core.setFailed('Trusted main or PR head changed; private source access denied.');
             }
 
       - name: Prepare sole realistic source from owner CF
@@ -544,6 +542,7 @@ jobs:
         env:
           PR_NUMBER: ${{ needs.authorize.outputs.pr_number }}
           CANDIDATE_SHA: ${{ needs.authorize.outputs.candidate_sha }}
+          TRUSTED_SHA: ${{ needs.authorize.outputs.trusted_sha }}
           CANDIDATE_PREP_RESULT: ${{ needs.candidate_prepare.result }}
           PREFLIGHT_RESULT: ${{ needs.preflight.result }}
           PREFLIGHT_STATUS: ${{ needs.preflight.outputs.status }}
@@ -553,7 +552,11 @@ jobs:
           script: |
             const prNumber = Number(process.env.PR_NUMBER);
             const candidateSha = String(process.env.CANDIDATE_SHA ?? '');
-            if (!Number.isInteger(prNumber) || prNumber < 1 || !/^[0-9a-f]{40}$/.test(candidateSha)) {
+            const trustedSha = String(process.env.TRUSTED_SHA ?? '');
+            if (!Number.isInteger(prNumber) ||
+                prNumber < 1 ||
+                !/^[0-9a-f]{40}$/.test(candidateSha) ||
+                !/^[0-9a-f]{40}$/.test(trustedSha)) {
               throw new Error('Trusted preflight report provenance is invalid.');
             }
             const { data: pr } = await github.rest.pulls.get({
@@ -561,16 +564,26 @@ jobs:
               repo: context.repo.repo,
               pull_number: prNumber,
             });
-            let trustedMainProtected = false;
+            let trustedMainCurrent = false;
             try {
-              const { data: trustedBranch } = await github.rest.repos.getBranch({
-                owner: context.repo.owner,
-                repo: context.repo.repo,
-                branch: 'main',
-              });
-              trustedMainProtected = trustedBranch.protected === true;
+              const [{ data: repository }, { data: trustedBranch }] = await Promise.all([
+                github.rest.repos.get({
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                }),
+                github.rest.repos.getBranch({
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                  branch: 'main',
+                }),
+              ]);
+              trustedMainCurrent =
+                repository.default_branch === 'main' &&
+                context.ref === 'refs/heads/main' &&
+                trustedBranch.commit?.sha === trustedSha &&
+                context.sha === trustedSha;
             } catch (error) {
-              core.warning('Trusted main protection status is unavailable.');
+              core.warning('Trusted main status is unavailable.');
             }
             const finalHeadCurrent =
               pr.state === 'open' &&
@@ -600,12 +613,12 @@ jobs:
               process.env.PREFLIGHT_RESULT === 'success' &&
               process.env.PREFLIGHT_STATUS === 'success' &&
               finalHeadCurrent &&
-              trustedMainProtected
+              trustedMainCurrent
                 ? 'success'
                 : 'failed';
             let phase = String(process.env.PREFLIGHT_PHASE ?? '');
             let category = String(process.env.PREFLIGHT_CATEGORY ?? '');
-            if (!trustedMainProtected) {
+            if (!trustedMainCurrent) {
               phase = 'trusted-main';
               category = 'benchmark-environment';
             } else if (!finalHeadCurrent) {
