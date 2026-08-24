@@ -131,6 +131,7 @@ def test_copy_extension_source_rejects_template_destination_overlap(tmp_path: Pa
 
     assert not destination.exists()
 
+
 def test_copy_extension_source_rejects_overlap_hidden_by_ancestor_alias(
     tmp_path: Path,
 ) -> None:
