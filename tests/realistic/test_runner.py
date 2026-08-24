@@ -140,3 +140,22 @@ async def test_preflight_restores_complete_effective_configuration(
     await _preflight_source(config, source_root, output_root, executable)
 
     assert captured["settings"].preexisting_extensions == (extension,)
+
+
+def test_realistic_cleanup_rejects_a_snapshot_that_survives_cleanup(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    run_root = tmp_path / "onec-run"
+    run_root.mkdir()
+    effective_root = tmp_path / "effective-snapshot"
+    effective_root.mkdir()
+    session = _FakeSession(run_root, effective_root)
+    monkeypatch.setattr(
+        realistic_runner,
+        "cleanup_existing_extension_snapshot",
+        lambda path: None,
+    )
+
+    assert not _cleanup_session_owned(cast(Any, session))
+    assert effective_root.exists()

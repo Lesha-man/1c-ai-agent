@@ -498,6 +498,8 @@ def _cleanup_session_owned(session: LocalRuntimeSession) -> bool:
     try:
         if effective_root is not None and (effective_root.exists() or effective_root.is_symlink()):
             cleanup_existing_extension_snapshot(effective_root)
+            if effective_root.exists() or effective_root.is_symlink():
+                ok = False
     except Exception:  # noqa: BLE001
         ok = False
     return ok
