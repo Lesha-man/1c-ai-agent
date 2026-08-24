@@ -74,3 +74,19 @@ def test_unpaid_diagnostic_cleanup_is_run_owned_and_enforced() -> None:
     assert "PUBLISH_OUTCOME" in text
     assert "CLEANUP_OUTCOME" in text
     assert "continue-on-error: true" in text
+
+
+def test_unpaid_diagnostic_status_is_discoverable_and_content_safe() -> None:
+    text = _text()
+
+    assert "statuses: write" in text
+    assert text.count("github.rest.repos.createCommitStatus") == 2
+    assert text.count("context: 'realistic-diagnose/local'") == 2
+    assert "state: 'pending'" in text
+    assert text.count("target_url: runUrl") == 2
+    assert "success ? 'success' : 'failure'" in text
+    assert "Owner-CF CheckConfig diagnostic is running." in text
+    assert "Owner-CF CheckConfig classification completed." in text
+    assert "Owner-CF CheckConfig diagnostic failed." in text
+    assert "steps.authorize.outputs.candidate_sha != ''" in text
+    assert "realistic-preflight/local" not in text
