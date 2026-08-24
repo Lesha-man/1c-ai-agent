@@ -25,6 +25,10 @@ def test_preflight_is_owner_pr_comment_only_and_exact_head_bound() -> None:
     assert "workflow_dispatch:" not in text
     assert "context.actor !== context.repo.owner" in text
     assert "context.payload.comment?.user?.login !== context.repo.owner" in text
+    authorize_start = text.index("    if: >-")
+    authorize_if = text[authorize_start : text.index("    runs-on:", authorize_start)]
+    assert "github.actor == github.repository_owner" in authorize_if
+    assert "github.event.comment.user.login == github.repository_owner" in authorize_if
     assert "context.payload.issue?.pull_request" in text
     assert "pr.state !== 'open'" in text
     assert "pr.head?.repo?.full_name" in text

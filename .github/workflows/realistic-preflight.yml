@@ -23,6 +23,8 @@ jobs:
   authorize:
     if: >-
       github.event.issue.pull_request &&
+      github.actor == github.repository_owner &&
+      github.event.comment.user.login == github.repository_owner &&
       startsWith(github.event.comment.body, '/realistic-preflight ')
     runs-on: [self-hosted, Windows, X64, onec, integration]
     permissions:
