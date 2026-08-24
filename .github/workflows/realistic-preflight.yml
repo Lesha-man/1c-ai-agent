@@ -153,7 +153,7 @@ jobs:
               core.setOutput('trusted_sha', String(context.sha));
             } catch (error) {
               try {
-                await publishStatus('error', 'Local preflight authorization failed; open run.');
+                await publishStatus('error', 'phase=authorization; category=benchmark-environment');
               } catch (statusError) {
                 core.warning(`Unable to publish failed authorization status: ${statusError.message}`);
               }
@@ -605,7 +605,7 @@ jobs:
               });
               pr = response.data;
             } catch (error) {
-              await publishStatus('error', 'Local preflight reporting failed; open run.');
+              await publishStatus('error', 'phase=report; category=benchmark-environment');
               throw error;
             }
             let trustedMainCurrent = false;

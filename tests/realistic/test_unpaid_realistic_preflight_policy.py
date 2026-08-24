@@ -79,6 +79,8 @@ def test_preflight_publishes_discoverable_status_before_fallible_authorization()
     assert "target_url: runUrl" in text
     assert "context: statusContext" in text
     assert text.count("publishStatus('error'") == 2
+    assert "phase=authorization; category=benchmark-environment" in text
+    assert "phase=report; category=benchmark-environment" in text
     assert "github.rest.issues.createComment" not in text
     assert "issues: write" not in text
 
