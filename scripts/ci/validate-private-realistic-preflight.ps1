@@ -59,6 +59,16 @@ function Assert-RealDirectory {
     return $full
 }
 
+function Assert-RealFile {
+    param([string]$Path, [string]$Label)
+    $full = Get-FullPath $Path $Label
+    $item = Get-Item -LiteralPath $full -Force -ErrorAction Stop
+    if ($item.PSIsContainer -or ($item.Attributes -band $ReparsePoint)) {
+        throw "$Label must be a real file."
+    }
+    return $full
+}
+
 function Get-TreeFingerprint {
     param([string]$Root)
     $rootFull = Assert-RealDirectory $Root "private realistic source"
@@ -212,6 +222,7 @@ try {
     }
 
     $sourceBefore = Get-TreeFingerprint $sourceRoot
+    [void](Assert-RealFile $ExpectedCfPath "owner CF")
     $currentCfHash = (Get-FileHash -LiteralPath $ExpectedCfPath -Algorithm SHA256).Hash.ToLowerInvariant()
     if ($currentCfHash -ne $cfHash) {
         throw "Owner CF changed after trusted preparation."
@@ -225,6 +236,7 @@ try {
     ) {
         throw "Prepared private source changed during unpaid validation."
     }
+    [void](Assert-RealFile $ExpectedCfPath "owner CF")
     $finalCfHash = (Get-FileHash -LiteralPath $ExpectedCfPath -Algorithm SHA256).Hash.ToLowerInvariant()
     if ($finalCfHash -ne $cfHash) {
         throw "Owner CF changed during unpaid validation."

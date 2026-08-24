@@ -15,9 +15,9 @@ extension stack as described below.
 ## Trust boundary
 
 The CF path is fixed by trusted `main` code. No workflow input can select another filesystem path and
-no `pull_request` workflow reads the CF. Candidate checkout/dependency preparation happens before
-private-source access; the workflow then loads trusted policy from the protected default-branch SHA,
-and only that trusted policy may prepare or validate runner-local private inputs.
+no `pull_request` workflow reads the CF. Candidate checkout and dependency installation happen
+before private-source access. The workflow then loads trusted policy from its exact trusted workflow
+SHA; only that trusted policy may prepare or validate runner-local private inputs.
 
 `1Cv8.cf` is read-only input. Trusted preparation:
 
@@ -91,40 +91,9 @@ changed/discovered resource paths and all local prepared manifests stay on the s
 
 `Private CF Source Smoke` validates the base source ingestion path from trusted `main`.
 
-### Agent-triggerable unpaid realistic preflight
-
-Before an explicitly authorized paid benchmark, an owner PR comment can request the trusted unpaid
-preflight for the PR's exact current head:
-
-```text
-/realistic-preflight <lowercase-full-40-hex-PR-head>
-```
-
-The `issue_comment` workflow is loaded from the default branch. It rejects non-PR issues, forks,
-non-owner commenters, malformed/stale SHAs and closed PRs before any self-hosted/private-source job
-can start. The authorization job immediately posts the workflow run URL back to the PR so a coding
-agent can inspect the exact run even when Actions run-list discovery is unavailable.
-
-The Windows job mirrors the non-paid portion of the protected realistic benchmark: exact candidate
-checkout and dependency preparation happen before private-source access, trusted policy/runtime
-materialization comes from the default-branch workflow SHA, and the PR head is re-read immediately
-before private-source access so a queued run cannot silently validate a stale candidate. The report
-job re-reads the PR once more before publishing success, so a head change during the long 1C
-preparation also invalidates the result. Known provider/broker credential environment variables are
-explicitly cleared on this unpaid job, including ambient self-hosted-runner values. `owner-real-cf`
-is then loaded into a fresh disposable TEST, updated, checked and dumped hierarchically. A trusted
-validator rechecks the prepared manifest, source/infobase containment, owner-CF hash and source-tree
-integrity, then removes the prepared TEST/source. Runtime and local diagnostics cleanup are also
-run-owned and fail closed.
-
-The unpaid preflight deliberately remains base-only. It has no provider secrets, does not start the
-paid-budget broker and cannot execute the candidate realistic model loop. It reports only the exact
-candidate SHA, pass/fail, a bounded safe phase/category and its run URL to the PR. Paid model
-execution and effective-stack scoring remain a separate explicit `Realistic 1C Paid Benchmark`
-dispatch with `confirm_paid_live_run=true`.
-
 `Realistic 1C Paid Benchmark` is dispatched only from trusted `main`. It requires an exact candidate
-SHA, explicit paid-run authorization and bounded model/token limits. The trusted workflow prepares
+SHA, explicit paid-run authorization and bounded model/token limits. The trusted workflow checks out
+the exact candidate and installs its dependencies before private-source access, prepares
 `owner-real-cf`, optionally restores `owner-real-effective-v1` when the fixed owner manifest is
 present, materializes the corresponding runtime config, starts the trusted loopback paid-budget
 broker, runs the candidate against the disposable source/effective stack and independently rechecks

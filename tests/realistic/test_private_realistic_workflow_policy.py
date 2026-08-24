@@ -4,6 +4,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 WORKFLOW = ROOT / ".github" / "workflows" / "realistic-benchmark.yml"
+PRIVATE_CF_DOC = ROOT / "docs" / "PRIVATE_CF_SOURCE.md"
 RUNNER = ROOT / "scripts" / "ci" / "run-private-realistic-paid.ps1"
 PUBLIC_SOURCE_FILES = (
     ROOT / "scripts" / "ci" / "attest-realistic-source.py",
@@ -63,6 +64,21 @@ def test_candidate_install_happens_before_trusted_policy_and_private_source() ->
     assert text.index("${{ secrets.OPENAI_API_KEY }}") > prepare
     assert text.index("${{ secrets.OPENAI_PROXY_URL }}") > prepare
     assert "Candidate preparation created the trusted-policy destination." in text
+
+
+
+def test_private_cf_documentation_matches_candidate_before_source_order() -> None:
+    text = " ".join(PRIVATE_CF_DOC.read_text(encoding="utf-8").split())
+    assert (
+        "Candidate checkout and dependency installation happen before private-source access."
+        in text
+    )
+    assert (
+        "checks out the exact candidate and installs its dependencies before private-source access"
+        in text
+    )
+    assert "Candidate code is checked out only after trusted code has" not in text
+    assert "prepares `owner-real-cf`, checks out the exact candidate" not in text
 
 
 def test_stale_trusted_policy_cleanup_is_contained_and_fail_closed() -> None:

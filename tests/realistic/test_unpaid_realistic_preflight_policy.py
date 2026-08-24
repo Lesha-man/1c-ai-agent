@@ -6,6 +6,8 @@ ROOT = Path(__file__).resolve().parents[2]
 WORKFLOW = ROOT / ".github" / "workflows" / "realistic-preflight.yml"
 VALIDATOR = ROOT / "scripts" / "ci" / "validate-private-realistic-preflight.ps1"
 PAID_WORKFLOW = ROOT / ".github" / "workflows" / "realistic-benchmark.yml"
+ONEC_WORKFLOW = ROOT / ".github" / "workflows" / "onec-smoke.yml"
+DOCS = ROOT / "docs" / "REALISTIC_BENCHMARK.md"
 
 
 def _workflow() -> str:
@@ -23,6 +25,10 @@ def test_preflight_is_owner_pr_comment_only_and_exact_head_bound() -> None:
     assert "workflow_dispatch:" not in text
     assert "context.actor !== context.repo.owner" in text
     assert "context.payload.comment?.user?.login !== context.repo.owner" in text
+    authorize_start = text.index("    if: >-")
+    authorize_if = text[authorize_start : text.index("    runs-on:", authorize_start)]
+    assert "github.actor == github.repository_owner" in authorize_if
+    assert "github.event.comment.user.login == github.repository_owner" in authorize_if
     assert "context.payload.issue?.pull_request" in text
     assert "pr.state !== 'open'" in text
     assert "pr.head?.repo?.full_name" in text
@@ -32,17 +38,49 @@ def test_preflight_is_owner_pr_comment_only_and_exact_head_bound() -> None:
     assert r"/^\/realistic-preflight ([0-9a-f]{40})$/" in text
     assert "trusted_sha" in text
     assert "String(context.sha)" in text
+    assert "context.ref !== 'refs/heads/main'" in text
+    assert "github.rest.repos.getBranch" in text
+    assert "repository.default_branch !== 'main'" in text
+    assert "trustedBranch.protected" not in text
+    assert "trustedBranch.commit?.sha !== context.sha" in text
+    assert "trustedMainCurrent" in text
+    assert text.count("repository.default_branch === 'main'") == 2
+    assert text.count("context.sha === trustedSha") == 2
+    assert "Trusted main or PR head changed; private source access denied." in text
 
 
-def test_preflight_publishes_run_url_before_private_windows_job() -> None:
+def test_preflight_publishes_discoverable_status_before_fallible_authorization() -> None:
     text = _workflow()
-    authorize = text.index("Authorize exact current PR head and publish run URL")
-    start_comment = text.index("REALISTIC_UNPAID_PREFLIGHT_START")
-    windows_job = text.index("  preflight:")
+    authorize = text.index("Authorize exact current PR head and publish discoverable run status")
+    owner_guard = text.index(
+        "context.payload.comment?.user?.login !== context.repo.owner", authorize
+    )
+    pending_status = text.index("publishStatus('pending'", owner_guard)
+    pr_lookup = text.index("github.rest.pulls.get", pending_status)
+    main_lookup = text.index("github.rest.repos.get", pr_lookup)
+    ci_attestation = text.index("github.rest.actions.listWorkflowRuns", main_lookup)
+    windows_job = text.index("  preflight:", ci_attestation)
     private_source = text.index("- name: Prepare sole realistic source from owner CF")
-    assert authorize < start_comment < windows_job < private_source
+    assert (
+        authorize
+        < owner_guard
+        < pending_status
+        < pr_lookup
+        < main_lookup
+        < ci_attestation
+        < windows_job
+        < private_source
+    )
     assert "actions/runs/${context.runId}" in text
-    assert "Candidate: \\`${candidateSha}\\`" in text
+    assert text.count("github.rest.repos.createCommitStatus") == 2
+    assert text.count("statuses: write") == 2
+    assert "target_url: runUrl" in text
+    assert "context: statusContext" in text
+    assert text.count("publishStatus('error'") == 2
+    assert "phase=authorization; category=benchmark-environment" in text
+    assert "phase=report; category=benchmark-environment" in text
+    assert "github.rest.issues.createComment" not in text
+    assert "issues: write" not in text
 
 
 def test_preflight_has_no_paid_or_provider_secret_boundary() -> None:
@@ -52,44 +90,54 @@ def test_preflight_has_no_paid_or_provider_secret_boundary() -> None:
     assert "run-private-realistic-paid.ps1" not in text
     assert "run-realistic-benchmark.py" not in text
     assert "confirm_paid_live_run" not in text
-    assert text.count("OPENAI_API_KEY: ''") >= 2
-    assert text.count("DEEPSEEK_API_KEY: ''") >= 2
-    assert text.count("OPENAI_PROXY_URL: ''") >= 2
-    assert text.count("ONEC_PAID_MODEL_BROKER_URL: ''") >= 2
-    assert text.count("PAID_PROXY_OPENAI_API_KEY: ''") >= 2
-    assert text.count("PAID_PROXY_DEEPSEEK_API_KEY: ''") >= 2
-    assert "No paid model/provider call is part of this workflow." in text
+    assert text.count("\n  OPENAI_API_KEY: ''") == 1
+    assert text.count("\n  DEEPSEEK_API_KEY: ''") == 1
+    assert text.count("\n  OPENAI_PROXY_URL: ''") == 1
+    assert text.count("\n  ONEC_PAID_MODEL_BROKER_URL: ''") == 1
+    assert text.count("\n  PAID_PROXY_OPENAI_API_KEY: ''") == 1
+    assert text.count("\n  PAID_PROXY_DEEPSEEK_API_KEY: ''") == 1
 
 
-def test_candidate_dependency_code_is_isolated_from_private_self_hosted_runner() -> None:
+def test_preflight_jobs_are_local_and_candidate_ci_is_attested() -> None:
     text = _workflow()
-    isolated_start = text.index("  candidate_prepare:")
     private_start = text.index("  preflight:")
     report_start = text.index("  report:")
-    isolated = text[isolated_start:private_start]
     private = text[private_start:report_start]
 
-    assert "runs-on: windows-latest" in isolated
-    assert "self-hosted" not in isolated
-    assert "Checkout exact candidate for isolated dependency preparation" in isolated
-    assert 'python -m pip install -e ".[dev]"' in isolated
-    assert "persist-credentials: false" in isolated
-    assert "needs: [authorize, candidate_prepare]" in private
-    assert 'python -m pip install -e ".[dev]"' not in private
+    assert "ubuntu-latest" not in text
+    assert "windows-latest" not in text
+    assert text.count("runs-on: [self-hosted, Windows, X64, onec, integration]") == 3
+    assert "candidate_prepare:" not in text
+    onec = ONEC_WORKFLOW.read_text(encoding="utf-8")
+    assert onec.count('- ".github/workflows/realistic-preflight.yml"') == 2
+    assert "actions: read" in text
+    assert "github.rest.repos.getContent" in text
+    assert "path: '.github/workflows/ci.yml'" in text
+    assert "candidateCi.sha !== trustedCi.sha" in text
+    assert "github.rest.actions.listWorkflowRuns" in text
+    assert "workflow_id: 'ci.yml'" in text
+    assert "head_sha: candidateSha" in text
+    assert "run.head_sha === candidateSha" in text
+    assert "run.status === 'completed'" in text
+    assert "run.conclusion === 'success'" in text
+    assert "Exact-head CI must complete successfully before private preflight." in text
+    assert 'python -m pip install -e ".[dev]"' not in text
+    assert "needs: authorize" in private
     assert "Checkout exact candidate before private source access" in private
     assert "Candidate checkout created the trusted-policy destination." in private
     assert "Checkout trusted default-branch policy after candidate checkout" in private
     assert "ONEC_BIN: 'C:\\Program Files\\1cv8\\8.3.27.1644\\bin'" in private
-    assert "CANDIDATE_PREP_RESULT: ${{ needs.candidate_prepare.result }}" in text
-    assert "candidatePrepResult !== 'success'" in text
+    assert "$bootstrap | python -S -" in private
+    assert "import integrations.cc_1c_skills.bootstrap as skills_bootstrap" in private
+    assert "import integrations.onec_mcp.bootstrap as mcp_bootstrap" in private
+    assert '"skills bootstrap": skills_bootstrap' in private
+    assert '"MCP bootstrap": mcp_bootstrap' in private
+    assert "imported candidate {label}" in private
 
 
 def test_preflight_mirrors_non_paid_candidate_trusted_runtime_source_order() -> None:
     text = _workflow()
-    isolated = text.index("- name: Checkout exact candidate for isolated dependency preparation")
-    install = text.index(
-        "- name: Install candidate dependencies without private source or paid credentials"
-    )
+    attestation = text.index("github.rest.actions.listWorkflowRuns")
     private_job = text.index("  preflight:")
     candidate = text.index(
         "- name: Checkout exact candidate before private source access", private_job
@@ -105,8 +153,7 @@ def test_preflight_mirrors_non_paid_candidate_trusted_runtime_source_order() -> 
     source = text.index("- name: Prepare sole realistic source from owner CF", recheck)
     validate = text.index("- name: Validate prepared source integrity without paid broker", source)
     assert (
-        isolated
-        < install
+        attestation
         < private_job
         < candidate
         < guard
@@ -116,7 +163,7 @@ def test_preflight_mirrors_non_paid_candidate_trusted_runtime_source_order() -> 
         < source
         < validate
     )
-    assert text.count("ref: ${{ needs.authorize.outputs.candidate_sha }}") >= 2
+    assert text.count("ref: ${{ needs.authorize.outputs.candidate_sha }}") == 1
     assert "ref: ${{ needs.authorize.outputs.trusted_sha }}" in text
     assert "PRIVATE_CF_PROFILE: owner-real-cf" in text
     assert r"PRIVATE_CF_PATH: 'C:\1c-ai-sources\1Cv8.cf'" in text
@@ -130,7 +177,6 @@ def test_preflight_matches_paid_non_paid_policy_contract() -> None:
     paid = PAID_WORKFLOW.read_text(encoding="utf-8")
     shared_tokens = (
         "Checkout exact candidate before private source access",
-        "Install candidate dependencies without private source or paid credentials",
         "Require clean trusted-policy destination",
         "Prepare trusted run-owned Product Alpha runtime",
         "Prepare sole realistic source from owner CF",
@@ -185,6 +231,7 @@ def test_preflight_cleanup_is_run_owned_and_fail_closed() -> None:
     assert "must be a direct child of RUNNER_TEMP" in validator
     assert "^private-cf-[0-9a-f]{32}$" in validator
     assert validator.count("Get-FileHash -LiteralPath $ExpectedCfPath -Algorithm SHA256") == 2
+    assert validator.count('Assert-RealFile $ExpectedCfPath "owner CF"') == 2
 
 
 def test_preflight_has_independent_idempotent_prepared_run_cleanup_barrier() -> None:
@@ -255,24 +302,47 @@ def test_preflight_validates_materialized_infobase_source_and_runtime_contract()
     assert "Prepared private source changed during unpaid validation." in text
 
 
-def test_preflight_pr_feedback_is_bounded_to_safe_fields() -> None:
+def test_preflight_commit_status_feedback_is_bounded_to_safe_fields() -> None:
     text = _workflow()
     report = text[text.index("  report:") :]
-    assert "REALISTIC_UNPAID_PREFLIGHT_RESULT" in report
     assert "PREFLIGHT_STATUS" in report
     assert "PREFLIGHT_PHASE" in report
     assert "PREFLIGHT_CATEGORY" in report
-    assert "CANDIDATE_PREP_RESULT" in report
+    assert "CANDIDATE_PREP_RESULT" not in report
     assert "allowedPhases" in report
     assert "allowedCategories" in report
     assert "finalHeadCurrent" in report
     assert "github.rest.pulls.get" in report
     assert "pr.head?.sha === candidateSha" in report
+    assert "phase = 'trusted-main'" in report
+    assert "trustedMainCurrent" in report
+    assert "TRUSTED_SHA" in report
+    assert "trustedBranch.commit?.sha === trustedSha" in report
+    assert "repository.default_branch === 'main'" in report
+    assert "context.sha === trustedSha" in report
+    assert "github.rest.repos.getBranch" in report
     assert "phase = 'head-recheck'" in report
-    assert "phase = 'candidate-dependencies'" in report
-    assert "Candidate: \\`${candidateSha}\\`" in report
-    assert "Run: ${runUrl}" in report
+    assert "candidate-dependencies" not in report
+    assert "const state = status === 'success' ? 'success' : 'failure'" in report
+    assert "const description = `phase=${phase}; category=${category}`" in report
+    assert "github.rest.repos.createCommitStatus" in report
+    assert "sha: candidateSha" in report
+    assert "target_url: runUrl" in report
+    assert "context: 'realistic-preflight/local'" in report
+    assert "github.rest.issues.createComment" not in report
     assert "cf_sha256" not in report
     assert "PRIVATE_CF_PATH" not in report
     assert "source_root" not in report
     assert "object" not in report.casefold()
+
+
+def test_unpaid_preflight_documentation_stays_in_allowed_scope() -> None:
+    text = " ".join(DOCS.read_text(encoding="utf-8").split()).casefold()
+    assert "/realistic-preflight <lowercase-full-40-hex-pr-head>" in text
+    assert "current default-branch `main`" in text
+    assert "native branch protection is not required" in text
+    assert "successful exact-head ci" in text
+    assert "local labelled self-hosted windows runner" in text
+    assert "no provider secrets" in text
+    assert "candidate commit exposes the run url" in text
+    assert "same `realistic-preflight/local` status with only pass/fail" in text
