@@ -66,7 +66,6 @@ def test_candidate_install_happens_before_trusted_policy_and_private_source() ->
     assert "Candidate preparation created the trusted-policy destination." in text
 
 
-
 def test_private_cf_documentation_matches_candidate_before_source_order() -> None:
     text = " ".join(PRIVATE_CF_DOC.read_text(encoding="utf-8").split())
     assert (
