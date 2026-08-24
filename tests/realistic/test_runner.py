@@ -175,9 +175,7 @@ def test_corrupt_plan_reporting_becomes_a_scored_failure() -> None:
         def load_plan(self) -> Any:
             raise OSError("corrupt")
 
-    resources, reason = _load_discovered_resources(
-        cast(Any, SimpleNamespace(store=BrokenStore()))
-    )
+    resources, reason = _load_discovered_resources(cast(Any, SimpleNamespace(store=BrokenStore())))
 
     assert resources == ()
     assert reason == "product plan report failed: OSError"
