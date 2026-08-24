@@ -546,7 +546,7 @@ def load_local_runtime_config(path: Path) -> LocalRuntimeConfig:
         workspace_root=workspace,
         task_root=task_root,
         mcp_root=mcp_root,
-        skills_root=skills,
+        skills_root=skills_root,
         python_executable=python_executable,
         onec_executable=onec_executable,
         provider=fallback_profile.provider,
