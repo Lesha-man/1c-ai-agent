@@ -7,7 +7,9 @@ on:
     paths:
       - ".github/workflows/private-cf-source-smoke.yml"
       - "scripts/ci/smoke-private-cf-source.ps1"
+      - "scripts/ci/diagnose-private-cf-check.ps1"
       - "tests/realistic/test_private_cf_workflow_policy.py"
+      - "tests/realistic/test_private_cf_check_diagnostics.py"
       - "docs/PRIVATE_CF_SOURCE.md"
 
 permissions:
@@ -51,6 +53,25 @@ jobs:
           & .\scripts\ci\smoke-private-cf-source.ps1 `
               -DiagnosticsDir $env:PRIVATE_CF_EVIDENCE_ROOT
 
+      - name: Classify failed private CF CheckConfig safely
+        if: always() && steps.smoke.outcome == 'failure'
+        continue-on-error: true
+        shell: powershell
+        run: |
+          $ErrorActionPreference = "Stop"
+          $summary = Join-Path $env:PRIVATE_CF_EVIDENCE_ROOT "private-cf-summary.json"
+          if (-not (Test-Path -LiteralPath $summary -PathType Leaf)) {
+              Write-Host "No sanitized private CF summary is available for diagnostic replay."
+              return
+          }
+          $data = Get-Content -LiteralPath $summary -Raw | ConvertFrom-Json
+          if ([string]$data.failed_phase -ne "30-check-configuration") {
+              Write-Host "Private CF failure is outside the CheckConfig diagnostic scope."
+              return
+          }
+          & .\scripts\ci\diagnose-private-cf-check.ps1 `
+              -DiagnosticsDir $env:PRIVATE_CF_EVIDENCE_ROOT
+
       - name: Publish sanitized private CF summary
         if: always()
         shell: powershell
@@ -86,6 +107,50 @@ jobs:
           } else {
               "Private CF smoke did not produce sanitized summary evidence." |
                   Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
+          }
+
+          $diagnosticPath = Join-Path $env:PRIVATE_CF_EVIDENCE_ROOT "private-cf-check-diagnostic.json"
+          if (Test-Path -LiteralPath $diagnosticPath -PathType Leaf) {
+              $diagnostic = Get-Content -LiteralPath $diagnosticPath -Raw | ConvertFrom-Json
+              $allowedStatuses = @(
+                  "pass",
+                  "timeout",
+                  "process-state",
+                  "process-error",
+                  "process-and-native-failure",
+                  "process-exit-failure",
+                  "native-failure",
+                  "not-run"
+              )
+              foreach ($check in @(
+                  $diagnostic.combined,
+                  $diagnostic.config_log_integrity,
+                  $diagnostic.server
+              )) {
+                  if ([string]$check.status -notin $allowedStatuses) {
+                      throw "Private CF diagnostic status is outside the publish whitelist."
+                  }
+                  $dumpResult = [string]$check.dump_result
+                  if ($dumpResult -notmatch '^-?[0-9]+$|^<(not-run|missing|empty|non-numeric)>$') {
+                      throw "Private CF diagnostic DumpResult is outside the publish whitelist."
+                  }
+                  $exitCode = [string]$check.process_exit_code
+                  if ($exitCode -notmatch '^-?[0-9]+$|^$') {
+                      throw "Private CF diagnostic process exit is outside the publish whitelist."
+                  }
+              }
+              if ([string]$diagnostic.cleanup -notin @("success", "failed")) {
+                  throw "Private CF diagnostic cleanup state is outside the publish whitelist."
+              }
+              @"
+          ### Content-safe CheckConfig classification
+          - diagnostic status: ``$($diagnostic.status)``
+          - source unchanged: ``$($diagnostic.source_unchanged)``
+          - diagnostic cleanup: ``$($diagnostic.cleanup)``
+          - combined: status=``$($diagnostic.combined.status)`` exit=``$($diagnostic.combined.process_exit_code)`` result=``$($diagnostic.combined.dump_result)`` duration=``$($diagnostic.combined.duration_seconds)``
+          - ConfigLogIntegrity: status=``$($diagnostic.config_log_integrity.status)`` exit=``$($diagnostic.config_log_integrity.process_exit_code)`` result=``$($diagnostic.config_log_integrity.dump_result)`` duration=``$($diagnostic.config_log_integrity.duration_seconds)``
+          - Server: status=``$($diagnostic.server.status)`` exit=``$($diagnostic.server.process_exit_code)`` result=``$($diagnostic.server.dump_result)`` duration=``$($diagnostic.server.duration_seconds)``
+          "@ | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
           }
 
       - name: Remove local sanitized evidence
