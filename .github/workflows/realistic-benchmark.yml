@@ -501,7 +501,7 @@ jobs:
   follow-up-issues:
     needs: realistic
     if: ${{ needs.realistic.result == 'success' }}
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, Windows, X64, onec, integration]
     permissions:
       actions: read
       contents: read
