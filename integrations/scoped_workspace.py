@@ -576,9 +576,13 @@ def _real_directory(path: Path) -> bool:
 
 
 def _paths_overlap(left: Path, right: Path) -> bool:
-    left_abs = Path(os.path.abspath(left))
-    right_abs = Path(os.path.abspath(right))
-    return left_abs == right_abs or left_abs in right_abs.parents or right_abs in left_abs.parents
+    left_real = Path(os.path.realpath(os.path.abspath(left)))
+    right_real = Path(os.path.realpath(os.path.abspath(right)))
+    return (
+        left_real == right_real
+        or left_real in right_real.parents
+        or right_real in left_real.parents
+    )
 
 
 def _link_like(info: os.stat_result) -> bool:

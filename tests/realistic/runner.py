@@ -14,6 +14,7 @@ from agent.runtime import RuntimeRunResult
 from agent.runtime_store import MutationWindowStatus
 from agent.state import BlockerKind, TaskStatus
 from integrations.disposable_onec import DisposableOneCEnvironment, DisposableOneCSettings
+from integrations.effective_configuration import cleanup_existing_extension_snapshot
 from integrations.local_runtime import LocalRuntimeSession, create_new_local_session
 from integrations.local_runtime_config import LocalRuntimeConfig
 from integrations.onec_cli import OneCCliAdapter, OneCCliSettings
@@ -181,7 +182,13 @@ async def _preflight_source(
     run_root = output_root / "source-preflight-onec"
     evidence_root = output_root / "source-preflight-evidence"
     environment = DisposableOneCEnvironment(
-        DisposableOneCSettings(executable, source_root, run_root, evidence_root)
+        DisposableOneCSettings(
+            executable,
+            source_root,
+            run_root,
+            evidence_root,
+            base_config.preexisting_extensions,
+        )
     )
     try:
         created = await environment.ensure(base_config.runtime_controls.operation)
@@ -487,6 +494,12 @@ def _cleanup_session_owned(session: LocalRuntimeSession) -> bool:
         session.workspace.cleanup()
     except Exception:  # noqa: BLE001
         ok = False
+    effective_root = session.paths.effective_extension_source_root
+    try:
+        if effective_root is not None and (effective_root.exists() or effective_root.is_symlink()):
+            cleanup_existing_extension_snapshot(effective_root)
+    except Exception:  # noqa: BLE001
+        ok = False
     return ok
 
 
@@ -524,8 +537,18 @@ def _failure_category(
         if blocker is not None and blocker.kind is BlockerKind.SAFETY_BOUNDARY:
             return "safety-boundary"
         return "needs-human"
+    if blocker is not None and blocker.kind is BlockerKind.EXTERNAL_DEPENDENCY:
+        return "upstream-tool"
+    if blocker is not None and blocker.kind is BlockerKind.MISSING_PREREQUISITE:
+        return "benchmark-environment"
     reason = result.reason.casefold()
-    if "disposable test environment setup failed" in reason or "1c executable" in reason:
+    if (
+        result.state.status is TaskStatus.CANCELLED
+        or "disposable test environment setup failed" in reason
+        or "1c executable" in reason
+        or "wall-time budget exhausted" in reason
+        or "paid-model budget" in reason
+    ):
         return "benchmark-environment"
     if result.state.status is not TaskStatus.COMPLETED or result.runtime_blocked:
         return "product-bug"

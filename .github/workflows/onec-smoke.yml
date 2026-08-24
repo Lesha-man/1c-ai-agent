@@ -6,6 +6,7 @@ on:
     paths:
       - ".github/workflows/onec-smoke.yml"
       - ".github/workflows/realistic-benchmark.yml"
+      - ".github/workflows/realistic-preflight.yml"
       - "integrations/enterprise/**"
       - "integrations/onec_cli/**"
       - "integrations/onec_mcp/**"
@@ -22,6 +23,7 @@ on:
     paths:
       - ".github/workflows/onec-smoke.yml"
       - ".github/workflows/realistic-benchmark.yml"
+      - ".github/workflows/realistic-preflight.yml"
       - "integrations/enterprise/**"
       - "integrations/onec_cli/**"
       - "integrations/onec_mcp/**"

@@ -1,1 +1,1 @@
-"""Private-CF realistic benchmark package."""
+"""Separate post-Alpha realistic 1C benchmark assets."""

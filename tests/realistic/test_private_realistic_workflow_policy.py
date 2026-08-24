@@ -4,6 +4,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 WORKFLOW = ROOT / ".github" / "workflows" / "realistic-benchmark.yml"
+PRIVATE_CF_DOC = ROOT / "docs" / "PRIVATE_CF_SOURCE.md"
 RUNNER = ROOT / "scripts" / "ci" / "run-private-realistic-paid.ps1"
 PUBLIC_SOURCE_FILES = (
     ROOT / "scripts" / "ci" / "attest-realistic-source.py",
@@ -65,6 +66,20 @@ def test_candidate_install_happens_before_trusted_policy_and_private_source() ->
     assert "Candidate preparation created the trusted-policy destination." in text
 
 
+def test_private_cf_documentation_matches_candidate_before_source_order() -> None:
+    text = " ".join(PRIVATE_CF_DOC.read_text(encoding="utf-8").split())
+    assert (
+        "Candidate checkout and dependency installation happen before private-source access."
+        in text
+    )
+    assert (
+        "checks out the exact candidate and installs its dependencies before private-source access"
+        in text
+    )
+    assert "Candidate code is checked out only after trusted code has" not in text
+    assert "prepares `owner-real-cf`, checks out the exact candidate" not in text
+
+
 def test_stale_trusted_policy_cleanup_is_contained_and_fail_closed() -> None:
     text = WORKFLOW.read_text(encoding="utf-8")
     cleanup_start = text.index(
@@ -99,8 +114,8 @@ def test_workflow_builds_bomless_run_owned_runtime_with_one_trusted_model_policy
 
     assert "config_path:" not in text
     assert "private-realistic-runtime-" in runtime
-    assert "integrations.onec_mcp.bootstrap" in runtime
-    assert "integrations.cc_1c_skills.bootstrap" in runtime
+    assert "from integrations.onec_mcp import bootstrap as mcp_bootstrap" in runtime
+    assert "from integrations.cc_1c_skills import bootstrap as skills_bootstrap" in runtime
     assert 'model = "gpt-5.6-terra"' in runtime
     assert 'provider = "openai"' in runtime
     assert 'reasoning_effort = "high"' in runtime
@@ -111,9 +126,11 @@ def test_workflow_builds_bomless_run_owned_runtime_with_one_trusted_model_policy
     assert "[IO.File]::WriteAllText($configPath, $json, $utf8NoBom)" in runtime
     assert "Set-Content -LiteralPath $configPath -Encoding utf8" not in runtime
     assert runtime.index("PRIVATE_REALISTIC_RUNTIME_ROOT=$runtimeRoot") < runtime.index(
-        "materialize_mcp"
+        "mcp_bootstrap.materialize"
     )
-    assert "-ConfigPath $env:PRIVATE_REALISTIC_CONFIG" in run
+    assert "-ConfigPath $configPath" in run
+    assert "-EffectiveProfile $effectiveProfile" in run
+    assert "-ExtensionCount $extensionCount" in run
     assert "${{ inputs.config_path }}" not in text
 
 
@@ -146,7 +163,7 @@ def test_workflow_passes_proxy_and_model_policy_only_to_trusted_broker_boundary(
     assert "PAID_PROXY_OPENAI_REASONING_EFFORT: high" in run
     assert "NO_PROXY: ''" in run
     assert "no_proxy: ''" not in run
-    assert "-ConfigPath $env:PRIVATE_REALISTIC_CONFIG" in run
+    assert "-ConfigPath $configPath" in run
     env_block = run[run.index("        env:\n") : run.index("        run: |\n")]
     env_keys = [
         line.strip().split(":", 1)[0].casefold()
@@ -179,3 +196,10 @@ def test_trusted_runner_keeps_real_keys_proxy_and_private_source_out_of_candidat
     assert "trusted-realistic-summary.json" in text
     assert "Remove-OwnedPreparedRun" in text
     assert "follow_up_candidates = $safeCandidates" in text
+    assert '[ValidateSet("base-only", "owner-real-effective-v1")]' in text
+    assert "[ValidateRange(0, 16)]" in text
+    assert "effective_profile = $EffectiveProfile" in text
+    assert "extension_count = $ExtensionCount" in text
+    summary = text.index("$summary = [ordered]@{")
+    cleanup = text.index("Remove-OwnedPreparedRun $runRoot $runnerTemp")
+    assert summary < cleanup

@@ -12,21 +12,27 @@ not in candidate code. The trusted workflow:
 1. hashes the owner CF;
 2. creates a fresh disposable TEST infobase;
 3. loads the CF, updates the database configuration, checks it with Designer, and
-   dumps a hierarchical source tree under `RUNNER_TEMP`;
-4. checks out and installs the exact candidate SHA before private-source access;
-5. starts the trusted paid-model budget broker;
-6. invokes the candidate benchmark with only the prepared source directory plus
-   trusted `ONEC_REALISTIC_SOURCE_PROFILE`, `ONEC_REALISTIC_CF_SHA256`, and exact
+   dumps a hierarchical base-source tree under `RUNNER_TEMP`;
+4. when the owner declares effective extensions, prepares immutable source snapshots
+   and restores those active safe-mode extensions into every fresh TEST infobase;
+5. checks out and installs the exact candidate SHA before private-source access;
+6. starts the trusted paid-model budget broker;
+7. invokes the candidate benchmark with the prepared base source, a trusted runtime
+   config bound to the effective-extension snapshots, trusted
+   `ONEC_REALISTIC_SOURCE_PROFILE` / `ONEC_REALISTIC_CF_SHA256`, and exact
    product-SHA attestations;
-7. verifies the source/CF again and deletes all private run state.
+8. verifies the source/CF again and deletes all private run state.
 
-The candidate never chooses the CF path and never uploads CF bytes or dumped source.
-Only `profile + cf_sha256` are accepted as source identity in the machine report.
+The candidate never chooses the CF path or owner extension manifest and never uploads
+CF bytes or dumped source. Only `profile + cf_sha256` identify the base source in the
+candidate machine report; the trusted wrapper adds only the bounded effective profile
+and extension count to the publishable summary.
 
 ## Runtime-derived scored tasks
 
 No configuration object names, source manifest, or task pack are committed for the
-private source. `tests/realistic/private_tasks.py` derives six deterministic repairs
+private source. Scored mutations are derived from the base layer while immutable
+pre-existing extensions remain part of discovery and of every task's effective TEST state. `tests/realistic/private_tasks.py` derives six deterministic repairs
 from the prepared hierarchical tree at run time:
 
 - localized user-facing BSL text corruption;
@@ -59,8 +65,9 @@ Every scored task requires all of the following:
 - protected repository paths remain unchanged;
 - provider/session and run-owned state cleanup succeed.
 
-The harness also runs a fresh-source preflight before scoring any task. All task
-workspaces/infobases are disposable.
+The harness also runs a fresh effective-source preflight before scoring any task,
+including restoration of every trusted pre-existing extension. All task
+workspaces/infobases and effective-extension snapshots are disposable.
 
 ## Metrics and failure categories
 
@@ -82,6 +89,40 @@ Scored task failures are benchmark results. The trusted wrapper publishes only a
 sanitized summary with the private profile/hash, exact product SHA, aggregate metrics,
 budget state, and opaque follow-up task IDs/categories. Raw reports and source-aware
 diagnostics remain runner-local and are deleted.
+
+## Agent-triggerable unpaid preflight
+
+An owner can request the non-paid preparation boundary for an open same-repository PR by posting:
+
+```text
+/realistic-preflight <lowercase-full-40-hex-PR-head>
+```
+
+The command is accepted only from the repository owner and only when the supplied SHA is the PR's
+exact current head. GitHub loads the trusted `issue_comment` workflow from the current
+default-branch `main`, never from candidate workflow code. The workflow pins that exact `main`
+SHA and rechecks both it and the PR head immediately before private-source access and again before
+publishing the result. Native branch protection is not required, which keeps this path available
+for a private repository on GitHub Free. Forks, closed PRs, non-PR comments, malformed commands,
+stale SHAs and a changed trusted `main` cannot reach the private CF.
+
+Every preflight job runs on the local labelled self-hosted Windows runner; GitHub-hosted runners
+are not used. Authorization requires a successful exact-head CI run and verifies that the
+candidate preserved the trusted `.github/workflows/ci.yml` definition. The preflight then checks
+out candidate content as non-executed data, loads trusted policy/runtime from the pinned `main`
+workflow SHA, and prepares `owner-real-cf` in a fresh disposable TEST. Trusted steps run
+CREATEINFOBASE, `/LoadCfg`, `/UpdateDBCfg`, `/CheckConfig`, a hierarchical dump and integrity
+validation. Run-owned prepared source, TEST, runtime and diagnostics are cleaned on success and
+failure.
+
+The unpaid workflow has no provider secrets, paid broker or candidate benchmark model loop. As
+soon as local authorization begins, a pending status on the candidate commit exposes the run URL
+before fallible PR, default-branch and CI attestation calls. Authorization errors and the final
+report update the same `realistic-preflight/local` status with only pass/fail, safe phase/category
+and run URL. This avoids making PR-comment permission a prerequisite for local execution and lets
+coding agents discover the run from the already-known candidate SHA. Paid execution remains a
+separate explicitly owner-authorized `Realistic 1C Paid Benchmark` dispatch with its existing
+budget bounds.
 
 ## Paid execution
 
