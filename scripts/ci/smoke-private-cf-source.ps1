@@ -125,6 +125,9 @@ function Invoke-OwnedProcess {
             -PassThru `
             -NoNewWindow
 
+        # Windows PowerShell can lose ExitCode for Start-Process -PassThru
+        # with -NoNewWindow unless the native process handle is cached before
+        # waiting. Keep that handle rooted until the process has finalized.
         try {
             $processHandle = $process.Handle
         }
@@ -144,6 +147,9 @@ function Invoke-OwnedProcess {
             throw "$Name timed out."
         }
 
+        # PowerShell 5.1 can return from the timed wait before the Process wrapper has
+        # refreshed all terminal state. Finalize and refresh explicitly so a successful
+        # native 1C batch cannot be misclassified as a blank process exit code.
         $process.WaitForExit()
         $process.Refresh()
         if (-not $process.HasExited) {
@@ -235,6 +241,7 @@ function Get-SanitizedCreateInfobaseResult {
     }
     return $text
 }
+
 
 function Get-SanitizedCreateInfobaseLogTail {
     if ([string]::IsNullOrWhiteSpace($createLog) -or -not (Test-Path -LiteralPath $createLog -PathType Leaf)) {
