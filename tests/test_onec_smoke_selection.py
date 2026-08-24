@@ -4,11 +4,12 @@ import pytest
 
 from scripts.ci.onec_smoke_selection import (
     WORKFLOW_POLICY_NODE_IDS,
+    OneCSmokeSelection,
     select_onec_smoke_profile,
 )
 
 
-def _select(*paths: str, event: str = "pull_request"):
+def _select(*paths: str, event: str = "pull_request") -> OneCSmokeSelection:
     return select_onec_smoke_profile(event, tuple(paths))
 
 
