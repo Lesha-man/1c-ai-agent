@@ -32,11 +32,13 @@ def bind_configuration_check_profile_to_source_origin(
     """Bind an internal check policy to trusted provenance without changing its text identity."""
 
     if not isinstance(profile, ConfigurationCheckProfile):
-        raise ValueError("configuration check profile must be typed")
+        raise TypeError("configuration check profile must be typed")
     if profile is ConfigurationCheckProfile.STRICT:
         return str(source_origin)
     if source_origin != _TRUSTED_SERVER_ONLY_SOURCE_ORIGIN:
-        raise ValueError("server-only configuration check requires trusted owner-real-cf provenance")
+        raise ValueError(
+            "server-only configuration check requires trusted owner-real-cf provenance"
+        )
     return _TrustedServerSourceOrigin(source_origin)
 
 

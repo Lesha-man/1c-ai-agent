@@ -75,7 +75,7 @@ def test_settings_require_typed_profile(tmp_path: Path) -> None:
     infobase = tmp_path / "base"
     infobase.mkdir()
 
-    with pytest.raises(ValueError, match="ConfigurationCheckProfile"):
+    with pytest.raises(TypeError, match="ConfigurationCheckProfile"):
         OneCCliSettings(
             infobase_path=infobase,
             evidence_root=tmp_path / "evidence",
@@ -113,9 +113,7 @@ async def test_server_profile_uses_server_only_designer_check(tmp_path: Path) ->
 
     assert result.status is OperationStatus.SUCCEEDED
     arguments = runner.requests[0].arguments
-    assert arguments[arguments.index("/CheckConfig") + 1 : arguments.index("/Out")] == (
-        "-Server",
-    )
+    assert arguments[arguments.index("/CheckConfig") + 1 : arguments.index("/Out")] == ("-Server",)
     assert "-ConfigLogIntegrity" not in arguments
     limitation = adapter.capabilities().require(CapabilityName.CHECK_CONFIGURATION).limitations
     assert limitation == ("Designer /CheckConfig -Server",)

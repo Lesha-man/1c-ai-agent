@@ -73,7 +73,7 @@ class OneCCliSettings:
         if not 0 < self.result_settle_seconds <= 10:
             raise ValueError("result_settle_seconds must be between 0 and 10")
         if not isinstance(self.configuration_check_profile, ConfigurationCheckProfile):
-            raise ValueError("configuration_check_profile must be a ConfigurationCheckProfile")
+            raise TypeError("configuration_check_profile must be a ConfigurationCheckProfile")
         object.__setattr__(self, "infobase_path", infobase)
         object.__setattr__(self, "evidence_root", evidence)
         object.__setattr__(self, "executable", executable)

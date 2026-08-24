@@ -57,7 +57,9 @@ def test_runtime_json_cannot_select_server_check_profile(tmp_path: Path) -> None
         load_local_runtime_config(path)
 
 
-def test_programmatic_server_profile_is_identity_bound_to_trusted_provenance(tmp_path: Path) -> None:
+def test_programmatic_server_profile_is_identity_bound_to_trusted_provenance(
+    tmp_path: Path,
+) -> None:
     payload = _payload(tmp_path, source_origin="private-profile:owner-real-cf")
     path = tmp_path / "runtime.json"
     path.write_text(json.dumps(payload), encoding="utf-8")

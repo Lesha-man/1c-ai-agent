@@ -7,9 +7,7 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 def test_owner_cf_smoke_uses_server_compatibility_without_weakening_other_guards() -> None:
-    text = (ROOT / "scripts" / "ci" / "smoke-private-cf-source.ps1").read_text(
-        encoding="utf-8"
-    )
+    text = (ROOT / "scripts" / "ci" / "smoke-private-cf-source.ps1").read_text(encoding="utf-8")
 
     assert 'Invoke-DesignerPhase "10-load-cf"' in text
     assert 'Invoke-DesignerPhase "20-update-database"' in text
@@ -17,7 +15,7 @@ def test_owner_cf_smoke_uses_server_compatibility_without_weakening_other_guards
     assert '"/CheckConfig"' in text
     assert '"-Server"' in text
     assert "-ConfigLogIntegrity" not in text
-    assert 'Invoke-DesignerPhase $phase @(' in text
+    assert "Invoke-DesignerPhase $phase @(" in text
     assert '"/DumpConfigToFiles"' in text
     assert "Get-FileHash -LiteralPath $resolvedCf -Algorithm SHA256" in text
     assert "Assert-TreeHasNoLinksAndMeasure" in text
@@ -39,7 +37,9 @@ def test_local_runtime_binds_internal_check_profile_after_config_validation() ->
     for node in module.body:
         if not isinstance(node, ast.Assign):
             continue
-        if not any(isinstance(target, ast.Name) and target.id == "_ALLOWED_KEYS" for target in node.targets):
+        if not any(
+            isinstance(target, ast.Name) and target.id == "_ALLOWED_KEYS" for target in node.targets
+        ):
             continue
         assert isinstance(node.value, ast.Call)
         assert isinstance(node.value.func, ast.Name) and node.value.func.id == "frozenset"
