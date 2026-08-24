@@ -23,8 +23,42 @@ def test_private_cf_createinfobase_matches_proven_platform_argument_shape() -> N
     assert '"/DumpResult", $createResult' in create
     assert '"/Out", "`"$createLog`""' not in create
     assert '"/DumpResult", "`"$createResult`""' not in create
-    assert "$createNative = Get-NativeResult $createResult" in create
+    assert "$createNativeRaw = Get-NativeResult $createResult" in create
+    assert "$createNative = Get-SanitizedCreateInfobaseResult $createNativeRaw" in create
+    assert '$createExit -ne 0 -or $createNativeRaw -ne "0"' in create
     assert "process_exit=$createExit dump_result=$createNative" in create
+
+
+def test_owned_process_finalizes_state_and_requires_explicit_exit_code() -> None:
+    text = SCRIPT.read_text(encoding="utf-8")
+    owned = text[
+        text.index("function Invoke-OwnedProcess") : text.index("function Invoke-DesignerPhase")
+    ]
+
+    timed_wait = "$process.WaitForExit($PhaseTimeoutMilliseconds)"
+    final_wait = "$process.WaitForExit()"
+    refresh = "$process.Refresh()"
+    has_exited = "if (-not $process.HasExited)"
+    read_exit = "$exitCode = $process.ExitCode"
+    null_guard = "if ($null -eq $exitCode)"
+    explicit_return = "return [int]$exitCode"
+
+    timed_wait_index = owned.index(timed_wait)
+    final_wait_index = owned.index(final_wait)
+    refresh_index = owned.index(refresh)
+    finalized_has_exited_index = owned.index(has_exited, refresh_index)
+    read_exit_index = owned.index(read_exit)
+    null_guard_index = owned.index(null_guard)
+    explicit_return_index = owned.index(explicit_return)
+
+    assert timed_wait_index < final_wait_index
+    assert final_wait_index < refresh_index
+    assert refresh_index < finalized_has_exited_index
+    assert finalized_has_exited_index < read_exit_index
+    assert read_exit_index < null_guard_index
+    assert null_guard_index < explicit_return_index
+    assert "completed but its process exit code is unavailable" in owned
+    assert "return $process.ExitCode" not in owned
 
 
 def test_private_cf_createinfobase_evidence_is_captured_before_success_cleanup() -> None:
@@ -62,6 +96,21 @@ def test_private_cf_createinfobase_evidence_cannot_prevent_owned_cleanup() -> No
     assert capture < cleanup
     assert '$cleanup = "failed"' in catch
     assert "Copy-CreateInfobaseDiagnostics" not in text
+
+
+def test_private_cf_createinfobase_result_is_bounded_single_line_and_path_sanitized() -> None:
+    text = SCRIPT.read_text(encoding="utf-8")
+    helper = text[
+        text.index("function Get-SanitizedCreateInfobaseResult") : text.index(
+            "function Get-SanitizedCreateInfobaseLogTail"
+        )
+    ]
+
+    assert "$MaxSanitizedCreateResultChars = 256" in text
+    assert "[regex]::Escape($sensitivePath)" in helper
+    assert '"<redacted-path>"' in helper
+    assert r"'[\x00-\x1F\x7F]+'" in helper
+    assert "Substring(0, $MaxSanitizedCreateResultChars)" in helper
 
 
 def test_private_cf_createinfobase_log_tail_is_bounded_and_path_sanitized() -> None:

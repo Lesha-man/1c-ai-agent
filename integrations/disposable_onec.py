@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import json
 import os
 import shutil
 import stat
@@ -12,13 +14,21 @@ from uuid import uuid4
 
 from tools.onec import OperationControls, OperationResult, OperationStatus
 
+from .effective_configuration import (
+    EffectiveConfigurationError,
+    ExistingExtensionInput,
+    normalize_existing_extensions,
+    source_tree_fingerprint,
+)
 from .onec_cli import OneCCliAdapter, OneCCliSettings
 from .onec_cli.process import AsyncOwnedProcessRunner, ProcessRequest, ProcessRunner
+from .onec_extension import OneCExtensionAdapter, OneCExtensionSettings
 
 _MARKER = ".onec-ai-disposable-test"
 _MARKER_VALUE = "onec-ai-disposable-test-v1\n"
 _READY_MARKER = ".onec-ai-ready"
-_READY_VALUE = "onec-ai-disposable-test-ready-v1\n"
+_READY_LEGACY_VALUE = "onec-ai-disposable-test-ready-v1\n"
+_READY_PREFIX = "onec-ai-disposable-test-ready-v2:"
 _REPARSE_POINT = 0x400
 
 
@@ -30,12 +40,21 @@ class _DatabaseUpdater(Protocol):
     async def update_database(self, controls: OperationControls) -> OperationResult[None]: ...
 
 
+class _ExtensionRestorer(Protocol):
+    async def reload_source(self, controls: OperationControls) -> OperationResult[None]: ...
+
+    async def check_configuration(self, controls: OperationControls) -> OperationResult[None]: ...
+
+    async def update_database(self, controls: OperationControls) -> OperationResult[None]: ...
+
+
 @dataclass(frozen=True, slots=True)
 class DisposableOneCSettings:
     onec_executable: Path
     source_root: Path
     run_root: Path
     evidence_root: Path
+    preexisting_extensions: tuple[ExistingExtensionInput, ...] = ()
 
     def __post_init__(self) -> None:
         executable = Path(os.path.abspath(self.onec_executable))
@@ -48,18 +67,34 @@ class DisposableOneCSettings:
             raise ValueError(f"1C source root is unavailable: {source}")
         if run == Path(run.anchor) or evidence == Path(evidence.anchor):
             raise ValueError("disposable 1C paths cannot be filesystem roots")
-        if run == source or run in source.parents or source in run.parents:
+        if _paths_overlap(run, source):
             raise ValueError("disposable 1C run root must not overlap source root")
-        if evidence == run or evidence in run.parents or run in evidence.parents:
+        if _paths_overlap(evidence, run):
             raise ValueError("1C evidence root must not overlap disposable run root")
+        try:
+            extensions = normalize_existing_extensions(self.preexisting_extensions)
+        except EffectiveConfigurationError as exc:
+            raise ValueError(str(exc)) from None
+        for extension in extensions:
+            if _paths_overlap(extension.source_root, source):
+                raise ValueError(
+                    "pre-existing extension source must be separate from the base source"
+                )
+            if _paths_overlap(extension.source_root, run):
+                raise ValueError(
+                    "pre-existing extension source must be outside the disposable run root"
+                )
+            if _paths_overlap(extension.source_root, evidence):
+                raise ValueError("pre-existing extension source must be outside the evidence root")
         object.__setattr__(self, "onec_executable", executable)
         object.__setattr__(self, "source_root", source)
         object.__setattr__(self, "run_root", run)
         object.__setattr__(self, "evidence_root", evidence)
+        object.__setattr__(self, "preexisting_extensions", extensions)
 
 
 class DisposableOneCEnvironment:
-    """Task-owned file infobase seeded from source files and recreated after ambiguity."""
+    """Task-owned file infobase reconstructed from the complete immutable effective baseline."""
 
     def __init__(
         self,
@@ -67,10 +102,14 @@ class DisposableOneCEnvironment:
         *,
         runner: ProcessRunner | None = None,
         cli_factory: Callable[[OneCCliSettings], _DatabaseUpdater] = OneCCliAdapter,
+        extension_factory: Callable[
+            [OneCExtensionSettings], _ExtensionRestorer
+        ] = OneCExtensionAdapter,
     ) -> None:
         self.settings = settings
         self._runner = runner or AsyncOwnedProcessRunner()
         self._cli_factory = cli_factory
+        self._extension_factory = extension_factory
 
     @property
     def infobase_path(self) -> Path:
@@ -142,6 +181,8 @@ class DisposableOneCEnvironment:
                 raise DisposableOneCError(
                     "fresh disposable 1C infobase failed authoritative initial UpdateDBCfg"
                 )
+            await self._restore_preexisting_extensions(controls)
+            self._validate_extension_sources()
             self._write_ready_marker()
         except BaseException as exc:
             if run.exists() and self._is_owned_existing():
@@ -152,6 +193,69 @@ class DisposableOneCEnvironment:
                         f"owned disposable TEST cleanup also failed: {type(cleanup_exc).__name__}"
                     )
             raise
+
+    async def _restore_preexisting_extensions(self, controls: OperationControls) -> None:
+        for extension in self.settings.preexisting_extensions:
+            self._validate_extension_source(extension)
+            adapter = self._extension_factory(
+                OneCExtensionSettings(
+                    infobase_path=self.infobase_path,
+                    source_root=extension.source_root,
+                    extension_name=extension.name,
+                    evidence_root=self.settings.evidence_root
+                    / "preexisting-extensions"
+                    / extension.name,
+                    executable=self.settings.onec_executable,
+                    disposable_test_infobase=True,
+                )
+            )
+            loaded = await adapter.reload_source(controls)
+            self._require_extension_success(extension, "load", loaded)
+            checked = await adapter.check_configuration(controls)
+            self._require_extension_success(extension, "CheckConfig", checked)
+            updated = await adapter.update_database(controls)
+            self._require_extension_success(extension, "UpdateDBCfg", updated)
+            verified = await adapter.check_configuration(controls)
+            self._require_extension_success(extension, "post-update CheckConfig", verified)
+            self._validate_extension_source(extension)
+
+    @staticmethod
+    def _require_extension_success(
+        extension: ExistingExtensionInput,
+        phase: str,
+        result: OperationResult[None],
+    ) -> None:
+        if result.status is OperationStatus.SUCCEEDED:
+            return
+        if result.status is OperationStatus.CANCELLED:
+            raise asyncio.CancelledError(
+                f"pre-existing extension restore cancelled during {phase}: {extension.name}"
+            )
+        raise DisposableOneCError(
+            f"pre-existing extension '{extension.name}' failed authoritative {phase}"
+        )
+
+    def _validate_extension_sources(self) -> None:
+        for extension in self.settings.preexisting_extensions:
+            self._validate_extension_source(extension)
+
+    @staticmethod
+    def _validate_extension_source(extension: ExistingExtensionInput) -> None:
+        expected = extension.source_fingerprint
+        if expected is None:
+            raise DisposableOneCError(
+                f"pre-existing extension '{extension.name}' has no source fingerprint"
+            )
+        try:
+            actual = source_tree_fingerprint(extension.source_root)
+        except EffectiveConfigurationError as exc:
+            raise DisposableOneCError(
+                f"pre-existing extension '{extension.name}' source is unavailable or unsafe"
+            ) from exc
+        if actual != expected:
+            raise DisposableOneCError(
+                f"pre-existing extension '{extension.name}' source changed after capture"
+            )
 
     async def _run_phase(
         self,
@@ -187,12 +291,24 @@ class DisposableOneCEnvironment:
                 f"1C bootstrap phase {phase} failed (process={outcome.exit_code}, native={native})"
             )
 
+    def _ready_value(self) -> str:
+        if not self.settings.preexisting_extensions:
+            return _READY_LEGACY_VALUE
+        payload = [item.manifest_payload() for item in self.settings.preexisting_extensions]
+        encoded = json.dumps(
+            payload,
+            ensure_ascii=False,
+            sort_keys=True,
+            separators=(",", ":"),
+        ).encode("utf-8")
+        return _READY_PREFIX + hashlib.sha256(encoded).hexdigest() + "\n"
+
     def _write_ready_marker(self) -> None:
         destination = self.settings.run_root / _READY_MARKER
         temp = self.settings.run_root / f".{_READY_MARKER}.{uuid4().hex}.tmp"
         try:
             with temp.open("xb") as stream:
-                stream.write(_READY_VALUE.encode("ascii"))
+                stream.write(self._ready_value().encode("ascii"))
                 stream.flush()
                 os.fsync(stream.fileno())
             os.replace(temp, destination)
@@ -236,7 +352,7 @@ class DisposableOneCEnvironment:
         if (
             _is_reparse(ready_info)
             or not stat.S_ISREG(ready_info.st_mode)
-            or ready_value != _READY_VALUE
+            or ready_value != self._ready_value()
         ):
             raise DisposableOneCError("owned disposable TEST readiness marker is invalid")
         try:
@@ -245,6 +361,7 @@ class DisposableOneCEnvironment:
             raise DisposableOneCError("owned disposable TEST infobase is missing") from exc
         if _is_reparse(infobase) or not stat.S_ISREG(infobase.st_mode):
             raise DisposableOneCError("owned disposable TEST infobase is unsafe")
+        self._validate_extension_sources()
 
     def cleanup(self) -> None:
         run = self.settings.run_root
@@ -268,6 +385,16 @@ def _validate_tree_without_links(root: Path) -> None:
                     )
                 if stat.S_ISDIR(info.st_mode):
                     pending.append(Path(entry.path))
+
+
+def _paths_overlap(left: Path, right: Path) -> bool:
+    left_real = Path(os.path.realpath(os.path.abspath(left)))
+    right_real = Path(os.path.realpath(os.path.abspath(right)))
+    return (
+        left_real == right_real
+        or left_real in right_real.parents
+        or right_real in left_real.parents
+    )
 
 
 def _is_reparse(info: os.stat_result) -> bool:

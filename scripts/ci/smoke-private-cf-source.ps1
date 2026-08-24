@@ -17,6 +17,7 @@ $RunMarkerName = ".onec-ai-private-cf-run"
 $RunMarkerValue = "onec-ai-private-cf-run-v1"
 $ReparsePoint = [IO.FileAttributes]::ReparsePoint
 $MaxSanitizedCreateLogChars = 4000
+$MaxSanitizedCreateResultChars = 256
 
 if ($Profile -ne $ExpectedProfile) {
     throw "Private CF profile is not trusted."
@@ -93,6 +94,7 @@ $totalBytes = [int64]0
 $createLog = ""
 $createResult = ""
 $createExit = $null
+$createNativeRaw = "<not-run>"
 $createNative = "<not-run>"
 $createMaterialized = $null
 $createEvidenceStatus = "not-run"
@@ -219,6 +221,28 @@ function Assert-TreeHasNoLinksAndMeasure {
     return @($count, $bytes)
 }
 
+function Get-SanitizedCreateInfobaseResult {
+    param([string]$Value)
+
+    $text = [string]$Value
+    foreach ($sensitivePath in @($resolvedCf, $TrustedRoot, $RunRoot, $infobaseDir, $dumpDir)) {
+        if (-not [string]::IsNullOrWhiteSpace($sensitivePath)) {
+            $text = [regex]::Replace(
+                $text,
+                [regex]::Escape($sensitivePath),
+                "<redacted-path>",
+                [System.Text.RegularExpressions.RegexOptions]::IgnoreCase
+            )
+        }
+    }
+    $text = [regex]::Replace($text, '[\x00-\x1F\x7F]+', " ").Trim()
+    if ($text.Length -gt $MaxSanitizedCreateResultChars) {
+        return $text.Substring(0, $MaxSanitizedCreateResultChars)
+    }
+    return $text
+}
+
+
 function Get-SanitizedCreateInfobaseLogTail {
     if ([string]::IsNullOrWhiteSpace($createLog) -or -not (Test-Path -LiteralPath $createLog -PathType Leaf)) {
         return ""
@@ -339,8 +363,9 @@ try {
         "/Out", $createLog,
         "/DumpResult", $createResult
     )
-    $createNative = Get-NativeResult $createResult
-    if ($createExit -ne 0 -or $createNative -ne "0") {
+    $createNativeRaw = Get-NativeResult $createResult
+    $createNative = Get-SanitizedCreateInfobaseResult $createNativeRaw
+    if ($createExit -ne 0 -or $createNativeRaw -ne "0") {
         Write-Host "CREATEINFOBASE failed: process_exit=$createExit dump_result=$createNative"
         throw "Disposable private CF infobase creation failed."
     }

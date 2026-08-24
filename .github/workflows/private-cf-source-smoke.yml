@@ -58,18 +58,29 @@ jobs:
           $summary = Join-Path $env:PRIVATE_CF_EVIDENCE_ROOT "private-cf-summary.json"
           if (Test-Path -LiteralPath $summary -PathType Leaf) {
               $data = Get-Content -LiteralPath $summary -Raw | ConvertFrom-Json
-              $tail = [System.Net.WebUtility]::HtmlEncode([string]$data.create_infobase_log_tail)
+              $profile = [System.Net.WebUtility]::HtmlEncode([string]$data.profile)
+              $status = [System.Net.WebUtility]::HtmlEncode([string]$data.status)
+              $createResult = [System.Net.WebUtility]::HtmlEncode(
+                  [string]$data.create_infobase_result
+              )
+              $createEvidence = [System.Net.WebUtility]::HtmlEncode(
+                  [string]$data.create_infobase_evidence
+              )
+              $cleanup = [System.Net.WebUtility]::HtmlEncode([string]$data.cleanup)
+              $tail = [System.Net.WebUtility]::HtmlEncode(
+                  [string]$data.create_infobase_log_tail
+              )
               @"
           ### Private CF source smoke
-          - profile: ``$($data.profile)``
-          - status: ``$($data.status)``
+          - profile: ``$profile``
+          - status: ``$status``
           - cf_sha256: ``$($data.cf_sha256)``
           - dumped_file_count: ``$($data.dumped_file_count)``
           - dumped_total_bytes: ``$($data.dumped_total_bytes)``
           - create_infobase_exit_code: ``$($data.create_infobase_exit_code)``
-          - create_infobase_result: ``$($data.create_infobase_result)``
-          - create_infobase_evidence: ``$($data.create_infobase_evidence)``
-          - cleanup: ``$($data.cleanup)``
+          - create_infobase_result: ``$createResult``
+          - create_infobase_evidence: ``$createEvidence``
+          - cleanup: ``$cleanup``
           <details><summary>Sanitized CREATEINFOBASE log tail</summary><pre>$tail</pre></details>
           "@ | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
           } else {

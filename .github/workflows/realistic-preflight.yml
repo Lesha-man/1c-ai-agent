@@ -7,6 +7,14 @@ on:
 permissions:
   contents: read
 
+env:
+  OPENAI_API_KEY: ''
+  DEEPSEEK_API_KEY: ''
+  OPENAI_PROXY_URL: ''
+  ONEC_PAID_MODEL_BROKER_URL: ''
+  PAID_PROXY_OPENAI_API_KEY: ''
+  PAID_PROXY_DEEPSEEK_API_KEY: ''
+
 concurrency:
   group: realistic-unpaid-preflight-${{ github.repository }}-${{ github.event.issue.number }}
   cancel-in-progress: false
@@ -15,18 +23,21 @@ jobs:
   authorize:
     if: >-
       github.event.issue.pull_request &&
+      github.actor == github.repository_owner &&
+      github.event.comment.user.login == github.repository_owner &&
       startsWith(github.event.comment.body, '/realistic-preflight ')
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, Windows, X64, onec, integration]
     permissions:
+      actions: read
       contents: read
       pull-requests: read
-      issues: write
+      statuses: write
     outputs:
       candidate_sha: ${{ steps.authorize.outputs.candidate_sha }}
       pr_number: ${{ steps.authorize.outputs.pr_number }}
       trusted_sha: ${{ steps.authorize.outputs.trusted_sha }}
     steps:
-      - name: Authorize exact current PR head and publish run URL
+      - name: Authorize exact current PR head and publish discoverable run status
         id: authorize
         uses: actions/github-script@v7
         with:
@@ -49,76 +60,108 @@ jobs:
 
             const candidateSha = match[1];
             const prNumber = Number(context.payload.issue.number);
-            const { data: pr } = await github.rest.pulls.get({
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              pull_number: prNumber,
-            });
-            if (pr.state !== 'open') {
-              core.setFailed('Unpaid realistic preflight requires an open PR.');
-              return;
-            }
-            if (pr.head?.repo?.full_name !== `${context.repo.owner}/${context.repo.repo}`) {
-              core.setFailed('Fork PRs cannot reach the private realistic preflight.');
-              return;
-            }
-            if (pr.head?.sha !== candidateSha) {
-              core.setFailed('Requested candidate SHA is stale or is not the PR current head.');
-              return;
-            }
-            if (!/^[0-9a-f]{40}$/.test(String(context.sha))) {
-              core.setFailed('Trusted default-branch workflow SHA is unavailable.');
-              return;
-            }
-
             const runUrl =
               `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`;
-            await github.rest.issues.createComment({
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              issue_number: prNumber,
-              body: [
-                '<!-- REALISTIC_UNPAID_PREFLIGHT_START -->',
-                'Unpaid realistic preflight started.',
-                `Candidate: \`${candidateSha}\``,
-                `Run: ${runUrl}`,
-                '',
-                'This path has no provider credentials and cannot start paid model calls.',
-              ].join('\n'),
-            });
-            core.setOutput('candidate_sha', candidateSha);
-            core.setOutput('pr_number', String(prNumber));
-            core.setOutput('trusted_sha', String(context.sha));
+            const statusContext = 'realistic-preflight/local';
+            const publishStatus = (state, description) =>
+              github.rest.repos.createCommitStatus({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                sha: candidateSha,
+                state,
+                target_url: runUrl,
+                description,
+                context: statusContext,
+              });
+            await publishStatus('pending', 'Local realistic preflight is authorizing.');
 
-  candidate_prepare:
-    needs: authorize
-    runs-on: windows-latest
-    permissions:
-      contents: read
-    env:
-      OPENAI_API_KEY: ''
-      DEEPSEEK_API_KEY: ''
-      OPENAI_PROXY_URL: ''
-      ONEC_PAID_MODEL_BROKER_URL: ''
-      PAID_PROXY_OPENAI_API_KEY: ''
-      PAID_PROXY_DEEPSEEK_API_KEY: ''
-    steps:
-      - name: Checkout exact candidate for isolated dependency preparation
-        uses: actions/checkout@v4
-        with:
-          ref: ${{ needs.authorize.outputs.candidate_sha }}
-          persist-credentials: false
+            try {
+              const { data: pr } = await github.rest.pulls.get({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                pull_number: prNumber,
+              });
+              if (pr.state !== 'open') {
+                throw new Error('Unpaid realistic preflight requires an open PR.');
+              }
+              if (pr.head?.repo?.full_name !== `${context.repo.owner}/${context.repo.repo}`) {
+                throw new Error('Fork PRs cannot reach the private realistic preflight.');
+              }
+              if (pr.head?.sha !== candidateSha) {
+                throw new Error('Requested candidate SHA is stale or is not the PR current head.');
+              }
+              if (!/^[0-9a-f]{40}$/.test(String(context.sha))) {
+                throw new Error('Trusted default-branch workflow SHA is unavailable.');
+              }
+              if (context.ref !== 'refs/heads/main') {
+                throw new Error('Unpaid realistic preflight must execute from main.');
+              }
+              const { data: repository } = await github.rest.repos.get({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+              });
+              const { data: trustedBranch } = await github.rest.repos.getBranch({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                branch: 'main',
+              });
+              if (repository.default_branch !== 'main' ||
+                  trustedBranch.commit?.sha !== context.sha) {
+                throw new Error('Unpaid realistic preflight requires the current default-branch main.');
+              }
 
-      - name: Install candidate dependencies without private source or paid credentials
-        shell: powershell
-        run: |
-          python -m pip install -e ".[dev]" -r .\integrations\onec_mcp\requirements.txt
-          if ($LASTEXITCODE -ne 0) {
-              throw "Benchmark dependency install failed."
-          }
+              const [{ data: candidateCi }, { data: trustedCi }] = await Promise.all([
+                github.rest.repos.getContent({
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                  path: '.github/workflows/ci.yml',
+                  ref: candidateSha,
+                }),
+                github.rest.repos.getContent({
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                  path: '.github/workflows/ci.yml',
+                  ref: context.sha,
+                }),
+              ]);
+              if (Array.isArray(candidateCi) ||
+                  Array.isArray(trustedCi) ||
+                  candidateCi.sha !== trustedCi.sha) {
+                throw new Error('Candidate must preserve the trusted CI workflow before private preflight.');
+              }
+
+              const { data: ciRuns } = await github.rest.actions.listWorkflowRuns({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                workflow_id: 'ci.yml',
+                head_sha: candidateSha,
+                status: 'completed',
+                per_page: 100,
+              });
+              const exactHeadCiSucceeded = ciRuns.workflow_runs.some(
+                (run) =>
+                  run.head_sha === candidateSha &&
+                  run.status === 'completed' &&
+                  run.conclusion === 'success'
+              );
+              if (!exactHeadCiSucceeded) {
+                throw new Error('Exact-head CI must complete successfully before private preflight.');
+              }
+
+              core.setOutput('candidate_sha', candidateSha);
+              core.setOutput('pr_number', String(prNumber));
+              core.setOutput('trusted_sha', String(context.sha));
+            } catch (error) {
+              try {
+                await publishStatus('error', 'phase=authorization; category=benchmark-environment');
+              } catch (statusError) {
+                core.warning(`Unable to publish failed authorization status: ${statusError.message}`);
+              }
+              throw error;
+            }
 
   preflight:
-    needs: [authorize, candidate_prepare]
+    needs: authorize
     runs-on: [self-hosted, Windows, X64, onec, integration]
     timeout-minutes: 90
     permissions:
@@ -130,12 +173,6 @@ jobs:
       category: ${{ steps.result.outputs.category }}
     env:
       ONEC_BIN: 'C:\Program Files\1cv8\8.3.27.1644\bin'
-      OPENAI_API_KEY: ''
-      DEEPSEEK_API_KEY: ''
-      OPENAI_PROXY_URL: ''
-      ONEC_PAID_MODEL_BROKER_URL: ''
-      PAID_PROXY_OPENAI_API_KEY: ''
-      PAID_PROXY_DEEPSEEK_API_KEY: ''
     steps:
       - name: Remove stale trusted-policy checkout from previous self-hosted run
         id: stale_cleanup
@@ -224,17 +261,25 @@ jobs:
           from pathlib import Path
 
           import integrations
+          import integrations.cc_1c_skills.bootstrap as skills_bootstrap
+          import integrations.onec_mcp.bootstrap as mcp_bootstrap
           from integrations.cc_1c_skills.bootstrap import materialize as materialize_skills
           from integrations.onec_mcp.bootstrap import materialize as materialize_mcp
 
           trusted = Path.cwd().resolve()
-          imported = Path(integrations.__file__).resolve()
-          if trusted not in imported.parents:
-              raise SystemExit("trusted dependency bootstrap imported candidate code")
+          imported_modules = {
+              "integrations": integrations,
+              "skills bootstrap": skills_bootstrap,
+              "MCP bootstrap": mcp_bootstrap,
+          }
+          for label, module in imported_modules.items():
+              imported = Path(module.__file__).resolve()
+              if trusted not in imported.parents:
+                  raise SystemExit(f"trusted dependency bootstrap imported candidate {label}")
           materialize_mcp(Path(os.environ["TRUSTED_MCP_ROOT"]))
           materialize_skills(Path(os.environ["TRUSTED_SKILLS_ROOT"]))
           '@
-          $bootstrap | python -
+          $bootstrap | python -S -
           if ($LASTEXITCODE -ne 0) {
               throw "Trusted dependency materialization failed."
           }
@@ -273,19 +318,38 @@ jobs:
         env:
           PR_NUMBER: ${{ needs.authorize.outputs.pr_number }}
           CANDIDATE_SHA: ${{ needs.authorize.outputs.candidate_sha }}
+          TRUSTED_SHA: ${{ needs.authorize.outputs.trusted_sha }}
         with:
           script: |
             const prNumber = Number(process.env.PR_NUMBER);
             const candidateSha = String(process.env.CANDIDATE_SHA ?? '');
+            const trustedSha = String(process.env.TRUSTED_SHA ?? '');
+            const [{ data: repository }, { data: trustedBranch }] = await Promise.all([
+              github.rest.repos.get({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+              }),
+              github.rest.repos.getBranch({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                branch: 'main',
+              }),
+            ]);
+            const trustedMainCurrent =
+              repository.default_branch === 'main' &&
+              context.ref === 'refs/heads/main' &&
+              trustedBranch.commit?.sha === trustedSha &&
+              context.sha === trustedSha;
             const { data: pr } = await github.rest.pulls.get({
               owner: context.repo.owner,
               repo: context.repo.repo,
               pull_number: prNumber,
             });
-            if (pr.state !== 'open' ||
+            if (!trustedMainCurrent ||
+                pr.state !== 'open' ||
                 pr.head?.repo?.full_name !== `${context.repo.owner}/${context.repo.repo}` ||
                 pr.head?.sha !== candidateSha) {
-              core.setFailed('PR head changed after authorization; private source access denied.');
+              core.setFailed('Trusted main or PR head changed; private source access denied.');
             }
 
       - name: Prepare sole realistic source from owner CF
@@ -491,20 +555,20 @@ jobs:
           "category=$category" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
 
   report:
-    needs: [authorize, candidate_prepare, preflight]
+    needs: [authorize, preflight]
     if: always() && needs.authorize.result == 'success'
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, Windows, X64, onec, integration]
     permissions:
       contents: read
       pull-requests: read
-      issues: write
+      statuses: write
     steps:
-      - name: Publish sanitized preflight result to PR
+      - name: Publish sanitized preflight result as commit status
         uses: actions/github-script@v7
         env:
           PR_NUMBER: ${{ needs.authorize.outputs.pr_number }}
           CANDIDATE_SHA: ${{ needs.authorize.outputs.candidate_sha }}
-          CANDIDATE_PREP_RESULT: ${{ needs.candidate_prepare.result }}
+          TRUSTED_SHA: ${{ needs.authorize.outputs.trusted_sha }}
           PREFLIGHT_RESULT: ${{ needs.preflight.result }}
           PREFLIGHT_STATUS: ${{ needs.preflight.outputs.status }}
           PREFLIGHT_PHASE: ${{ needs.preflight.outputs.phase }}
@@ -513,27 +577,70 @@ jobs:
           script: |
             const prNumber = Number(process.env.PR_NUMBER);
             const candidateSha = String(process.env.CANDIDATE_SHA ?? '');
-            if (!Number.isInteger(prNumber) || prNumber < 1 || !/^[0-9a-f]{40}$/.test(candidateSha)) {
+            const trustedSha = String(process.env.TRUSTED_SHA ?? '');
+            if (!Number.isInteger(prNumber) ||
+                prNumber < 1 ||
+                !/^[0-9a-f]{40}$/.test(candidateSha) ||
+                !/^[0-9a-f]{40}$/.test(trustedSha)) {
               throw new Error('Trusted preflight report provenance is invalid.');
             }
-            const { data: pr } = await github.rest.pulls.get({
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              pull_number: prNumber,
-            });
+            const runUrl =
+              `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`;
+            const publishStatus = (state, description) =>
+              github.rest.repos.createCommitStatus({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                sha: candidateSha,
+                state,
+                target_url: runUrl,
+                description,
+                context: 'realistic-preflight/local',
+              });
+            let pr;
+            try {
+              const response = await github.rest.pulls.get({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                pull_number: prNumber,
+              });
+              pr = response.data;
+            } catch (error) {
+              await publishStatus('error', 'phase=report; category=benchmark-environment');
+              throw error;
+            }
+            let trustedMainCurrent = false;
+            try {
+              const [{ data: repository }, { data: trustedBranch }] = await Promise.all([
+                github.rest.repos.get({
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                }),
+                github.rest.repos.getBranch({
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                  branch: 'main',
+                }),
+              ]);
+              trustedMainCurrent =
+                repository.default_branch === 'main' &&
+                context.ref === 'refs/heads/main' &&
+                trustedBranch.commit?.sha === trustedSha &&
+                context.sha === trustedSha;
+            } catch (error) {
+              core.warning('Trusted main status is unavailable.');
+            }
             const finalHeadCurrent =
               pr.state === 'open' &&
               pr.head?.repo?.full_name === `${context.repo.owner}/${context.repo.repo}` &&
               pr.head?.sha === candidateSha;
-            const candidatePrepResult = String(process.env.CANDIDATE_PREP_RESULT ?? '');
             const allowedPhases = new Set([
               'complete',
-              'candidate-dependencies',
               'stale-policy-cleanup',
               'candidate-checkout',
               'trusted-policy-guard',
               'trusted-policy-checkout',
               'trusted-runtime',
+              'trusted-main',
               'head-recheck',
               'private-source',
               'prepared-source-integrity',
@@ -544,19 +651,19 @@ jobs:
             ]);
             const allowedCategories = new Set(['none', 'benchmark-environment']);
             const status =
-              candidatePrepResult === 'success' &&
               process.env.PREFLIGHT_RESULT === 'success' &&
               process.env.PREFLIGHT_STATUS === 'success' &&
-              finalHeadCurrent
+              finalHeadCurrent &&
+              trustedMainCurrent
                 ? 'success'
                 : 'failed';
             let phase = String(process.env.PREFLIGHT_PHASE ?? '');
             let category = String(process.env.PREFLIGHT_CATEGORY ?? '');
-            if (!finalHeadCurrent) {
-              phase = 'head-recheck';
+            if (!trustedMainCurrent) {
+              phase = 'trusted-main';
               category = 'benchmark-environment';
-            } else if (candidatePrepResult !== 'success') {
-              phase = 'candidate-dependencies';
+            } else if (!finalHeadCurrent) {
+              phase = 'head-recheck';
               category = 'benchmark-environment';
             } else {
               if (!allowedPhases.has(phase)) {
@@ -566,20 +673,6 @@ jobs:
                 category = status === 'success' ? 'none' : 'benchmark-environment';
               }
             }
-            const runUrl =
-              `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`;
-            await github.rest.issues.createComment({
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              issue_number: prNumber,
-              body: [
-                '<!-- REALISTIC_UNPAID_PREFLIGHT_RESULT -->',
-                `Unpaid realistic preflight: **${status.toUpperCase()}**`,
-                `Candidate: \`${candidateSha}\``,
-                `Phase: \`${phase}\``,
-                `Category: \`${category}\``,
-                `Run: ${runUrl}`,
-                '',
-                'No paid model/provider call is part of this workflow.',
-              ].join('\n'),
-            });
+            const state = status === 'success' ? 'success' : 'failure';
+            const description = `phase=${phase}; category=${category}`;
+            await publishStatus(state, description);

@@ -1,8 +1,9 @@
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import replace
 
-from tools.onec import DEFAULT_CONTROLS, OneCTools, OperationControls, OperationStatus
+from tools.onec import DEFAULT_CONTROLS, OneCTools, OperationControls, OperationStatus, SourcePath
 
 from .ambiguity import ambiguity_questions, final_candidates
 from .candidate import CandidateAccumulator, accumulate_search_hit, rank, read_and_expand
@@ -17,6 +18,8 @@ from .model import (
 )
 from .resolution import match_sort_key
 
+SourceProvenanceResolver = Callable[[SourcePath], tuple[str, str]]
+
 
 class DiscoveryEngine:
     def __init__(
@@ -25,6 +28,7 @@ class DiscoveryEngine:
         *,
         source_revision: str,
         source_origin: str,
+        source_provenance: SourceProvenanceResolver | None = None,
     ) -> None:
         revision = source_revision.strip()
         origin = source_origin.strip()
@@ -33,6 +37,7 @@ class DiscoveryEngine:
         self._tools = tools
         self._source_revision = revision
         self._source_origin = origin
+        self._source_provenance = source_provenance
 
     async def discover(
         self,
@@ -140,6 +145,7 @@ class DiscoveryEngine:
             budget=request.budget,
             source_origin=self._source_origin,
             source_revision=self._source_revision,
+            source_provenance=self._source_provenance,
             truncation=truncation,
         )
         selected_skills = tuple(

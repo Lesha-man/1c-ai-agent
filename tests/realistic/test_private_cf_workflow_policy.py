@@ -51,7 +51,16 @@ def test_private_cf_workflow_publishes_bounded_sanitized_create_evidence() -> No
     assert "create_infobase_result" in publish
     assert "create_infobase_evidence" in publish
     assert "create_infobase_log_tail" in publish
-    assert "[System.Net.WebUtility]::HtmlEncode" in publish
+    for field in (
+        "profile",
+        "status",
+        "create_infobase_result",
+        "create_infobase_evidence",
+        "cleanup",
+        "create_infobase_log_tail",
+    ):
+        assert f"[string]$data.{field}" in publish
+    assert publish.count("[System.Net.WebUtility]::HtmlEncode") == 6
     assert "Sanitized CREATEINFOBASE log tail" in publish
 
 
