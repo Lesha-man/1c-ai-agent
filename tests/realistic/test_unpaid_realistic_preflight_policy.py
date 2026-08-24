@@ -51,9 +51,7 @@ def test_preflight_is_owner_pr_comment_only_and_exact_head_bound() -> None:
 
 def test_preflight_publishes_discoverable_status_before_fallible_authorization() -> None:
     text = _workflow()
-    authorize = text.index(
-        "Authorize exact current PR head and publish discoverable run status"
-    )
+    authorize = text.index("Authorize exact current PR head and publish discoverable run status")
     owner_guard = text.index(
         "context.payload.comment?.user?.login !== context.repo.owner", authorize
     )
