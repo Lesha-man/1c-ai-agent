@@ -68,7 +68,7 @@ async def verify_task_infobase(
         if dumped.status is not OperationStatus.SUCCEEDED:
             return False, "independent TEST object dump failed"
         actual = snapshot_tree(dump_root)
-        if object_projection(pristine, target_path) != object_projection(actual, target_path):
+        if not object_projection_matches(pristine, actual, target_path):
             return False, TEST_ORACLE_MISMATCH_REASON
         checked = await cli.check_configuration(controls)
         if checked.status is not OperationStatus.SUCCEEDED:
@@ -108,6 +108,17 @@ def configuration_target(source_root: Path, target_path: str) -> ConfigurationTa
     if not object_type or declared_name != name:
         raise RealisticTaskPackError("task metadata identity does not match its source path")
     return ConfigurationTarget(object_type, name)
+
+
+def object_projection_matches(
+    expected: Mapping[str, str],
+    actual: Mapping[str, str],
+    target_path: str,
+) -> bool:
+    try:
+        return object_projection(expected, target_path) == object_projection(actual, target_path)
+    except RealisticTaskPackError:
+        return False
 
 
 def object_projection(snapshot: Mapping[str, str], target_path: str) -> dict[str, str]:
@@ -151,5 +162,6 @@ __all__ = [
     "TEST_ORACLE_MISMATCH_REASON",
     "configuration_target",
     "object_projection",
+    "object_projection_matches",
     "verify_task_infobase",
 ]

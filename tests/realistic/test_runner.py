@@ -15,7 +15,9 @@ from tests.realistic import runner as realistic_runner
 from tests.realistic.runner import (
     _cleanup_aborted_session,
     _cleanup_session_owned,
+    _load_discovered_resources,
     _preflight_source,
+    _snapshot_workspace,
 )
 from tools.onec import OperationStatus
 
@@ -159,3 +161,23 @@ def test_realistic_cleanup_rejects_a_snapshot_that_survives_cleanup(
 
     assert not _cleanup_session_owned(cast(Any, session))
     assert effective_root.exists()
+
+
+def test_missing_workspace_is_a_scored_snapshot_failure(tmp_path: Path) -> None:
+    snapshot, reason = _snapshot_workspace(tmp_path / "missing-workspace")
+
+    assert snapshot == {}
+    assert reason == "workspace snapshot failed: RealisticTaskPackError"
+
+
+def test_corrupt_plan_reporting_becomes_a_scored_failure() -> None:
+    class BrokenStore:
+        def load_plan(self) -> Any:
+            raise OSError("corrupt")
+
+    resources, reason = _load_discovered_resources(
+        cast(Any, SimpleNamespace(store=BrokenStore()))
+    )
+
+    assert resources == ()
+    assert reason == "product plan report failed: OSError"

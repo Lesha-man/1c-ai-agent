@@ -2,7 +2,11 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from tests.realistic.verification import configuration_target, object_projection
+from tests.realistic.verification import (
+    configuration_target,
+    object_projection,
+    object_projection_matches,
+)
 
 
 def test_configuration_target_is_bound_to_trusted_metadata_identity(tmp_path: Path) -> None:
@@ -49,3 +53,16 @@ def test_stale_test_object_cannot_match_private_oracle() -> None:
     )
 
     assert actual != expected
+
+
+def test_missing_test_object_is_an_oracle_mismatch() -> None:
+    pristine = {
+        "Catalogs/Items.xml": "metadata",
+        "Catalogs/Items/Ext/ObjectModule.bsl": "fixed",
+    }
+
+    assert not object_projection_matches(
+        pristine,
+        {"Documents/Order.xml": "unrelated"},
+        "Catalogs/Items/Ext/ObjectModule.bsl",
+    )

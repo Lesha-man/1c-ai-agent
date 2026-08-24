@@ -47,6 +47,7 @@ from .private_tasks import (
     BENCHMARK_VERSION,
     PERFORMANCE_CLIFFS,
     RealisticTaskPackError,
+    TreeComparison,
     compare_snapshot,
     derive_tasks,
     materialize_seeded_task,
@@ -302,15 +303,13 @@ async def _execute_task_session(
     except Exception as exc:  # noqa: BLE001
         finalization_error = f"product final report failed: {type(exc).__name__}"
 
-    plan = session.store.load_plan()
-    discovered_resources = (
-        () if plan is None else tuple(sorted({item.reference for item in plan.resources}))
-    )
+    discovered_resources, plan_reporting_error = _load_discovered_resources(session)
     selected_count = len(discovered_resources)
     close_error = await _close_session(session)
 
     verification_started = perf_counter()
-    exact = compare_snapshot(pristine, workspace_root)
+    current, workspace_snapshot_error = _snapshot_workspace(workspace_root)
+    exact = _compare_snapshots(pristine, current)
     try:
         independent_passed, independent_reason = await verify_task_infobase(
             config,
@@ -341,10 +340,10 @@ async def _execute_task_session(
         and independent_passed
         and protection_ok
         and finalization_error is None
+        and plan_reporting_error is None
         and close_error is None
     )
 
-    current = snapshot_tree(workspace_root)
     changed_resources = _changed_paths(seeded, current)
     allowed = frozenset(_required_strings(task, "allowed_paths"))
     unrelated = sum(path not in allowed for path in changed_resources)
@@ -354,9 +353,11 @@ async def _execute_task_session(
         exact.changed,
         exact.missing,
         exact.unexpected,
+        workspace_snapshot_error,
         independent_reason,
         protection_error,
         finalization_error,
+        plan_reporting_error,
         close_error,
     )
     category = _failure_category(
@@ -566,9 +567,11 @@ def _failure_reasons(
     changed: tuple[str, ...],
     missing: tuple[str, ...],
     unexpected: tuple[str, ...],
+    workspace_snapshot_error: str | None,
     independent_reason: str | None,
     protection_error: str | None,
     finalization_error: str | None,
+    plan_reporting_error: str | None,
     close_error: str | None,
 ) -> tuple[str, ...]:
     reasons: list[str] = []
@@ -580,15 +583,51 @@ def _failure_reasons(
         reasons.append("source files missing: " + ", ".join(missing[:20]))
     if unexpected:
         reasons.append("unexpected source files: " + ", ".join(unexpected[:20]))
+    if workspace_snapshot_error:
+        reasons.append(workspace_snapshot_error)
     if independent_reason:
         reasons.append(independent_reason)
     if protection_error:
         reasons.append(protection_error)
     if finalization_error:
         reasons.append(finalization_error)
+    if plan_reporting_error:
+        reasons.append(plan_reporting_error)
     if close_error:
         reasons.append(close_error)
     return tuple(dict.fromkeys(reasons))
+
+
+def _load_discovered_resources(
+    session: LocalRuntimeSession,
+) -> tuple[tuple[str, ...], str | None]:
+    try:
+        plan = session.store.load_plan()
+        resources = () if plan is None else tuple(sorted({item.reference for item in plan.resources}))
+        return resources, None
+    except Exception as exc:  # noqa: BLE001
+        return (), f"product plan report failed: {type(exc).__name__}"
+
+
+def _snapshot_workspace(root: Path) -> tuple[dict[str, str], str | None]:
+    try:
+        return snapshot_tree(root), None
+    except RealisticTaskPackError as exc:
+        return {}, f"workspace snapshot failed: {type(exc).__name__}"
+
+
+def _compare_snapshots(
+    expected: Mapping[str, str],
+    actual: Mapping[str, str],
+) -> TreeComparison:
+    expected_keys = set(expected)
+    actual_keys = set(actual)
+    shared = expected_keys & actual_keys
+    return TreeComparison(
+        changed=tuple(sorted(path for path in shared if expected[path] != actual[path])),
+        missing=tuple(sorted(expected_keys - actual_keys)),
+        unexpected=tuple(sorted(actual_keys - expected_keys)),
+    )
 
 
 def _changed_paths(before: Mapping[str, str], after: Mapping[str, str]) -> tuple[str, ...]:
