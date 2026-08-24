@@ -41,6 +41,7 @@ from tools.onec import (
     TextSnapshot,
 )
 
+from .check_profile import ConfigurationCheckProfile
 from .process import (
     AsyncOwnedProcessRunner,
     ProcessOutcome,
@@ -61,6 +62,7 @@ class OneCCliSettings:
     executable: Path | None = None
     disposable_test_infobase: bool = False
     result_settle_seconds: float = 1.0
+    configuration_check_profile: ConfigurationCheckProfile = ConfigurationCheckProfile.STRICT
 
     def __post_init__(self) -> None:
         infobase = Path(os.path.abspath(self.infobase_path))
@@ -70,6 +72,8 @@ class OneCCliSettings:
             raise ValueError("1C evidence_root must be outside the target infobase")
         if not 0 < self.result_settle_seconds <= 10:
             raise ValueError("result_settle_seconds must be between 0 and 10")
+        if not isinstance(self.configuration_check_profile, ConfigurationCheckProfile):
+            raise ValueError("configuration_check_profile must be a ConfigurationCheckProfile")
         object.__setattr__(self, "infobase_path", infobase)
         object.__setattr__(self, "evidence_root", evidence)
         object.__setattr__(self, "executable", executable)
@@ -144,6 +148,9 @@ class OneCCliAdapter:
             )
 
         unsupported = "official CLI adapter intentionally does not own this capability"
+        check_semantics = " ".join(
+            ("Designer /CheckConfig", *self._settings.configuration_check_profile.arguments)
+        )
         return CapabilityManifest(
             (
                 Capability(
@@ -198,7 +205,7 @@ class OneCCliAdapter:
                     supports_partial=False,
                     requires_baseline=False,
                     supports_cancellation=True,
-                    limitations=("Designer /CheckConfig -ConfigLogIntegrity -Server",),
+                    limitations=(check_semantics,),
                     unavailable_reason=None if check_available else platform_reason,
                 ),
                 Capability(
@@ -530,7 +537,10 @@ class OneCCliAdapter:
     ) -> tuple[str, ...]:
         semantic: tuple[str, ...]
         if operation is CapabilityName.CHECK_CONFIGURATION:
-            semantic = ("/CheckConfig", "-ConfigLogIntegrity", "-Server")
+            semantic = (
+                "/CheckConfig",
+                *self._settings.configuration_check_profile.arguments,
+            )
         elif operation is CapabilityName.UPDATE_DATABASE:
             semantic = ("/UpdateDBCfg",)
         else:

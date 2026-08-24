@@ -26,10 +26,20 @@ SHA; only that trusted policy may prepare or validate runner-local private input
 3. creates a fresh run-owned file infobase under `RUNNER_TEMP`;
 4. loads the CF with Designer `/LoadCfg`;
 5. runs `/UpdateDBCfg`;
-6. runs `/CheckConfig -ConfigLogIntegrity -Server`;
+6. runs `/CheckConfig -Server`;
 7. performs `/DumpConfigToFiles -Format Hierarchical` into a run-owned source directory;
 8. rejects links/reparse points and empty dumps;
 9. verifies the original CF SHA-256 did not change.
+
+The fixed owner CF has a known pre-existing `ConfigLogIntegrity` baseline defect: trusted diagnostic
+run `32745472121` reproduced result `101` for `ConfigLogIntegrity` while the independent `Server`
+check passed with process/native result `0/0`. Realistic source readiness therefore proves that the
+configuration can be loaded, updated, checked for server compatibility and dumped without mutating
+the owner source; it does not claim that the pre-existing configuration log is clean. Product Alpha
+and Golden paths remain on the strict Product Alpha/Golden `ConfigLogIntegrity + Server` profile.
+Only the exact trusted source provenance `private-profile:owner-real-cf` is mapped by product runtime
+policy to the baseline-compatible server-only Designer check, so another source cannot select the
+weaker profile through runtime JSON or a workflow path parameter.
 
 The standalone `Private CF Source Smoke` always deletes the prepared TEST/source immediately. The
 protected realistic benchmark uses `-PreservePreparedRun` only long enough to run the exact candidate

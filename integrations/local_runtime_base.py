@@ -62,7 +62,12 @@ from .enterprise import (
 )
 from .llm import RuntimeModel, create_runtime_model
 from .local_runtime_config import LocalRuntimeConfig, LocalTaskPaths
-from .onec_cli import OneCCliAdapter, OneCCliSettings, resolve_onec_executable
+from .onec_cli import (
+    OneCCliAdapter,
+    OneCCliSettings,
+    configuration_check_profile_for_source_origin,
+    resolve_onec_executable,
+)
 from .onec_cli.process import AsyncOwnedProcessRunner
 from .onec_mcp import UPSTREAM_REPOSITORY as MCP_REPOSITORY
 from .onec_mcp import UPSTREAM_REVISION as MCP_REVISION
@@ -674,6 +679,9 @@ def _build_onec_bindings(
             evidence_root=paths.evidence_root / "cli",
             executable=executable,
             disposable_test_infobase=True,
+            configuration_check_profile=configuration_check_profile_for_source_origin(
+                config.source_origin
+            ),
         )
     )
     return _EnvironmentBindings(mcp, cli)
