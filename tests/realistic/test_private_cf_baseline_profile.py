@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import ast
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -23,14 +24,34 @@ def test_owner_cf_smoke_uses_server_compatibility_without_weakening_other_guards
     assert "Remove-OwnedRunRoot" in text
 
 
-def test_local_runtime_binds_check_profile_from_source_provenance() -> None:
-    text = (ROOT / "integrations" / "local_runtime_base.py").read_text(encoding="utf-8")
+def test_local_runtime_binds_internal_check_profile_after_config_validation() -> None:
+    runtime = (ROOT / "integrations" / "local_runtime_base.py").read_text(encoding="utf-8")
+    config = (ROOT / "integrations" / "local_runtime_config.py").read_text(encoding="utf-8")
 
-    assert "configuration_check_profile_for_source_origin" in text
-    assert "configuration_check_profile=configuration_check_profile_for_source_origin(" in text
-    assert "config.source_origin" in text
-    assert "_recreate_test_environment" in text
-    assert "_build_onec_bindings(" in text
+    assert "configuration_check_profile_for_source_origin" in runtime
+    assert "configuration_check_profile=configuration_check_profile_for_source_origin(" in runtime
+    assert "config.source_origin" in runtime
+    assert "bind_configuration_check_profile_to_source_origin" in config
+    assert "configuration_check_profile: ConfigurationCheckProfile" in config
+
+    module = ast.parse(config)
+    allowed: set[str] | None = None
+    for node in module.body:
+        if not isinstance(node, ast.Assign):
+            continue
+        if not any(isinstance(target, ast.Name) and target.id == "_ALLOWED_KEYS" for target in node.targets):
+            continue
+        assert isinstance(node.value, ast.Call)
+        assert isinstance(node.value.func, ast.Name) and node.value.func.id == "frozenset"
+        assert len(node.value.args) == 1 and isinstance(node.value.args[0], ast.Set)
+        allowed = {
+            element.value
+            for element in node.value.args[0].elts
+            if isinstance(element, ast.Constant) and isinstance(element.value, str)
+        }
+        break
+    assert allowed is not None
+    assert "configuration_check_profile" not in allowed
 
 
 def test_private_cf_docs_record_baseline_compatible_check_contract() -> None:
@@ -39,4 +60,5 @@ def test_private_cf_docs_record_baseline_compatible_check_contract() -> None:
     assert "`/CheckConfig -Server`" in text
     assert "`ConfigLogIntegrity`" in text
     assert "strict Product Alpha/Golden" in text
-    assert "private-profile:owner-real-cf" in text
+    assert "plain `source_origin` string" in text
+    assert "runtime JSON does not allow a `configuration_check_profile`" in text

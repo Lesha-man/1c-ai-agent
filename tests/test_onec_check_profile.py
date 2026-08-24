@@ -55,13 +55,10 @@ def _settings(
     )
 
 
-def test_source_origin_profile_is_exact_and_fail_closed() -> None:
-    assert (
-        configuration_check_profile_for_source_origin("private-profile:owner-real-cf")
-        is ConfigurationCheckProfile.SERVER
-    )
+def test_plain_source_origin_never_selects_weaker_profile() -> None:
     for origin in (
         "local-workspace",
+        "private-profile:owner-real-cf",
         "private-profile:OWNER-REAL-CF",
         "private-profile:owner-real-cf ",
         "private-profile:owner-real-cf-extra",

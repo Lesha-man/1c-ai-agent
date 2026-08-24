@@ -21,10 +21,32 @@ class ConfigurationCheckProfile(StrEnum):
 _TRUSTED_SERVER_ONLY_SOURCE_ORIGIN = "private-profile:owner-real-cf"
 
 
-def configuration_check_profile_for_source_origin(source_origin: str) -> ConfigurationCheckProfile:
-    """Bind the baseline-compatible profile to one trusted source provenance identity."""
+class _TrustedServerSourceOrigin(str):
+    """Internal marker that cannot be constructed through runtime JSON parsing."""
 
-    if source_origin == _TRUSTED_SERVER_ONLY_SOURCE_ORIGIN:
+
+def bind_configuration_check_profile_to_source_origin(
+    source_origin: str,
+    profile: ConfigurationCheckProfile,
+) -> str:
+    """Bind an internal check policy to trusted provenance without changing its text identity."""
+
+    if not isinstance(profile, ConfigurationCheckProfile):
+        raise ValueError("configuration check profile must be typed")
+    if profile is ConfigurationCheckProfile.STRICT:
+        return str(source_origin)
+    if source_origin != _TRUSTED_SERVER_ONLY_SOURCE_ORIGIN:
+        raise ValueError("server-only configuration check requires trusted owner-real-cf provenance")
+    return _TrustedServerSourceOrigin(source_origin)
+
+
+def configuration_check_profile_for_source_origin(source_origin: str) -> ConfigurationCheckProfile:
+    """Resolve only an internally marked trusted provenance to the baseline-compatible profile."""
+
+    if (
+        isinstance(source_origin, _TrustedServerSourceOrigin)
+        and source_origin == _TRUSTED_SERVER_ONLY_SOURCE_ORIGIN
+    ):
         return ConfigurationCheckProfile.SERVER
     return ConfigurationCheckProfile.STRICT
 

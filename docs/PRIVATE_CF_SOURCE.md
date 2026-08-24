@@ -37,9 +37,11 @@ check passed with process/native result `0/0`. Realistic source readiness theref
 configuration can be loaded, updated, checked for server compatibility and dumped without mutating
 the owner source; it does not claim that the pre-existing configuration log is clean. Product Alpha
 and Golden paths remain on the strict Product Alpha/Golden `ConfigLogIntegrity + Server` profile.
-Only the exact trusted source provenance `private-profile:owner-real-cf` is mapped by product runtime
-policy to the baseline-compatible server-only Designer check, so another source cannot select the
-weaker profile through runtime JSON or a workflow path parameter.
+The baseline-compatible server-only profile is an internal typed runtime override that is accepted
+only together with exact provenance `private-profile:owner-real-cf`. A plain `source_origin` string,
+even with that exact text, remains strict; runtime JSON does not allow a `configuration_check_profile`
+field and therefore cannot select the weaker profile. The non-default policy is included in runtime
+identity so resume/recovery cannot silently change check semantics.
 
 The standalone `Private CF Source Smoke` always deletes the prepared TEST/source immediately. The
 protected realistic benchmark uses `-PreservePreparedRun` only long enough to run the exact candidate
