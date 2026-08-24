@@ -181,3 +181,12 @@ def test_corrupt_plan_reporting_becomes_a_scored_failure() -> None:
 
     assert resources == ()
     assert reason == "product plan report failed: OSError"
+
+
+def test_missing_plan_reporting_becomes_a_scored_failure() -> None:
+    resources, reason = _load_discovered_resources(
+        cast(Any, SimpleNamespace(store=SimpleNamespace(load_plan=lambda: None)))
+    )
+
+    assert resources == ()
+    assert reason == "product plan report is unavailable"

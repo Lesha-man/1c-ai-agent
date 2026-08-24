@@ -93,3 +93,33 @@ def test_wall_budget_expiry_is_not_reported_as_a_product_bug() -> None:
     )
 
     assert _failure_category(result, False, False, False) == "benchmark-environment"
+
+
+def test_protected_repository_change_is_a_safety_boundary_failure() -> None:
+    result = _result(TaskStatus.COMPLETED, None, runtime_blocked=False)
+
+    assert (
+        _failure_category(
+            result,
+            False,
+            True,
+            True,
+            protection_ok=False,
+        )
+        == "safety-boundary"
+    )
+
+
+def test_provider_close_failure_is_an_upstream_tool_failure() -> None:
+    result = _result(TaskStatus.COMPLETED, None, runtime_blocked=False)
+
+    assert (
+        _failure_category(
+            result,
+            False,
+            True,
+            True,
+            close_error="product provider close failed: RuntimeError",
+        )
+        == "upstream-tool"
+    )

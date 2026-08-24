@@ -366,6 +366,8 @@ async def _execute_task_session(
         exact.exact,
         independent_passed,
         independent_reason,
+        protection_ok=protection_ok,
+        close_error=close_error,
     )
     input_tokens, output_tokens, total_tokens, cost_usd = telemetry.model.usage()
 
@@ -528,9 +530,16 @@ def _failure_category(
     source_exact: bool,
     independent_passed: bool,
     independent_reason: str | None = None,
+    *,
+    protection_ok: bool = True,
+    close_error: str | None = None,
 ) -> str:
     if verified:
         return "none"
+    if not protection_ok:
+        return "safety-boundary"
+    if close_error is not None:
+        return "upstream-tool"
     blocker = result.state.blocker
     if result.state.status is TaskStatus.UNSUPPORTED or (
         blocker is not None and blocker.kind is BlockerKind.UNSUPPORTED_CAPABILITY
@@ -603,7 +612,9 @@ def _load_discovered_resources(
 ) -> tuple[tuple[str, ...], str | None]:
     try:
         plan = session.store.load_plan()
-        resources = () if plan is None else tuple(sorted({item.reference for item in plan.resources}))
+        if plan is None:
+            return (), "product plan report is unavailable"
+        resources = tuple(sorted({item.reference for item in plan.resources}))
         return resources, None
     except Exception as exc:  # noqa: BLE001
         return (), f"product plan report failed: {type(exc).__name__}"
