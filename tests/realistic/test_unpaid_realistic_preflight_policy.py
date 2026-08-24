@@ -62,12 +62,12 @@ def test_preflight_has_no_paid_or_provider_secret_boundary() -> None:
     assert "run-private-realistic-paid.ps1" not in text
     assert "run-realistic-benchmark.py" not in text
     assert "confirm_paid_live_run" not in text
-    assert text.count("OPENAI_API_KEY: ''") == 1
-    assert text.count("DEEPSEEK_API_KEY: ''") == 1
-    assert text.count("OPENAI_PROXY_URL: ''") == 1
-    assert text.count("ONEC_PAID_MODEL_BROKER_URL: ''") == 1
-    assert text.count("PAID_PROXY_OPENAI_API_KEY: ''") == 1
-    assert text.count("PAID_PROXY_DEEPSEEK_API_KEY: ''") == 1
+    assert text.count("\n  OPENAI_API_KEY: ''") == 1
+    assert text.count("\n  DEEPSEEK_API_KEY: ''") == 1
+    assert text.count("\n  OPENAI_PROXY_URL: ''") == 1
+    assert text.count("\n  ONEC_PAID_MODEL_BROKER_URL: ''") == 1
+    assert text.count("\n  PAID_PROXY_OPENAI_API_KEY: ''") == 1
+    assert text.count("\n  PAID_PROXY_DEEPSEEK_API_KEY: ''") == 1
     assert "No paid model/provider call is part of this workflow." in text
 
 
@@ -310,5 +310,5 @@ def test_unpaid_preflight_documentation_stays_in_allowed_scope() -> None:
     assert "native branch protection is not required" in text
     assert "successful exact-head ci" in text
     assert "local labelled self-hosted windows runner" in text
-    assert "no provider credentials" in text
+    assert "no provider secrets" in text
     assert "exact candidate sha, pass/fail, safe phase/category and run url" in text
