@@ -16,6 +16,8 @@ $TrustedRoot = [System.IO.Path]::GetFullPath('C:\1c-ai-sources')
 $RunMarkerName = ".onec-ai-private-cf-run"
 $RunMarkerValue = "onec-ai-private-cf-run-v1"
 $ReparsePoint = [IO.FileAttributes]::ReparsePoint
+$MaxSanitizedCreateLogChars = 4000
+$MaxSanitizedCreateResultChars = 256
 
 if ($Profile -ne $ExpectedProfile) {
     throw "Private CF profile is not trusted."
@@ -92,8 +94,12 @@ $totalBytes = [int64]0
 $createLog = ""
 $createResult = ""
 $createExit = $null
+$createNativeRaw = "<not-run>"
 $createNative = "<not-run>"
 $createMaterialized = $null
+$createEvidenceStatus = "not-run"
+$createLogTail = ""
+$summaryPersistence = if ([string]::IsNullOrWhiteSpace($DiagnosticsDir)) { "not-requested" } else { "pending" }
 
 function Get-NativeResult {
     param([string]$Path)
@@ -215,37 +221,151 @@ function Assert-TreeHasNoLinksAndMeasure {
     return @($count, $bytes)
 }
 
-function Copy-CreateInfobaseDiagnostics {
-    if ([string]::IsNullOrWhiteSpace($DiagnosticsDir)) {
+function Get-SanitizedCreateInfobaseResult {
+    param([string]$Value)
+
+    $text = [string]$Value
+    foreach ($sensitivePath in @($resolvedCf, $TrustedRoot, $RunRoot, $infobaseDir, $dumpDir)) {
+        if (-not [string]::IsNullOrWhiteSpace($sensitivePath)) {
+            $text = [regex]::Replace(
+                $text,
+                [regex]::Escape($sensitivePath),
+                "<redacted-path>",
+                [System.Text.RegularExpressions.RegexOptions]::IgnoreCase
+            )
+        }
+    }
+    $text = [regex]::Replace($text, '[\x00-\x1F\x7F]+', " ").Trim()
+    if ($text.Length -gt $MaxSanitizedCreateResultChars) {
+        return $text.Substring(0, $MaxSanitizedCreateResultChars)
+    }
+    return $text
+}
+
+
+function Get-SanitizedCreateInfobaseLogTail {
+    if ([string]::IsNullOrWhiteSpace($createLog) -or -not (Test-Path -LiteralPath $createLog -PathType Leaf)) {
+        return ""
+    }
+
+    $text = Get-Content -LiteralPath $createLog -Raw
+    foreach ($sensitivePath in @($resolvedCf, $TrustedRoot, $RunRoot, $infobaseDir, $dumpDir)) {
+        if (-not [string]::IsNullOrWhiteSpace($sensitivePath)) {
+            $text = [regex]::Replace(
+                $text,
+                [regex]::Escape($sensitivePath),
+                "<redacted-path>",
+                [System.Text.RegularExpressions.RegexOptions]::IgnoreCase
+            )
+        }
+    }
+    if ($text.Length -gt $MaxSanitizedCreateLogChars) {
+        return $text.Substring($text.Length - $MaxSanitizedCreateLogChars)
+    }
+    return $text
+}
+
+function Capture-CreateInfobaseEvidence {
+    if ($script:createEvidenceStatus -eq "success") {
         return
     }
-    foreach ($entry in @(
-        @($createLog, "00-create-infobase.log"),
-        @($createResult, "00-create-infobase.result")
-    )) {
-        $source = [string]$entry[0]
-        if (-not [string]::IsNullOrWhiteSpace($source) -and (Test-Path -LiteralPath $source -PathType Leaf)) {
-            Copy-Item -LiteralPath $source -Destination (Join-Path $DiagnosticsDir $entry[1]) -Force
+
+    $capturedAny = $false
+    $captureFailed = $false
+    if (-not [string]::IsNullOrWhiteSpace($createResult)) {
+        try {
+            $script:createNativeRaw = Get-NativeResult $createResult
+            $script:createNative = Get-SanitizedCreateInfobaseResult $script:createNativeRaw
+            $capturedAny = $true
         }
+        catch {
+            $script:createNativeRaw = "<unavailable>"
+            $script:createNative = "<unavailable>"
+            $captureFailed = $true
+        }
+    }
+    if (
+        [string]::IsNullOrWhiteSpace($createLog) -or
+        -not (Test-Path -LiteralPath $createLog -PathType Leaf)
+    ) {
+        $captureFailed = $true
+    } else {
+        try {
+            $script:createLogTail = Get-SanitizedCreateInfobaseLogTail
+            $capturedAny = $true
+        }
+        catch {
+            $script:createLogTail = ""
+            $captureFailed = $true
+        }
+    }
+
+    if ($captureFailed) {
+        $script:createEvidenceStatus = if ($capturedAny) { "partial" } else { "failed" }
+    } elseif ($capturedAny) {
+        $script:createEvidenceStatus = "success"
+    } else {
+        $script:createEvidenceStatus = "not-run"
     }
 }
 
 function Remove-OwnedRunRoot {
-    if (-not (Test-Path -LiteralPath $RunRoot)) {
+    param([string]$OwnedRunRoot)
+
+    if (-not (Test-Path -LiteralPath $OwnedRunRoot)) {
         return
     }
-    if (-not (Test-Path -LiteralPath $markerPath -PathType Leaf)) {
+    $ownedMarkerPath = Join-Path $OwnedRunRoot $RunMarkerName
+    if (-not (Test-Path -LiteralPath $ownedMarkerPath -PathType Leaf)) {
         throw "Private CF run ownership marker is missing."
     }
-    $marker = Get-Item -LiteralPath $markerPath -Force
+    $marker = Get-Item -LiteralPath $ownedMarkerPath -Force
     if (
         ($marker.Attributes -band $ReparsePoint) -or
-        ((Get-Content -LiteralPath $markerPath -Raw).Trim() -ne $RunMarkerValue)
+        ((Get-Content -LiteralPath $ownedMarkerPath -Raw).Trim() -ne $RunMarkerValue)
     ) {
         throw "Private CF run ownership marker is invalid."
     }
-    [void](Assert-TreeHasNoLinksAndMeasure $RunRoot)
-    Remove-Item -LiteralPath $RunRoot -Recurse -Force -ErrorAction Stop
+    [void](Assert-TreeHasNoLinksAndMeasure $OwnedRunRoot)
+    Remove-Item -LiteralPath $OwnedRunRoot -Recurse -Force -ErrorAction Stop
+}
+
+function Complete-PrivateCfDiagnostics {
+    param(
+        [string]$EvidenceDir,
+        [string]$OwnedRunRoot,
+        [System.Collections.IDictionary]$Summary,
+        [string]$CleanupState
+    )
+
+    $persistence = "pending"
+    try {
+        $Summary["cleanup"] = $CleanupState
+        $Summary | ConvertTo-Json -Depth 4 |
+            Set-Content -LiteralPath (Join-Path $EvidenceDir "private-cf-summary.json") -Encoding UTF8
+        $persistence = "success"
+    }
+    catch {
+        $persistence = "failed"
+        Write-Warning "Private CF sanitized summary persistence failed."
+    }
+
+    if ($persistence -eq "failed" -and $CleanupState -eq "deferred") {
+        try {
+            if (Test-Path -LiteralPath $OwnedRunRoot) {
+                Remove-OwnedRunRoot $OwnedRunRoot
+            }
+            $CleanupState = "success"
+        }
+        catch {
+            $CleanupState = "failed"
+        }
+    }
+
+    return [pscustomobject]@{
+        summary_persistence = $persistence
+        cleanup = $CleanupState
+    }
 }
 
 try {
@@ -270,8 +390,9 @@ try {
         "/Out", $createLog,
         "/DumpResult", $createResult
     )
-    $createNative = Get-NativeResult $createResult
-    if ($createExit -ne 0 -or $createNative -ne "0") {
+    $createNativeRaw = Get-NativeResult $createResult
+    $createNative = Get-SanitizedCreateInfobaseResult $createNativeRaw
+    if ($createExit -ne 0 -or $createNativeRaw -ne "0") {
         Write-Host "CREATEINFOBASE failed: process_exit=$createExit dump_result=$createNative"
         throw "Disposable private CF infobase creation failed."
     }
@@ -279,6 +400,7 @@ try {
     if (-not $createMaterialized) {
         throw "Disposable private CF infobase was not materialized."
     }
+    Capture-CreateInfobaseEvidence
 
     Invoke-DesignerPhase "10-load-cf" @("/LoadCfg", "`"$resolvedCf`"")
     Invoke-DesignerPhase "20-update-database" @("/UpdateDBCfg")
@@ -328,16 +450,17 @@ try {
         $cleanup = "deferred"
     } else {
         $phase = "cleanup"
-        Remove-OwnedRunRoot
+        Remove-OwnedRunRoot $RunRoot
         $cleanup = "success"
     }
 }
 catch {
     $failure = $_
+    Capture-CreateInfobaseEvidence
+
     try {
-        Copy-CreateInfobaseDiagnostics
         if (Test-Path -LiteralPath $RunRoot) {
-            Remove-OwnedRunRoot
+            Remove-OwnedRunRoot $RunRoot
         }
         $cleanup = "success"
     }
@@ -349,7 +472,7 @@ finally {
     if (-not [string]::IsNullOrWhiteSpace($DiagnosticsDir)) {
         $status = if ($null -eq $failure) { "success" } else { "failed" }
         $safeHash = if ($afterHash) { $afterHash } else { $beforeHash }
-        [ordered]@{
+        $summary = [ordered]@{
             schema_version = 1
             profile = $ExpectedProfile
             status = $status
@@ -360,13 +483,22 @@ finally {
             create_infobase_exit_code = $createExit
             create_infobase_result = $createNative
             create_infobase_materialized = $createMaterialized
+            create_infobase_evidence = $createEvidenceStatus
+            create_infobase_log_tail = $createLogTail
             cleanup = $cleanup
             timings_seconds = $timings
-        } | ConvertTo-Json -Depth 4 |
-            Set-Content -LiteralPath (Join-Path $DiagnosticsDir "private-cf-summary.json") -Encoding UTF8
+        }
+        $completion = Complete-PrivateCfDiagnostics `
+            -EvidenceDir $DiagnosticsDir `
+            -OwnedRunRoot $RunRoot `
+            -Summary $summary `
+            -CleanupState $cleanup
+        $summaryPersistence = [string]$completion.summary_persistence
+        $cleanup = [string]$completion.cleanup
     }
 }
 
+Write-Host "Private CF diagnostics: create_evidence=$createEvidenceStatus summary_persistence=$summaryPersistence cleanup=$cleanup"
 if ($null -ne $failure) {
     if ($phase -eq "00-create-infobase") {
         $materializedStatus = if ($null -eq $createMaterialized) {
@@ -383,6 +515,9 @@ if ($null -ne $failure) {
 }
 if ($cleanup -notin @("success", "deferred")) {
     throw "Private CF source cleanup failed."
+}
+if ($summaryPersistence -eq "failed") {
+    throw "Private CF sanitized diagnostics persistence failed."
 }
 if ($PreservePreparedRun) {
     Write-Host "Private CF source preparation passed for trusted profile '$ExpectedProfile'."
