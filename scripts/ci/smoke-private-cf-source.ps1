@@ -269,16 +269,43 @@ function Capture-CreateInfobaseEvidence {
     if ($script:createEvidenceStatus -eq "success") {
         return
     }
-    if ([string]::IsNullOrWhiteSpace($createLog)) {
-        return
+
+    $capturedAny = $false
+    $captureFailed = $false
+    if (-not [string]::IsNullOrWhiteSpace($createResult)) {
+        try {
+            $script:createNativeRaw = Get-NativeResult $createResult
+            $script:createNative = Get-SanitizedCreateInfobaseResult $script:createNativeRaw
+            $capturedAny = $true
+        }
+        catch {
+            $script:createNativeRaw = "<unavailable>"
+            $script:createNative = "<unavailable>"
+            $captureFailed = $true
+        }
     }
-    try {
-        $script:createLogTail = Get-SanitizedCreateInfobaseLogTail
+    if (
+        [string]::IsNullOrWhiteSpace($createLog) -or
+        -not (Test-Path -LiteralPath $createLog -PathType Leaf)
+    ) {
+        $captureFailed = $true
+    } else {
+        try {
+            $script:createLogTail = Get-SanitizedCreateInfobaseLogTail
+            $capturedAny = $true
+        }
+        catch {
+            $script:createLogTail = ""
+            $captureFailed = $true
+        }
+    }
+
+    if ($captureFailed) {
+        $script:createEvidenceStatus = if ($capturedAny) { "partial" } else { "failed" }
+    } elseif ($capturedAny) {
         $script:createEvidenceStatus = "success"
-    }
-    catch {
-        $script:createEvidenceStatus = "failed"
-        $script:createLogTail = ""
+    } else {
+        $script:createEvidenceStatus = "not-run"
     }
 }
 

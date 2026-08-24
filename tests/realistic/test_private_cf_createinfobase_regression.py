@@ -80,11 +80,19 @@ def test_private_cf_createinfobase_evidence_cannot_prevent_owned_cleanup() -> No
     helper_end = text.index("function Remove-OwnedRunRoot", helper_start)
     helper = text[helper_start:helper_end]
 
-    assert "try {" in helper
-    assert "$script:createLogTail = Get-SanitizedCreateInfobaseLogTail" in helper
-    assert '$script:createEvidenceStatus = "success"' in helper
-    assert '$script:createEvidenceStatus = "failed"' in helper
-    assert '$script:createLogTail = ""' in helper
+    result_read = helper.index("$script:createNativeRaw = Get-NativeResult $createResult")
+    result_sanitize = helper.index(
+        "$script:createNative = Get-SanitizedCreateInfobaseResult $script:createNativeRaw"
+    )
+    log_read = helper.index(
+        "$script:createLogTail = Get-SanitizedCreateInfobaseLogTail"
+    )
+    assert result_read < result_sanitize < log_read
+    assert '$script:createNativeRaw = "<unavailable>"' in helper
+    assert '$script:createNative = "<unavailable>"' in helper
+    assert '"partial"' in helper
+    assert '"failed"' in helper
+    assert '"success"' in helper
 
     catch_start = text.index("catch {\n    $failure = $_")
     finally_start = text.index("finally {", catch_start)
@@ -194,6 +202,10 @@ if ($errors.Count -ne 0) {
     throw "Private-CF lifecycle script does not parse."
 }
 foreach ($name in @(
+    "Get-NativeResult",
+    "Get-SanitizedCreateInfobaseResult",
+    "Get-SanitizedCreateInfobaseLogTail",
+    "Capture-CreateInfobaseEvidence",
     "Assert-TreeHasNoLinksAndMeasure",
     "Remove-OwnedRunRoot",
     "Complete-PrivateCfDiagnostics"
@@ -215,6 +227,37 @@ foreach ($name in @(
 $script:ReparsePoint = [IO.FileAttributes]::ReparsePoint
 $script:RunMarkerName = ".onec-ai-private-cf-run"
 $script:RunMarkerValue = "onec-ai-private-cf-run-v1"
+$script:MaxSanitizedCreateResultChars = 256
+$script:MaxSanitizedCreateLogChars = 4000
+$script:resolvedCf = Join-Path $env:LIFECYCLE_TEMP "private.cf"
+$script:TrustedRoot = $env:LIFECYCLE_TEMP
+$script:RunRoot = Join-Path $env:LIFECYCLE_TEMP "capture-run"
+$script:infobaseDir = Join-Path $script:RunRoot "infobase"
+$script:dumpDir = Join-Path $script:RunRoot "source"
+$script:createResult = Join-Path $env:LIFECYCLE_TEMP "create.result"
+$script:createLog = Join-Path $env:LIFECYCLE_TEMP "create.log"
+$script:createNativeRaw = "<not-run>"
+$script:createNative = "<not-run>"
+$script:createLogTail = ""
+$script:createEvidenceStatus = "not-run"
+Set-Content -LiteralPath $script:createResult -Value ("failure" + [Environment]::NewLine + $script:resolvedCf)
+Set-Content -LiteralPath $script:createLog -Value ("log " + $script:resolvedCf)
+Capture-CreateInfobaseEvidence
+if ($script:createEvidenceStatus -ne "success") {
+    throw "Failure-path CREATEINFOBASE evidence was not captured."
+}
+if (
+    $script:createNative.Contains($script:resolvedCf) -or
+    $script:createNative.Contains([Environment]::NewLine) -or
+    $script:createNative.Length -gt $script:MaxSanitizedCreateResultChars
+) {
+    throw "Failure-path DumpResult was not bounded and sanitized."
+}
+if ($script:createLogTail.Contains($script:resolvedCf)) {
+    throw "Failure-path CREATEINFOBASE log was not path-redacted."
+}
+Write-Output "create_failure_evidence_capture=passed"
+
 $owned = Join-Path $env:LIFECYCLE_TEMP "owned-run"
 New-Item -ItemType Directory -Path $owned | Out-Null
 Set-Content `
@@ -268,5 +311,6 @@ Write-Output "lifecycle_fault_injection=passed"
     )
 
     assert completed.returncode == 0, completed.stdout + completed.stderr
+    assert "create_failure_evidence_capture=passed" in completed.stdout
     assert "lifecycle_fault_injection=passed" in completed.stdout
     assert not (tmp_path / "owned-run").exists()
