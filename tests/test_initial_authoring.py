@@ -104,11 +104,7 @@ async def test_initial_authoring_includes_distinct_logical_base_as_read_only_con
 async def test_logical_base_hash_cannot_authorize_writable_extension_edit() -> None:
     state, plan = _state_and_plan()
     model = ScriptedModel(
-        (
-            ScriptedStep(
-                response=_response(sha256=hashlib.sha256(_LOGICAL_BASE).hexdigest())
-            ),
-        )
+        (ScriptedStep(response=_response(sha256=hashlib.sha256(_LOGICAL_BASE).hexdigest())),)
     )
 
     result = await InitialEditAuthor(
