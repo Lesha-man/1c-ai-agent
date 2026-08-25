@@ -189,7 +189,9 @@ class LocalRuntimeSession(_base.LocalRuntimeSession):
                         "plan_revision": target.plan_revision,
                     }
                 ),
-                "extension_bindings": ([] if target is None else [item.to_dict() for item in target.extension_bindings]),
+                "extension_bindings": (
+                    [] if target is None else [item.to_dict() for item in target.extension_bindings]
+                ),
                 "diff_scopes": diff_scopes,
             }
         )
