@@ -20,6 +20,8 @@ def _quoted_lines(block: str) -> list[str]:
     for raw_line in block.splitlines():
         line = raw_line.strip()
         if line.startswith('"'):
+            if line.endswith(","):
+                line = line[:-1]
             assert line.endswith('"')
             values.append(line[1:-1])
     return values
@@ -49,7 +51,9 @@ def test_trusted_failure_messages_map_only_to_allowlisted_codes() -> None:
     assert pairs == {
         "Trusted paid-budget broker exited during startup.": "broker-startup-exit",
         "Timed out starting trusted paid-budget broker.": "broker-startup-timeout",
-        "Trusted broker returned an invalid loopback endpoint.": "broker-endpoint-invalid",
+        "Trusted broker returned an invalid loopback endpoint.": (
+            "broker-endpoint-invalid"
+        ),
         "Candidate realistic benchmark did not produce its machine report.": (
             "candidate-report-missing"
         ),
