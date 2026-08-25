@@ -80,7 +80,8 @@ def _normalize_paths(paths: tuple[str, ...]) -> frozenset[str]:
             raise TypeError("changed-file entries must be strings")
         path = raw.strip()
         if (
-            not path
+            path != raw
+            or not path
             or path.startswith("/")
             or "\\" in path
             or any(part in {"", ".", ".."} for part in path.split("/"))
@@ -91,14 +92,16 @@ def _normalize_paths(paths: tuple[str, ...]) -> frozenset[str]:
 
 
 def _read_changed_files(path: Path) -> tuple[str, ...]:
-    payload: Any = json.loads(path.read_text(encoding="utf-8"))
+    payload: Any = json.loads(path.read_text(encoding="utf-8-sig"))
     if not isinstance(payload, list) or any(not isinstance(item, str) for item in payload):
         raise ValueError("changed-files JSON must be an array of strings")
     return tuple(payload)
 
 
 def _parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description="Resolve the repository-owned real-1C smoke profile.")
+    parser = argparse.ArgumentParser(
+        description="Resolve the repository-owned real-1C smoke profile."
+    )
     parser.add_argument("--event", required=True)
     parser.add_argument("--changed-files-json", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)

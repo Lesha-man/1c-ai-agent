@@ -1,10 +1,13 @@
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 
 from scripts.ci.onec_smoke_selection import (
     WORKFLOW_POLICY_NODE_IDS,
     OneCSmokeSelection,
+    _read_changed_files,
     select_onec_smoke_profile,
 )
 
@@ -81,10 +84,31 @@ def test_empty_pull_request_change_set_fails_closed_to_full() -> None:
     assert selection.node_ids == ()
 
 
-@pytest.mark.parametrize("path", ["../escape", "/absolute", r"tests\integration\test.py", "a//b"])
+@pytest.mark.parametrize(
+    "path",
+    [
+        "../escape",
+        "/absolute",
+        r"tests\integration\test.py",
+        "a//b",
+        " docs/REALISTIC_BENCHMARK.md",
+        "docs/REALISTIC_BENCHMARK.md ",
+    ],
+)
 def test_malformed_repository_paths_are_rejected(path: str) -> None:
     with pytest.raises(ValueError):
         _select(path)
+
+
+def test_changed_file_reader_accepts_powershell_utf8_bom(tmp_path: Path) -> None:
+    changed = tmp_path / "changed-files.json"
+    changed.write_bytes(
+        b'\xef\xbb\xbf[".github/workflows/realistic-preflight.yml"]\r\n'
+    )
+
+    assert _read_changed_files(changed) == (
+        ".github/workflows/realistic-preflight.yml",
+    )
 
 
 def test_workflow_profile_keeps_real_fixture_and_private_cleanup_oracles() -> None:
