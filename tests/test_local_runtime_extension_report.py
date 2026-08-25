@@ -52,7 +52,7 @@ def test_extension_final_report_exposes_durable_logical_and_physical_binding(
     monkeypatch.setattr(
         base_runtime.LocalRuntimeSession,
         "finalize",
-        lambda self, result: base_runtime.LocalSessionFinalization(
+        lambda *_args: base_runtime.LocalSessionFinalization(
             base_report,
             task_dir / "base-final-report.json",
         ),
@@ -75,6 +75,8 @@ def test_extension_final_report_exposes_durable_logical_and_physical_binding(
 
     finalized = session.finalize(cast(Any, object()))
     payload = finalized.report.to_dict()
+    bindings = cast(list[dict[str, object]], payload["extension_bindings"])
+    attempts = cast(list[dict[str, object]], payload["attempts"])
 
     assert payload["change_mode"] == ChangeMode.EXTENSION_FIRST.value
     assert payload["mutation_target"] == MutationTarget.EXTENSION.value
@@ -83,8 +85,8 @@ def test_extension_final_report_exposes_durable_logical_and_physical_binding(
         "plan_id": plan.plan_id,
         "plan_revision": plan.revision,
     }
-    assert payload["extension_bindings"] == [binding.to_dict()]
-    assert payload["extension_bindings"][0]["logical_source"] == _CATALOG.value
-    assert payload["extension_bindings"][0]["physical_source"] == _CATALOG.value
-    assert payload["attempts"][0]["mutation_target"] == MutationTarget.EXTENSION.value
+    assert bindings == [binding.to_dict()]
+    assert bindings[0]["logical_source"] == _CATALOG.value
+    assert bindings[0]["physical_source"] == _CATALOG.value
+    assert attempts[0]["mutation_target"] == MutationTarget.EXTENSION.value
     assert finalized.path == task_dir / "final-report.json"
