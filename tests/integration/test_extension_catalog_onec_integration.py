@@ -9,9 +9,9 @@ import pytest
 
 from agent.change_policy import MutationTarget
 from integrations.disposable_onec import DisposableOneCEnvironment, DisposableOneCSettings
+from integrations.extension_module_policy import ExtensionModuleClass, assess_extension_module
 from integrations.onec_cli import resolve_onec_executable
 from integrations.onec_cli.process import AsyncOwnedProcessRunner, ProcessOutcome, ProcessRequest
-from integrations.extension_module_policy import ExtensionModuleClass, assess_extension_module
 from integrations.onec_extension import OneCExtensionAdapter, OneCExtensionSettings
 from integrations.scoped_workspace import ScopedRuntimeWorkspace
 from tools.onec import OperationControls, OperationScope, OperationStatus, SourcePath
@@ -39,7 +39,7 @@ def _require_windows_onec() -> Path:
 def _tree_digest(root: Path) -> str:
     digest = hashlib.sha256()
     for path in sorted(item for item in root.rglob("*") if item.is_file()):
-        digest.update(path.relative_to(root).as_posix().encode("utf-8"))
+        digest.update(path.relative_to(root).as_posix().encode())
         digest.update(b"\0")
         digest.update(path.read_bytes())
     return digest.hexdigest()
@@ -147,13 +147,13 @@ async def test_catalog_object_extension_executes_without_mutating_base_source(
     workspace.bind_policy(assessment.binding.identity_sha256, MutationTarget.EXTENSION)
     path = WorkspacePath(CATALOG_MODULE.value)
     original = workspace.read_bytes(path)
-    disabled = f'Наименование = "{_EXTENSION_FIXTURE_TOKEN}";'.encode("utf-8")
-    authored_token = f'Наименование = "{_BEHAVIOR_TOKEN}";'.encode("utf-8")
+    disabled = f'Наименование = "{_EXTENSION_FIXTURE_TOKEN}";'.encode()
+    authored_token = f'Наименование = "{_BEHAVIOR_TOKEN}";'.encode()
     assert disabled in original
     workspace.write_bytes(path, original.replace(disabled, authored_token, 1))
     diff = workspace.diff(baseline)
     assert [item.path.value for item in diff.stats] == [f"extension/{CATALOG_MODULE.value}"]
-    assert workspace.read_logical_bytes(path) == _base_object_module().encode("utf-8")
+    assert workspace.read_logical_bytes(path) == _base_object_module().encode()
     assert _tree_digest(base_source) == base_before
 
     controls = OperationControls(timeout_seconds=180)

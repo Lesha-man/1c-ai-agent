@@ -409,9 +409,7 @@ def _metadata_identity(
     return (
         uuid,
         adopted,
-        None
-        if extended is None
-        else _canonical_uuid(extended, "ExtendedConfigurationObject UUID"),
+        None if extended is None else _canonical_uuid(extended, "ExtendedConfigurationObject UUID"),
     )
 
 

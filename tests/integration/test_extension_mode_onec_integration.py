@@ -9,9 +9,9 @@ import pytest
 
 from agent.change_policy import MutationTarget
 from integrations.disposable_onec import DisposableOneCEnvironment, DisposableOneCSettings
+from integrations.extension_module_policy import ExtensionModuleClass, assess_extension_module
 from integrations.onec_cli import resolve_onec_executable
 from integrations.onec_cli.process import AsyncOwnedProcessRunner, ProcessOutcome, ProcessRequest
-from integrations.extension_module_policy import ExtensionModuleClass, assess_extension_module
 from integrations.onec_extension import OneCExtensionAdapter, OneCExtensionSettings
 from integrations.scoped_workspace import ScopedRuntimeWorkspace
 from tools.onec import OperationControls, OperationScope, OperationStatus, SourcePath
