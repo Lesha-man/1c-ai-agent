@@ -66,6 +66,16 @@ def test_scoped_workspace_resume_restores_policy_and_child_snapshots(tmp_path: P
     reopened.rollback_attempt(checkpoint)
 
 
+def test_logical_read_remains_bound_to_base_when_extension_is_selected(tmp_path: Path) -> None:
+    workspace, _, _ = _workspace(tmp_path)
+    path = WorkspacePath("module.bsl")
+    workspace.bind_target(MutationTarget.EXTENSION)
+
+    assert workspace.read_bytes(path) == b"extension\n"
+    assert workspace.read_logical_bytes(path) == b"base\n"
+    assert workspace.read_logical_bytes(WorkspacePath("missing.bsl")) is None
+
+
 def test_extension_has_only_maps_confirmed_missing_file_to_false(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

@@ -206,6 +206,26 @@ class ScopedRuntimeWorkspace:
     def read_bytes(self, path: WorkspacePath) -> bytes:
         return self._selected().read_bytes(path)
 
+    def read_logical_bytes(self, path: WorkspacePath) -> bytes | None:
+        """Read immutable logical-base context without changing the selected mutation scope."""
+
+        try:
+            return self._base.read_bytes(path)
+        except WorkspaceError as exc:
+            if exc.kind is WorkspaceErrorKind.INVALID_PATH and exc.path == path:
+                candidate = self._base.root.joinpath(*path.parts)
+                try:
+                    candidate.lstat()
+                except FileNotFoundError:
+                    return None
+                except OSError as cause:
+                    raise WorkspaceError(
+                        WorkspaceErrorKind.READ_FAILED,
+                        f"failed to confirm logical base source availability: {path}",
+                        path=path,
+                    ) from cause
+            raise
+
     def write_bytes(self, path: WorkspacePath, content: bytes) -> None:
         self._selected().write_bytes(path, content)
 
