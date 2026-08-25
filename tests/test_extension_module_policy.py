@@ -329,6 +329,36 @@ def test_preexisting_extension_same_module_path_blocks_automatic_precedence(
     assert "automatic precedence is not certified" in assessment.reason
 
 
+def test_preexisting_conflict_blocks_fallback_for_unsupported_module_class(
+    tmp_path: Path,
+) -> None:
+    base, extension = _catalog_sources(tmp_path / "task")
+    _write(base, _MANAGER.value, "// base manager\n")
+    _write(extension, _MANAGER.value, "// task extension manager\n")
+    existing_root = tmp_path / "existing"
+    existing_root.mkdir()
+    _write(existing_root, _MANAGER.value, "// customer manager override\n")
+    existing = ExistingExtensionInput(
+        "CustomerPatch",
+        existing_root,
+        "fixture-existing",
+        "rev-1",
+    )
+
+    assessment = assess_extension_module(
+        base,
+        extension,
+        _MANAGER,
+        preexisting_extensions=(existing,),
+    )
+
+    assert not assessment.supported
+    assert assessment.binding is None
+    assert not assessment.direct_fallback_safe
+    assert "CustomerPatch" in assessment.reason
+    assert "automatic precedence is not certified" in assessment.reason
+
+
 def test_binding_identity_ignores_mutable_extension_bsl_but_not_mapping(
     tmp_path: Path,
 ) -> None:

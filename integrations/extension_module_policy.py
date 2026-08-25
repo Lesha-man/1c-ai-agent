@@ -156,6 +156,13 @@ def assess_extension_module(
     base = Path(os.path.abspath(base_root))
     extension = Path(os.path.abspath(extension_root))
     module_class, target = _classify(logical_source)
+    conflict = _preexisting_conflict(logical_source, preexisting_extensions)
+    if conflict is not None:
+        return _unsupported(
+            "effective configuration already contains the same module path in pre-existing "
+            f"extension {conflict}; automatic precedence is not certified",
+            direct_fallback_safe=False,
+        )
     if module_class is ExtensionModuleClass.UNKNOWN:
         return _unsupported(
             f"source {logical_source.value} is not a supported extension module shape"
@@ -168,13 +175,6 @@ def assess_extension_module(
     }:
         return _unsupported(
             f"{module_class.value} extension mechanics are recognized but not repository-certified"
-        )
-    conflict = _preexisting_conflict(logical_source, preexisting_extensions)
-    if conflict is not None:
-        return _unsupported(
-            "effective configuration already contains the same module path in pre-existing "
-            f"extension {conflict}; automatic precedence is not certified",
-            direct_fallback_safe=False,
         )
 
     try:
