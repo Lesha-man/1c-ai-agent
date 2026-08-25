@@ -25,6 +25,10 @@ from .effective_configuration import (
 )
 from .llm import provider_spec
 from .model_profiles import ModelProfile
+from .onec_cli.check_profile import (
+    ConfigurationCheckProfile,
+    bind_configuration_check_profile_to_source_origin,
+)
 
 _LEGACY_CONFIG_SCHEMA_VERSION = 1
 _CHANGE_POLICY_CONFIG_SCHEMA_VERSION = 2
@@ -111,6 +115,7 @@ class LocalRuntimeConfig:
     schema_version: int = _CHANGE_POLICY_CONFIG_SCHEMA_VERSION
     model_profiles: tuple[tuple[ModelStage, ModelProfile], ...] = ()
     preexisting_extensions: tuple[ExistingExtensionInput, ...] = ()
+    configuration_check_profile: ConfigurationCheckProfile = ConfigurationCheckProfile.STRICT
 
     def __post_init__(self) -> None:
         if self.schema_version not in _SUPPORTED_CONFIG_SCHEMA_VERSIONS:
@@ -142,6 +147,10 @@ class LocalRuntimeConfig:
             raise LocalRuntimeConfigError("change_mode must be a ChangeMode")
         if not isinstance(self.allow_direct_fallback, bool):
             raise LocalRuntimeConfigError("allow_direct_fallback must be a boolean")
+        if not isinstance(self.configuration_check_profile, ConfigurationCheckProfile):
+            raise LocalRuntimeConfigError(
+                "configuration_check_profile must be a ConfigurationCheckProfile"
+            )
         extension_name = self.extension_name.strip()
         if not re.fullmatch(r"[A-Za-zА-Яа-яЁё_][A-Za-zА-Яа-яЁё0-9_]{0,127}", extension_name):
             raise LocalRuntimeConfigError("extension_name must be one safe 1C identifier")
@@ -161,8 +170,16 @@ class LocalRuntimeConfig:
         object.__setattr__(self, "model", fallback.model)
         object.__setattr__(self, "api_key_env", fallback.api_key_env)
         object.__setattr__(self, "reasoning_effort", fallback.reasoning_effort)
-        object.__setattr__(self, "source_origin", self.source_origin.strip())
+        source_origin = self.source_origin.strip()
         object.__setattr__(self, "source_revision", self.source_revision.strip())
+        try:
+            bound_source_origin = bind_configuration_check_profile_to_source_origin(
+                source_origin,
+                self.configuration_check_profile,
+            )
+        except ValueError as exc:
+            raise LocalRuntimeConfigError(str(exc)) from None
+        object.__setattr__(self, "source_origin", bound_source_origin)
         try:
             normalized_profiles = _normalize_stage_profiles(self.model_profiles)
             normalized_extensions = normalize_existing_extensions(self.preexisting_extensions)
@@ -309,6 +326,8 @@ class LocalRuntimeConfig:
             }
         if self.schema_version >= _EFFECTIVE_CONFIGURATION_CONFIG_SCHEMA_VERSION:
             payload["effective_configuration"] = self.effective_configuration_manifest.to_dict()
+        if self.configuration_check_profile is not ConfigurationCheckProfile.STRICT:
+            payload["configuration_check_profile"] = self.configuration_check_profile.value
         return payload
 
     def with_overrides(
@@ -329,6 +348,7 @@ class LocalRuntimeConfig:
         extension_source_root: Path | None = None,
         extension_name: str | None = None,
         preexisting_extensions: tuple[ExistingExtensionInput, ...] | None = None,
+        configuration_check_profile: ConfigurationCheckProfile | None = None,
     ) -> LocalRuntimeConfig:
         if (
             self.schema_version >= _MODEL_PROFILE_CONFIG_SCHEMA_VERSION
@@ -373,6 +393,11 @@ class LocalRuntimeConfig:
             if preexisting_extensions is None
             else normalize_existing_extensions(preexisting_extensions)
         )
+        selected_check_profile = (
+            self.configuration_check_profile
+            if configuration_check_profile is None
+            else configuration_check_profile
+        )
         selected_schema = self.schema_version
         if self.schema_version == _LEGACY_CONFIG_SCHEMA_VERSION and (
             selected_change_mode is not ChangeMode.DIRECT
@@ -412,6 +437,7 @@ class LocalRuntimeConfig:
             extension_name=self.extension_name if extension_name is None else extension_name,
             schema_version=selected_schema,
             preexisting_extensions=selected_existing,
+            configuration_check_profile=selected_check_profile,
         )
         _validate_input_paths(updated)
         return updated
