@@ -173,8 +173,7 @@ def assess_extension_module(
     if module_class is ExtensionModuleClass.MANAGED_APPLICATION:
         return ExtensionModuleAssessment(
             True,
-            "managed application module remains the legacy repository-certified extension "
-            "surface",
+            "managed application module remains the legacy repository-certified extension surface",
             ExtensionModuleBinding(
                 logical_source,
                 logical_source,
@@ -266,9 +265,14 @@ def _classify(
     folded = tuple(item.casefold() for item in parts)
     if folded == ("ext", "managedapplicationmodule.bsl"):
         return ExtensionModuleClass.MANAGED_APPLICATION, None
-    if len(parts) == 4 and folded[0] == "commonmodules" and folded[2:] == (
-        "ext",
-        "module.bsl",
+    if (
+        len(parts) == 4
+        and folded[0] == "commonmodules"
+        and folded[2:]
+        == (
+            "ext",
+            "module.bsl",
+        )
     ):
         return ExtensionModuleClass.COMMON_MODULE, ConfigurationTarget(
             "CommonModule",
@@ -284,10 +288,15 @@ def _classify(
             return ExtensionModuleClass.DOCUMENT_OBJECT, ConfigurationTarget("Document", parts[1])
         if folded[3] == "managermodule.bsl":
             return ExtensionModuleClass.DOCUMENT_MANAGER, ConfigurationTarget("Document", parts[1])
-    if len(parts) >= 6 and "forms" in folded and folded[-3:] == (
-        "ext",
-        "form",
-        "module.bsl",
+    if (
+        len(parts) >= 6
+        and "forms" in folded
+        and folded[-3:]
+        == (
+            "ext",
+            "form",
+            "module.bsl",
+        )
     ):
         return ExtensionModuleClass.FORM_MODULE, None
     return ExtensionModuleClass.UNKNOWN, None
@@ -306,7 +315,9 @@ def _metadata_identity(
 ) -> tuple[str, bool, str | None]:
     raw = _read_bounded(root, inspection.provenance.source_path, "metadata object")
     if hashlib.sha256(raw).hexdigest() != inspection.provenance.source_sha256:
-        raise ValueError("metadata object changed between normalized inspection and identity parsing")
+        raise ValueError(
+            "metadata object changed between normalized inspection and identity parsing"
+        )
     if b"<!DOCTYPE" in raw.upper() or b"<!ENTITY" in raw.upper():
         raise ValueError("metadata identity source contains prohibited DTD/entity declarations")
     try:
@@ -387,8 +398,10 @@ def _real_directory(path: Path) -> bool:
         info = path.lstat()
     except OSError:
         return False
-    return stat.S_ISDIR(info.st_mode) and not stat.S_ISLNK(info.st_mode) and not bool(
-        getattr(info, "st_file_attributes", 0) & _REPARSE_POINT
+    return (
+        stat.S_ISDIR(info.st_mode)
+        and not stat.S_ISLNK(info.st_mode)
+        and not bool(getattr(info, "st_file_attributes", 0) & _REPARSE_POINT)
     )
 
 

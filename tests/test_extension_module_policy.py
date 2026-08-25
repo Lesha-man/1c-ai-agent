@@ -55,9 +55,7 @@ def _metadata_xml(
         '<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.17">\n'
         f'  <{kind} uuid="{uuid}">\n'
         "    <InternalInfo/>\n"
-        "    <Properties>"
-        + "".join(properties)
-        + "</Properties>\n"
+        "    <Properties>" + "".join(properties) + "</Properties>\n"
         "    <ChildObjects/>\n"
         f"  </{kind}>\n"
         "</MetaDataObject>\n"
