@@ -282,6 +282,26 @@ def test_extension_explicitly_disabling_client_execution_blocks_common_module(
     assert "explicitly disables managed-client" in assessment.reason
 
 
+def test_incompatible_common_module_execution_properties_block_certification(
+    tmp_path: Path,
+) -> None:
+    base, extension = _common_sources(tmp_path)
+    metadata = extension / "CommonModules" / "ClientPatch.xml"
+    content = metadata.read_text(encoding="utf-8")
+    assert content.count("<Server>false</Server>") == 1
+    metadata.write_text(
+        content.replace("<Server>false</Server>", "<Server>true</Server>", 1),
+        encoding="utf-8",
+    )
+
+    assessment = assess_extension_module(base, extension, _COMMON)
+
+    assert not assessment.supported
+    assert assessment.binding is None
+    assert "server" in assessment.reason
+    assert "incompatible" in assessment.reason
+
+
 def test_manager_and_arbitrary_bsl_paths_remain_explicitly_unsupported(
     tmp_path: Path,
 ) -> None:

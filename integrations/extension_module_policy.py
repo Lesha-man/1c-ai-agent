@@ -296,14 +296,21 @@ def assess_extension_module(
                 "common module is not a managed-client module; server-only interception remains "
                 "unsupported"
             )
-        if (
-            extension_execution is not None
-            and extension_execution.client_managed_application is False
-        ):
-            return _unsupported(
-                "task extension explicitly disables managed-client execution for the adopted "
-                "common module"
+        if extension_execution is not None:
+            incompatible = _incompatible_common_module_property(
+                base_execution,
+                extension_execution,
             )
+            if incompatible == "client_managed_application":
+                return _unsupported(
+                    "task extension explicitly disables managed-client execution for the adopted "
+                    "common module"
+                )
+            if incompatible is not None:
+                return _unsupported(
+                    "task extension common-module execution property is incompatible with "
+                    f"the logical base module: {incompatible}"
+                )
 
     return ExtensionModuleAssessment(
         True,
@@ -422,6 +429,27 @@ def _read_bounded(root: Path, path: SourcePath, label: str) -> bytes:
     if len(raw) > _MAX_POLICY_SOURCE_BYTES:
         raise ValueError(f"{label} exceeds the extension policy byte bound")
     return raw
+
+
+def _incompatible_common_module_property(
+    base: object,
+    extension: object,
+) -> str | None:
+    fields = (
+        "global_",
+        "client_managed_application",
+        "server",
+        "external_connection",
+        "client_ordinary_application",
+        "server_call",
+        "privileged",
+        "return_values_reuse",
+    )
+    for field_name in fields:
+        extension_value = getattr(extension, field_name)
+        if extension_value is not None and extension_value != getattr(base, field_name):
+            return field_name
+    return None
 
 
 def _preexisting_conflict(
