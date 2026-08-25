@@ -102,13 +102,9 @@ def test_malformed_repository_paths_are_rejected(path: str) -> None:
 
 def test_changed_file_reader_accepts_powershell_utf8_bom(tmp_path: Path) -> None:
     changed = tmp_path / "changed-files.json"
-    changed.write_bytes(
-        b'\xef\xbb\xbf[".github/workflows/realistic-preflight.yml"]\r\n'
-    )
+    changed.write_bytes(b'\xef\xbb\xbf[".github/workflows/realistic-preflight.yml"]\r\n')
 
-    assert _read_changed_files(changed) == (
-        ".github/workflows/realistic-preflight.yml",
-    )
+    assert _read_changed_files(changed) == (".github/workflows/realistic-preflight.yml",)
 
 
 def test_workflow_profile_keeps_real_fixture_and_private_cleanup_oracles() -> None:

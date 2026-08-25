@@ -60,10 +60,7 @@ def select_onec_smoke_profile(
     if event != "pull_request" or not files:
         return OneCSmokeSelection(_FULL_PROFILE, (), measure)
 
-    if (
-        files.issubset(_WORKFLOW_POLICY_PATHS)
-        and bool(files & _WORKFLOW_ENTRYPOINTS)
-    ):
+    if files.issubset(_WORKFLOW_POLICY_PATHS) and bool(files & _WORKFLOW_ENTRYPOINTS):
         return OneCSmokeSelection(
             _WORKFLOW_PROFILE,
             WORKFLOW_POLICY_NODE_IDS,
