@@ -11,6 +11,7 @@ from agent.change_policy import MutationTarget
 from integrations.disposable_onec import DisposableOneCEnvironment, DisposableOneCSettings
 from integrations.onec_cli import resolve_onec_executable
 from integrations.onec_cli.process import AsyncOwnedProcessRunner, ProcessOutcome, ProcessRequest
+from integrations.extension_module_policy import ExtensionModuleClass, assess_extension_module
 from integrations.onec_extension import OneCExtensionAdapter, OneCExtensionSettings
 from integrations.scoped_workspace import ScopedRuntimeWorkspace
 from tools.onec import OperationControls, OperationScope, OperationStatus, SourcePath
@@ -130,6 +131,10 @@ async def test_catalog_object_extension_executes_without_mutating_base_source(
         _base_behavior_probe(sentinel),
         encoding="utf-8",
     )
+    assessment = assess_extension_module(base_source, extension_source, CATALOG_MODULE)
+    assert assessment.supported
+    assert assessment.binding is not None
+    assert assessment.binding.module_class is ExtensionModuleClass.CATALOG_OBJECT
 
     base_before = _tree_digest(base_source)
     workspace = ScopedRuntimeWorkspace(
@@ -139,7 +144,7 @@ async def test_catalog_object_extension_executes_without_mutating_base_source(
         extension_state_root=tmp_path / "extension-state",
     )
     baseline = workspace.create_task_baseline()
-    workspace.bind_policy("2" * 64, MutationTarget.EXTENSION)
+    workspace.bind_policy(assessment.binding.identity_sha256, MutationTarget.EXTENSION)
     path = WorkspacePath(CATALOG_MODULE.value)
     original = workspace.read_bytes(path)
     disabled = f'Наименование = "{_EXTENSION_FIXTURE_TOKEN}";'.encode("utf-8")
