@@ -42,6 +42,22 @@ python -m pytest -m "integration and onec"
 
 These tests will be added as the fixture/tool adapters land. They must create or receive a run-specific disposable infobase, never rely on a manually maintained base, and clean up on both PASS and FAIL.
 
+### Pull-request 1C risk profiles
+
+The repository-owned selector in `scripts/ci/onec_smoke_selection.py` may use the bounded
+`workflow-policy` profile only when every changed path belongs to the protected realistic
+workflow-policy surface and the pull request changes one of those workflow entry points.
+Shared runtime, fixture, integration, selection-policy, mixed, renamed-from, and unknown
+paths fail closed to the full suite. Pushes to `main`, manual dispatches, and other
+non-pull-request events also run the full suite.
+
+Changes to the selector or its workflow run the full suite and then measure the bounded
+profile separately on the same exact-head runner. The `onec-smoke-results` artifact records
+the selected profile, total integration seconds, the bounded-profile measurement when
+requested, and the ten slowest pytest setup/call/teardown phases. These timings are
+diagnostic evidence, not flaky pass/fail thresholds. Both profiles retain fresh disposable
+TEST creation and owned cleanup; the bounded profile is not a shared mutable infobase.
+
 ## GitHub Actions
 
 The verified bootstrap currently uses one Windows self-hosted runner for both workflows, so Python and real 1C jobs may queue behind each other:
