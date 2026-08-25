@@ -125,6 +125,7 @@ async def test_catalog_object_extension_executes_without_mutating_base_source(
 
     base_object_module = base_source / "Catalogs" / "GoldenItem" / "Ext" / "ObjectModule.bsl"
     base_object_module.write_text(_base_object_module(), encoding="utf-8")
+    base_object_bytes = base_object_module.read_bytes()
     base_ext = base_source / "Ext"
     base_ext.mkdir()
     (base_ext / "ManagedApplicationModule.bsl").write_text(
@@ -153,7 +154,7 @@ async def test_catalog_object_extension_executes_without_mutating_base_source(
     workspace.write_bytes(path, original.replace(disabled, authored_token, 1))
     diff = workspace.diff(baseline)
     assert [item.path.value for item in diff.stats] == [f"extension/{CATALOG_MODULE.value}"]
-    assert workspace.read_logical_bytes(path) == _base_object_module().encode()
+    assert workspace.read_logical_bytes(path) == base_object_bytes
     assert _tree_digest(base_source) == base_before
 
     controls = OperationControls(timeout_seconds=180)
