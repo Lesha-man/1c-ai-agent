@@ -205,10 +205,7 @@ async def test_preflight_restores_complete_effective_configuration(
     await _preflight_source(config, source_root, output_root, executable)
 
     assert captured["settings"].preexisting_extensions == (extension,)
-    assert (
-        captured["cli_settings"].configuration_check_profile
-        is ConfigurationCheckProfile.SERVER
-    )
+    assert captured["cli_settings"].configuration_check_profile is ConfigurationCheckProfile.SERVER
 
 
 def test_realistic_cleanup_rejects_a_snapshot_that_survives_cleanup(
