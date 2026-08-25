@@ -12,6 +12,7 @@ from pathlib import Path
 from tools.metadata_inspection import (
     MetadataInspection,
     MetadataInspectionError,
+    MetadataInspectionFailureKind,
     MetadataInspectionRequest,
     MetadataModule,
     MetadataOwnership,
@@ -124,12 +125,15 @@ class ExtensionModuleAssessment:
     supported: bool
     reason: str
     binding: ExtensionModuleBinding | None = None
+    direct_fallback_safe: bool = True
 
     def __post_init__(self) -> None:
         if not self.reason.strip():
             raise ValueError("extension module assessment reason must be non-empty")
         if self.supported != (self.binding is not None):
             raise ValueError("supported extension assessment requires exactly one binding")
+        if self.supported and not self.direct_fallback_safe:
+            raise ValueError("supported extension assessment cannot forbid direct fallback")
 
 
 def assess_extension_module(
@@ -161,14 +165,28 @@ def assess_extension_module(
     if conflict is not None:
         return _unsupported(
             "effective configuration already contains the same module path in pre-existing "
-            f"extension {conflict}; automatic precedence is not certified"
+            f"extension {conflict}; automatic precedence is not certified",
+            direct_fallback_safe=False,
         )
 
     try:
         base_module = _read_bounded(base, logical_source, "base module")
-        extension_module = _read_bounded(extension, logical_source, "task extension module")
     except (OSError, atomic.AnchoredPathError, ValueError) as exc:
-        return _unsupported(f"module source evidence is unavailable or unsafe: {exc}")
+        return _unsupported(
+            f"logical base module evidence is unavailable or unsafe: {exc}",
+            direct_fallback_safe=False,
+        )
+    try:
+        extension_module = _read_bounded(extension, logical_source, "task extension module")
+    except FileNotFoundError:
+        return _unsupported(
+            f"task extension does not own the requested module source: {logical_source.value}"
+        )
+    except (OSError, atomic.AnchoredPathError, ValueError) as exc:
+        return _unsupported(
+            f"task extension module evidence is unavailable or unsafe: {exc}",
+            direct_fallback_safe=False,
+        )
 
     if module_class is ExtensionModuleClass.MANAGED_APPLICATION:
         return ExtensionModuleAssessment(
@@ -192,37 +210,75 @@ def assess_extension_module(
             source_revision="extension-policy-base",
             ownership=MetadataOwnership.BASE,
         )
+    except (MetadataInspectionError, OSError, atomic.AnchoredPathError, ValueError) as exc:
+        return _unsupported(
+            f"logical base metadata evidence is unavailable or invalid: {exc}",
+            direct_fallback_safe=False,
+        )
+    try:
         extension_inspection = inspect_metadata_source(
             extension,
             MetadataInspectionRequest(target, MetadataOwnership.EXTENSION),
             source_revision="extension-policy-task",
             ownership=MetadataOwnership.EXTENSION,
         )
-        base_uuid, base_adopted, base_extended = _metadata_identity(
-            base,
-            base_inspection,
+    except MetadataInspectionError as exc:
+        if exc.kind is MetadataInspectionFailureKind.NOT_FOUND:
+            return _unsupported(
+                f"task extension has no adopted metadata representation for {target.reference}"
+            )
+        return _unsupported(
+            f"task extension metadata evidence is unavailable or invalid: {exc}",
+            direct_fallback_safe=False,
         )
+    except (OSError, atomic.AnchoredPathError, ValueError) as exc:
+        return _unsupported(
+            f"task extension metadata evidence is unavailable or invalid: {exc}",
+            direct_fallback_safe=False,
+        )
+
+    try:
+        base_uuid, base_adopted, base_extended = _metadata_identity(base, base_inspection)
         extension_uuid, extension_adopted, extension_extended = _metadata_identity(
             extension,
             extension_inspection,
         )
-    except (MetadataInspectionError, OSError, atomic.AnchoredPathError, ValueError) as exc:
-        return _unsupported(f"metadata representation is unavailable or invalid: {exc}")
+    except (OSError, atomic.AnchoredPathError, ValueError) as exc:
+        return _unsupported(
+            f"metadata identity evidence is unavailable or invalid: {exc}",
+            direct_fallback_safe=False,
+        )
 
     if base_adopted or base_extended is not None:
-        return _unsupported("logical base target is not an ordinary base-configuration object")
+        return _unsupported(
+            "logical base target is not an ordinary base-configuration object",
+            direct_fallback_safe=False,
+        )
     if not extension_adopted:
-        return _unsupported("task extension object is not marked ObjectBelonging=Adopted")
+        return _unsupported(
+            "task extension object is not marked ObjectBelonging=Adopted",
+            direct_fallback_safe=False,
+        )
     if extension_extended != base_uuid:
         return _unsupported(
-            "task extension ExtendedConfigurationObject does not match the logical base object UUID"
+            "task extension ExtendedConfigurationObject does not match the logical base object UUID",
+            direct_fallback_safe=False,
         )
     if extension_uuid == base_uuid:
-        return _unsupported("task extension object UUID must be distinct from the base object UUID")
+        return _unsupported(
+            "task extension object UUID must be distinct from the base object UUID",
+            direct_fallback_safe=False,
+        )
     if _module_evidence(base_inspection, logical_source) is None:
-        return _unsupported("logical base metadata does not prove the requested module source")
+        return _unsupported(
+            "logical base metadata does not prove the requested module source",
+            direct_fallback_safe=False,
+        )
     if _module_evidence(extension_inspection, logical_source) is None:
-        return _unsupported("task extension metadata does not prove the requested module source")
+        return _unsupported(
+            "task extension metadata does not prove the requested module source",
+            direct_fallback_safe=False,
+        )
 
     if module_class is ExtensionModuleClass.COMMON_MODULE:
         base_execution = base_inspection.common_module_execution
@@ -377,8 +433,16 @@ def _preexisting_conflict(
     return None
 
 
-def _unsupported(reason: str) -> ExtensionModuleAssessment:
-    return ExtensionModuleAssessment(False, reason)
+def _unsupported(
+    reason: str,
+    *,
+    direct_fallback_safe: bool = True,
+) -> ExtensionModuleAssessment:
+    return ExtensionModuleAssessment(
+        False,
+        reason,
+        direct_fallback_safe=direct_fallback_safe,
+    )
 
 
 def _child_text(parent: ET.Element, name: str) -> str | None:

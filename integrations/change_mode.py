@@ -25,14 +25,21 @@ from agent.change_policy import (
 from agent.runtime_store import RuntimeStoreError
 from agent.state import TaskState, TaskStatus
 from tools.model import DEFAULT_MODEL_CONTROLS, ModelControls
-from tools.onec import CapabilityName
-from tools.workspace import WorkspaceError, WorkspacePath, WorkspaceSnapshot
+from tools.onec import CapabilityName, SourcePath
+from tools.workspace import WorkspaceError, WorkspaceSnapshot
 
+from .effective_configuration import ExistingExtensionInput
+from .extension_module_policy import (
+    ExtensionModuleBinding,
+    ExtensionModuleClass,
+    assess_extension_module,
+)
 from .scoped_workspace import ScopedRuntimeWorkspace
 
-_TARGET_SCHEMA_VERSION = 1
+_LEGACY_TARGET_SCHEMA_VERSION = 1
+_TARGET_SCHEMA_VERSION = 2
 _TARGET_FILE = "change-target.json"
-_SAFE_EXTENSION_SOURCE_PATHS = frozenset({"ext/managedapplicationmodule.bsl"})
+_LEGACY_EXTENSION_SOURCE = "ext/managedapplicationmodule.bsl"
 
 
 class ChangeModeError(RuntimeError):
@@ -67,10 +74,14 @@ class ChangeTargetRecord:
     plan_id: str
     plan_revision: int
     reason: str
+    extension_bindings: tuple[ExtensionModuleBinding, ...] = ()
     schema_version: int = _TARGET_SCHEMA_VERSION
 
     def __post_init__(self) -> None:
-        if self.schema_version != _TARGET_SCHEMA_VERSION:
+        if self.schema_version not in {
+            _LEGACY_TARGET_SCHEMA_VERSION,
+            _TARGET_SCHEMA_VERSION,
+        }:
             raise ValueError("unsupported change-target schema version")
         if not self.task_id.strip() or not self.plan_id.strip() or not self.reason.strip():
             raise ValueError("change-target record requires non-empty identity and reason")
@@ -81,6 +92,25 @@ class ChangeTargetRecord:
             MutationTarget,
         ):
             raise TypeError("mutation_target must be a MutationTarget or None")
+        if any(not isinstance(item, ExtensionModuleBinding) for item in self.extension_bindings):
+            raise TypeError("extension_bindings must contain ExtensionModuleBinding values")
+        normalized = tuple(
+            sorted(
+                self.extension_bindings,
+                key=lambda item: (item.logical_source.value.casefold(), item.logical_source.value),
+            )
+        )
+        identities = tuple(item.logical_source.value.casefold() for item in normalized)
+        if len(identities) != len(set(identities)):
+            raise ValueError("extension bindings must have unique logical source paths")
+        object.__setattr__(self, "extension_bindings", normalized)
+        if self.schema_version == _LEGACY_TARGET_SCHEMA_VERSION and normalized:
+            raise ValueError("legacy change-target records cannot contain extension bindings")
+        if self.schema_version == _TARGET_SCHEMA_VERSION:
+            if self.mutation_target is MutationTarget.EXTENSION and not normalized:
+                raise ValueError("schema-v2 extension target requires durable module bindings")
+            if self.mutation_target is not MutationTarget.EXTENSION and normalized:
+                raise ValueError("extension bindings require an extension mutation target")
 
 
 class ChangeTargetStore:
@@ -99,7 +129,13 @@ class ChangeTargetStore:
             raw = json.loads(self._path.read_text(encoding="utf-8"))
         except (OSError, UnicodeError, json.JSONDecodeError) as exc:
             raise ChangeModeError("durable change-target state is unreadable") from exc
-        if not isinstance(raw, dict) or set(raw) != {
+        if not isinstance(raw, dict):
+            raise ChangeModeError("durable change-target state has an invalid schema")
+        try:
+            schema_version = _integer(raw, "schema_version")
+        except (KeyError, TypeError, ValueError) as exc:
+            raise ChangeModeError("durable change-target state has an invalid schema") from exc
+        legacy_keys = {
             "schema_version",
             "task_id",
             "change_mode",
@@ -107,12 +143,26 @@ class ChangeTargetStore:
             "plan_id",
             "plan_revision",
             "reason",
-        }:
+        }
+        expected_keys = (
+            legacy_keys
+            if schema_version == _LEGACY_TARGET_SCHEMA_VERSION
+            else {*legacy_keys, "extension_bindings"}
+        )
+        if schema_version not in {
+            _LEGACY_TARGET_SCHEMA_VERSION,
+            _TARGET_SCHEMA_VERSION,
+        } or set(raw) != expected_keys:
             raise ChangeModeError("durable change-target state has an invalid schema")
         raw_target = raw["mutation_target"]
         if raw_target is not None and not isinstance(raw_target, str):
             raise ChangeModeError("durable mutation_target must be text or null")
         try:
+            bindings = (
+                ()
+                if schema_version == _LEGACY_TARGET_SCHEMA_VERSION
+                else _bindings_from_payload(raw["extension_bindings"])
+            )
             return ChangeTargetRecord(
                 task_id=_text(raw, "task_id"),
                 change_mode=ChangeMode(_text(raw, "change_mode")),
@@ -120,10 +170,14 @@ class ChangeTargetStore:
                 plan_id=_text(raw, "plan_id"),
                 plan_revision=_integer(raw, "plan_revision"),
                 reason=_text(raw, "reason"),
-                schema_version=_integer(raw, "schema_version"),
+                extension_bindings=bindings,
+                schema_version=schema_version,
             )
-        except (TypeError, ValueError) as exc:
-            raise ChangeModeError("durable change-target state is invalid") from exc
+        except (KeyError, TypeError, ValueError) as exc:
+            raise ChangeModeError(
+                "durable change-target state is invalid; checkpointed policy provenance "
+                "cannot be trusted"
+            ) from exc
 
     def record_decision(
         self,
@@ -133,8 +187,14 @@ class ChangeTargetStore:
         target: MutationTarget | None,
         plan: Plan,
         reason: str,
+        extension_bindings: tuple[ExtensionModuleBinding, ...] = (),
     ) -> ChangeTargetRecord:
         current = self.load()
+        schema_version = _record_schema(current, target, extension_bindings)
+        bindings = extension_bindings
+        if schema_version == _LEGACY_TARGET_SCHEMA_VERSION:
+            _assert_legacy_binding_compatible(target, extension_bindings)
+            bindings = ()
         requested = ChangeTargetRecord(
             task_id=task_id,
             change_mode=mode,
@@ -142,6 +202,8 @@ class ChangeTargetStore:
             plan_id=plan.plan_id,
             plan_revision=plan.revision,
             reason=reason,
+            extension_bindings=bindings,
+            schema_version=schema_version,
         )
         if current is not None:
             if (
@@ -154,11 +216,25 @@ class ChangeTargetStore:
                     raise ChangeModeError(
                         "resume/change policy would select a different durable mutation target"
                     )
+                if current.schema_version == _TARGET_SCHEMA_VERSION:
+                    if _binding_identities(current.extension_bindings) != _binding_identities(
+                        requested.extension_bindings
+                    ):
+                        raise ChangeModeError(
+                            "resume/change policy would select different durable extension modules"
+                        )
+                    requested = ChangeTargetRecord(
+                        task_id=requested.task_id,
+                        change_mode=requested.change_mode,
+                        mutation_target=requested.mutation_target,
+                        plan_id=requested.plan_id,
+                        plan_revision=requested.plan_revision,
+                        reason=requested.reason,
+                        extension_bindings=current.extension_bindings,
+                        schema_version=current.schema_version,
+                    )
                 if current.plan_id == plan.plan_id and current.plan_revision > plan.revision:
                     raise ChangeModeError("change-target state is ahead of the persisted plan")
-                # Target identity is immutable, but every accepted replan owns fresh durable
-                # provenance. Rewriting this sidecar is safe because the checkpoint fingerprint
-                # intentionally binds only the immutable target identity.
                 self._write(requested)
                 return requested
             if current.plan_id == plan.plan_id and current.plan_revision > plan.revision:
@@ -215,10 +291,6 @@ class ChangeTargetStore:
 
         fingerprint = change_target_fingerprint(current)
         if workspace.policy_fingerprint is None:
-            # Crash window: change-target.json was durably replaced but the corresponding
-            # checkpoint was not. Only the pre-mutation authoring phase may continue here.
-            # Leave the old checkpoint untouched; authoring will re-evaluate the latest plan,
-            # bind the same immutable target and save the policy checkpoint before mutation.
             if not safe_pre_mutation:
                 raise ChangeModeError(
                     "durable change target is missing checkpointed policy provenance"
@@ -275,6 +347,7 @@ class PolicyAwareInitialAuthor:
         *,
         mode: ChangeMode,
         allow_direct_fallback: bool,
+        preexisting_extensions: tuple[ExistingExtensionInput, ...] = (),
     ) -> None:
         self._inner = inner
         self._workspace = workspace
@@ -282,6 +355,7 @@ class PolicyAwareInitialAuthor:
         self._checkpoint_store = checkpoint_store
         self._mode = mode
         self._allow_direct_fallback = allow_direct_fallback
+        self._preexisting_extensions = preexisting_extensions
 
     async def author(
         self,
@@ -291,18 +365,27 @@ class PolicyAwareInitialAuthor:
         controls: ModelControls = DEFAULT_MODEL_CONTROLS,
     ) -> InitialAuthoringResult:
         try:
-            eligibility = extension_eligibility(plan, self._workspace)
+            eligibility, bindings, direct_fallback_safe = _extension_assessment(
+                plan,
+                self._workspace,
+                self._preexisting_extensions,
+                skip=self._mode is ChangeMode.DIRECT,
+            )
             decision = select_change_target(
                 self._mode,
                 eligibility,
-                allow_direct_fallback=self._allow_direct_fallback,
+                allow_direct_fallback=(
+                    self._allow_direct_fallback and direct_fallback_safe
+                ),
             )
+            selected_bindings = bindings if decision.target is MutationTarget.EXTENSION else ()
             record = self._store.record_decision(
                 task_id=state.task_id,
                 mode=self._mode,
                 target=decision.target,
                 plan=plan,
                 reason=decision.reason,
+                extension_bindings=selected_bindings,
             )
             if decision.target is not None:
                 fingerprint = change_target_fingerprint(record)
@@ -331,62 +414,137 @@ class PolicyAwareInitialAuthor:
 def extension_eligibility(
     plan: Plan,
     workspace: ScopedRuntimeWorkspace,
+    preexisting_extensions: tuple[ExistingExtensionInput, ...] = (),
 ) -> ExtensionEligibility:
+    eligibility, _, _ = _extension_assessment(
+        plan,
+        workspace,
+        preexisting_extensions,
+        skip=False,
+    )
+    return eligibility
+
+
+def _extension_assessment(
+    plan: Plan,
+    workspace: ScopedRuntimeWorkspace,
+    preexisting_extensions: tuple[ExistingExtensionInput, ...],
+    *,
+    skip: bool,
+) -> tuple[ExtensionEligibility, tuple[ExtensionModuleBinding, ...], bool]:
+    if skip:
+        return (
+            ExtensionEligibility(False, "direct mode does not require extension eligibility"),
+            (),
+            True,
+        )
     if plan.change_class is not PlanChangeClass.CODE_ONLY:
-        return ExtensionEligibility(
-            False,
-            f"{plan.change_class.value} plans are not extension-safe in the current policy",
+        return (
+            ExtensionEligibility(
+                False,
+                f"{plan.change_class.value} plans are not extension-safe in the current policy",
+            ),
+            (),
+            True,
         )
     if plan.expected_mutation is not ExpectedMutationClass.SOURCE_EDIT:
-        return ExtensionEligibility(
-            False,
-            f"{plan.expected_mutation.value} mutation is not an extension source edit",
+        return (
+            ExtensionEligibility(
+                False,
+                f"{plan.expected_mutation.value} mutation is not an extension source edit",
+            ),
+            (),
+            True,
         )
     mutating = tuple(item for item in plan.resources if item.mutating)
     if not mutating:
-        return ExtensionEligibility(False, "plan has no mutating resource")
-    for item in mutating:
-        if item.kind is not PlannedResourceKind.SOURCE_PATH:
-            return ExtensionEligibility(
-                False,
-                f"mutating resource {item.resource_id} is not a source path",
-            )
-        if not item.reference.casefold().endswith(".bsl"):
-            return ExtensionEligibility(
-                False,
-                f"mutating source {item.reference} is not a BSL module",
-            )
-        try:
-            path = WorkspacePath(item.reference)
-        except ValueError:
-            return ExtensionEligibility(False, f"mutating source path is unsafe: {item.reference}")
-        if path.value.casefold() not in _SAFE_EXTENSION_SOURCE_PATHS:
-            return ExtensionEligibility(
-                False,
-                f"mutating source {item.reference} is not certified for safe extension attachment mode",
-            )
-        if not workspace.extension_has(path):
-            return ExtensionEligibility(
-                False,
-                f"task extension does not own the authorized source path: {item.reference}",
-            )
+        return ExtensionEligibility(False, "plan has no mutating resource"), (), True
     used = {capability for step in plan.implementation_steps for capability in step.capabilities}
     if CapabilityName.DUMP_OBJECTS in used:
-        return ExtensionEligibility(
-            False,
-            "extension execution cannot use base-source mutation capability dump-objects",
+        return (
+            ExtensionEligibility(
+                False,
+                "extension execution cannot use base-source mutation capability dump-objects",
+            ),
+            (),
+            True,
         )
-    return ExtensionEligibility(
+
+    bindings: list[ExtensionModuleBinding] = []
+    seen: set[str] = set()
+    for item in mutating:
+        if item.kind is not PlannedResourceKind.SOURCE_PATH:
+            return (
+                ExtensionEligibility(
+                    False,
+                    f"mutating resource {item.resource_id} is not a source path",
+                ),
+                (),
+                True,
+            )
+        if not item.reference.casefold().endswith(".bsl"):
+            return (
+                ExtensionEligibility(
+                    False,
+                    f"mutating source {item.reference} is not a BSL module",
+                ),
+                (),
+                True,
+            )
+        try:
+            source = SourcePath(item.reference)
+        except ValueError:
+            return (
+                ExtensionEligibility(False, f"mutating source path is unsafe: {item.reference}"),
+                (),
+                False,
+            )
+        key = source.value.casefold()
+        if key in seen:
+            return (
+                ExtensionEligibility(False, "plan repeats one mutating extension source"),
+                (),
+                False,
+            )
+        seen.add(key)
+        assessment = assess_extension_module(
+            workspace.root,
+            workspace.extension_root,
+            source,
+            preexisting_extensions=preexisting_extensions,
+        )
+        if not assessment.supported or assessment.binding is None:
+            return (
+                ExtensionEligibility(
+                    False,
+                    f"mutating source {source.value} is not certified for safe extension "
+                    f"attachment mode: {assessment.reason}",
+                ),
+                (),
+                assessment.direct_fallback_safe,
+            )
+        bindings.append(assessment.binding)
+
+    normalized = tuple(
+        sorted(
+            bindings,
+            key=lambda item: (item.logical_source.value.casefold(), item.logical_source.value),
+        )
+    )
+    classes = ", ".join(sorted({item.module_class.value for item in normalized}))
+    return (
+        ExtensionEligibility(
+            True,
+            "all mutating sources have repository-certified typed extension bindings "
+            f"({classes})",
+        ),
+        normalized,
         True,
-        "all mutating sources are repository-certified safe-mode client modules owned by the task extension",
     )
 
 
 def change_target_fingerprint(record: ChangeTargetRecord) -> str:
-    # Plan provenance and explanatory text legitimately change on every accepted replan.
-    # Checkpoints bind only the immutable safety identity so provenance can advance without
-    # changing or switching the already-selected mutation scope.
-    payload = {
+    payload: dict[str, object] = {
         "schema_version": record.schema_version,
         "task_id": record.task_id,
         "change_mode": record.change_mode.value,
@@ -394,6 +552,10 @@ def change_target_fingerprint(record: ChangeTargetRecord) -> str:
             None if record.mutation_target is None else record.mutation_target.value
         ),
     }
+    if record.schema_version == _TARGET_SCHEMA_VERSION:
+        payload["extension_binding_identities"] = list(
+            _binding_identities(record.extension_bindings)
+        )
     encoded = json.dumps(
         payload,
         ensure_ascii=False,
@@ -403,12 +565,88 @@ def change_target_fingerprint(record: ChangeTargetRecord) -> str:
     return hashlib.sha256(encoded).hexdigest()
 
 
+def _record_schema(
+    current: ChangeTargetRecord | None,
+    target: MutationTarget | None,
+    bindings: tuple[ExtensionModuleBinding, ...],
+) -> int:
+    if current is None:
+        return _TARGET_SCHEMA_VERSION if bindings else _LEGACY_TARGET_SCHEMA_VERSION
+    if (
+        current.schema_version == _LEGACY_TARGET_SCHEMA_VERSION
+        and current.mutation_target is None
+        and target is MutationTarget.EXTENSION
+        and bindings
+    ):
+        return _TARGET_SCHEMA_VERSION
+    return current.schema_version
+
+
+def _assert_legacy_binding_compatible(
+    target: MutationTarget | None,
+    bindings: tuple[ExtensionModuleBinding, ...],
+) -> None:
+    if target is not MutationTarget.EXTENSION or not bindings:
+        return
+    if len(bindings) != 1:
+        raise ChangeModeError("legacy extension target cannot widen to multiple bound modules")
+    binding = bindings[0]
+    if (
+        binding.module_class is not ExtensionModuleClass.MANAGED_APPLICATION
+        or binding.logical_source.value.casefold() != _LEGACY_EXTENSION_SOURCE
+    ):
+        raise ChangeModeError("legacy extension target cannot widen beyond ManagedApplicationModule")
+
+
+def _binding_identities(bindings: tuple[ExtensionModuleBinding, ...]) -> tuple[str, ...]:
+    return tuple(item.identity_sha256 for item in bindings)
+
+
+def _bindings_from_payload(raw: object) -> tuple[ExtensionModuleBinding, ...]:
+    if not isinstance(raw, list):
+        raise TypeError("extension_bindings must be an array")
+    return tuple(_binding_from_payload(item) for item in raw)
+
+
+def _binding_from_payload(raw: object) -> ExtensionModuleBinding:
+    if not isinstance(raw, dict) or any(not isinstance(key, str) for key in raw):
+        raise TypeError("extension binding must be an object")
+    expected = {
+        "logical_source",
+        "physical_source",
+        "module_class",
+        "base_module_sha256",
+        "extension_module_sha256",
+        "base_metadata_sha256",
+        "extension_metadata_sha256",
+        "base_object_uuid",
+        "extension_object_uuid",
+        "identity_sha256",
+    }
+    if set(raw) != expected:
+        raise ValueError("extension binding has an invalid schema")
+    binding = ExtensionModuleBinding(
+        SourcePath(_binding_text(raw, "logical_source")),
+        SourcePath(_binding_text(raw, "physical_source")),
+        ExtensionModuleClass(_binding_text(raw, "module_class")),
+        _binding_text(raw, "base_module_sha256"),
+        _binding_text(raw, "extension_module_sha256"),
+        _optional_binding_text(raw, "base_metadata_sha256"),
+        _optional_binding_text(raw, "extension_metadata_sha256"),
+        _optional_binding_text(raw, "base_object_uuid"),
+        _optional_binding_text(raw, "extension_object_uuid"),
+    )
+    if binding.identity_sha256 != _binding_text(raw, "identity_sha256"):
+        raise ValueError("extension binding identity digest does not match its payload")
+    return binding
+
+
 def _safe_pre_mutation_state(state: TaskState) -> bool:
     return state.status is TaskStatus.EXECUTING and state.current_attempt is None
 
 
 def _record_payload(record: ChangeTargetRecord) -> dict[str, object]:
-    return {
+    payload: dict[str, object] = {
         "schema_version": record.schema_version,
         "task_id": record.task_id,
         "change_mode": record.change_mode.value,
@@ -419,6 +657,9 @@ def _record_payload(record: ChangeTargetRecord) -> dict[str, object]:
         "plan_revision": record.plan_revision,
         "reason": record.reason,
     }
+    if record.schema_version == _TARGET_SCHEMA_VERSION:
+        payload["extension_bindings"] = [item.to_dict() for item in record.extension_bindings]
+    return payload
 
 
 def _text(payload: dict[str, object], key: str) -> str:
@@ -432,6 +673,22 @@ def _integer(payload: dict[str, object], key: str) -> int:
     value = payload[key]
     if isinstance(value, bool) or not isinstance(value, int):
         raise TypeError(f"{key} must be an integer")
+    return value
+
+
+def _binding_text(payload: dict[str, object], key: str) -> str:
+    value = payload[key]
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(f"extension binding {key} must be non-empty text")
+    return value
+
+
+def _optional_binding_text(payload: dict[str, object], key: str) -> str | None:
+    value = payload[key]
+    if value is None:
+        return None
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(f"extension binding {key} must be text or null")
     return value
 
 
