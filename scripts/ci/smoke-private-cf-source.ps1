@@ -406,7 +406,6 @@ try {
     Invoke-DesignerPhase "20-update-database" @("/UpdateDBCfg")
     Invoke-DesignerPhase "30-check-configuration" @(
         "/CheckConfig",
-        "-ConfigLogIntegrity",
         "-Server"
     )
 

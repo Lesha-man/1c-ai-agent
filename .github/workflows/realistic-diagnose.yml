@@ -1,0 +1,281 @@
+name: Unpaid Realistic Check Diagnostic
+
+on:
+  issue_comment:
+    types: [created]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: realistic-unpaid-diagnose-${{ github.repository }}-${{ github.event.issue.number }}
+  cancel-in-progress: false
+
+jobs:
+  diagnose:
+    if: >-
+      github.event.issue.pull_request &&
+      github.actor == github.repository_owner &&
+      github.event.comment.user.login == github.repository_owner &&
+      startsWith(github.event.comment.body, '/realistic-diagnose ')
+    runs-on: [self-hosted, Windows, X64, onec, integration]
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      pull-requests: read
+      statuses: write
+    env:
+      ONEC_BIN: 'C:\Program Files\1cv8\8.3.27.1644\bin'
+      PRIVATE_CF_PROFILE: owner-real-cf
+      PRIVATE_CF_PATH: 'C:\1c-ai-sources\1Cv8.cf'
+    steps:
+      - name: Authorize exact current PR head from trusted main
+        id: authorize
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const body = String(context.payload.comment?.body ?? '').trim();
+            const match = body.match(/^\/realistic-diagnose ([0-9a-f]{40})$/);
+            if (!match) {
+              core.setFailed('Command must be exactly /realistic-diagnose <lowercase-40-hex-sha>.');
+              return;
+            }
+            if (!context.payload.issue?.pull_request) {
+              core.setFailed('Unpaid realistic diagnostic is PR-only.');
+              return;
+            }
+            if (context.actor !== context.repo.owner ||
+                context.payload.comment?.user?.login !== context.repo.owner) {
+              core.setFailed('Only the repository owner may authorize unpaid realistic diagnostic.');
+              return;
+            }
+
+            const candidateSha = match[1];
+            const prNumber = Number(context.payload.issue.number);
+            const [{ data: repository }, { data: trustedBranch }, { data: pr }] = await Promise.all([
+              github.rest.repos.get({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+              }),
+              github.rest.repos.getBranch({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                branch: 'main',
+              }),
+              github.rest.pulls.get({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                pull_number: prNumber,
+              }),
+            ]);
+            if (repository.default_branch !== 'main' ||
+                context.ref !== 'refs/heads/main' ||
+                trustedBranch.commit?.sha !== context.sha) {
+              throw new Error('Unpaid realistic diagnostic requires current default-branch main.');
+            }
+            if (pr.state !== 'open' ||
+                pr.head?.repo?.full_name !== `${context.repo.owner}/${context.repo.repo}` ||
+                pr.head?.sha !== candidateSha) {
+              throw new Error('Requested candidate SHA is stale or is not the current same-repository PR head.');
+            }
+
+            const runUrl =
+              `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`;
+            await github.rest.repos.createCommitStatus({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              sha: candidateSha,
+              state: 'pending',
+              target_url: runUrl,
+              description: 'Owner-CF CheckConfig diagnostic is running.',
+              context: 'realistic-diagnose/local',
+            });
+            core.setOutput('candidate_sha', candidateSha);
+            core.setOutput('trusted_sha', String(context.sha));
+
+      - name: Checkout exact trusted main policy
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.authorize.outputs.trusted_sha }}
+          persist-credentials: false
+
+      - name: Prepare run-owned diagnostic output
+        shell: powershell
+        run: |
+          $ErrorActionPreference = "Stop"
+          $root = Join-Path $env:RUNNER_TEMP (
+              "private-realistic-diagnose-{0}-{1}" -f $env:GITHUB_RUN_ID, $env:GITHUB_RUN_ATTEMPT
+          )
+          if (Test-Path -LiteralPath $root) {
+              throw "Refusing to reuse realistic diagnostic output state."
+          }
+          New-Item -ItemType Directory -Path $root | Out-Null
+          "PRIVATE_CF_DIAGNOSTICS_ROOT=$root" |
+              Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - name: Classify trusted owner CF CheckConfig
+        id: diagnostic
+        continue-on-error: true
+        shell: powershell
+        run: |
+          $ErrorActionPreference = "Stop"
+          & .\scripts\ci\diagnose-private-cf-check.ps1 `
+              -DiagnosticsDir $env:PRIVATE_CF_DIAGNOSTICS_ROOT
+
+      - name: Publish whitelisted CheckConfig classification
+        id: publish
+        if: always() && env.PRIVATE_CF_DIAGNOSTICS_ROOT != ''
+        shell: powershell
+        run: |
+          $ErrorActionPreference = "Stop"
+          $path = Join-Path $env:PRIVATE_CF_DIAGNOSTICS_ROOT "private-cf-check-diagnostic.json"
+          if (-not (Test-Path -LiteralPath $path -PathType Leaf)) {
+              throw "Sanitized private CF diagnostic classification is unavailable."
+          }
+          $data = Get-Content -LiteralPath $path -Raw | ConvertFrom-Json
+          if ([string]$data.status -ne "success") {
+              throw "Private CF diagnostic replay did not reach CheckConfig classification."
+          }
+          if (-not ($data.source_unchanged -is [bool]) -or -not $data.source_unchanged) {
+              throw "Private CF diagnostic did not prove source immutability."
+          }
+          if ([string]$data.cleanup -ne "success") {
+              throw "Private CF diagnostic did not prove owned cleanup."
+          }
+
+          $allowedStatuses = @(
+              "pass",
+              "timeout",
+              "process-state",
+              "process-error",
+              "process-and-native-failure",
+              "process-exit-failure",
+              "native-failure",
+              "not-run"
+          )
+          $namedChecks = @(
+              @("combined", $data.combined),
+              @("ConfigLogIntegrity", $data.config_log_integrity),
+              @("Server", $data.server)
+          )
+          $lines = New-Object System.Collections.Generic.List[string]
+          foreach ($entry in $namedChecks) {
+              $label = [string]$entry[0]
+              $check = $entry[1]
+              $status = [string]$check.status
+              if ($status -notin $allowedStatuses) {
+                  throw "Private CF diagnostic status is outside the publish whitelist."
+              }
+              $dumpResult = [string]$check.dump_result
+              if ($dumpResult -notmatch '^-?[0-9]+$|^<(not-run|missing|empty|non-numeric)>$') {
+                  throw "Private CF diagnostic DumpResult is outside the publish whitelist."
+              }
+              $exitCode = if ($null -eq $check.process_exit_code) {
+                  ""
+              } else {
+                  [string]$check.process_exit_code
+              }
+              if ($exitCode -notmatch '^-?[0-9]+$|^$') {
+                  throw "Private CF diagnostic process exit is outside the publish whitelist."
+              }
+              $line = "${label}: status=$status exit=$exitCode result=$dumpResult"
+              $lines.Add($line)
+              Write-Host $line
+          }
+
+          @"
+          ### Content-safe owner-CF CheckConfig classification
+          - source unchanged: ``True``
+          - diagnostic cleanup: ``success``
+          - $($lines[0])
+          - $($lines[1])
+          - $($lines[2])
+          "@ | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
+
+      - name: Remove local diagnostic classification state
+        id: cleanup
+        if: always() && env.PRIVATE_CF_DIAGNOSTICS_ROOT != ''
+        shell: powershell
+        run: |
+          $ErrorActionPreference = "Stop"
+          $root = [IO.Path]::GetFullPath($env:PRIVATE_CF_DIAGNOSTICS_ROOT)
+          $temp = [IO.Path]::GetFullPath($env:RUNNER_TEMP).TrimEnd('\')
+          $parent = [IO.Path]::GetDirectoryName($root.TrimEnd('\'))
+          $leaf = [IO.Path]::GetFileName($root.TrimEnd('\'))
+          if (
+              -not [string]::Equals($parent, $temp, [StringComparison]::OrdinalIgnoreCase) -or
+              $leaf -notmatch '^private-realistic-diagnose-[0-9]+-[0-9]+$'
+          ) {
+              throw "Refusing to clean realistic diagnostic state outside its owned path contract."
+          }
+          if (Test-Path -LiteralPath $root) {
+              $item = Get-Item -LiteralPath $root -Force
+              if (-not $item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+                  throw "Refusing to clean unsafe realistic diagnostic state."
+              }
+              $pending = New-Object System.Collections.Generic.Stack[string]
+              $pending.Push($root)
+              while ($pending.Count -gt 0) {
+                  $directory = $pending.Pop()
+                  foreach ($child in Get-ChildItem -LiteralPath $directory -Force) {
+                      if ($child.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+                          throw "Refusing to clean realistic diagnostic state containing a reparse point."
+                      }
+                      if ($child.PSIsContainer) {
+                          $pending.Push($child.FullName)
+                      }
+                  }
+              }
+              Remove-Item -LiteralPath $root -Recurse -Force
+          }
+
+      - name: Enforce diagnostic execution and cleanup
+        id: enforce
+        if: always()
+        shell: powershell
+        env:
+          DIAGNOSTIC_OUTCOME: ${{ steps.diagnostic.outcome }}
+          PUBLISH_OUTCOME: ${{ steps.publish.outcome }}
+          CLEANUP_OUTCOME: ${{ steps.cleanup.outcome }}
+        run: |
+          if (
+              $env:DIAGNOSTIC_OUTCOME -ne "success" -or
+              $env:PUBLISH_OUTCOME -ne "success" -or
+              $env:CLEANUP_OUTCOME -ne "success"
+          ) {
+              throw "Unpaid realistic CheckConfig diagnostic failed."
+          }
+
+      - name: Publish discoverable diagnostic run status
+        if: always() && steps.authorize.outputs.candidate_sha != ''
+        uses: actions/github-script@v7
+        env:
+          CANDIDATE_SHA: ${{ steps.authorize.outputs.candidate_sha }}
+          DIAGNOSTIC_OUTCOME: ${{ steps.diagnostic.outcome }}
+          PUBLISH_OUTCOME: ${{ steps.publish.outcome }}
+          CLEANUP_OUTCOME: ${{ steps.cleanup.outcome }}
+          ENFORCE_OUTCOME: ${{ steps.enforce.outcome }}
+        with:
+          script: |
+            const candidateSha = String(process.env.CANDIDATE_SHA ?? '');
+            if (!/^[0-9a-f]{40}$/.test(candidateSha)) {
+              throw new Error('Diagnostic status candidate SHA is invalid.');
+            }
+            const success =
+              process.env.DIAGNOSTIC_OUTCOME === 'success' &&
+              process.env.PUBLISH_OUTCOME === 'success' &&
+              process.env.CLEANUP_OUTCOME === 'success' &&
+              process.env.ENFORCE_OUTCOME === 'success';
+            const runUrl =
+              `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`;
+            await github.rest.repos.createCommitStatus({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              sha: candidateSha,
+              state: success ? 'success' : 'failure',
+              target_url: runUrl,
+              description: success
+                ? 'Owner-CF CheckConfig classification completed.'
+                : 'Owner-CF CheckConfig diagnostic failed.',
+              context: 'realistic-diagnose/local',
+            });

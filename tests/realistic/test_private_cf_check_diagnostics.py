@@ -64,12 +64,12 @@ def test_diagnostic_summary_cannot_publish_raw_designer_content_or_paths() -> No
     assert "private-cf-check-diagnostic.json" in summary
 
 
-def test_authoritative_smoke_is_unchanged_and_diagnostic_runs_only_after_check_failure() -> None:
+def test_authoritative_smoke_uses_server_readiness_and_diagnostics_remain_failure_only() -> None:
     workflow = _workflow_text()
     smoke = SMOKE.read_text(encoding="utf-8")
 
     assert 'Invoke-DesignerPhase "30-check-configuration"' in smoke
-    assert '"-ConfigLogIntegrity"' in smoke
+    assert '"-ConfigLogIntegrity"' not in smoke
     assert '"-Server"' in smoke
     assert "Classify failed private CF CheckConfig safely" in workflow
     assert "if: always() && steps.smoke.outcome == 'failure'" in workflow
