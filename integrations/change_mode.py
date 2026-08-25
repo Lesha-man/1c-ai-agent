@@ -149,10 +149,14 @@ class ChangeTargetStore:
             if schema_version == _LEGACY_TARGET_SCHEMA_VERSION
             else {*legacy_keys, "extension_bindings"}
         )
-        if schema_version not in {
-            _LEGACY_TARGET_SCHEMA_VERSION,
-            _TARGET_SCHEMA_VERSION,
-        } or set(raw) != expected_keys:
+        if (
+            schema_version
+            not in {
+                _LEGACY_TARGET_SCHEMA_VERSION,
+                _TARGET_SCHEMA_VERSION,
+            }
+            or set(raw) != expected_keys
+        ):
             raise ChangeModeError("durable change-target state has an invalid schema")
         raw_target = raw["mutation_target"]
         if raw_target is not None and not isinstance(raw_target, str):
@@ -374,9 +378,7 @@ class PolicyAwareInitialAuthor:
             decision = select_change_target(
                 self._mode,
                 eligibility,
-                allow_direct_fallback=(
-                    self._allow_direct_fallback and direct_fallback_safe
-                ),
+                allow_direct_fallback=(self._allow_direct_fallback and direct_fallback_safe),
             )
             selected_bindings = bindings if decision.target is MutationTarget.EXTENSION else ()
             record = self._store.record_decision(
@@ -535,8 +537,7 @@ def _extension_assessment(
     return (
         ExtensionEligibility(
             True,
-            "all mutating sources have repository-certified typed extension bindings "
-            f"({classes})",
+            f"all mutating sources have repository-certified typed extension bindings ({classes})",
         ),
         normalized,
         True,
@@ -595,7 +596,9 @@ def _assert_legacy_binding_compatible(
         binding.module_class is not ExtensionModuleClass.MANAGED_APPLICATION
         or binding.logical_source.value.casefold() != _LEGACY_EXTENSION_SOURCE
     ):
-        raise ChangeModeError("legacy extension target cannot widen beyond ManagedApplicationModule")
+        raise ChangeModeError(
+            "legacy extension target cannot widen beyond ManagedApplicationModule"
+        )
 
 
 def _binding_identities(bindings: tuple[ExtensionModuleBinding, ...]) -> tuple[str, ...]:

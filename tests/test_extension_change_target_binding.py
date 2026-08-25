@@ -194,7 +194,9 @@ async def test_existing_extension_conflict_cannot_authorize_direct_fallback(tmp_
 
 
 @pytest.mark.asyncio
-async def test_recognized_unsupported_module_can_use_explicit_direct_fallback(tmp_path: Path) -> None:
+async def test_recognized_unsupported_module_can_use_explicit_direct_fallback(
+    tmp_path: Path,
+) -> None:
     state, plan = _state_and_plan()
     plan = replace(
         plan,
