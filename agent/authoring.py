@@ -5,6 +5,7 @@ import hashlib
 import json
 from dataclasses import dataclass
 from enum import StrEnum
+from typing import Protocol, runtime_checkable
 
 from tools.model import (
     DEFAULT_MODEL_CONTROLS,
@@ -33,6 +34,11 @@ _MAX_EDITS = 12
 _EDIT_KEYS = frozenset({"path", "expected_sha256", "content"})
 
 
+@runtime_checkable
+class _LogicalSourceReader(Protocol):
+    def read_logical_bytes(self, path: WorkspacePath) -> bytes | None: ...
+
+
 class InitialAuthoringDecision(StrEnum):
     SUCCEEDED = "succeeded"
     BLOCKED = "blocked"
@@ -52,6 +58,8 @@ class _CurrentSource:
     path: SourcePath
     sha256: str
     content: str
+    logical_base_sha256: str | None = None
+    logical_base_content: str | None = None
 
 
 class InitialEditAuthor:
@@ -101,8 +109,10 @@ class InitialEditAuthor:
                             "Return the smallest complete implementation for the validated plan. "
                             "Edit only the supplied authorized BSL paths. Preserve unrelated code "
                             "and formatting. expected_sha256 must match the supplied current hash. "
-                            "Do not invent files, paths, verification results, tool results, or "
-                            "capabilities. Return at least one material non-noop edit."
+                            "When logical_base_content is present it is read-only context only; "
+                            "never use logical_base_sha256 as writable authorization. Do not invent "
+                            "files, paths, verification results, tool results, or capabilities. "
+                            "Return at least one material non-noop edit."
                         ),
                     ),
                     ContextSegment(
@@ -173,18 +183,44 @@ class InitialEditAuthor:
             raise ValueError("code-only plan has no mutating BSL source resources")
         if len(resources) > _MAX_EDITS:
             raise ValueError("code-only plan exceeds initial authoring source bound")
+        logical_reader = (
+            self._workspace if isinstance(self._workspace, _LogicalSourceReader) else None
+        )
         result: list[_CurrentSource] = []
         total_chars = 0
         for resource in resources:
             path = SourcePath(resource.reference)
-            raw = await asyncio.to_thread(self._workspace.read_bytes, WorkspacePath(path.value))
+            workspace_path = WorkspacePath(path.value)
+            raw = await asyncio.to_thread(self._workspace.read_bytes, workspace_path)
             content = raw.decode("utf-8")
             if len(content) > _MAX_SOURCE_CHARS:
                 raise ValueError(f"authorized source {path.value} exceeds authoring file bound")
-            total_chars += len(content)
+            logical_raw = (
+                None
+                if logical_reader is None
+                else await asyncio.to_thread(logical_reader.read_logical_bytes, workspace_path)
+            )
+            logical_content: str | None = None
+            logical_sha256: str | None = None
+            if logical_raw is not None and logical_raw != raw:
+                logical_content = logical_raw.decode("utf-8")
+                if len(logical_content) > _MAX_SOURCE_CHARS:
+                    raise ValueError(
+                        f"logical base source {path.value} exceeds authoring file bound"
+                    )
+                logical_sha256 = hashlib.sha256(logical_raw).hexdigest()
+            total_chars += len(content) + (0 if logical_content is None else len(logical_content))
             if total_chars > _MAX_CONTEXT_CHARS:
                 raise ValueError("authorized source set exceeds initial authoring context bound")
-            result.append(_CurrentSource(path, hashlib.sha256(raw).hexdigest(), content))
+            result.append(
+                _CurrentSource(
+                    path,
+                    hashlib.sha256(raw).hexdigest(),
+                    content,
+                    logical_sha256,
+                    logical_content,
+                )
+            )
         return tuple(result)
 
 
@@ -232,15 +268,28 @@ def _authoring_context(
             for item in plan.acceptance_criteria
         ],
         "selected_provenance": relevant_evidence,
-        "authorized_sources": [
-            {"path": item.path.value, "sha256": item.sha256, "content": item.content}
-            for item in sources
-        ],
+        "authorized_sources": [_source_context(item) for item in sources],
     }
     content = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
     if len(content) > _MAX_CONTEXT_CHARS + 12_000:
         raise ValueError("initial authoring context exceeds hard bound")
     return content
+
+
+def _source_context(source: _CurrentSource) -> dict[str, str]:
+    payload = {
+        "path": source.path.value,
+        "sha256": source.sha256,
+        "content": source.content,
+    }
+    if source.logical_base_content is not None and source.logical_base_sha256 is not None:
+        payload.update(
+            {
+                "logical_base_sha256": source.logical_base_sha256,
+                "logical_base_content": source.logical_base_content,
+            }
+        )
+    return payload
 
 
 def _parse_edits(payload: object) -> tuple[SourceEdit, ...]:

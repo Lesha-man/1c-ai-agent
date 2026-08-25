@@ -75,7 +75,7 @@ class ChangeTargetRecord:
     plan_revision: int
     reason: str
     extension_bindings: tuple[ExtensionModuleBinding, ...] = ()
-    schema_version: int = _TARGET_SCHEMA_VERSION
+    schema_version: int = _LEGACY_TARGET_SCHEMA_VERSION
 
     def __post_init__(self) -> None:
         if self.schema_version not in {

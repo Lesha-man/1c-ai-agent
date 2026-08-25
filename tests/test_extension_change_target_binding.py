@@ -8,6 +8,7 @@ import pytest
 from agent.change_policy import ChangeMode, MutationTarget
 from integrations.change_mode import (
     ChangeModeError,
+    ChangeTargetRecord,
     ChangeTargetStore,
     PolicyAwareInitialAuthor,
     change_target_fingerprint,
@@ -45,6 +46,20 @@ def _binding(
         _UUID_A,
         _UUID_B,
     )
+
+
+def test_change_target_record_constructor_keeps_legacy_schema_default() -> None:
+    record = ChangeTargetRecord(
+        "task-legacy",
+        ChangeMode.DIRECT,
+        MutationTarget.BASE_CONFIGURATION,
+        "plan-legacy",
+        1,
+        "legacy direct target",
+    )
+
+    assert record.schema_version == 1
+    assert record.extension_bindings == ()
 
 
 def test_schema_v2_binding_round_trips_and_fingerprints_exact_mapping(tmp_path: Path) -> None:

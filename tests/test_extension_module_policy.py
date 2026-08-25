@@ -9,6 +9,9 @@ from integrations.extension_module_policy import (
 )
 from tools.onec import SourcePath
 
+ROOT = Path(__file__).resolve().parents[1]
+_BASE_FIXTURE = ROOT / "fixtures" / "onec" / "TestConfiguration"
+_EXTENSION_FIXTURE = ROOT / "fixtures" / "onec" / "TestExtension"
 _COMMON = SourcePath("CommonModules/ClientPatch/Ext/Module.bsl")
 _CATALOG = SourcePath("Catalogs/GoldenItem/Ext/ObjectModule.bsl")
 _MANAGER = SourcePath("Catalogs/GoldenItem/Ext/ManagerModule.bsl")
@@ -16,6 +19,8 @@ _BASE_COMMON_UUID = "11111111-1111-4111-8111-111111111111"
 _EXTENSION_COMMON_UUID = "22222222-2222-4222-8222-222222222222"
 _BASE_CATALOG_UUID = "33333333-3333-4333-8333-333333333333"
 _EXTENSION_CATALOG_UUID = "44444444-4444-4444-8444-444444444444"
+_REPOSITORY_BASE_CATALOG_UUID = "e0a8301f-9eb6-4f2c-83a4-2661aac85e69"
+_REPOSITORY_EXTENSION_CATALOG_UUID = "f3d86d30-f077-4d8c-9dcb-6e431a25bfe1"
 
 
 def _metadata_xml(
@@ -136,6 +141,18 @@ def _catalog_sources(tmp_path: Path) -> tuple[Path, Path]:
     return base, extension
 
 
+def test_repository_catalog_fixture_has_typed_adopted_binding() -> None:
+    assessment = assess_extension_module(_BASE_FIXTURE, _EXTENSION_FIXTURE, _CATALOG)
+
+    assert assessment.supported
+    assert assessment.binding is not None
+    assert assessment.binding.module_class is ExtensionModuleClass.CATALOG_OBJECT
+    assert assessment.binding.base_object_uuid == _REPOSITORY_BASE_CATALOG_UUID
+    assert assessment.binding.extension_object_uuid == _REPOSITORY_EXTENSION_CATALOG_UUID
+    assert assessment.binding.logical_source == _CATALOG
+    assert assessment.binding.physical_source == _CATALOG
+
+
 def test_common_module_binding_uses_adopted_identity_and_managed_client_evidence(
     tmp_path: Path,
 ) -> None:
@@ -185,6 +202,27 @@ def test_adopted_uuid_mismatch_blocks_catalog_module(tmp_path: Path) -> None:
     assert not assessment.supported
     assert assessment.binding is None
     assert "ExtendedConfigurationObject" in assessment.reason
+
+
+def test_noncanonical_metadata_uuid_fails_closed(tmp_path: Path) -> None:
+    base, extension = _catalog_sources(tmp_path)
+    _write(
+        extension,
+        "Catalogs/GoldenItem.xml",
+        _metadata_xml(
+            "Catalog",
+            "GoldenItem",
+            "not-a-uuid",
+            adopted_from=_BASE_CATALOG_UUID,
+        ),
+    )
+
+    assessment = assess_extension_module(base, extension, _CATALOG)
+
+    assert not assessment.supported
+    assert assessment.binding is None
+    assert "UUID" in assessment.reason
+    assert not assessment.direct_fallback_safe
 
 
 def test_server_only_common_module_remains_fail_closed(tmp_path: Path) -> None:

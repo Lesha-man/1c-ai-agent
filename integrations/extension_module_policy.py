@@ -8,6 +8,7 @@ import xml.etree.ElementTree as ET
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
+from uuid import UUID
 
 from tools.metadata_inspection import (
     MetadataInspection,
@@ -64,10 +65,7 @@ class ExtensionModuleBinding:
         for field_name in ("base_object_uuid", "extension_object_uuid"):
             value = getattr(self, field_name)
             if value is not None:
-                normalized = value.strip().casefold()
-                if not normalized or len(normalized) > 128:
-                    raise ValueError(f"{field_name} must be bounded non-empty text")
-                object.__setattr__(self, field_name, normalized)
+                object.__setattr__(self, field_name, _canonical_uuid(value, field_name))
         if self.logical_source != self.physical_source:
             raise ValueError("initial extension module support requires identity path mapping")
         if self.module_class in {
@@ -385,9 +383,10 @@ def _metadata_identity(
     if len(objects) != 1:
         raise ValueError("metadata identity source must contain exactly one requested object")
     metadata_object = objects[0]
-    uuid = str(metadata_object.attrib.get("uuid", "")).strip().casefold()
-    if not uuid:
-        raise ValueError("metadata object UUID is unavailable")
+    uuid = _canonical_uuid(
+        str(metadata_object.attrib.get("uuid", "")),
+        "metadata object UUID",
+    )
     properties = next(
         (item for item in list(metadata_object) if _local_name(item.tag) == "Properties"),
         None,
@@ -397,7 +396,13 @@ def _metadata_identity(
     belonging = _child_text(properties, "ObjectBelonging")
     extended = _child_text(properties, "ExtendedConfigurationObject")
     adopted = belonging is not None and belonging.casefold() == "adopted"
-    return uuid, adopted, None if extended is None else extended.casefold()
+    return (
+        uuid,
+        adopted,
+        None
+        if extended is None
+        else _canonical_uuid(extended, "ExtendedConfigurationObject UUID"),
+    )
 
 
 def _read_bounded(root: Path, path: SourcePath, label: str) -> bytes:
@@ -467,6 +472,19 @@ def _real_directory(path: Path) -> bool:
         and not stat.S_ISLNK(info.st_mode)
         and not bool(getattr(info, "st_file_attributes", 0) & _REPARSE_POINT)
     )
+
+
+def _canonical_uuid(value: str, label: str) -> str:
+    if not isinstance(value, str):
+        raise TypeError(f"{label} must be text")
+    raw = value.strip().casefold()
+    try:
+        normalized = str(UUID(raw))
+    except ValueError:
+        raise ValueError(f"{label} must be a UUID") from None
+    if raw != normalized:
+        raise ValueError(f"{label} must use canonical UUID syntax")
+    return normalized
 
 
 def _sha256(value: str, label: str) -> str:
