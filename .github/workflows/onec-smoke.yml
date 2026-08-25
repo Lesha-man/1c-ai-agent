@@ -67,7 +67,13 @@ jobs:
               pull_number: context.payload.pull_request.number,
               per_page: 100,
             });
-            const paths = files.map((file) => String(file.filename));
+            const paths = [];
+            for (const file of files) {
+              paths.push(String(file.filename));
+              if (file.previous_filename) {
+                paths.push(String(file.previous_filename));
+              }
+            }
             fs.writeFileSync('ci-results/changed-files.json', JSON.stringify(paths) + '\n', 'utf8');
 
       - name: Resolve repository-owned 1C test profile
