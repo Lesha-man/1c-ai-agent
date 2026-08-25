@@ -41,6 +41,16 @@ def test_trusted_paid_runner_preserves_only_bounded_failure_evidence() -> None:
     assert "reportPath" not in summary
 
 
+def test_failure_classification_prefers_candidate_result_before_broker_diagnostics() -> None:
+    text = RUNNER.read_text(encoding="utf-8")
+    candidate = text.index("--confirm-paid-live-run *> $localLog")
+    unexpected = text.index('$failureCode = "unexpected-exit"', candidate)
+    missing = text.index('$failureCode = "missing-report"', unexpected)
+    broker_state = text.index('$failureCode = "broker-state-unavailable"', missing)
+
+    assert candidate < unexpected < missing < broker_state
+
+
 def test_failure_summary_never_trusts_partial_candidate_report_metrics() -> None:
     text = RUNNER.read_text(encoding="utf-8")
 
@@ -53,11 +63,10 @@ def test_failure_summary_never_trusts_partial_candidate_report_metrics() -> None
     assert "trusted_report = [bool]$trustedReportValidated" in aggregate
     assert "if ($trustedReportValidated)" in aggregate
     assert "else { $null }" in aggregate
-    assert (
-        "follow_up_candidates = "
-        "$(if ($trustedReportValidated) { $safeCandidates } else { @() })"
-        in text
-    )
+    assert "$sanitizedCandidates = @()" in text
+    assert "$sanitizedCandidates = @($safeCandidates)" in text
+    assert "follow_up_candidates = $sanitizedCandidates" in text
+    assert "follow_up_candidates = $(if" not in text
 
 
 def test_bounded_summary_survives_raw_local_cleanup_and_classifies_cleanup_failure() -> (

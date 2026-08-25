@@ -209,6 +209,7 @@ $multiAttemptSuccesses = $null
 $performanceCliffs = $null
 $harnessPassed = $null
 $safeCandidates = @()
+$sanitizedCandidates = @()
 $summary = $null
 
 try {
@@ -282,13 +283,6 @@ try {
         $env:ONEC_REALISTIC_CF_SHA256 = $null
     }
 
-    $failureStage = "broker-state"
-    $failureCode = "broker-state-unavailable"
-    $proxyState = Invoke-RestMethod `
-        -Uri "$brokerUrl/__budget" `
-        -Method Get `
-        -Headers @{ Authorization = "Bearer $brokerToken" }
-
     if ($benchmarkExit -notin @(0, 1)) {
         $failureStage = "candidate-execution"
         $failureCode = "unexpected-exit"
@@ -326,6 +320,13 @@ try {
     $multiAttemptSuccesses = [int]$report.aggregate.multi_attempt_successes
     $performanceCliffs = [int]$report.aggregate.performance_cliffs
 
+    $failureStage = "broker-state"
+    $failureCode = "broker-state-unavailable"
+    $proxyState = Invoke-RestMethod `
+        -Uri "$brokerUrl/__budget" `
+        -Method Get `
+        -Headers @{ Authorization = "Bearer $brokerToken" }
+
     $failureStage = "budget-contract"
     $failureCode = "budget-contract"
     $expected = @{
@@ -342,6 +343,13 @@ try {
         if ([int64]$report.controls.paid_budget.limits.$name -ne [int64]$expected[$name]) {
             throw "Candidate paid-budget report differs from trusted limits."
         }
+    }
+    if (
+        [int64]$proxyState.dispatched_calls -lt 0 -or
+        [int64]$proxyState.charged.input_tokens -lt 0 -or
+        [int64]$proxyState.charged.output_tokens -lt 0
+    ) {
+        throw "Trusted paid-budget broker returned invalid counters."
     }
     if ([int64]$proxyState.dispatched_calls -ne [int64]$report.controls.paid_budget.dispatched_calls) {
         throw "Candidate model dispatch count differs from trusted transport count."
@@ -374,6 +382,7 @@ try {
         throw "Candidate follow-up list exceeds the task bound."
     }
 
+    $sanitizedCandidates = @($safeCandidates)
     $trustedReportValidated = $true
     $failureStage = "complete"
     $failureCode = "none"
@@ -450,7 +459,7 @@ finally {
             performance_cliffs = $(if ($trustedReportValidated) { $performanceCliffs } else { $null })
         }
         harness_passed = $(if ($trustedReportValidated) { $harnessPassed } else { $null })
-        follow_up_candidates = $(if ($trustedReportValidated) { $safeCandidates } else { @() })
+        follow_up_candidates = $sanitizedCandidates
         paid_budget = [ordered]@{
             counters_available = [bool]$brokerCountersAvailable
             dispatched_calls = $dispatchedCalls
@@ -506,11 +515,9 @@ finally {
         }
     }
     catch {
-        if ($null -eq $cleanupFailure) {
-            $cleanupFailure = $_
-            $cleanupStage = "source-integrity"
-            $cleanupCode = "source-integrity"
-        }
+        $cleanupFailure = $_
+        $cleanupStage = "source-integrity"
+        $cleanupCode = "source-integrity"
     }
 
     try {
