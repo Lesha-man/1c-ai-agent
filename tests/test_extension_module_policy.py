@@ -2,8 +2,11 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from integrations.effective_configuration import ExistingExtensionInput
 from integrations.extension_module_policy import (
+    ExtensionModuleBinding,
     ExtensionModuleClass,
     assess_extension_module,
 )
@@ -151,6 +154,29 @@ def test_repository_catalog_fixture_has_typed_adopted_binding() -> None:
     assert assessment.binding.extension_object_uuid == _REPOSITORY_EXTENSION_CATALOG_UUID
     assert assessment.binding.logical_source == _CATALOG
     assert assessment.binding.physical_source == _CATALOG
+
+
+def test_binding_rejects_unsupported_or_mismatched_source_shape() -> None:
+    with pytest.raises(ValueError, match="repository-certified source shape"):
+        ExtensionModuleBinding(
+            SourcePath("Catalogs/GoldenItem/Ext/ManagerModule.bsl"),
+            SourcePath("Catalogs/GoldenItem/Ext/ManagerModule.bsl"),
+            ExtensionModuleClass.CATALOG_MANAGER,
+            "a" * 64,
+            "b" * 64,
+        )
+    with pytest.raises(ValueError, match="repository-certified source shape"):
+        ExtensionModuleBinding(
+            SourcePath("Catalogs/GoldenItem/Ext/ObjectModule.bsl"),
+            SourcePath("Catalogs/GoldenItem/Ext/ObjectModule.bsl"),
+            ExtensionModuleClass.COMMON_MODULE,
+            "a" * 64,
+            "b" * 64,
+            "c" * 64,
+            "d" * 64,
+            _BASE_CATALOG_UUID,
+            _EXTENSION_CATALOG_UUID,
+        )
 
 
 def test_common_module_binding_uses_adopted_identity_and_managed_client_evidence(

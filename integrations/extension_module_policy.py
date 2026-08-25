@@ -68,6 +68,16 @@ class ExtensionModuleBinding:
                 object.__setattr__(self, field_name, _canonical_uuid(value, field_name))
         if self.logical_source != self.physical_source:
             raise ValueError("initial extension module support requires identity path mapping")
+        supported_classes = {
+            ExtensionModuleClass.MANAGED_APPLICATION,
+            ExtensionModuleClass.COMMON_MODULE,
+            ExtensionModuleClass.CATALOG_OBJECT,
+        }
+        classified, _ = _classify(self.logical_source)
+        if self.module_class not in supported_classes or classified is not self.module_class:
+            raise ValueError(
+                "extension binding module class must match a repository-certified source shape"
+            )
         if self.module_class in {
             ExtensionModuleClass.COMMON_MODULE,
             ExtensionModuleClass.CATALOG_OBJECT,
