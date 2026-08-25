@@ -11,12 +11,18 @@ from integrations.effective_configuration import (
     ExistingExtensionInput,
     prepare_existing_extension_snapshot,
 )
+from integrations.onec_cli import ConfigurationCheckProfile
+from integrations.onec_cli.check_profile import (
+    bind_configuration_check_profile_to_source_origin,
+)
 from tests.realistic import runner as realistic_runner
+from tests.realistic.private_tasks import RealisticTaskPackError
 from tests.realistic.runner import (
     _cleanup_aborted_session,
     _cleanup_session_owned,
     _load_discovered_resources,
     _preflight_source,
+    _require_bound_source_check_profile,
     _snapshot_workspace,
 )
 from tools.onec import OperationStatus
@@ -48,6 +54,52 @@ class _FakeSession:
 
     async def close(self) -> None:
         self.closed = True
+
+
+def test_realistic_source_identity_requires_bound_server_profile() -> None:
+    source_hash = "a" * 64
+    bound_origin = bind_configuration_check_profile_to_source_origin(
+        "private-profile:owner-real-cf",
+        ConfigurationCheckProfile.SERVER,
+    )
+    valid = cast(
+        Any,
+        SimpleNamespace(
+            source_origin=bound_origin,
+            source_revision=source_hash,
+            configuration_check_profile=ConfigurationCheckProfile.SERVER,
+        ),
+    )
+
+    _require_bound_source_check_profile(
+        valid,
+        source_profile="owner-real-cf",
+        source_cf_sha256=source_hash,
+    )
+
+    for invalid in (
+        SimpleNamespace(
+            source_origin="private-profile:owner-real-cf",
+            source_revision=source_hash,
+            configuration_check_profile=ConfigurationCheckProfile.SERVER,
+        ),
+        SimpleNamespace(
+            source_origin=bound_origin,
+            source_revision="b" * 64,
+            configuration_check_profile=ConfigurationCheckProfile.SERVER,
+        ),
+        SimpleNamespace(
+            source_origin=bound_origin,
+            source_revision=source_hash,
+            configuration_check_profile=ConfigurationCheckProfile.STRICT,
+        ),
+    ):
+        with pytest.raises(RealisticTaskPackError, match="baseline check profile"):
+            _require_bound_source_check_profile(
+                cast(Any, invalid),
+                source_profile="owner-real-cf",
+                source_cf_sha256=source_hash,
+            )
 
 
 @pytest.mark.asyncio
@@ -131,17 +183,32 @@ async def test_preflight_restores_complete_effective_configuration(
 
     monkeypatch.setattr(realistic_runner, "DisposableOneCEnvironment", FakeEnvironment)
     monkeypatch.setattr(realistic_runner, "OneCCliAdapter", FakeCli)
+
+    def check_profile(source_origin: str) -> ConfigurationCheckProfile:
+        assert source_origin == "trusted-private-source"
+        return ConfigurationCheckProfile.SERVER
+
+    monkeypatch.setattr(
+        realistic_runner,
+        "configuration_check_profile_for_source_origin",
+        check_profile,
+    )
     config = cast(
         Any,
         SimpleNamespace(
             preexisting_extensions=(extension,),
             runtime_controls=SimpleNamespace(operation=object()),
+            source_origin="trusted-private-source",
         ),
     )
 
     await _preflight_source(config, source_root, output_root, executable)
 
     assert captured["settings"].preexisting_extensions == (extension,)
+    assert (
+        captured["cli_settings"].configuration_check_profile
+        is ConfigurationCheckProfile.SERVER
+    )
 
 
 def test_realistic_cleanup_rejects_a_snapshot_that_survives_cleanup(

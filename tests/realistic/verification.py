@@ -6,7 +6,12 @@ from xml.etree import ElementTree
 
 from integrations.local_runtime import LocalRuntimeSession
 from integrations.local_runtime_config import LocalRuntimeConfig
-from integrations.onec_cli import OneCCliAdapter, OneCCliSettings, resolve_onec_executable
+from integrations.onec_cli import (
+    OneCCliAdapter,
+    OneCCliSettings,
+    configuration_check_profile_for_source_origin,
+    resolve_onec_executable,
+)
 from integrations.onec_mcp import OneCMcpSettings, OneCMcpTools
 from tools.onec import (
     CapabilityName,
@@ -55,6 +60,9 @@ async def verify_task_infobase(
             evidence_root=verifier_root / "designer",
             executable=executable,
             disposable_test_infobase=True,
+            configuration_check_profile=configuration_check_profile_for_source_origin(
+                config.source_origin
+            ),
         )
     )
     controls = config.runtime_controls.operation

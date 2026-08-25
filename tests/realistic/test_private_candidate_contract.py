@@ -14,6 +14,8 @@ def test_candidate_runner_uses_only_trusted_private_source_identity() -> None:
     assert "ONEC_REALISTIC_SOURCE_PROFILE" in text
     assert "ONEC_REALISTIC_CF_SHA256" in text
     assert "owner-real-cf" in text
+    assert 'source_origin=f"private-profile:{profile}"' in text
+    assert "configuration_check_profile=ConfigurationCheckProfile.SERVER" in text
     assert "1C-Gitter" not in text
     assert "Stepa86" not in text
     assert "C:\\1c-ai-sources" not in text

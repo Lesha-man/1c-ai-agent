@@ -8,6 +8,7 @@ from dataclasses import replace
 from pathlib import Path
 
 from integrations.local_runtime_config import LocalRuntimeConfig, load_local_runtime_config
+from integrations.onec_cli import ConfigurationCheckProfile
 from tests.golden.benchmark.provenance import attest_product_checkout
 from tests.golden.paid_budget import PaidModelBudget
 from tests.realistic.runner import run_realistic_benchmark
@@ -67,6 +68,7 @@ def _bind_source_identity(
         config,
         source_origin=f"private-profile:{profile}",
         source_revision=cf_sha256,
+        configuration_check_profile=ConfigurationCheckProfile.SERVER,
     )
 
 

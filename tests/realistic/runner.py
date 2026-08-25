@@ -17,7 +17,12 @@ from integrations.disposable_onec import DisposableOneCEnvironment, DisposableOn
 from integrations.effective_configuration import cleanup_existing_extension_snapshot
 from integrations.local_runtime import LocalRuntimeSession, create_new_local_session
 from integrations.local_runtime_config import LocalRuntimeConfig
-from integrations.onec_cli import OneCCliAdapter, OneCCliSettings
+from integrations.onec_cli import (
+    ConfigurationCheckProfile,
+    OneCCliAdapter,
+    OneCCliSettings,
+    configuration_check_profile_for_source_origin,
+)
 from tests.golden.benchmark import TaskBenchmarkRecord
 from tests.golden.instrumentation import SessionTelemetry, instrument_local_session
 from tests.golden.live_runner import (
@@ -75,6 +80,25 @@ def utc_now() -> str:
     return datetime.now(UTC).isoformat().replace("+00:00", "Z")
 
 
+def _require_bound_source_check_profile(
+    config: LocalRuntimeConfig,
+    *,
+    source_profile: str,
+    source_cf_sha256: str,
+) -> None:
+    expected_origin = f"private-profile:{source_profile}"
+    if (
+        config.source_origin != expected_origin
+        or config.source_revision != source_cf_sha256
+        or config.configuration_check_profile is not ConfigurationCheckProfile.SERVER
+        or configuration_check_profile_for_source_origin(config.source_origin)
+        is not ConfigurationCheckProfile.SERVER
+    ):
+        raise RealisticTaskPackError(
+            "trusted realistic source identity is not bound to its baseline check profile"
+        )
+
+
 async def run_realistic_benchmark(
     base_config: LocalRuntimeConfig,
     source_checkout: Path,
@@ -87,6 +111,11 @@ async def run_realistic_benchmark(
 ) -> RealisticBenchmarkResult:
     profile = _source_profile(source_profile)
     cf_sha256 = _source_hash(source_cf_sha256)
+    _require_bound_source_check_profile(
+        base_config,
+        source_profile=profile,
+        source_cf_sha256=cf_sha256,
+    )
     source_root = validate_source_root(source_checkout)
     pristine = snapshot_tree(source_root)
     tasks = derive_tasks(source_root)
@@ -201,6 +230,9 @@ async def _preflight_source(
                 evidence_root=evidence_root / "designer",
                 executable=executable,
                 disposable_test_infobase=True,
+                configuration_check_profile=configuration_check_profile_for_source_origin(
+                    base_config.source_origin
+                ),
             )
         )
         checked = await cli.check_configuration(base_config.runtime_controls.operation)
