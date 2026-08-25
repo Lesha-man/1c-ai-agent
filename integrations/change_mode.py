@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import os
@@ -369,7 +370,8 @@ class PolicyAwareInitialAuthor:
         controls: ModelControls = DEFAULT_MODEL_CONTROLS,
     ) -> InitialAuthoringResult:
         try:
-            eligibility, bindings, direct_fallback_safe = _extension_assessment(
+            eligibility, bindings, direct_fallback_safe = await asyncio.to_thread(
+                _extension_assessment,
                 plan,
                 self._workspace,
                 self._preexisting_extensions,
