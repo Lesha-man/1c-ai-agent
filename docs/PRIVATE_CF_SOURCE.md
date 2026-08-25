@@ -92,12 +92,18 @@ summary containing:
 - effective profile (`base-only` or `owner-real-effective-v1`) and extension count only, captured
   immediately after trusted sidecar validation so later private-state cleanup cannot erase it;
 - exact candidate commit;
-- aggregate task/pass/performance metrics;
-- aggregate paid-budget accounting;
-- bounded opaque task IDs/categories for follow-up work.
+- aggregate task/pass/performance metrics only after the candidate machine report passes the full
+  trusted provenance, shape, exit-code and paid-budget contract;
+- aggregate paid-budget accounting when the trusted loopback broker counters are available;
+- bounded opaque task IDs/categories for follow-up work only after full report validation;
+- bounded trusted-validation stage/code and bounded cleanup/integrity stage/code, so trusted-wrapper
+  failures remain actionable even when no candidate report can be trusted.
 
-Extension names, source origins/revisions, fingerprints, source object names, BSL/XML contents,
-changed/discovered resource paths and all local prepared manifests stay on the self-hosted runner.
+On a trusted-wrapper failure, unvalidated candidate metrics are emitted as null and follow-up
+candidates are empty. Raw exception messages, candidate logs/reports, provider payloads, extension
+names, source origins/revisions, fingerprints, source object names, BSL/XML contents,
+changed/discovered resource paths and all local prepared manifests are never uploaded and stay on the
+self-hosted runner only until owned cleanup removes them.
 
 ## Workflows
 
@@ -113,8 +119,11 @@ trusted base-source/CF integrity before cleanup. A separate always-run cleanup b
 preserved prepared run if effective preparation or runtime materialization fails before the broker.
 
 A task failure is a benchmark result, not automatically an infrastructure failure. Trusted
-source/budget/provenance/cleanup failures fail the workflow. Scored task failures are recorded in the
-sanitized summary and may create bounded deduplicated follow-up Issues.
+source/budget/provenance/cleanup failures fail the workflow. Once the trusted evidence root has been
+initialized, both benchmark results and trusted-wrapper failures produce one bounded sanitized
+summary before the workflow exits; absence of that expected artifact is itself fail-closed. Scored
+task failures are recorded in the sanitized summary and may create bounded deduplicated follow-up
+Issues.
 
 ## Runner requirements
 

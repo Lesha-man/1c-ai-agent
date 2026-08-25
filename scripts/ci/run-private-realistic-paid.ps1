@@ -196,7 +196,20 @@ $brokerUrl = ""
 $proxyState = $null
 $benchmarkExit = -1
 $failure = $null
+$failureStage = "broker-startup"
+$failureCode = "broker-startup"
 $cleanupFailure = $null
+$cleanupStage = "complete"
+$cleanupCode = "none"
+$trustedReportValidated = $false
+$tasksRun = $null
+$verifiedPasses = $null
+$verifiedPassRate = $null
+$multiAttemptSuccesses = $null
+$performanceCliffs = $null
+$harnessPassed = $null
+$safeCandidates = @()
+$summary = $null
 
 try {
     $env:PAID_PROXY_TOKEN = $brokerToken
@@ -232,6 +245,8 @@ try {
         throw "Trusted broker returned an invalid loopback endpoint."
     }
 
+    $failureStage = "candidate-execution"
+    $failureCode = "candidate-execution"
     $env:OPENAI_API_KEY = $brokerToken
     $env:DEEPSEEK_API_KEY = $brokerToken
     $env:OPENAI_PROXY_URL = $null
@@ -267,16 +282,28 @@ try {
         $env:ONEC_REALISTIC_CF_SHA256 = $null
     }
 
+    $failureStage = "broker-state"
+    $failureCode = "broker-state-unavailable"
     $proxyState = Invoke-RestMethod `
         -Uri "$brokerUrl/__budget" `
         -Method Get `
         -Headers @{ Authorization = "Bearer $brokerToken" }
 
+    if ($benchmarkExit -notin @(0, 1)) {
+        $failureStage = "candidate-execution"
+        $failureCode = "unexpected-exit"
+        throw "Candidate realistic benchmark terminated unexpectedly."
+    }
+
+    $failureStage = "candidate-report"
+    $failureCode = "missing-report"
     $reportPath = Join-Path $output "realistic-benchmark.json"
     if (-not (Test-Path -LiteralPath $reportPath -PathType Leaf)) {
         throw "Candidate realistic benchmark did not produce its machine report."
     }
+    $failureCode = "invalid-report"
     $report = Get-Content -LiteralPath $reportPath -Raw | ConvertFrom-Json
+    $failureCode = "report-contract"
     if ([string]$report.product_commit -ne $ProductCommit) {
         throw "Candidate report product commit differs from the trusted SHA."
     }
@@ -291,13 +318,16 @@ try {
         throw "Private realistic benchmark must score 5..10 tasks."
     }
     $harnessPassed = [bool]$report.harness_passed
-    if ($benchmarkExit -notin @(0, 1)) {
-        throw "Candidate realistic benchmark terminated unexpectedly."
-    }
     if (($benchmarkExit -eq 0) -ne $harnessPassed) {
         throw "Candidate benchmark exit code disagrees with harness_passed."
     }
+    $verifiedPasses = [int]$report.aggregate.verified_passes
+    $verifiedPassRate = [double]$report.aggregate.verified_pass_rate
+    $multiAttemptSuccesses = [int]$report.aggregate.multi_attempt_successes
+    $performanceCliffs = [int]$report.aggregate.performance_cliffs
 
+    $failureStage = "budget-contract"
+    $failureCode = "budget-contract"
     $expected = @{
         max_model_turns = $MaxModelTurns
         max_input_tokens = $MaxPaidInputTokens
@@ -324,7 +354,8 @@ try {
         throw "Trusted paid-budget broker exceeded a hard limit."
     }
 
-    $safeCandidates = @()
+    $failureStage = "follow-up-contract"
+    $failureCode = "follow-up-contract"
     foreach ($candidateItem in @($report.follow_up_candidates)) {
         $taskId = [string]$candidateItem.task_id
         $category = [string]$candidateItem.category
@@ -343,6 +374,54 @@ try {
         throw "Candidate follow-up list exceeds the task bound."
     }
 
+    $trustedReportValidated = $true
+    $failureStage = "complete"
+    $failureCode = "none"
+}
+catch {
+    $failure = $_
+}
+finally {
+    if (
+        $null -eq $proxyState -and
+        $brokerUrl -match '^http://127\.0\.0\.1:[0-9]+$'
+    ) {
+        try {
+            $proxyState = Invoke-RestMethod `
+                -Uri "$brokerUrl/__budget" `
+                -Method Get `
+                -Headers @{ Authorization = "Bearer $brokerToken" }
+        }
+        catch {
+            $proxyState = $null
+        }
+    }
+
+    $brokerCountersAvailable = $false
+    $dispatchedCalls = $null
+    $chargedInputTokens = $null
+    $chargedOutputTokens = $null
+    if ($null -ne $proxyState) {
+        try {
+            $dispatchedCalls = [int64]$proxyState.dispatched_calls
+            $chargedInputTokens = [int64]$proxyState.charged.input_tokens
+            $chargedOutputTokens = [int64]$proxyState.charged.output_tokens
+            if (
+                $dispatchedCalls -lt 0 -or
+                $chargedInputTokens -lt 0 -or
+                $chargedOutputTokens -lt 0
+            ) {
+                throw "Trusted broker counters are invalid."
+            }
+            $brokerCountersAvailable = $true
+        }
+        catch {
+            $dispatchedCalls = $null
+            $chargedInputTokens = $null
+            $chargedOutputTokens = $null
+        }
+    }
+
     $summary = [ordered]@{
         schema_version = 1
         product_commit = $ProductCommit
@@ -352,28 +431,34 @@ try {
             extension_count = $ExtensionCount
             cf_sha256 = $cfHash
         }
-        aggregate = [ordered]@{
-            tasks_run = $tasksRun
-            verified_passes = [int]$report.aggregate.verified_passes
-            verified_pass_rate = [double]$report.aggregate.verified_pass_rate
-            multi_attempt_successes = [int]$report.aggregate.multi_attempt_successes
-            performance_cliffs = [int]$report.aggregate.performance_cliffs
+        validation = [ordered]@{
+            status = $(if ($null -eq $failure) { "passed" } else { "failed" })
+            stage = $(if ($null -eq $failure) { "complete" } else { $failureStage })
+            code = $(if ($null -eq $failure) { "none" } else { $failureCode })
         }
-        harness_passed = $harnessPassed
-        follow_up_candidates = $safeCandidates
+        cleanup = [ordered]@{
+            status = "pending"
+            stage = "complete"
+            code = "none"
+        }
+        aggregate = [ordered]@{
+            trusted_report = [bool]$trustedReportValidated
+            tasks_run = $(if ($trustedReportValidated) { $tasksRun } else { $null })
+            verified_passes = $(if ($trustedReportValidated) { $verifiedPasses } else { $null })
+            verified_pass_rate = $(if ($trustedReportValidated) { $verifiedPassRate } else { $null })
+            multi_attempt_successes = $(if ($trustedReportValidated) { $multiAttemptSuccesses } else { $null })
+            performance_cliffs = $(if ($trustedReportValidated) { $performanceCliffs } else { $null })
+        }
+        harness_passed = $(if ($trustedReportValidated) { $harnessPassed } else { $null })
+        follow_up_candidates = $(if ($trustedReportValidated) { $safeCandidates } else { @() })
         paid_budget = [ordered]@{
-            dispatched_calls = [int64]$proxyState.dispatched_calls
-            charged_input_tokens = [int64]$proxyState.charged.input_tokens
-            charged_output_tokens = [int64]$proxyState.charged.output_tokens
+            counters_available = [bool]$brokerCountersAvailable
+            dispatched_calls = $dispatchedCalls
+            charged_input_tokens = $chargedInputTokens
+            charged_output_tokens = $chargedOutputTokens
         }
     }
-    $summary | ConvertTo-Json -Depth 8 |
-        Set-Content -LiteralPath (Join-Path $evidence "trusted-realistic-summary.json") -Encoding UTF8
-}
-catch {
-    $failure = $_
-}
-finally {
+
     if ($null -ne $broker) {
         try {
             $process = Get-Process -Id $broker.Id -ErrorAction SilentlyContinue
@@ -386,10 +471,24 @@ finally {
             }
         }
         catch {
-            if ($null -eq $cleanupFailure) { $cleanupFailure = $_ }
+            if ($null -eq $cleanupFailure) {
+                $cleanupFailure = $_
+                $cleanupStage = "broker-stop"
+                $cleanupCode = "broker-stop"
+            }
         }
-        $broker.Dispose()
+        try {
+            $broker.Dispose()
+        }
+        catch {
+            if ($null -eq $cleanupFailure) {
+                $cleanupFailure = $_
+                $cleanupStage = "broker-stop"
+                $cleanupCode = "broker-stop"
+            }
+        }
     }
+
     try {
         if (Test-Path -LiteralPath $sourceRoot) {
             $sourceAfter = Get-TreeFingerprint $sourceRoot
@@ -405,11 +504,26 @@ finally {
         if ($finalCfHash -ne $cfHash) {
             throw "Owner CF changed during candidate execution."
         }
+    }
+    catch {
+        if ($null -eq $cleanupFailure) {
+            $cleanupFailure = $_
+            $cleanupStage = "source-integrity"
+            $cleanupCode = "source-integrity"
+        }
+    }
+
+    try {
         Remove-OwnedPreparedRun $runRoot $runnerTemp
     }
     catch {
-        if ($null -eq $cleanupFailure) { $cleanupFailure = $_ }
+        if ($null -eq $cleanupFailure) {
+            $cleanupFailure = $_
+            $cleanupStage = "prepared-run-cleanup"
+            $cleanupCode = "prepared-run-cleanup"
+        }
     }
+
     foreach ($localPath in @($output, $localLog, $readyFile)) {
         try {
             if (Test-Path -LiteralPath $localPath) {
@@ -422,15 +536,27 @@ finally {
             }
         }
         catch {
-            if ($null -eq $cleanupFailure) { $cleanupFailure = $_ }
+            if ($null -eq $cleanupFailure) {
+                $cleanupFailure = $_
+                $cleanupStage = "local-state-cleanup"
+                $cleanupCode = "local-state-cleanup"
+            }
         }
     }
 }
 
-if ($null -ne $failure) {
-    throw "Private realistic paid benchmark failed trusted validation."
-}
+$summary.cleanup.status = $(if ($null -eq $cleanupFailure) { "passed" } else { "failed" })
+$summary.cleanup.stage = $(if ($null -eq $cleanupFailure) { "complete" } else { $cleanupStage })
+$summary.cleanup.code = $(if ($null -eq $cleanupFailure) { "none" } else { $cleanupCode })
+$summaryPath = Join-Path $evidence "trusted-realistic-summary.json"
+$summaryJson = ($summary | ConvertTo-Json -Depth 10) + [Environment]::NewLine
+$utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+[IO.File]::WriteAllText($summaryPath, $summaryJson, $utf8NoBom)
+
 if ($null -ne $cleanupFailure) {
     throw "Private realistic paid benchmark cleanup/integrity verification failed."
+}
+if ($null -ne $failure) {
+    throw "Private realistic paid benchmark failed trusted validation."
 }
 Write-Host "Trusted private realistic benchmark completed; task failures, if any, are benchmark results."
