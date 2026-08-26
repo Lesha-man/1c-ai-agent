@@ -393,7 +393,7 @@ def _whole_file_reference(
         return None
     lines = content.splitlines(keepends=True)
     bounded, clipped = _bounded_text(content, MAX_ONE_AUTHORING_REFERENCE_CHARS)
-    line_end = max(1, min(len(lines), bounded.count("\n") + 1))
+    line_end = max(1, min(len(lines), _visible_line_count(bounded)))
     return AuthoringReference(
         _reference_id(path, digest, 1, line_end, bounded),
         category,
@@ -427,8 +427,7 @@ def _window(content: str, line: int | None, term: str) -> tuple[int, int, str, b
     text = "".join(lines[start - 1 : end])
     bounded, clipped = _bounded_text(text, MAX_ONE_AUTHORING_REFERENCE_CHARS)
     if clipped:
-        visible_lines = max(1, bounded.count("\n") + 1)
-        end = min(end, start + visible_lines - 1)
+        end = min(end, start + _visible_line_count(bounded) - 1)
     return start, end, bounded, clipped
 
 
@@ -436,6 +435,10 @@ def _bounded_text(value: str, limit: int) -> tuple[str, bool]:
     if len(value) <= limit:
         return value, False
     return value[:limit], True
+
+
+def _visible_line_count(value: str) -> int:
+    return max(1, value.count("\n") + (0 if value.endswith("\n") else 1))
 
 
 def _reference_id(path: SourcePath, digest: str, start: int, end: int, content: str) -> str:
@@ -482,8 +485,10 @@ def _select_bounded(
                 truncated = True
                 break
             bounded = item.content[:room]
-            visible_lines = max(1, bounded.count("\n") + 1)
-            line_end = min(item.line_end, item.line_start + visible_lines - 1)
+            line_end = min(
+                item.line_end,
+                item.line_start + _visible_line_count(bounded) - 1,
+            )
             item = AuthoringReference(
                 _reference_id(item.path, item.sha256, item.line_start, line_end, bounded),
                 item.category,
