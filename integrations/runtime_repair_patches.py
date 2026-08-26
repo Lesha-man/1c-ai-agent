@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import json
 from dataclasses import replace
-from typing import Any
 
 from agent._source_patch import (
     MAX_SOURCE_PATCHES,
@@ -14,14 +13,11 @@ from agent._source_patch import (
 from agent.retry import CorrectiveDecision
 from tools.model import (
     DEFAULT_MODEL_CONTROLS,
-    ContextBudget,
-    ContextSegment,
     JsonProperty,
     JsonSchema,
     JsonType,
     ModelControls,
     ModelFailureKind,
-    ModelFinishReason,
     ModelGateway,
     ModelRequest,
     ModelTurnResult,
@@ -79,10 +75,11 @@ class RepairPatchModelGateway:
                 ),
                 schema_version=request.schema_version,
             )
+            assert result.finish_reason is not None
             return normalize_response(
                 internal_request,
                 RawModelResponse(
-                    ModelFinishReason.STOP,
+                    result.finish_reason,
                     structured_output_json=translated,
                     usage=result.usage,
                     provider_request_id=result.provider_request_id,
