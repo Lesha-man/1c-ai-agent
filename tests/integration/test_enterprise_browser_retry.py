@@ -12,7 +12,7 @@ from integrations.enterprise._cc1c_process import TreeProcessOutcome, WindowsOwn
 from integrations.enterprise._cc1c_source import Cc1cWebTestSettings
 from integrations.enterprise._types import EnterpriseBackendResult, EnterpriseOutcome
 from integrations.enterprise.cc1c_web import Cc1cWebTestBackend
-from tools.onec import MutationState, OperationControls, TestScenarioId
+from tools.onec import MutationState, OperationControls, TestScenarioId as ScenarioId
 
 _GPU_FAILURE = (
     "[err] GPU process launch failed: error_code=63\n"
@@ -59,7 +59,7 @@ class _Runner:
 
 def _scenario() -> AcceptanceScenario:
     return AcceptanceScenario(
-        scenario_id=TestScenarioId("fixture.browser-retry"),
+        scenario_id=ScenarioId("fixture.browser-retry"),
         name="Browser retry",
         steps=(AcceptanceStep("ready", AcceptanceStepKind.WEB_CLIENT_READY),),
     )
@@ -197,9 +197,7 @@ async def test_cleanup_confirmed_gpu_startup_failure_retries_once(
 ) -> None:
     counters = _patch_runtime(monkeypatch)
     runner = _Runner([_browser_failure(), _success()])
-    backend = Cc1cWebTestBackend(
-        _settings(tmp_path), runner=cast(WindowsOwnedTreeRunner, runner)
-    )
+    backend = Cc1cWebTestBackend(_settings(tmp_path), runner=cast(WindowsOwnedTreeRunner, runner))
 
     result = await backend.run(_scenario(), OperationControls(timeout_seconds=30.0))
 
@@ -209,7 +207,11 @@ async def test_cleanup_confirmed_gpu_startup_failure_retries_once(
     assert counters["publish"] == 1
     assert counters["wait"] == 2
     assert counters["artifact"] == 2
-    assert runner.calls[1].timeout_seconds <= runner.calls[0].timeout_seconds
+    first_timeout = runner.calls[0].timeout_seconds
+    second_timeout = runner.calls[1].timeout_seconds
+    assert first_timeout is not None
+    assert second_timeout is not None
+    assert second_timeout <= first_timeout
 
 
 @pytest.mark.asyncio
@@ -219,9 +221,7 @@ async def test_second_gpu_startup_failure_is_final_without_retry_loop(
 ) -> None:
     counters = _patch_runtime(monkeypatch)
     runner = _Runner([_browser_failure(), _browser_failure()])
-    backend = Cc1cWebTestBackend(
-        _settings(tmp_path), runner=cast(WindowsOwnedTreeRunner, runner)
-    )
+    backend = Cc1cWebTestBackend(_settings(tmp_path), runner=cast(WindowsOwnedTreeRunner, runner))
 
     result = await backend.run(_scenario(), OperationControls(timeout_seconds=30.0))
 
@@ -237,9 +237,7 @@ async def test_unconfirmed_browser_cleanup_blocks_retry(
 ) -> None:
     counters = _patch_runtime(monkeypatch, wait_results=[False, True])
     runner = _Runner([_browser_failure()])
-    backend = Cc1cWebTestBackend(
-        _settings(tmp_path), runner=cast(WindowsOwnedTreeRunner, runner)
-    )
+    backend = Cc1cWebTestBackend(_settings(tmp_path), runner=cast(WindowsOwnedTreeRunner, runner))
 
     result = await backend.run(_scenario(), OperationControls(timeout_seconds=30.0))
 
@@ -257,9 +255,7 @@ async def test_artifact_cleanup_failure_blocks_retry(
 ) -> None:
     counters = _patch_runtime(monkeypatch, artifact_results=[False, True])
     runner = _Runner([_browser_failure()])
-    backend = Cc1cWebTestBackend(
-        _settings(tmp_path), runner=cast(WindowsOwnedTreeRunner, runner)
-    )
+    backend = Cc1cWebTestBackend(_settings(tmp_path), runner=cast(WindowsOwnedTreeRunner, runner))
 
     result = await backend.run(_scenario(), OperationControls(timeout_seconds=30.0))
 
@@ -281,9 +277,7 @@ async def test_cancellation_between_attempts_prevents_second_launch(
         cancellation=cancellation,
         cancel_after_call=1,
     )
-    backend = Cc1cWebTestBackend(
-        _settings(tmp_path), runner=cast(WindowsOwnedTreeRunner, runner)
-    )
+    backend = Cc1cWebTestBackend(_settings(tmp_path), runner=cast(WindowsOwnedTreeRunner, runner))
 
     result = await backend.run(
         _scenario(),
@@ -302,9 +296,7 @@ async def test_deadline_exhaustion_between_attempts_prevents_second_launch(
 ) -> None:
     counters = _patch_runtime(monkeypatch)
     runner = _Runner([_browser_failure()])
-    backend = Cc1cWebTestBackend(
-        _settings(tmp_path), runner=cast(WindowsOwnedTreeRunner, runner)
-    )
+    backend = Cc1cWebTestBackend(_settings(tmp_path), runner=cast(WindowsOwnedTreeRunner, runner))
     times = iter((0.0, 0.0, 31.0))
     monkeypatch.setattr(web_module, "perf_counter", lambda: next(times))
 
@@ -323,9 +315,7 @@ async def test_non_startup_browser_or_assertion_failures_are_not_retried(
     _patch_runtime(monkeypatch)
     incomplete = _browser_failure("GPU process launch failed: error_code=63")
     runner = _Runner([incomplete])
-    backend = Cc1cWebTestBackend(
-        _settings(tmp_path), runner=cast(WindowsOwnedTreeRunner, runner)
-    )
+    backend = Cc1cWebTestBackend(_settings(tmp_path), runner=cast(WindowsOwnedTreeRunner, runner))
 
     browser_result = await backend.run(_scenario(), OperationControls(timeout_seconds=30.0))
 
@@ -333,9 +323,7 @@ async def test_non_startup_browser_or_assertion_failures_are_not_retried(
     assert len(runner.calls) == 1
 
     _patch_runtime(monkeypatch)
-    assertion_runner = _Runner(
-        [TreeProcessOutcome(started=True, exit_code=1, stderr="assertion")]
-    )
+    assertion_runner = _Runner([TreeProcessOutcome(started=True, exit_code=1, stderr="assertion")])
     assertion_backend = Cc1cWebTestBackend(
         _settings(tmp_path),
         runner=cast(WindowsOwnedTreeRunner, assertion_runner),
