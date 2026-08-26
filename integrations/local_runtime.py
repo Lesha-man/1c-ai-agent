@@ -34,6 +34,10 @@ from .runtime_authoring_references import (
 from .runtime_documentation import RuntimeDocumentationService
 from .runtime_final_review import RuntimeFinalReviewError, attach_runtime_final_review
 from .runtime_model_references import ReferenceAwareModelGateway
+from .runtime_planner_efficiency import (
+    instrument_runtime_planner_efficiency,
+    planner_efficiency_report_payload,
+)
 from .runtime_repair_documentation import (
     RuntimeDocumentationOrchestrator,
     RuntimeRepairDocumentation,
@@ -75,6 +79,7 @@ class _DirectLocalRuntimeSession(_base.LocalRuntimeSession):
             [item.path.value for item in diff.stats],
         )
         _attach_model_profile_report(payload, self, result.state)
+        _attach_planner_efficiency_report(payload, self)
         _attach_documentation_report(payload, self, result)
         _attach_authoring_reference_report(payload, self)
         report = FinalReport(payload)
@@ -100,6 +105,7 @@ class _ExtensionLocalRuntimeSession(_extension.LocalRuntimeSession):
         finalized = super().finalize(result)
         payload = finalized.report.to_dict()
         _attach_model_profile_report(payload, self, result.state)
+        _attach_planner_efficiency_report(payload, self)
         _attach_documentation_report(payload, self, result)
         _attach_authoring_reference_report(payload, self)
         report = FinalReport(payload)
@@ -271,6 +277,7 @@ def create_new_local_session(
             provider=documentation_provider,
             version_resolver=documentation_version_resolver,
         )
+        _attach_runtime_planner_efficiency(session)
     return session
 
 
@@ -303,6 +310,7 @@ def resume_local_session(
             provider=documentation_provider,
             version_resolver=documentation_version_resolver,
         )
+        _attach_runtime_planner_efficiency(session)
     return session
 
 
@@ -443,6 +451,13 @@ def _attach_runtime_documentation(
         session.runner._orchestrator = RuntimeDocumentationOrchestrator(orchestrator)
 
 
+def _attach_runtime_planner_efficiency(session: _base.LocalRuntimeSession) -> None:
+    planner = session.runner._planner
+    if not isinstance(planner, Planner):
+        raise LocalRuntimeError("configured planner does not expose the efficiency telemetry seam")
+    session.runner._planner = instrument_runtime_planner_efficiency(planner)
+
+
 def _retry_controllers(orchestrator: object) -> tuple[RetryController, ...]:
     controllers: tuple[RetryController, ...]
     if isinstance(orchestrator, RepairOrchestrator):
@@ -491,6 +506,22 @@ def _attach_model_profile_report(
     payload["model_stages"] = stages
     payload["model_usage"] = report["aggregate"]
     payload["final_review"] = review_summary
+
+
+def _attach_planner_efficiency_report(
+    payload: dict[str, object],
+    session: _base.LocalRuntimeSession,
+) -> None:
+    efficiency = planner_efficiency_report_payload(session.runner._planner)
+    if efficiency is None:
+        return
+    payload["planner_efficiency"] = efficiency
+    stages = payload.get("model_stages")
+    if not isinstance(stages, dict):
+        return
+    planning = stages.get(ModelStage.PLANNING.value)
+    if isinstance(planning, dict):
+        planning["follow_up"] = dict(efficiency)
 
 
 def _empty_documentation_report(*, reporting_error: str | None = None) -> dict[str, object]:
