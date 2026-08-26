@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import io
 import urllib.error
+import urllib.request
 from email.message import Message
 from pathlib import Path
 from typing import Any, Self
@@ -43,7 +44,7 @@ def test_pinned_download_retries_one_transient_open_inside_original_timeout_budg
             raise urllib.error.URLError(TimeoutError("simulated connect timeout"))
         return _Response(payload)
 
-    monkeypatch.setattr(download.urllib.request, "urlopen", urlopen)
+    monkeypatch.setattr(urllib.request, "urlopen", urlopen)
     monkeypatch.setattr(download, "sleep", lambda _seconds: None)
     destination = tmp_path / "artifact.zip"
 
@@ -76,7 +77,7 @@ def test_pinned_download_does_not_retry_http_status_failures(
             fp=None,
         )
 
-    monkeypatch.setattr(download.urllib.request, "urlopen", urlopen)
+    monkeypatch.setattr(urllib.request, "urlopen", urlopen)
     destination = tmp_path / "artifact.zip"
 
     with pytest.raises(urllib.error.HTTPError):
