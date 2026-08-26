@@ -22,16 +22,23 @@ function Invoke-PinnedDownload {
         [string]$Sha256
     )
 
-    Invoke-WebRequest `
-        -Uri $Uri `
-        -OutFile $Destination `
-        -UseBasicParsing `
-        -Headers @{ "User-Agent" = "onec-ai-agent-enterprise-bootstrap" }
+    $downloadHelper = Join-Path $PSScriptRoot "pinned_https_download.py"
+    if (-not (Test-Path -LiteralPath $downloadHelper -PathType Leaf)) {
+        throw "Repository pinned HTTPS download helper is unavailable"
+    }
+    & python -S $downloadHelper `
+        --url $Uri `
+        --destination $Destination `
+        --sha256 $Sha256 `
+        --timeout-seconds 120
+    if ($LASTEXITCODE -ne 0) {
+        throw "Repository pinned HTTPS download failed with exit code $LASTEXITCODE"
+    }
 
     $actual = (Get-FileHash -Algorithm SHA256 -LiteralPath $Destination).Hash
     if ($actual -ne $Sha256) {
         Remove-Item -LiteralPath $Destination -Force -ErrorAction SilentlyContinue
-        throw "Pinned download checksum mismatch for $Uri"
+        throw "Pinned download checksum mismatch"
     }
 }
 
