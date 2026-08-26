@@ -3,6 +3,8 @@ from __future__ import annotations
 import hashlib
 import io
 import urllib.error
+import urllib.request
+from email.message import Message
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Self, cast
@@ -24,7 +26,9 @@ _GPU_FAILURE = (
     "[err] The GPU process has crashed 6 time(s)\n"
     "[err] GPU process isn't usable. Goodbye.\n"
 )
-_CONTEXT_CLOSED_FAILURE = "browser.newContext: Target page, context or browser has been closed\n"
+_CONTEXT_CLOSED_FAILURE = (
+    _GPU_FAILURE + "browser.newContext: Target page, context or browser has been closed\n"
+)
 
 
 class _Runner:
@@ -188,7 +192,8 @@ async def test_gpu_then_context_closed_gets_one_final_cleanup_confirmed_retry(
     assert counters == {"publish": 1, "wait": 3, "artifact": 3, "stop": 1}
     timeouts = [call.timeout_seconds for call in runner.calls]
     assert all(timeout is not None for timeout in timeouts)
-    assert timeouts == sorted(timeouts, reverse=True)
+    concrete_timeouts = [cast(float, timeout) for timeout in timeouts]
+    assert concrete_timeouts == sorted(concrete_timeouts, reverse=True)
 
 
 def test_pinned_download_retries_one_transient_open_inside_original_timeout_budget(
@@ -205,7 +210,7 @@ def test_pinned_download_retries_one_transient_open_inside_original_timeout_budg
             raise urllib.error.URLError(TimeoutError("simulated connect timeout"))
         return _Response(payload)
 
-    monkeypatch.setattr(download.urllib.request, "urlopen", urlopen)
+    monkeypatch.setattr(urllib.request, "urlopen", urlopen)
     monkeypatch.setattr(download, "sleep", lambda _seconds: None)
     destination = tmp_path / "artifact.zip"
 
@@ -234,11 +239,11 @@ def test_pinned_download_does_not_retry_http_status_failures(
             "https://example.test/file.zip",
             503,
             "service unavailable",
-            hdrs=None,
+            hdrs=Message(),
             fp=None,
         )
 
-    monkeypatch.setattr(download.urllib.request, "urlopen", urlopen)
+    monkeypatch.setattr(urllib.request, "urlopen", urlopen)
     destination = tmp_path / "artifact.zip"
 
     with pytest.raises(urllib.error.HTTPError):

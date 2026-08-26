@@ -342,10 +342,10 @@ def _transient_chromium_startup_signature(
         and execution.termination_confirmed
     ):
         return None
-    if all(marker in execution.stderr for marker in _TRANSIENT_CHROMIUM_GPU_MARKERS):
-        return _GPU_STARTUP_SIGNATURE
     if _TRANSIENT_CHROMIUM_CONTEXT_CLOSED_MARKER in execution.stderr:
         return _CONTEXT_CLOSED_STARTUP_SIGNATURE
+    if all(marker in execution.stderr for marker in _TRANSIENT_CHROMIUM_GPU_MARKERS):
+        return _GPU_STARTUP_SIGNATURE
     return None
 
 
