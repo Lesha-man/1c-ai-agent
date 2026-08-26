@@ -30,7 +30,7 @@ from tools.onec import (
     SourcePath,
     TextSnapshot,
 )
-from tools.workspace import Workspace
+from tools.workspace import Workspace, WorkspacePath
 
 _SOURCE_SHA = hashlib.sha256(b"whole project-local source revision").hexdigest()
 
@@ -229,6 +229,51 @@ class _MutableReferenceTools:
 
 def _snapshot(path: SourcePath, content: str) -> TextSnapshot:
     return TextSnapshot(path, content, hashlib.sha256(content.encode()).hexdigest())
+
+
+@pytest.mark.asyncio
+async def test_empty_mutable_target_injects_logical_base_before_first_model_turn() -> None:
+    state, plan = _state_and_plan()
+    workspace = FakeWorkspace()
+    workspace.write_bytes(WorkspacePath(PATH.value), b"")
+    base_content = ORIGINAL.decode()
+    tools = _MutableReferenceTools(
+        {PATH.value: _snapshot(PATH, base_content)},
+        (),
+    )
+    provider = RuntimeAuthoringReferences(
+        tools,
+        controls=OperationControls(timeout_seconds=30),
+    )
+    candidate = "Procedure Calculation()\n    Result = 2;\nEndProcedure\n"
+    response = RawModelResponse(
+        ModelFinishReason.STOP,
+        structured_output_json=json.dumps(
+            {
+                "edits": [
+                    {
+                        "path": PATH.value,
+                        "expected_sha256": hashlib.sha256(b"").hexdigest(),
+                        "content": candidate,
+                    }
+                ]
+            }
+        ),
+    )
+    inner = ScriptedModel((ScriptedStep(response=response),))
+    model = ReferenceAwareModelGateway(inner, provider)
+
+    result = await InitialEditAuthor(model, cast(Workspace, workspace)).author(state, plan)
+
+    assert result.decision is InitialAuthoringDecision.SUCCEEDED
+    request = inner.received_requests[0]
+    style = next(
+        item for item in request.segments if item.segment_id == "initial-edit-style-references"
+    )
+    payload = json.loads(style.content)
+    assert payload["references"][0]["category"] == "logical-base"
+    assert payload["references"][0]["content"] == base_content
+    assert result.edits[0].expected_sha256 == hashlib.sha256(b"").hexdigest()
 
 
 @pytest.mark.asyncio
