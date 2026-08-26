@@ -42,8 +42,14 @@ def test_temp_name_collision_does_not_delete_preexisting_file(
     def fake_urlopen(*_args: Any, **_kwargs: Any) -> _Response:
         return _Response(payload)
 
-    monkeypatch.setattr(download.secrets, "token_hex", fake_token_hex)
-    monkeypatch.setattr(download.urllib.request, "urlopen", fake_urlopen)
+    monkeypatch.setattr(
+        "scripts.ci.pinned_https_download.secrets.token_hex",
+        fake_token_hex,
+    )
+    monkeypatch.setattr(
+        "scripts.ci.pinned_https_download.urllib.request.urlopen",
+        fake_urlopen,
+    )
 
     with pytest.raises(FileExistsError):
         download.download_pinned_https(
