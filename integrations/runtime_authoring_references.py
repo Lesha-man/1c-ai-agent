@@ -8,6 +8,7 @@ import re
 import secrets
 import stat
 from collections.abc import Callable, Mapping
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Protocol
 
@@ -101,65 +102,83 @@ class RuntimeAuthoringReferences:
         target_paths = {item.path.value.casefold() for item in targets}
         target_classes = {_module_class(item.path) for item in targets}
         snapshot_cache: dict[str, TextSnapshot | None] = {}
+        timed_out = False
+        timeout_seconds = _reference_pass_timeout_seconds(self._controls)
 
-        for target in targets:
-            logical = await self._logical_base_reference(
-                target,
-                snapshot_cache,
-                tools=tools,
-            )
-            if logical is not None:
-                candidates.append((10_000, logical))
+        if timeout_seconds <= 0:
+            timed_out = True
+        else:
+            try:
+                async with asyncio.timeout(timeout_seconds):
+                    for target in targets:
+                        logical = await self._logical_base_reference(
+                            target,
+                            snapshot_cache,
+                            tools=tools,
+                        )
+                        if logical is not None:
+                            candidates.append((10_000, logical))
 
-        for term_index, term in enumerate(_search_terms(goal, search_texts)):
-            result = await tools.search_code(term, self._controls)
-            if result.status is OperationStatus.CANCELLED:
-                raise asyncio.CancelledError
-            if result.status is not OperationStatus.SUCCEEDED or result.value is None:
-                continue
-            for match_index, match in enumerate(result.value[:_MAX_MATCHES_PER_TERM]):
-                if not match.path.value.casefold().endswith(".bsl"):
-                    continue
-                if match.path.value.casefold() in target_paths:
-                    continue
-                reference = await self._reference_from_match(
-                    match,
-                    term=term,
-                    snapshot_cache=snapshot_cache,
-                    tools=tools,
-                )
-                if reference is None:
-                    continue
-                same_class = _module_class(match.path) in target_classes
-                category = (
-                    AuthoringReferenceCategory.ANALOGOUS_MODULE
-                    if same_class
-                    else AuthoringReferenceCategory.PROJECT_USAGE
-                )
-                reference = AuthoringReference(
-                    reference.reference_id,
-                    category,
-                    reference.path,
-                    reference.source_layer,
-                    reference.source_origin,
-                    reference.source_revision,
-                    reference.sha256,
-                    reference.line_start,
-                    reference.line_end,
-                    reference.content,
-                    (
-                        "same BSL module class matched project-local term "
-                        if same_class
-                        else "project-local usage matched task/plan term "
-                    )
-                    + repr(term),
-                    reference.truncated,
-                )
-                score = (2_000 if same_class else 1_000) - term_index * 50 - match_index
-                candidates.append((score, reference))
+                    for term_index, term in enumerate(_search_terms(goal, search_texts)):
+                        result = await tools.search_code(term, self._controls)
+                        if result.status is OperationStatus.CANCELLED:
+                            raise asyncio.CancelledError
+                        if result.status is not OperationStatus.SUCCEEDED or result.value is None:
+                            continue
+                        for match_index, match in enumerate(
+                            result.value[:_MAX_MATCHES_PER_TERM]
+                        ):
+                            if not match.path.value.casefold().endswith(".bsl"):
+                                continue
+                            if match.path.value.casefold() in target_paths:
+                                continue
+                            reference = await self._reference_from_match(
+                                match,
+                                term=term,
+                                snapshot_cache=snapshot_cache,
+                                tools=tools,
+                            )
+                            if reference is None:
+                                continue
+                            same_class = _module_class(match.path) in target_classes
+                            category = (
+                                AuthoringReferenceCategory.ANALOGOUS_MODULE
+                                if same_class
+                                else AuthoringReferenceCategory.PROJECT_USAGE
+                            )
+                            reference = AuthoringReference(
+                                reference.reference_id,
+                                category,
+                                reference.path,
+                                reference.source_layer,
+                                reference.source_origin,
+                                reference.source_revision,
+                                reference.sha256,
+                                reference.line_start,
+                                reference.line_end,
+                                reference.content,
+                                (
+                                    "same BSL module class matched project-local term "
+                                    if same_class
+                                    else "project-local usage matched task/plan term "
+                                )
+                                + repr(term),
+                                reference.truncated,
+                            )
+                            score = (
+                                (2_000 if same_class else 1_000)
+                                - term_index * 50
+                                - match_index
+                            )
+                            candidates.append((score, reference))
+            except TimeoutError:
+                timed_out = True
 
-        bundle = bound_reference_bundle(_select_bounded(candidates), max_chars=max_chars)
-        self._record(bundle, stage=stage.value)
+        selected = _select_bounded(candidates)
+        if timed_out and not selected.truncated:
+            selected = AuthoringReferenceBundle(selected.references, True)
+        bundle = bound_reference_bundle(selected, max_chars=max_chars)
+        await asyncio.to_thread(self._record, bundle, stage=stage.value)
         return bundle
 
     def _current_tools(self) -> _ReferenceReadTools:
@@ -295,6 +314,17 @@ class RuntimeAuthoringReferences:
         if len(runs) > 16:
             del runs[:-16]
         _persist_state(self._state_path, state)
+
+
+def _reference_pass_timeout_seconds(controls: OperationControls) -> float:
+    remaining: list[float] = []
+    if controls.timeout_seconds is not None:
+        remaining.append(controls.timeout_seconds)
+    if controls.deadline is not None:
+        remaining.append(
+            (controls.deadline - datetime.now(timezone.utc)).total_seconds()
+        )
+    return max(0.0, min(remaining))
 
 
 def _reference_telemetry(reference: AuthoringReference) -> dict[str, object]:
