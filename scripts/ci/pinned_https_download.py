@@ -121,7 +121,7 @@ def _read_with_deadline(
     def read_once() -> None:
         try:
             result.put(response.read(size))
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - forward worker read failures to the caller.
             result.put(exc)
 
     worker = Thread(target=read_once, name="pinned-https-read", daemon=True)

@@ -40,7 +40,6 @@ class _BlockingResponse:
 
     def __exit__(self, *_args: object) -> None:
         self._release.set()
-        return None
 
     def read(self, _size: int) -> bytes:
         self._release.wait(timeout=2.0)
