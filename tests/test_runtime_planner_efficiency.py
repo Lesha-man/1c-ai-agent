@@ -14,6 +14,7 @@ from integrations.runtime_planner_efficiency import (
     instrument_runtime_planner_efficiency,
     planner_efficiency_report_payload,
 )
+from tests.golden.instrumentation import SessionTelemetry, _instrument_planner
 from tests.test_planner import NOW, _bundle, _plan, _response, _state, _tools
 from tests.test_planner_documentation import FakeDocumentation, _documentation_request
 from tools.onec import CapabilityName
@@ -121,6 +122,33 @@ async def test_runtime_planner_efficiency_attributes_documentation_separately() 
     assert payload["follow_up_calls"] == 2
     assert payload["source_follow_up_calls"] == 1
     assert payload["documentation_follow_up_calls"] == 1
+
+
+@pytest.mark.asyncio
+async def test_runtime_planner_efficiency_composes_with_golden_instrumentation() -> None:
+    state = _state()
+    tools, raw = _tools()
+    model = ScriptedModel(
+        (ScriptedStep(response=_response(_plan(state, evidence=_PREFETCH_ID))),)
+    )
+    planner = instrument_runtime_planner_efficiency(Planner(model, tools))
+    telemetry = SessionTelemetry()
+    session = SimpleNamespace(runner=SimpleNamespace(_planner=planner))
+
+    _instrument_planner(session, telemetry)
+    result = await planner.plan(state, _bundle(state), now=NOW)
+    payload = planner_efficiency_report_payload(planner)
+
+    assert result.model_turns == 1
+    assert telemetry.planner_model_turns == 1
+    assert len(model.requests) == 1
+    assert raw.mutations == []
+    assert payload is not None
+    assert payload["model_turns"] == 1
+    assert payload["follow_up_calls"] == 1
+    source_calls = payload["source_follow_up_by_capability"]
+    assert isinstance(source_calls, dict)
+    assert source_calls["read_text"] == 1
 
 
 def test_runtime_report_exposes_planner_efficiency_at_task_and_planning_stage() -> None:
