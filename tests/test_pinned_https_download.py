@@ -2,9 +2,10 @@ from __future__ import annotations
 
 import hashlib
 import io
+import os
 import urllib.error
 from pathlib import Path
-from typing import Any
+from typing import Any, Self
 
 import pytest
 
@@ -19,7 +20,7 @@ class _Response:
         self._stream = io.BytesIO(payload)
         self._final_url = final_url
 
-    def __enter__(self) -> _Response:
+    def __enter__(self) -> Self:
         return self
 
     def __exit__(self, *_args: object) -> None:
@@ -36,7 +37,7 @@ def _install_response(monkeypatch: pytest.MonkeyPatch, response: _Response) -> N
     def fake_urlopen(*_args: Any, **_kwargs: Any) -> _Response:
         return response
 
-    monkeypatch.setattr(download.urllib.request, "urlopen", fake_urlopen)
+    monkeypatch.setattr("scripts.ci.pinned_https_download.urllib.request.urlopen", fake_urlopen)
 
 
 def _digest(payload: bytes) -> str:
@@ -154,13 +155,13 @@ def test_pinned_download_refuses_destination_created_during_transfer(
     payload = b"downloaded"
     destination = tmp_path / "artifact.zip"
     _install_response(monkeypatch, _Response(payload))
-    original_link = download.os.link
+    original_link = os.link
 
     def competing_link(source: Path, target: Path) -> None:
         Path(target).write_bytes(b"competitor")
         original_link(source, target)
 
-    monkeypatch.setattr(download.os, "link", competing_link)
+    monkeypatch.setattr("scripts.ci.pinned_https_download.os.link", competing_link)
 
     with pytest.raises(FileExistsError):
         download.download_pinned_https(
@@ -244,7 +245,7 @@ def test_pinned_download_transport_failure_does_not_publish(
     def fail_urlopen(*_args: Any, **_kwargs: Any) -> _Response:
         raise urllib.error.URLError("simulated transport failure")
 
-    monkeypatch.setattr(download.urllib.request, "urlopen", fail_urlopen)
+    monkeypatch.setattr("scripts.ci.pinned_https_download.urllib.request.urlopen", fail_urlopen)
     destination = tmp_path / "artifact.zip"
 
     with pytest.raises(urllib.error.URLError):
