@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import io
+import ssl
 import urllib.error
 import urllib.request
 from email.message import Message
@@ -81,6 +82,35 @@ def test_pinned_download_does_not_retry_http_status_failures(
     destination = tmp_path / "artifact.zip"
 
     with pytest.raises(urllib.error.HTTPError):
+        download.download_pinned_https(
+            "https://example.test/file.zip",
+            destination,
+            "0" * 64,
+            timeout_seconds=3.0,
+        )
+
+    assert attempts == 1
+    assert not destination.exists()
+    assert [item for item in tmp_path.iterdir() if item.name.startswith(".")] == []
+
+
+def test_pinned_download_does_not_retry_tls_certificate_failures(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    attempts = 0
+
+    def urlopen(*_args: Any, **_kwargs: Any) -> _Response:
+        nonlocal attempts
+        attempts += 1
+        raise urllib.error.URLError(
+            ssl.SSLCertVerificationError(1, "simulated certificate verification failure")
+        )
+
+    monkeypatch.setattr(urllib.request, "urlopen", urlopen)
+    destination = tmp_path / "artifact.zip"
+
+    with pytest.raises(urllib.error.URLError):
         download.download_pinned_https(
             "https://example.test/file.zip",
             destination,

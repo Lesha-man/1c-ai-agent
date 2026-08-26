@@ -10,6 +10,8 @@ import urllib.error
 import urllib.request
 from math import isfinite
 from pathlib import Path
+from queue import Empty, Queue
+from threading import Thread
 from time import monotonic, sleep
 from typing import Protocol, Self, cast
 from urllib.parse import urlsplit
@@ -20,6 +22,12 @@ _MAX_TIMEOUT_SECONDS = 600.0
 _MAX_TRANSPORT_ATTEMPTS = 2
 _TRANSPORT_RETRY_DELAY_SECONDS = 0.25
 _USER_AGENT = "onec-ai-agent-enterprise-bootstrap"
+_TRANSIENT_URLERROR_REASONS = (
+    TimeoutError,
+    ConnectionResetError,
+    ConnectionAbortedError,
+    ConnectionRefusedError,
+)
 
 
 class _DownloadResponse(Protocol):
@@ -75,6 +83,10 @@ def _remaining_seconds(deadline: float) -> float:
     return remaining
 
 
+def _is_transient_url_error(exc: urllib.error.URLError) -> bool:
+    return isinstance(exc.reason, _TRANSIENT_URLERROR_REASONS)
+
+
 def _open_with_transport_retry(
     request: urllib.request.Request,
     context: ssl.SSLContext,
@@ -90,12 +102,37 @@ def _open_with_transport_retry(
             )
         except urllib.error.HTTPError:
             raise
-        except urllib.error.URLError:
-            if attempt + 1 >= _MAX_TRANSPORT_ATTEMPTS:
+        except urllib.error.URLError as exc:
+            if not _is_transient_url_error(exc) or attempt + 1 >= _MAX_TRANSPORT_ATTEMPTS:
                 raise
             delay = min(_TRANSPORT_RETRY_DELAY_SECONDS, _remaining_seconds(deadline))
             sleep(delay)
     raise AssertionError("unreachable transport retry state")
+
+
+def _read_with_deadline(
+    response: _DownloadResponse,
+    size: int,
+    *,
+    deadline: float,
+) -> bytes:
+    result: Queue[bytes | Exception] = Queue(maxsize=1)
+
+    def read_once() -> None:
+        try:
+            result.put(response.read(size))
+        except Exception as exc:
+            result.put(exc)
+
+    worker = Thread(target=read_once, name="pinned-https-read", daemon=True)
+    worker.start()
+    try:
+        value = result.get(timeout=_remaining_seconds(deadline))
+    except Empty as exc:
+        raise TimeoutError("pinned download exceeded timeout") from exc
+    if isinstance(value, Exception):
+        raise value
+    return value
 
 
 def download_pinned_https(
@@ -133,8 +170,7 @@ def download_pinned_https(
             with temporary.open("xb") as stream:
                 temporary_created = True
                 while True:
-                    _remaining_seconds(deadline)
-                    chunk = response.read(_CHUNK_BYTES)
+                    chunk = _read_with_deadline(response, _CHUNK_BYTES, deadline=deadline)
                     _remaining_seconds(deadline)
                     if not chunk:
                         break
