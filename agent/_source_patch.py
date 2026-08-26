@@ -174,11 +174,11 @@ def source_patch_schema() -> JsonSchema:
 
 
 __all__ = [
+    "MAX_OLD_FRAGMENT_CHARS",
     "MAX_PATCH_OPERATIONS",
     "MAX_PATCH_TEXT_CHARS",
     "MAX_REPLACEMENT_CHARS",
     "MAX_SOURCE_PATCHES",
-    "MAX_OLD_FRAGMENT_CHARS",
     "SourcePatch",
     "SourcePatchError",
     "SourcePatchOperation",
