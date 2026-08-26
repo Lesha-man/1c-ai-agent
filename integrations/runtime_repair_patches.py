@@ -29,10 +29,13 @@ from tools.onec import SourcePath
 _PATCH_POLICY = (
     "For source corrective edits, return bounded exact-fragment patches instead of complete "
     "replacement files. Each edit must bind path + expected_sha256 to the supplied current "
-    "source_context. Every old_fragment must be exact, non-empty and unique in that current "
-    "source. Preserve unrelated bytes/text by returning only localized operations. For insertion, "
-    "replace a unique anchor with that same anchor plus the inserted text. Never use a patch to "
-    "expand mutation authority or replay a patch after the source hash changes."
+    "source_context. Every old_fragment must normally be exact, non-empty and unique in that "
+    "current source. The only exception is old_fragment=\"\" as the sole operation when the "
+    "supplied current source is empty; use that SHA-bound form only to initialize that empty "
+    "authorized file. Preserve unrelated bytes/text by returning only localized operations. For "
+    "insertion into non-empty source, replace a unique anchor with that same anchor plus the "
+    "inserted text. Never use a patch to expand mutation authority or replay a patch after the "
+    "source hash changes."
 )
 _INTERNAL_TRANSLATED_OUTPUT_CHARS = 262_144
 

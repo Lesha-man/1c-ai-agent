@@ -106,13 +106,16 @@ class InitialEditAuthor:
                         (
                             "Return the smallest exact-fragment patches for the validated plan. "
                             "Patch only the supplied authorized BSL paths and bind each patch to "
-                            "the supplied current expected_sha256. Every old_fragment must be an "
-                            "exact, non-empty, unique fragment of that current source. Preserve "
-                            "unrelated code and formatting by returning only localized operations, "
-                            "not complete replacement files. For insertion, replace a unique anchor "
-                            "with that same anchor plus the inserted text. Do not invent files, "
-                            "paths, verification results, tool results, or capabilities. Return at "
-                            "least one material non-noop patch."
+                            "the supplied current expected_sha256. Every old_fragment must normally "
+                            "be an exact, non-empty, unique fragment of that current source. The "
+                            "only exception is old_fragment=\"\" as the sole operation when the "
+                            "supplied current source is empty; use that SHA-bound form only to "
+                            "initialize that empty authorized file. Preserve unrelated code and "
+                            "formatting by returning only localized operations, not complete "
+                            "replacement files. For insertion into non-empty source, replace a "
+                            "unique anchor with that same anchor plus the inserted text. Do not "
+                            "invent files, paths, verification results, tool results, or "
+                            "capabilities. Return at least one material non-noop patch."
                         ),
                     ),
                     ContextSegment(

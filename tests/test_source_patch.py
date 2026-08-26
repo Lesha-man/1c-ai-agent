@@ -71,6 +71,28 @@ def test_source_patch_supports_deletion() -> None:
     assert candidate == "Процедура Расчет()\n    Возврат;\nКонецПроцедуры\n"
 
 
+def test_source_patch_initializes_empty_source_with_single_empty_anchor() -> None:
+    replacement = "Процедура Новая()\nКонецПроцедуры\n"
+
+    candidate = _apply("", SourcePatchOperation("", replacement))
+
+    assert candidate == replacement
+
+
+def test_source_patch_rejects_empty_anchor_on_non_empty_source() -> None:
+    with pytest.raises(SourcePatchError, match="only for one operation on an empty source"):
+        _apply("Value = 1;\n", SourcePatchOperation("", "Value = 2;\n"))
+
+
+def test_source_patch_rejects_empty_anchor_combined_with_other_operations() -> None:
+    with pytest.raises(SourcePatchError, match="only for one operation on an empty source"):
+        _apply(
+            "",
+            SourcePatchOperation("", "Value = 1;\n"),
+            SourcePatchOperation("Missing", "Replacement"),
+        )
+
+
 def test_source_patch_applies_multiple_non_overlapping_operations_against_original_snapshot() -> (
     None
 ):
