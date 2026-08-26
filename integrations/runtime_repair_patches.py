@@ -30,7 +30,7 @@ _PATCH_POLICY = (
     "For source corrective edits, return bounded exact-fragment patches instead of complete "
     "replacement files. Each edit must bind path + expected_sha256 to the supplied current "
     "source_context. Every old_fragment must normally be exact, non-empty and unique in that "
-    "current source. The only exception is old_fragment=\"\" as the sole operation when the "
+    'current source. The only exception is old_fragment="" as the sole operation when the '
     "supplied current source is empty; use that SHA-bound form only to initialize that empty "
     "authorized file. Preserve unrelated bytes/text by returning only localized operations. For "
     "insertion into non-empty source, replace a unique anchor with that same anchor plus the "

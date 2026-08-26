@@ -108,7 +108,7 @@ class InitialEditAuthor:
                             "Patch only the supplied authorized BSL paths and bind each patch to "
                             "the supplied current expected_sha256. Every old_fragment must normally "
                             "be an exact, non-empty, unique fragment of that current source. The "
-                            "only exception is old_fragment=\"\" as the sole operation when the "
+                            'only exception is old_fragment="" as the sole operation when the '
                             "supplied current source is empty; use that SHA-bound form only to "
                             "initialize that empty authorized file. Preserve unrelated code and "
                             "formatting by returning only localized operations, not complete "
