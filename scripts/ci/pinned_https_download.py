@@ -68,15 +68,21 @@ def _require_safe_destination(path: Path) -> None:
         raise ValueError("pinned download destination parent must be a real directory")
 
 
+def _remaining_seconds(deadline: float) -> float:
+    remaining = deadline - monotonic()
+    if remaining <= 0:
+        raise TimeoutError("pinned download exceeded timeout")
+    return remaining
+
+
 def _open_with_transport_retry(
     request: urllib.request.Request,
     context: ssl.SSLContext,
     *,
-    timeout_seconds: float,
+    deadline: float,
 ) -> _DownloadResponse:
-    deadline = monotonic() + timeout_seconds
     for attempt in range(_MAX_TRANSPORT_ATTEMPTS):
-        remaining = max(0.001, deadline - monotonic())
+        remaining = _remaining_seconds(deadline)
         try:
             return cast(
                 _DownloadResponse,
@@ -87,9 +93,7 @@ def _open_with_transport_retry(
         except urllib.error.URLError:
             if attempt + 1 >= _MAX_TRANSPORT_ATTEMPTS:
                 raise
-            delay = min(_TRANSPORT_RETRY_DELAY_SECONDS, max(0.0, deadline - monotonic()))
-            if delay <= 0:
-                raise
+            delay = min(_TRANSPORT_RETRY_DELAY_SECONDS, _remaining_seconds(deadline))
             sleep(delay)
     raise AssertionError("unreachable transport retry state")
 
@@ -109,6 +113,7 @@ def download_pinned_https(
         or timeout_seconds > _MAX_TIMEOUT_SECONDS
     ):
         raise ValueError("pinned download timeout is outside the repository bound")
+    deadline = monotonic() + timeout_seconds
     _require_safe_destination(destination)
 
     temporary = destination.parent / f".{destination.name}.{secrets.token_hex(8)}.tmp"
@@ -120,12 +125,15 @@ def download_pinned_https(
         with _open_with_transport_retry(
             request,
             context,
-            timeout_seconds=timeout_seconds,
+            deadline=deadline,
         ) as response:
+            _remaining_seconds(deadline)
             _require_https(response.geturl())
             with temporary.open("xb") as stream:
                 while True:
+                    _remaining_seconds(deadline)
                     chunk = response.read(_CHUNK_BYTES)
+                    _remaining_seconds(deadline)
                     if not chunk:
                         break
                     total += len(chunk)
@@ -135,11 +143,13 @@ def download_pinned_https(
                     stream.write(chunk)
                 stream.flush()
                 os.fsync(stream.fileno())
+        _remaining_seconds(deadline)
         if total == 0:
             raise ValueError("pinned download is empty")
         if digest.hexdigest() != expected:
             raise ValueError("pinned download checksum mismatch")
         _require_safe_destination(destination)
+        _remaining_seconds(deadline)
         os.link(temporary, destination)
     finally:
         temporary.unlink(missing_ok=True)
