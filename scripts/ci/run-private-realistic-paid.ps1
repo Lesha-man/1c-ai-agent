@@ -37,6 +37,15 @@ $AllowedBrokerStopReasons = @(
     "request-input-reservation-exceeds-budget",
     "provider-output-limit-exceeds-reservation"
 )
+$AllowedFailurePhases = @(
+    "preconditions",
+    "broker-startup",
+    "candidate-execution",
+    "broker-budget-read",
+    "candidate-report-validation",
+    "trusted-summary-validation",
+    "cleanup-integrity"
+)
 $FailureDiagnosticCodes = @{
     "Trusted paid-budget broker exited during startup." = "broker-startup-exit"
     "Timed out starting trusted paid-budget broker." = "broker-startup-timeout"
@@ -154,21 +163,22 @@ function Remove-OwnedPreparedRun {
     Remove-Item -LiteralPath $run -Recurse -Force -ErrorAction Stop
 }
 
-function Write-SanitizedFailureDiagnostic {
-    param($Failure, $ProxyState)
+function Get-SanitizedFailureCode {
+    param($Failure)
     $message = ""
     if ($null -ne $Failure -and $null -ne $Failure.Exception) {
         $message = [string]$Failure.Exception.Message
     }
-    $code = "trusted-validation-failure"
     if ($FailureDiagnosticCodes.ContainsKey($message)) {
-        $code = [string]$FailureDiagnosticCodes[$message]
+        return [string]$FailureDiagnosticCodes[$message]
     }
-    Write-Host "Paid benchmark diagnostic: code=$code"
+    return "trusted-validation-failure"
+}
 
+function Get-SanitizedBrokerUsage {
+    param($ProxyState)
     if ($null -eq $ProxyState) {
-        Write-Host "Paid benchmark broker usage: unavailable"
-        return
+        return [ordered]@{ available = $false }
     }
     try {
         $calls = [int64]$ProxyState.dispatched_calls
@@ -176,20 +186,124 @@ function Write-SanitizedFailureDiagnostic {
         $inputTokens = [int64]$ProxyState.charged.input_tokens
         $outputTokens = [int64]$ProxyState.charged.output_tokens
         $stopReason = [string]$ProxyState.stop_reason
+        if (
+            $calls -lt 0 -or
+            $prevented -lt 0 -or
+            $inputTokens -lt 0 -or
+            $outputTokens -lt 0
+        ) {
+            return [ordered]@{ available = $false }
+        }
         if ($stopReason -notin $AllowedBrokerStopReasons) {
             $stopReason = if ([string]::IsNullOrWhiteSpace($stopReason)) { "none" } else { "other" }
         }
-        Write-Host (
-            "Paid benchmark broker usage: calls={0} prevented={1} charged_input={2} charged_output={3} stop_reason={4}" -f
-            $calls, $prevented, $inputTokens, $outputTokens, $stopReason
-        )
+        return [ordered]@{
+            available = $true
+            dispatched_calls = $calls
+            prevented_calls = $prevented
+            charged_input_tokens = $inputTokens
+            charged_output_tokens = $outputTokens
+            stop_reason = $stopReason
+        }
     }
     catch {
-        Write-Host "Paid benchmark broker usage: unavailable"
+        return [ordered]@{ available = $false }
     }
 }
 
-if ($ProductCommit -notmatch '^[0-9a-f]{40}$') {
+function Write-SanitizedFailureDiagnostic {
+    param([string]$Code, [string]$Phase, $BrokerUsage)
+    if ($Phase -notin $AllowedFailurePhases) {
+        throw "Paid benchmark failure phase is outside the trusted allowlist."
+    }
+    Write-Host "Paid benchmark diagnostic: code=$Code phase=$Phase"
+    if (-not [bool]$BrokerUsage.available) {
+        Write-Host "Paid benchmark broker usage: unavailable"
+        return
+    }
+    Write-Host (
+        "Paid benchmark broker usage: calls={0} prevented={1} charged_input={2} charged_output={3} stop_reason={4}" -f
+        [int64]$BrokerUsage.dispatched_calls,
+        [int64]$BrokerUsage.prevented_calls,
+        [int64]$BrokerUsage.charged_input_tokens,
+        [int64]$BrokerUsage.charged_output_tokens,
+        [string]$BrokerUsage.stop_reason
+    )
+}
+
+function Write-SanitizedFailureSummary {
+    param(
+        [string]$Code,
+        [string]$Phase,
+        [bool]$CandidateStarted,
+        [bool]$CandidateCompleted,
+        [int]$CandidateExitCode,
+        [bool]$BrokerReady,
+        $BrokerUsage,
+        [bool]$CleanupIntegrityPassed
+    )
+    if ($Phase -notin $AllowedFailurePhases) {
+        throw "Paid benchmark failure phase is outside the trusted allowlist."
+    }
+    $safeExitCode = $null
+    if ($CandidateCompleted) {
+        $safeExitCode = [int]$CandidateExitCode
+    }
+    $paidCalls = $null
+    $paidInput = $null
+    $paidOutput = $null
+    if ([bool]$BrokerUsage.available) {
+        $paidCalls = [int64]$BrokerUsage.dispatched_calls
+        $paidInput = [int64]$BrokerUsage.charged_input_tokens
+        $paidOutput = [int64]$BrokerUsage.charged_output_tokens
+    }
+    $summary = [ordered]@{
+        schema_version = 1
+        product_commit = $safeProductCommit
+        source = [ordered]@{
+            profile = $ExpectedProfile
+            effective_profile = $EffectiveProfile
+            extension_count = $ExtensionCount
+            cf_sha256 = $cfHash
+        }
+        aggregate = [ordered]@{
+            tasks_run = 0
+            verified_passes = 0
+            verified_pass_rate = 0.0
+            multi_attempt_successes = 0
+            performance_cliffs = 0
+        }
+        harness_passed = $false
+        follow_up_candidates = @()
+        paid_budget = [ordered]@{
+            dispatched_calls = $paidCalls
+            charged_input_tokens = $paidInput
+            charged_output_tokens = $paidOutput
+        }
+        failure = [ordered]@{
+            code = $Code
+            phase = $Phase
+            candidate_started = $CandidateStarted
+            candidate_completed = $CandidateCompleted
+            candidate_exit_code = $safeExitCode
+            broker_ready = $BrokerReady
+            broker_usage = $BrokerUsage
+            cleanup_integrity_passed = $CleanupIntegrityPassed
+        }
+    }
+    $summary | ConvertTo-Json -Depth 8 |
+        Set-Content -LiteralPath (Join-Path $evidence "trusted-realistic-summary.json") -Encoding UTF8
+}
+
+$evidence = Assert-RealDirectory $EvidenceRoot "trusted evidence root"
+$safeProductCommit = $null
+if ($ProductCommit -match '^[0-9a-f]{40}$') {
+    $safeProductCommit = $ProductCommit
+}
+$cfHash = $null
+$preconditionFailure = $null
+try {
+if ($null -eq $safeProductCommit) {
     throw "ProductCommit must be one full lowercase 40-hex SHA."
 }
 if (($EffectiveProfile -eq "base-only") -ne ($ExtensionCount -eq 0)) {
@@ -222,10 +336,11 @@ $prepared = Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json
 if ([string]$prepared.profile -ne $ExpectedProfile) {
     throw "Prepared private CF profile is not trusted."
 }
-$cfHash = ([string]$prepared.cf_sha256).ToLowerInvariant()
-if ($cfHash -notmatch '^[0-9a-f]{64}$') {
+$preparedCfHash = ([string]$prepared.cf_sha256).ToLowerInvariant()
+if ($preparedCfHash -notmatch '^[0-9a-f]{64}$') {
     throw "Prepared private CF hash is malformed."
 }
+$cfHash = $preparedCfHash
 $runnerTemp = Assert-RealDirectory $env:RUNNER_TEMP "RUNNER_TEMP"
 $runRoot = Assert-ContainedPath ([string]$prepared.run_root) $runnerTemp "prepared run root"
 $sourceRoot = Assert-ContainedPath ([string]$prepared.source_root) $runRoot "prepared source root"
@@ -249,6 +364,31 @@ foreach ($path in @($output, $localLog, $readyFile)) {
         throw "Refusing to reuse private realistic run state."
     }
 }
+}
+catch {
+    $preconditionFailure = $_
+}
+
+if ($null -ne $preconditionFailure) {
+    $code = Get-SanitizedFailureCode $preconditionFailure
+    $brokerUsage = Get-SanitizedBrokerUsage $null
+    Write-SanitizedFailureDiagnostic $code "preconditions" $brokerUsage
+    try {
+        Write-SanitizedFailureSummary `
+            -Code $code `
+            -Phase "preconditions" `
+            -CandidateStarted $false `
+            -CandidateCompleted $false `
+            -CandidateExitCode -1 `
+            -BrokerReady $false `
+            -BrokerUsage $brokerUsage `
+            -CleanupIntegrityPassed $false
+    }
+    catch {
+        throw "Private realistic paid benchmark sanitized failure evidence persistence failed."
+    }
+    throw "Private realistic paid benchmark failed trusted validation."
+}
 
 $broker = $null
 $brokerStartedTicks = [int64]0
@@ -257,7 +397,12 @@ $brokerUrl = ""
 $proxyState = $null
 $benchmarkExit = -1
 $failure = $null
+$failurePhase = "preconditions"
 $cleanupFailure = $null
+$phase = "broker-startup"
+$brokerReady = $false
+$candidateStarted = $false
+$candidateCompleted = $false
 
 try {
     $env:PAID_PROXY_TOKEN = $brokerToken
@@ -292,6 +437,7 @@ try {
     if ($brokerUrl -notmatch '^http://127\.0\.0\.1:[0-9]+$') {
         throw "Trusted broker returned an invalid loopback endpoint."
     }
+    $brokerReady = $true
 
     $env:OPENAI_API_KEY = $brokerToken
     $env:DEEPSEEK_API_KEY = $brokerToken
@@ -303,8 +449,10 @@ try {
     $env:ONEC_REALISTIC_SOURCE_PROFILE = $ExpectedProfile
     $env:ONEC_REALISTIC_CF_SHA256 = $cfHash
 
+    $phase = "candidate-execution"
     Push-Location $candidate
     try {
+        $candidateStarted = $true
         & python .\scripts\run-realistic-benchmark.py `
             --config $config `
             --source-checkout $sourceRoot `
@@ -317,6 +465,7 @@ try {
             --output-token-allowance-per-call $OutputTokenAllowancePerCall `
             --confirm-paid-live-run *> $localLog
         $benchmarkExit = $LASTEXITCODE
+        $candidateCompleted = $true
     }
     finally {
         Pop-Location
@@ -328,11 +477,13 @@ try {
         $env:ONEC_REALISTIC_CF_SHA256 = $null
     }
 
+    $phase = "broker-budget-read"
     $proxyState = Invoke-RestMethod `
         -Uri "$brokerUrl/__budget" `
         -Method Get `
         -Headers @{ Authorization = "Bearer $brokerToken" }
 
+    $phase = "candidate-report-validation"
     $reportPath = Join-Path $output "realistic-benchmark.json"
     if (-not (Test-Path -LiteralPath $reportPath -PathType Leaf)) {
         throw "Candidate realistic benchmark did not produce its machine report."
@@ -404,6 +555,7 @@ try {
         throw "Candidate follow-up list exceeds the task bound."
     }
 
+    $phase = "trusted-summary-validation"
     $summary = [ordered]@{
         schema_version = 1
         product_commit = $ProductCommit
@@ -433,6 +585,7 @@ try {
 }
 catch {
     $failure = $_
+    $failurePhase = $phase
 }
 finally {
     if ($null -ne $broker) {
@@ -489,10 +642,42 @@ finally {
 }
 
 if ($null -ne $failure) {
-    Write-SanitizedFailureDiagnostic $failure $proxyState
+    $code = Get-SanitizedFailureCode $failure
+    $brokerUsage = Get-SanitizedBrokerUsage $proxyState
+    Write-SanitizedFailureDiagnostic $code $failurePhase $brokerUsage
+    try {
+        Write-SanitizedFailureSummary `
+            -Code $code `
+            -Phase $failurePhase `
+            -CandidateStarted $candidateStarted `
+            -CandidateCompleted $candidateCompleted `
+            -CandidateExitCode $benchmarkExit `
+            -BrokerReady $brokerReady `
+            -BrokerUsage $brokerUsage `
+            -CleanupIntegrityPassed ($null -eq $cleanupFailure)
+    }
+    catch {
+        throw "Private realistic paid benchmark sanitized failure evidence persistence failed."
+    }
     throw "Private realistic paid benchmark failed trusted validation."
 }
 if ($null -ne $cleanupFailure) {
+    $brokerUsage = Get-SanitizedBrokerUsage $proxyState
+    Write-SanitizedFailureDiagnostic "cleanup-integrity-failure" "cleanup-integrity" $brokerUsage
+    try {
+        Write-SanitizedFailureSummary `
+            -Code "cleanup-integrity-failure" `
+            -Phase "cleanup-integrity" `
+            -CandidateStarted $candidateStarted `
+            -CandidateCompleted $candidateCompleted `
+            -CandidateExitCode $benchmarkExit `
+            -BrokerReady $brokerReady `
+            -BrokerUsage $brokerUsage `
+            -CleanupIntegrityPassed $false
+    }
+    catch {
+        throw "Private realistic paid benchmark sanitized failure evidence persistence failed."
+    }
     throw "Private realistic paid benchmark cleanup/integrity verification failed."
 }
 Write-Host "Trusted private realistic benchmark completed; task failures, if any, are benchmark results."
