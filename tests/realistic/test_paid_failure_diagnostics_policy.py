@@ -4,6 +4,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 RUNNER = ROOT / "scripts" / "ci" / "run-private-realistic-paid.ps1"
+WORKFLOW = ROOT / ".github" / "workflows" / "realistic-benchmark.yml"
 
 
 def _runner_text() -> str:
@@ -50,7 +51,7 @@ def test_trusted_failure_messages_map_only_to_allowlisted_codes() -> None:
     assert pairs == {
         "Trusted paid-budget broker exited during startup.": "broker-startup-exit",
         "Timed out starting trusted paid-budget broker.": "broker-startup-timeout",
-        "Trusted broker returned an invalid loopback endpoint.": ("broker-endpoint-invalid"),
+        "Trusted broker returned an invalid loopback endpoint.": "broker-endpoint-invalid",
         "Candidate realistic benchmark did not produce its machine report.": (
             "candidate-report-missing"
         ),
@@ -63,8 +64,8 @@ def test_trusted_failure_messages_map_only_to_allowlisted_codes() -> None:
         "Candidate report CF hash differs from trusted private source.": (
             "candidate-cf-hash-mismatch"
         ),
-        "Private realistic benchmark must score 5..10 tasks.": ("candidate-task-count-invalid"),
-        "Candidate realistic benchmark terminated unexpectedly.": ("candidate-unexpected-exit"),
+        "Private realistic benchmark must score 5..10 tasks.": "candidate-task-count-invalid",
+        "Candidate realistic benchmark terminated unexpectedly.": "candidate-unexpected-exit",
         "Candidate benchmark exit code disagrees with harness_passed.": (
             "candidate-exit-report-mismatch"
         ),
@@ -77,30 +78,55 @@ def test_trusted_failure_messages_map_only_to_allowlisted_codes() -> None:
         "Candidate model dispatch count differs from trusted transport count.": (
             "candidate-dispatch-count-mismatch"
         ),
-        "Trusted paid-budget broker exceeded a hard limit.": ("broker-hard-limit-exceeded"),
+        "Trusted paid-budget broker exceeded a hard limit.": "broker-hard-limit-exceeded",
         "Candidate follow-up task id is unsafe.": "candidate-follow-up-id-invalid",
-        "Candidate follow-up category is unsupported.": ("candidate-follow-up-category-invalid"),
-        "Candidate follow-up list exceeds the task bound.": ("candidate-follow-up-count-invalid"),
+        "Candidate follow-up category is unsupported.": "candidate-follow-up-category-invalid",
+        "Candidate follow-up list exceeds the task bound.": "candidate-follow-up-count-invalid",
     }
 
 
+def test_failure_phases_are_fixed_and_bounded() -> None:
+    text = _runner_text()
+    block = _section(
+        text,
+        "$AllowedFailurePhases = @(",
+        "\n)\n$FailureDiagnosticCodes",
+    )
+    assert _quoted_lines(block) == [
+        "preconditions",
+        "broker-startup",
+        "candidate-execution",
+        "broker-budget-read",
+        "candidate-report-validation",
+        "trusted-summary-validation",
+        "cleanup-integrity",
+    ]
+
+
 def test_unknown_failures_collapse_without_emitting_exception_text() -> None:
-    function = _section(
-        _runner_text(),
+    text = _runner_text()
+    mapper = _section(
+        text,
+        "function Get-SanitizedFailureCode",
+        "\n}\n\nfunction Get-SanitizedBrokerUsage",
+    )
+    diagnostic = _section(
+        text,
         "function Write-SanitizedFailureDiagnostic",
-        "\n}\n\nif ($ProductCommit",
+        "\n}\n\nfunction Write-SanitizedFailureSummary",
     )
 
-    assert '$code = "trusted-validation-failure"' in function
-    assert "$FailureDiagnosticCodes.ContainsKey($message)" in function
-    assert "$code = [string]$FailureDiagnosticCodes[$message]" in function
-    assert 'Write-Host "Paid benchmark diagnostic: code=$code"' in function
-    host_lines = [line for line in function.splitlines() if "Write-Host" in line]
+    assert 'return "trusted-validation-failure"' in mapper
+    assert "$FailureDiagnosticCodes.ContainsKey($message)" in mapper
+    assert "return [string]$FailureDiagnosticCodes[$message]" in mapper
+    assert 'Write-Host "Paid benchmark diagnostic: code=$Code phase=$Phase"' in diagnostic
+    assert "$Phase -notin $AllowedFailurePhases" in diagnostic
+    host_lines = [line for line in diagnostic.splitlines() if "Write-Host" in line]
     assert host_lines
     assert all("$message" not in line for line in host_lines)
     assert all("$Failure" not in line for line in host_lines)
-    assert "Get-Content" not in function
-    assert "Get-Item" not in function
+    assert "Get-Content" not in diagnostic
+    assert "Get-Item" not in diagnostic
 
 
 def test_broker_stop_reason_and_usage_are_bounded_before_output() -> None:
@@ -108,10 +134,9 @@ def test_broker_stop_reason_and_usage_are_bounded_before_output() -> None:
     allowed = _section(
         text,
         "$AllowedBrokerStopReasons = @(",
-        "\n)\n$FailureDiagnosticCodes",
+        "\n)\n$AllowedFailurePhases",
     )
-    reasons = _quoted_lines(allowed)
-    assert reasons == [
+    assert _quoted_lines(allowed) == [
         "max-model-turns",
         "max-paid-input-tokens",
         "max-paid-output-tokens",
@@ -119,20 +144,118 @@ def test_broker_stop_reason_and_usage_are_bounded_before_output() -> None:
         "provider-output-limit-exceeds-reservation",
     ]
 
-    function = _section(
+    usage = _section(
         text,
-        "function Write-SanitizedFailureDiagnostic",
-        "\n}\n\nif ($ProductCommit",
+        "function Get-SanitizedBrokerUsage",
+        "\n}\n\nfunction Write-SanitizedFailureDiagnostic",
     )
-    assert "$stopReason -notin $AllowedBrokerStopReasons" in function
+    assert "$stopReason -notin $AllowedBrokerStopReasons" in usage
     assert (
         '$stopReason = if ([string]::IsNullOrWhiteSpace($stopReason)) { "none" } else { "other" }'
-    ) in function
-    assert "[int64]$ProxyState.dispatched_calls" in function
-    assert "[int64]$ProxyState.prevented_calls" in function
-    assert "[int64]$ProxyState.charged.input_tokens" in function
-    assert "[int64]$ProxyState.charged.output_tokens" in function
-    assert "Paid benchmark broker usage: unavailable" in function
-    assert "OPENAI_API_KEY" not in function
-    assert "DEEPSEEK_API_KEY" not in function
-    assert "OPENAI_PROXY_URL" not in function
+    ) in usage
+    assert "[int64]$ProxyState.dispatched_calls" in usage
+    assert "[int64]$ProxyState.prevented_calls" in usage
+    assert "[int64]$ProxyState.charged.input_tokens" in usage
+    assert "[int64]$ProxyState.charged.output_tokens" in usage
+    assert "available = $false" in usage
+    for secret_name in (
+        "OPENAI_API_KEY",
+        "DEEPSEEK_API_KEY",
+        "OPENAI_PROXY_URL",
+        "PAID_PROXY_TOKEN",
+    ):
+        assert secret_name not in usage
+
+
+def test_failure_summary_is_bounded_and_contains_no_private_payload() -> None:
+    text = _runner_text()
+    summary = _section(
+        text,
+        "function Write-SanitizedFailureSummary",
+        "\n}\n\nif ($ProductCommit",
+    )
+
+    for required in (
+        '"trusted-realistic-summary.json"',
+        "product_commit = $ProductCommit",
+        "effective_profile = $EffectiveProfile",
+        "extension_count = $ExtensionCount",
+        "cf_sha256 = $cfHash",
+        "code = $Code",
+        "phase = $Phase",
+        "candidate_started = $CandidateStarted",
+        "candidate_completed = $CandidateCompleted",
+        "candidate_exit_code = $safeExitCode",
+        "broker_ready = $BrokerReady",
+        "broker_usage = $BrokerUsage",
+        "cleanup_integrity_passed = $CleanupIntegrityPassed",
+    ):
+        assert required in summary
+
+    assert "$Phase -notin $AllowedFailurePhases" in summary
+    assert "if ($CandidateCompleted)" in summary
+    for forbidden in (
+        "$Failure",
+        "$message",
+        "$localLog",
+        "$output",
+        "$readyFile",
+        "$brokerUrl",
+        "$brokerToken",
+        "OPENAI_API_KEY",
+        "DEEPSEEK_API_KEY",
+        "OPENAI_PROXY_URL",
+        "Get-Content",
+    ):
+        assert forbidden not in summary
+
+
+def test_phase_transitions_precede_the_operations_they_classify() -> None:
+    text = _runner_text()
+    broker = text.index('$phase = "broker-startup"')
+    candidate = text.index('$phase = "candidate-execution"')
+    candidate_command = text.index("& python .\\scripts\\run-realistic-benchmark.py")
+    budget = text.index('$phase = "broker-budget-read"')
+    budget_read = text.index("$proxyState = Invoke-RestMethod")
+    report = text.index('$phase = "candidate-report-validation"')
+    report_path = text.index('$reportPath = Join-Path $output "realistic-benchmark.json"')
+    trusted_summary = text.index('$phase = "trusted-summary-validation"')
+    success_summary = text.index("$summary = [ordered]@{", trusted_summary)
+
+    assert broker < candidate < candidate_command < budget < budget_read
+    assert budget_read < report < report_path < trusted_summary < success_summary
+    assert "$failurePhase = $phase" in text
+    assert "$candidateCompleted = $true" in text
+    assert "$brokerReady = $true" in text
+
+
+def test_failure_and_cleanup_paths_persist_summary_before_public_throw() -> None:
+    text = _runner_text()
+    failure_path = text[text.index("if ($null -ne $failure) {") :]
+
+    first_summary = failure_path.index("Write-SanitizedFailureSummary")
+    first_throw = failure_path.index(
+        'throw "Private realistic paid benchmark failed trusted validation."'
+    )
+    cleanup_phase = failure_path.index(
+        'Write-SanitizedFailureDiagnostic "cleanup-integrity-failure" "cleanup-integrity"'
+    )
+    cleanup_summary = failure_path.index("Write-SanitizedFailureSummary", cleanup_phase)
+    cleanup_throw = failure_path.index(
+        'throw "Private realistic paid benchmark cleanup/integrity verification failed."'
+    )
+
+    assert first_summary < first_throw < cleanup_phase < cleanup_summary < cleanup_throw
+    assert "-CleanupIntegrityPassed ($null -eq $cleanupFailure)" in failure_path
+    assert '-CleanupIntegrityPassed $false' in failure_path
+
+
+def test_existing_workflow_uploads_the_failure_shaped_sanitized_summary() -> None:
+    workflow = WORKFLOW.read_text(encoding="utf-8")
+    assert "if: always()" in workflow
+    assert 'Join-Path $env:PRIVATE_REALISTIC_EVIDENCE "trusted-realistic-summary.json"' in workflow
+    assert (
+        "path: ${{ env.PRIVATE_REALISTIC_EVIDENCE }}/trusted-realistic-summary.json" in workflow
+    )
+    assert "if-no-files-found: warn" in workflow
+    assert "needs.realistic.result == 'success'" in workflow
