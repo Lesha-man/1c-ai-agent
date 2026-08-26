@@ -194,6 +194,9 @@ def test_failure_summary_is_bounded_and_contains_no_private_payload() -> None:
 
     assert "$Phase -notin $AllowedFailurePhases" in summary
     assert "if ($CandidateCompleted)" in summary
+    assert "$paidCalls = $null" in summary
+    assert "$paidInput = $null" in summary
+    assert "$paidOutput = $null" in summary
     for forbidden in (
         "$Failure",
         "$message",
@@ -214,6 +217,7 @@ def test_phase_transitions_precede_the_operations_they_classify() -> None:
     text = _runner_text()
     broker = text.index('$phase = "broker-startup"')
     candidate = text.index('$phase = "candidate-execution"')
+    candidate_started = text.index("$candidateStarted = $true")
     candidate_command = text.index("& python .\\scripts\\run-realistic-benchmark.py")
     budget = text.index('$phase = "broker-budget-read"')
     budget_read = text.index("$proxyState = Invoke-RestMethod")
@@ -222,7 +226,7 @@ def test_phase_transitions_precede_the_operations_they_classify() -> None:
     trusted_summary = text.index('$phase = "trusted-summary-validation"')
     success_summary = text.index("$summary = [ordered]@{", trusted_summary)
 
-    assert broker < candidate < candidate_command < budget < budget_read
+    assert broker < candidate < candidate_started < candidate_command < budget < budget_read
     assert budget_read < report < report_path < trusted_summary < success_summary
     assert "$failurePhase = $phase" in text
     assert "$candidateCompleted = $true" in text
