@@ -20,7 +20,7 @@ from ._cc1c_lifecycle import (
     wait_for_browser_exit,
 )
 from ._cc1c_paths import require_child, require_real_directory, require_real_file
-from ._cc1c_process import WindowsOwnedTreeRunner, _timeout_seconds
+from ._cc1c_process import TreeProcessOutcome, WindowsOwnedTreeRunner, _timeout_seconds
 from ._cc1c_protocol import _compile_scenario
 from ._cc1c_source import Cc1cWebTestSettings, _port_available
 from ._cc1c_terminal import process_terminal
@@ -29,6 +29,10 @@ from .scenario import AcceptanceEvidence, AcceptanceMutationMode, AcceptanceScen
 
 _SCREENSHOT_OUTCOMES = frozenset(
     {EnterpriseOutcome.ASSERTION_FAILED, EnterpriseOutcome.APPLICATION_ERROR}
+)
+_TRANSIENT_CHROMIUM_STARTUP_MARKERS = (
+    "GPU process launch failed",
+    "GPU process isn't usable",
 )
 
 
@@ -130,7 +134,9 @@ class Cc1cWebTestBackend:
                 EnterpriseBackendResult(
                     outcome=EnterpriseOutcome.PROTOCOL_ERROR,
                     duration_seconds=max(0.0, perf_counter() - started),
-                    summary="Enterprise run-owned web runtime could not be hardened for CI isolation",
+                    summary=(
+                        "Enterprise run-owned web runtime could not be hardened for CI isolation"
+                    ),
                     mutation_state=MutationState.NOT_MUTATED,
                     execution_started=False,
                 )
@@ -174,22 +180,30 @@ class Cc1cWebTestBackend:
 
         web_url = f"http://127.0.0.1:{self._settings.port}/{self._settings.publication_name}"
         try:
-            self._web_test_attempted = True
-            execution = await self._runner.run(
-                self._node,
-                (
-                    str(self._web_test_dir / "run.mjs"),
-                    "run",
-                    web_url,
-                    "-",
-                    "--no-preserve-clipboard",
-                ),
-                remaining_controls(controls, deadline),
-                cwd=self._web_test_dir,
-                stdin=_compile_scenario(scenario).encode("utf-8"),
-                env=self._child_env,
+            result, execution = await self._run_web_attempt(
+                scenario,
+                controls,
+                started=started,
+                deadline=deadline,
+                web_url=web_url,
             )
-            result = normalize_web_execution(self._settings, scenario, started, execution)
+            if _is_transient_chromium_startup_failure(result, execution):
+                retry_ready, terminal = await self._prepare_browser_retry(
+                    controls,
+                    started=started,
+                    deadline=deadline,
+                    result=result,
+                )
+                if retry_ready:
+                    result, _ = await self._run_web_attempt(
+                        scenario,
+                        controls,
+                        started=started,
+                        deadline=deadline,
+                        web_url=web_url,
+                    )
+                elif terminal is not None:
+                    result = terminal
             if (
                 AcceptanceEvidence.SCREENSHOT_ON_FAILURE in scenario.expected_evidence
                 and result.outcome in _SCREENSHOT_OUTCOMES
@@ -206,6 +220,60 @@ class Cc1cWebTestBackend:
                 execution_started=True,
             )
         return await self._finish(result)
+
+    async def _run_web_attempt(
+        self,
+        scenario: AcceptanceScenario,
+        controls: OperationControls,
+        *,
+        started: float,
+        deadline: float,
+        web_url: str,
+    ) -> tuple[EnterpriseBackendResult, TreeProcessOutcome]:
+        self._web_test_attempted = True
+        execution = await self._runner.run(
+            self._node,
+            (
+                str(self._web_test_dir / "run.mjs"),
+                "run",
+                web_url,
+                "-",
+                "--no-preserve-clipboard",
+            ),
+            remaining_controls(controls, deadline),
+            cwd=self._web_test_dir,
+            stdin=_compile_scenario(scenario).encode("utf-8"),
+            env=self._child_env,
+        )
+        return (
+            normalize_web_execution(self._settings, scenario, started, execution),
+            execution,
+        )
+
+    async def _prepare_browser_retry(
+        self,
+        controls: OperationControls,
+        *,
+        started: float,
+        deadline: float,
+        result: EnterpriseBackendResult,
+    ) -> tuple[bool, EnterpriseBackendResult | None]:
+        terminal = _retry_terminal_result(controls, started=started, deadline=deadline)
+        if terminal is not None:
+            return False, terminal
+        browser_clean = await wait_for_browser_exit(
+            self._browser_root,
+            self._runner,
+            self._child_env,
+        )
+        if not browser_clean:
+            return False, replace(result, cleanup_confirmed=False)
+        if not remove_generated_web_test_artifacts(self._web_test_dir):
+            return False, replace(result, cleanup_confirmed=False)
+        terminal = _retry_terminal_result(controls, started=started, deadline=deadline)
+        if terminal is not None:
+            return False, terminal
+        return True, None
 
     async def close(self) -> None:
         if self._cleanup_confirmed:
@@ -245,3 +313,44 @@ class Cc1cWebTestBackend:
             runtime_clean = True
 
         return apache_clean and browser_clean and artifact_clean and runtime_clean
+
+
+def _is_transient_chromium_startup_failure(
+    result: EnterpriseBackendResult,
+    execution: TreeProcessOutcome,
+) -> bool:
+    return (
+        result.outcome is EnterpriseOutcome.BROWSER_ERROR
+        and result.mutation_state is MutationState.NOT_MUTATED
+        and execution.started
+        and not execution.timed_out
+        and not execution.cancelled
+        and execution.termination_confirmed
+        and all(marker in execution.stderr for marker in _TRANSIENT_CHROMIUM_STARTUP_MARKERS)
+    )
+
+
+def _retry_terminal_result(
+    controls: OperationControls,
+    *,
+    started: float,
+    deadline: float,
+) -> EnterpriseBackendResult | None:
+    now = perf_counter()
+    if controls.cancellation is not None and controls.cancellation.is_cancelled:
+        return EnterpriseBackendResult(
+            outcome=EnterpriseOutcome.CANCELLED,
+            duration_seconds=max(0.0, now - started),
+            summary="Enterprise browser startup retry cancelled",
+            mutation_state=MutationState.NOT_MUTATED,
+            execution_started=True,
+        )
+    if now >= deadline:
+        return EnterpriseBackendResult(
+            outcome=EnterpriseOutcome.TIMEOUT,
+            duration_seconds=max(0.0, now - started),
+            summary="Enterprise browser startup retry deadline exhausted",
+            mutation_state=MutationState.NOT_MUTATED,
+            execution_started=True,
+        )
+    return None
