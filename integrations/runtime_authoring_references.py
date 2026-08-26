@@ -568,7 +568,7 @@ def _load_state(path: Path) -> dict[str, object]:
             raise RuntimeError("authoring reference telemetry stage is invalid")
         for key in ("reference_ids", "categories", "layers", "references"):
             if not isinstance(item[key], list):
-                raise RuntimeError("authoring reference telemetry list is invalid")
+                raise TypeError("authoring reference telemetry list is invalid")
         for key in ("reference_ids", "categories", "layers"):
             if any(not isinstance(value, str) for value in item[key]):
                 raise RuntimeError("authoring reference telemetry list is invalid")
