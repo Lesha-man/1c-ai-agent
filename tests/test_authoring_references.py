@@ -2,14 +2,16 @@ from __future__ import annotations
 
 import hashlib
 import json
-from dataclasses import replace
 from pathlib import Path
 
 import pytest
 
 from agent.authoring_references import (
     MAX_AUTHORING_REFERENCE_CHARS,
+    AuthoringReference,
+    AuthoringReferenceBundle,
     AuthoringReferenceCategory,
+    AuthoringReferenceStage,
     AuthoringReferenceTarget,
     reference_context_segment,
 )
@@ -17,7 +19,6 @@ from integrations.runtime_authoring_references import (
     RuntimeAuthoringReferences,
     authoring_reference_report_payload,
 )
-from tests.executor_test_support import _state_and_plan
 from tools.onec import (
     CapabilityName,
     OperationControls,
@@ -89,7 +90,6 @@ def _snapshot(path: str, content: str) -> TextSnapshot:
 async def test_runtime_authoring_references_prioritize_logical_base_and_same_module_class(
     tmp_path: Path,
 ) -> None:
-    _, plan = _state_and_plan()
     target_path = SourcePath("Catalogs/Order/Ext/ObjectModule.bsl")
     target_content = "&Перед(\"ПередЗаписью\")\nПроцедура Изменение(Отказ)\nКонецПроцедуры\n"
     base_content = (
@@ -99,8 +99,16 @@ async def test_runtime_authoring_references_prioritize_logical_base_and_same_mod
         "КонецПроцедуры\n"
         "#КонецОбласти\n"
     )
-    analogous = "Процедура ПередЗаписью(Отказ)\n    ПроверкиСервер.ПроверитьСчет(ЭтотОбъект, Отказ);\nКонецПроцедуры\n"
-    helper = "Процедура ПроверитьЗаказ(Объект, Отказ) Экспорт\n    // project helper\nКонецПроцедуры\n"
+    analogous = (
+        "Процедура ПередЗаписью(Отказ)\n"
+        "    ПроверкиСервер.ПроверитьСчет(ЭтотОбъект, Отказ);\n"
+        "КонецПроцедуры\n"
+    )
+    helper = (
+        "Процедура ПроверитьЗаказ(Объект, Отказ) Экспорт\n"
+        "    // project helper\n"
+        "КонецПроцедуры\n"
+    )
     snapshots = {
         target_path.value: _snapshot(target_path.value, base_content),
         "CommonModules/ПроверкиСервер/Ext/Module.bsl": _snapshot(
@@ -124,8 +132,9 @@ async def test_runtime_authoring_references_prioritize_logical_base_and_same_mod
     )
 
     bundle = await provider.collect(
+        stage=AuthoringReferenceStage.INITIAL,
         goal="Добавить проверку заказа перед записью через ПроверкиСервер",
-        plan=replace(plan, rationale="Использовать существующую проверку перед записью"),
+        search_texts=("Использовать существующую проверку перед записью",),
         targets=(
             AuthoringReferenceTarget(
                 target_path,
@@ -157,13 +166,13 @@ async def test_runtime_authoring_references_prioritize_logical_base_and_same_mod
     assert report is not None
     runs = report["runs"]
     assert isinstance(runs, list)
+    assert runs[-1]["stage"] == AuthoringReferenceStage.INITIAL.value
     assert runs[-1]["base_counterpart_included"] is True
     assert runs[-1]["reference_count"] == len(bundle.references)
 
 
 @pytest.mark.asyncio
 async def test_runtime_authoring_references_deduplicate_overlapping_search_matches() -> None:
-    _, plan = _state_and_plan()
     target = SourcePath("CommonModules/Target/Ext/Module.bsl")
     reference = SourcePath("CommonModules/Helper/Ext/Module.bsl")
     content = "Процедура ПроверитьДанные() Экспорт\n    Возврат;\nКонецПроцедуры\n"
@@ -184,8 +193,8 @@ async def test_runtime_authoring_references_deduplicate_overlapping_search_match
     )
 
     bundle = await provider.collect(
+        stage=AuthoringReferenceStage.INITIAL,
         goal="Проверить данные",
-        plan=plan,
         targets=(
             AuthoringReferenceTarget(
                 target,
@@ -199,8 +208,7 @@ async def test_runtime_authoring_references_deduplicate_overlapping_search_match
 
 
 @pytest.mark.asyncio
-async def test_runtime_authoring_references_clip_large_reference_deterministically() -> None:
-    _, plan = _state_and_plan()
+async def test_repair_reference_budget_is_applied_before_telemetry(tmp_path: Path) -> None:
     target = SourcePath("CommonModules/Target/Ext/Module.bsl")
     reference = SourcePath("CommonModules/Large/Ext/Module.bsl")
     large = "Процедура ОченьДлинная()\n" + ("    Сообщить(\"пример\");\n" * 500) + "КонецПроцедуры\n"
@@ -215,33 +223,39 @@ async def test_runtime_authoring_references_clip_large_reference_deterministical
     provider = RuntimeAuthoringReferences(
         tools,
         controls=OperationControls(timeout_seconds=30),
+        evidence_root=tmp_path,
     )
     target_sha = snapshots[target.value].sha256
     assert target_sha is not None
 
     first = await provider.collect(
+        stage=AuthoringReferenceStage.REPAIR,
         goal="Изменить ОченьДлинная",
-        plan=plan,
         targets=(AuthoringReferenceTarget(target, target_sha),),
+        max_chars=2_000,
     )
     second = await provider.collect(
+        stage=AuthoringReferenceStage.REPAIR,
         goal="Изменить ОченьДлинная",
-        plan=plan,
         targets=(AuthoringReferenceTarget(target, target_sha),),
+        max_chars=2_000,
     )
 
     assert first == second
-    selected = next(item for item in first.references if item.path == reference)
-    assert selected.truncated is True
-    assert len(selected.content) <= 3_500
+    assert first.context_chars <= 2_000
+    assert first.truncated is True
+    report = authoring_reference_report_payload(tmp_path)
+    assert report is not None
+    runs = report["runs"]
+    assert isinstance(runs, list)
+    assert runs[-1]["stage"] == AuthoringReferenceStage.REPAIR.value
+    assert runs[-1]["context_chars"] == first.context_chars
 
 
 def test_reference_context_segment_is_separate_read_only_tool_evidence() -> None:
     path = SourcePath("CommonModules/Helper/Ext/Module.bsl")
     content = "Процедура Помощник() Экспорт\nКонецПроцедуры\n"
     digest = hashlib.sha256(content.encode("utf-8")).hexdigest()
-    from agent.authoring_references import AuthoringReference, AuthoringReferenceBundle
-
     bundle = AuthoringReferenceBundle(
         (
             AuthoringReference(

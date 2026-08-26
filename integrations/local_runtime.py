@@ -27,8 +27,13 @@ from . import local_runtime_extension_mode as _extension
 from .local_runtime_base import LocalRuntimeError, LocalSessionFinalization
 from .local_runtime_config import LocalRuntimeConfig
 from .model_profiles import RuntimeModelPool, create_runtime_model_pool
+from .runtime_authoring_references import (
+    RuntimeAuthoringReferences,
+    authoring_reference_report_payload,
+)
 from .runtime_documentation import RuntimeDocumentationService
 from .runtime_final_review import RuntimeFinalReviewError, attach_runtime_final_review
+from .runtime_model_references import ReferenceAwareModelGateway
 from .runtime_repair_documentation import (
     RuntimeDocumentationOrchestrator,
     RuntimeRepairDocumentation,
@@ -41,6 +46,9 @@ _EnvironmentBindings = _base._EnvironmentBindings
 _build_onec_bindings = _base._build_onec_bindings
 _DOCUMENTATION_REPORT_ERROR = "persisted official documentation telemetry is unavailable or invalid"
 _REPAIR_REPORT_ERROR = "persisted repair documentation telemetry is unavailable or invalid"
+_AUTHORING_REFERENCE_REPORT_ERROR = (
+    "persisted project-local authoring reference telemetry is unavailable or invalid"
+)
 _MODEL_PROFILE_SCHEMA_VERSION = 3
 
 
@@ -68,6 +76,7 @@ class _DirectLocalRuntimeSession(_base.LocalRuntimeSession):
         )
         _attach_model_profile_report(payload, self, result.state)
         _attach_documentation_report(payload, self, result)
+        _attach_authoring_reference_report(payload, self)
         report = FinalReport(payload)
         path = persist_final_report(self.paths.task_dir, report)
         return LocalSessionFinalization(report, path)
@@ -92,6 +101,7 @@ class _ExtensionLocalRuntimeSession(_extension.LocalRuntimeSession):
         payload = finalized.report.to_dict()
         _attach_model_profile_report(payload, self, result.state)
         _attach_documentation_report(payload, self, result)
+        _attach_authoring_reference_report(payload, self)
         report = FinalReport(payload)
         path = persist_final_report(self.paths.task_dir, report)
         return LocalSessionFinalization(report, path)
@@ -255,6 +265,7 @@ def create_new_local_session(
         session.config = config
         if model_profiles_enabled:
             _attach_runtime_model_profiles(session)
+        _attach_runtime_authoring_references(session)
         _attach_runtime_documentation(
             session,
             provider=documentation_provider,
@@ -286,6 +297,7 @@ def resume_local_session(
         session.config = config
         if model_profiles_enabled:
             _attach_runtime_model_profiles(session)
+        _attach_runtime_authoring_references(session)
         _attach_runtime_documentation(
             session,
             provider=documentation_provider,
@@ -376,6 +388,28 @@ def _authoring_model_owner(authoring: object) -> object:
         if inner is None:
             raise LocalRuntimeError("configured authoring does not expose the stage model seam")
         current = inner
+
+
+def _attach_runtime_authoring_references(session: _base.LocalRuntimeSession) -> None:
+    source_tools = session.recovery.mcp
+    if not hasattr(source_tools, "source_provenance"):
+        raise LocalRuntimeError("configured effective source tools do not expose provenance")
+    logical_reader = (
+        session.workspace if callable(getattr(session.workspace, "read_logical_bytes", None)) else None
+    )
+    references = RuntimeAuthoringReferences(
+        cast(Any, source_tools),
+        controls=session.config.runtime_controls.operation,
+        evidence_root=session.paths.task_dir / "evidence",
+        logical_reader=cast(Any, logical_reader),
+    )
+    authoring_owner = _authoring_model_owner(session.runner._authoring)
+    authoring_model = getattr(authoring_owner, "_model", None)
+    if authoring_model is None:
+        raise LocalRuntimeError("configured authoring does not expose its model gateway")
+    cast(Any, authoring_owner)._model = ReferenceAwareModelGateway(authoring_model, references)
+    for controller in _retry_controllers(session.runner._orchestrator):
+        controller._model = ReferenceAwareModelGateway(controller._model, references)
 
 
 def _attach_runtime_documentation(
@@ -512,6 +546,24 @@ def _attach_documentation_report(
                 item["materially_used_by_repair"] = repair_used
                 item["materially_used"] = bool(item.get("materially_used_by_plan") or repair_used)
     payload["official_documentation"] = documentation
+
+
+def _attach_authoring_reference_report(
+    payload: dict[str, object],
+    session: _base.LocalRuntimeSession,
+) -> None:
+    try:
+        report = authoring_reference_report_payload(session.paths.task_dir / "evidence")
+    except RuntimeError:
+        payload["project_local_authoring_references"] = {
+            "schema_version": 1,
+            "reporting_error": _AUTHORING_REFERENCE_REPORT_ERROR,
+            "runs": [],
+            "total_reference_context_chars": 0,
+        }
+        return
+    if report is not None:
+        payload["project_local_authoring_references"] = report
 
 
 __all__ = [

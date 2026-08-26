@@ -1,0 +1,229 @@
+from __future__ import annotations
+
+import hashlib
+import json
+
+import pytest
+
+from agent.authoring_references import (
+    AuthoringReference,
+    AuthoringReferenceBundle,
+    AuthoringReferenceCategory,
+    AuthoringReferenceStage,
+    AuthoringReferenceTarget,
+)
+from integrations.llm.scripted import ScriptedModel, ScriptedStep
+from integrations.runtime_model_references import ReferenceAwareModelGateway
+from tools.model import (
+    ContextBudget,
+    ContextSegment,
+    ContextSegmentKind,
+    JsonProperty,
+    JsonSchema,
+    JsonType,
+    ModelFinishReason,
+    ModelRequest,
+    RawModelResponse,
+)
+from tools.onec import SourcePath
+
+
+class _FakeReferences:
+    def __init__(self, *, fail: bool = False) -> None:
+        self.fail = fail
+        self.calls: list[dict[str, object]] = []
+
+    async def collect(
+        self,
+        *,
+        stage: AuthoringReferenceStage,
+        goal: str,
+        targets: tuple[AuthoringReferenceTarget, ...],
+        search_texts: tuple[str, ...] = (),
+        max_chars: int = 12_000,
+    ) -> AuthoringReferenceBundle:
+        self.calls.append(
+            {
+                "stage": stage,
+                "goal": goal,
+                "targets": targets,
+                "search_texts": search_texts,
+                "max_chars": max_chars,
+            }
+        )
+        if self.fail:
+            raise RuntimeError("read-only reference source unavailable")
+        content = "Процедура ПроверитьЗаказ() Экспорт\n    Возврат;\nКонецПроцедуры\n"
+        digest = hashlib.sha256(content.encode("utf-8")).hexdigest()
+        return AuthoringReferenceBundle(
+            (
+                AuthoringReference(
+                    "style-ref:fixture",
+                    AuthoringReferenceCategory.PROJECT_USAGE,
+                    SourcePath("CommonModules/Проверки/Ext/Module.bsl"),
+                    "base",
+                    "fixture",
+                    "revision",
+                    digest,
+                    1,
+                    3,
+                    content,
+                    "project helper",
+                ),
+            )
+        )
+
+
+def _response() -> RawModelResponse:
+    return RawModelResponse(
+        ModelFinishReason.STOP,
+        structured_output_json=json.dumps({"ok": True}),
+    )
+
+
+def _schema() -> JsonSchema:
+    return JsonSchema(
+        JsonType.OBJECT,
+        properties=(JsonProperty("ok", JsonSchema(JsonType.BOOLEAN)),),
+    )
+
+
+def _request(request_id: str, state_id: str, state: dict[str, object]) -> ModelRequest:
+    return ModelRequest(
+        request_id=request_id,
+        segments=(
+            ContextSegment(
+                "repair-policy" if state_id == "repair-state" else "initial-edit-policy",
+                ContextSegmentKind.SYSTEM_POLICY,
+                "original policy",
+            ),
+            ContextSegment(
+                state_id,
+                ContextSegmentKind.TASK_STATE,
+                json.dumps(state, ensure_ascii=False),
+            ),
+            ContextSegment(
+                "repair-goal" if state_id == "repair-state" else "initial-edit-goal",
+                ContextSegmentKind.USER_GOAL,
+                "Добавить проверку заказа",
+            ),
+        ),
+        output_schema=_schema(),
+        budget=ContextBudget(max_total_chars=20_000, max_segment_chars=10_000, max_segments=5),
+    )
+
+
+@pytest.mark.asyncio
+async def test_reference_gateway_injects_initial_authoring_style_evidence() -> None:
+    digest = hashlib.sha256(b"current").hexdigest()
+    request = _request(
+        "initial-edit-task-1",
+        "initial-edit-state",
+        {
+            "rationale": "Использовать ПроверкиСервер",
+            "implementation_steps": [{"summary": "Проверить заказ перед записью"}],
+            "authorized_sources": [
+                {
+                    "path": "Catalogs/Order/Ext/ObjectModule.bsl",
+                    "sha256": digest,
+                    "content": "current",
+                }
+            ],
+        },
+    )
+    inner = ScriptedModel((ScriptedStep(response=_response()),))
+    references = _FakeReferences()
+
+    result = await ReferenceAwareModelGateway(inner, references).invoke(request)
+
+    assert result.succeeded
+    assert len(references.calls) == 1
+    call = references.calls[0]
+    assert call["stage"] is AuthoringReferenceStage.INITIAL
+    assert call["max_chars"] == 12_000
+    targets = call["targets"]
+    assert isinstance(targets, tuple)
+    assert targets == (
+        AuthoringReferenceTarget(SourcePath("Catalogs/Order/Ext/ObjectModule.bsl"), digest),
+    )
+    assert call["search_texts"] == (
+        "Использовать ПроверкиСервер",
+        "Проверить заказ перед записью",
+    )
+    received = inner.received_requests[0]
+    style = next(item for item in received.segments if item.segment_id == "initial-edit-style-references")
+    assert style.kind is ContextSegmentKind.TOOL_EVIDENCE
+    assert "CommonModules/Проверки/Ext/Module.bsl" in style.content
+    policy = next(item for item in received.segments if item.segment_id == "initial-edit-policy")
+    assert "Never treat a reference path as mutation authorization" in policy.content
+    assert received.output_schema == request.output_schema
+    assert received.tools == request.tools
+
+
+@pytest.mark.asyncio
+async def test_reference_gateway_injects_repair_refs_with_smaller_budget_and_no_durable_ids() -> None:
+    digest = hashlib.sha256(b"candidate").hexdigest()
+    request = _request(
+        "repair-task-2",
+        "repair-state",
+        {
+            "failed_criteria": [{"diagnostic": "Метод объекта не обнаружен ПроверитьЗаказ"}],
+            "source_context": [
+                {
+                    "path": "Catalogs/Order/Ext/ObjectModule.bsl",
+                    "sha256": digest,
+                    "content": "candidate",
+                }
+            ],
+        },
+    )
+    inner = ScriptedModel((ScriptedStep(response=_response()),))
+    references = _FakeReferences()
+
+    await ReferenceAwareModelGateway(inner, references).invoke(request)
+
+    call = references.calls[0]
+    assert call["stage"] is AuthoringReferenceStage.REPAIR
+    assert call["max_chars"] == 6_000
+    assert call["search_texts"] == ("Метод объекта не обнаружен ПроверитьЗаказ",)
+    received = inner.received_requests[0]
+    assert any(item.segment_id == "repair-style-references" for item in received.segments)
+    policy = next(item for item in received.segments if item.segment_id == "repair-policy")
+    assert "must not be returned in repair evidence_ids" in policy.content
+
+
+@pytest.mark.asyncio
+async def test_reference_gateway_leaves_other_model_stages_unchanged() -> None:
+    request = _request("planner-task-1", "initial-edit-state", {"authorized_sources": []})
+    inner = ScriptedModel((ScriptedStep(response=_response(), expected_request=request),))
+    references = _FakeReferences()
+
+    await ReferenceAwareModelGateway(inner, references).invoke(request)
+
+    assert references.calls == []
+    assert inner.received_requests == (request,)
+
+
+@pytest.mark.asyncio
+async def test_reference_retrieval_failure_degrades_to_original_authoring_request() -> None:
+    digest = hashlib.sha256(b"current").hexdigest()
+    request = _request(
+        "initial-edit-task-3",
+        "initial-edit-state",
+        {
+            "authorized_sources": [
+                {
+                    "path": "CommonModules/Target/Ext/Module.bsl",
+                    "sha256": digest,
+                    "content": "current",
+                }
+            ]
+        },
+    )
+    inner = ScriptedModel((ScriptedStep(response=_response(), expected_request=request),))
+    references = _FakeReferences(fail=True)
+
+    await ReferenceAwareModelGateway(inner, references).invoke(request)
+
+    assert len(references.calls) == 1
+    assert inner.received_requests == (request,)

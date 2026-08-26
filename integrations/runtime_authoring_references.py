@@ -11,7 +11,6 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Protocol
 
-from agent._planner_types import Plan
 from agent.authoring_references import (
     MAX_AUTHORING_REFERENCE_CHARS,
     MAX_AUTHORING_REFERENCES,
@@ -19,7 +18,9 @@ from agent.authoring_references import (
     AuthoringReference,
     AuthoringReferenceBundle,
     AuthoringReferenceCategory,
+    AuthoringReferenceStage,
     AuthoringReferenceTarget,
+    bound_reference_bundle,
 )
 from tools.onec import (
     OperationControls,
@@ -79,22 +80,30 @@ class RuntimeAuthoringReferences:
     async def collect(
         self,
         *,
+        stage: AuthoringReferenceStage,
         goal: str,
-        plan: Plan,
         targets: tuple[AuthoringReferenceTarget, ...],
+        search_texts: tuple[str, ...] = (),
+        max_chars: int = MAX_AUTHORING_REFERENCE_CHARS,
     ) -> AuthoringReferenceBundle:
+        if not isinstance(stage, AuthoringReferenceStage):
+            raise TypeError("authoring reference stage must be explicit")
+        if not 0 <= max_chars <= MAX_AUTHORING_REFERENCE_CHARS:
+            raise ValueError("authoring reference max_chars is outside the supported bound")
         if not targets:
             return AuthoringReferenceBundle()
+
         candidates: list[tuple[int, AuthoringReference]] = []
         target_paths = {item.path.value for item in targets}
         target_classes = {_module_class(item.path) for item in targets}
+        snapshot_cache: dict[str, TextSnapshot | None] = {}
 
         for target in targets:
-            logical = await self._logical_base_reference(target)
+            logical = await self._logical_base_reference(target, snapshot_cache)
             if logical is not None:
                 candidates.append((10_000, logical))
 
-        for term_index, term in enumerate(_search_terms(goal, plan)):
+        for term_index, term in enumerate(_search_terms(goal, search_texts)):
             result = await self._tools.search_code(term, self._controls)
             if result.status is OperationStatus.CANCELLED:
                 raise asyncio.CancelledError
@@ -105,7 +114,11 @@ class RuntimeAuthoringReferences:
                     continue
                 if match.path.value in target_paths:
                     continue
-                reference = await self._reference_from_match(match, term=term)
+                reference = await self._reference_from_match(
+                    match,
+                    term=term,
+                    snapshot_cache=snapshot_cache,
+                )
                 if reference is None:
                     continue
                 same_class = _module_class(match.path) in target_classes
@@ -136,13 +149,14 @@ class RuntimeAuthoringReferences:
                 score = (2_000 if same_class else 1_000) - term_index * 50 - match_index
                 candidates.append((score, reference))
 
-        bundle = _select_bounded(candidates)
-        self._record(bundle, stage="collect")
+        bundle = bound_reference_bundle(_select_bounded(candidates), max_chars=max_chars)
+        self._record(bundle, stage=stage.value)
         return bundle
 
     async def _logical_base_reference(
         self,
         target: AuthoringReferenceTarget,
+        snapshot_cache: dict[str, TextSnapshot | None],
     ) -> AuthoringReference | None:
         raw: bytes | None = None
         if self._logical_reader is not None:
@@ -169,12 +183,9 @@ class RuntimeAuthoringReferences:
                 "logical base counterpart differs from the authorized mutable source",
             )
 
-        result = await self._tools.read_text(target.path, self._controls)
-        if result.status is OperationStatus.CANCELLED:
-            raise asyncio.CancelledError
-        if result.status is not OperationStatus.SUCCEEDED or result.value is None:
+        snapshot = await self._read_snapshot(target.path, snapshot_cache)
+        if snapshot is None:
             return None
-        snapshot = result.value
         digest = snapshot.sha256 or hashlib.sha256(snapshot.content.encode("utf-8")).hexdigest()
         if digest == target.sha256:
             return None
@@ -194,13 +205,11 @@ class RuntimeAuthoringReferences:
         match: SearchMatch,
         *,
         term: str,
+        snapshot_cache: dict[str, TextSnapshot | None],
     ) -> AuthoringReference | None:
-        result = await self._tools.read_text(match.path, self._controls)
-        if result.status is OperationStatus.CANCELLED:
-            raise asyncio.CancelledError
-        if result.status is not OperationStatus.SUCCEEDED or result.value is None:
+        snapshot = await self._read_snapshot(match.path, snapshot_cache)
+        if snapshot is None:
             return None
-        snapshot = result.value
         digest = snapshot.sha256 or hashlib.sha256(snapshot.content.encode("utf-8")).hexdigest()
         origin, revision = self._tools.source_provenance(snapshot.path)
         start, end, content, clipped = _window(snapshot.content, match.line, term)
@@ -221,6 +230,25 @@ class RuntimeAuthoringReferences:
             f"project-local source matched {term!r}",
             clipped,
         )
+
+    async def _read_snapshot(
+        self,
+        path: SourcePath,
+        cache: dict[str, TextSnapshot | None],
+    ) -> TextSnapshot | None:
+        key = path.value
+        if key in cache:
+            return cache[key]
+        result = await self._tools.read_text(path, self._controls)
+        if result.status is OperationStatus.CANCELLED:
+            raise asyncio.CancelledError
+        snapshot = (
+            result.value
+            if result.status is OperationStatus.SUCCEEDED and result.value is not None
+            else None
+        )
+        cache[key] = snapshot
+        return snapshot
 
     def _record(self, bundle: AuthoringReferenceBundle, *, stage: str) -> None:
         if self._state_path is None:
@@ -264,12 +292,10 @@ def authoring_reference_report_payload(evidence_root: Path) -> dict[str, object]
     }
 
 
-def _search_terms(goal: str, plan: Plan) -> tuple[str, ...]:
-    pieces = [goal, plan.rationale]
-    pieces.extend(item.summary for item in plan.implementation_steps)
+def _search_terms(goal: str, search_texts: tuple[str, ...]) -> tuple[str, ...]:
     result: list[str] = []
     seen: set[str] = set()
-    for piece in pieces:
+    for piece in (*search_texts, goal):
         for term in _WORD.findall(piece):
             folded = term.casefold()
             if folded in seen:
@@ -416,7 +442,10 @@ def _select_bounded(
         selected.append(item)
         seen_windows.add(window)
         used_chars += len(item.content)
-    if len(selected) < len({(item[1].path.value, item[1].line_start, item[1].line_end) for item in ordered}):
+    unique_count = len(
+        {(item[1].path.value, item[1].line_start, item[1].line_end) for item in ordered}
+    )
+    if len(selected) < unique_count:
         truncated = True
     return AuthoringReferenceBundle(tuple(selected), truncated)
 
@@ -440,6 +469,7 @@ def _load_state(path: Path) -> dict[str, object]:
     runs = raw.get("runs")
     if not isinstance(runs, list) or len(runs) > 16:
         raise RuntimeError("authoring reference telemetry runs are invalid")
+    valid_stages = {stage.value for stage in AuthoringReferenceStage}
     for item in runs:
         if not isinstance(item, dict):
             raise RuntimeError("authoring reference telemetry run is invalid")
@@ -455,7 +485,7 @@ def _load_state(path: Path) -> dict[str, object]:
         }
         if set(item) != expected:
             raise RuntimeError("authoring reference telemetry run schema is invalid")
-        if not isinstance(item["stage"], str):
+        if item["stage"] not in valid_stages:
             raise RuntimeError("authoring reference telemetry stage is invalid")
         for key in ("reference_ids", "categories", "layers"):
             if not isinstance(item[key], list) or any(

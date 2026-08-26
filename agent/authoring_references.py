@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 from dataclasses import dataclass
 from enum import StrEnum
@@ -8,11 +9,14 @@ from typing import Protocol
 from tools.model import ContextSegment, ContextSegmentKind
 from tools.onec import SourcePath
 
-from ._planner_types import Plan
-
 MAX_AUTHORING_REFERENCE_CHARS = 12_000
 MAX_AUTHORING_REFERENCES = 5
 MAX_ONE_AUTHORING_REFERENCE_CHARS = 3_500
+
+
+class AuthoringReferenceStage(StrEnum):
+    INITIAL = "initial-authoring"
+    REPAIR = "source-corrective-repair"
 
 
 class AuthoringReferenceCategory(StrEnum):
@@ -78,10 +82,8 @@ class AuthoringReferenceBundle:
         ids = [item.reference_id for item in self.references]
         if len(ids) != len(set(ids)):
             raise ValueError("authoring reference bundle contains duplicate ids")
-        paths_and_ranges = [
-            (item.path.value, item.line_start, item.line_end) for item in self.references
-        ]
-        if len(paths_and_ranges) != len(set(paths_and_ranges)):
+        windows = [(item.path.value, item.line_start, item.line_end) for item in self.references]
+        if len(windows) != len(set(windows)):
             raise ValueError("authoring reference bundle contains duplicate source windows")
         if self.context_chars > MAX_AUTHORING_REFERENCE_CHARS:
             raise ValueError("authoring reference bundle exceeds the context bound")
@@ -99,10 +101,63 @@ class AuthoringReferenceProvider(Protocol):
     async def collect(
         self,
         *,
+        stage: AuthoringReferenceStage,
         goal: str,
-        plan: Plan,
         targets: tuple[AuthoringReferenceTarget, ...],
+        search_texts: tuple[str, ...] = (),
+        max_chars: int = MAX_AUTHORING_REFERENCE_CHARS,
     ) -> AuthoringReferenceBundle: ...
+
+
+def bound_reference_bundle(
+    bundle: AuthoringReferenceBundle,
+    *,
+    max_chars: int,
+) -> AuthoringReferenceBundle:
+    if max_chars < 0:
+        raise ValueError("authoring reference max_chars cannot be negative")
+    if bundle.context_chars <= max_chars:
+        return bundle
+    if max_chars == 0:
+        return AuthoringReferenceBundle((), bool(bundle.references) or bundle.truncated)
+    selected: list[AuthoringReference] = []
+    used = 0
+    for item in bundle.references:
+        remaining = max_chars - used
+        if remaining <= 0:
+            break
+        content = item.content[:remaining]
+        if not content:
+            break
+        clipped = len(content) < len(item.content)
+        line_end = item.line_end
+        if clipped:
+            visible_lines = max(1, content.count("\n") + 1)
+            line_end = min(item.line_end, item.line_start + visible_lines - 1)
+        reference_id = item.reference_id
+        if clipped:
+            payload = (
+                f"{item.path.value}\n{item.sha256}\n{item.line_start}:{line_end}\n{content}"
+            ).encode("utf-8")
+            reference_id = "style-ref:" + hashlib.sha256(payload).hexdigest()[:24]
+        selected.append(
+            AuthoringReference(
+                reference_id,
+                item.category,
+                item.path,
+                item.source_layer,
+                item.source_origin,
+                item.source_revision,
+                item.sha256,
+                item.line_start,
+                line_end,
+                content,
+                item.reason,
+                item.truncated or clipped,
+            )
+        )
+        used += len(content)
+    return AuthoringReferenceBundle(tuple(selected), True)
 
 
 def reference_context_segment(
@@ -149,6 +204,8 @@ __all__ = [
     "AuthoringReferenceBundle",
     "AuthoringReferenceCategory",
     "AuthoringReferenceProvider",
+    "AuthoringReferenceStage",
     "AuthoringReferenceTarget",
+    "bound_reference_bundle",
     "reference_context_segment",
 ]
