@@ -79,10 +79,15 @@ async def test_initial_authoring_returns_hash_bound_authorized_edit_from_compact
         }
     ]
     assert OTHER.value not in state_segment.content
+    assert request.output_schema is not None
     schema = request.output_schema.to_json_schema()
-    patch_item = schema["properties"]["patches"]["items"]
-    assert "content" not in patch_item["properties"]
-    assert patch_item["properties"]["operations"]["maxItems"] == 12
+    properties = cast(dict[str, object], schema["properties"])
+    patches = cast(dict[str, object], properties["patches"])
+    patch_item = cast(dict[str, object], patches["items"])
+    patch_properties = cast(dict[str, object], patch_item["properties"])
+    assert "content" not in patch_properties
+    operations = cast(dict[str, object], patch_properties["operations"])
+    assert operations["maxItems"] == 12
     assert request.budget.max_structured_output_chars == 65_536
 
 
@@ -128,9 +133,7 @@ async def test_initial_authoring_rejects_patch_outside_plan_authorized_paths() -
 @pytest.mark.asyncio
 async def test_initial_authoring_rejects_noop_patch_operation() -> None:
     state, plan = _state_and_plan()
-    model = ScriptedModel(
-        (ScriptedStep(response=_response(replacement=_OLD_LINE)),)
-    )
+    model = ScriptedModel((ScriptedStep(response=_response(replacement=_OLD_LINE)),))
 
     result = await InitialEditAuthor(model, cast(Workspace, FakeWorkspace())).author(state, plan)
 
