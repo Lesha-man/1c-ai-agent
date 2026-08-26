@@ -249,9 +249,9 @@ function Write-SanitizedFailureSummary {
     if ($CandidateCompleted) {
         $safeExitCode = [int]$CandidateExitCode
     }
-    $paidCalls = [int64]0
-    $paidInput = [int64]0
-    $paidOutput = [int64]0
+    $paidCalls = $null
+    $paidInput = $null
+    $paidOutput = $null
     if ([bool]$BrokerUsage.available) {
         $paidCalls = [int64]$BrokerUsage.dispatched_calls
         $paidInput = [int64]$BrokerUsage.charged_input_tokens
@@ -416,9 +416,9 @@ try {
     $env:ONEC_REALISTIC_CF_SHA256 = $cfHash
 
     $phase = "candidate-execution"
-    $candidateStarted = $true
     Push-Location $candidate
     try {
+        $candidateStarted = $true
         & python .\scripts\run-realistic-benchmark.py `
             --config $config `
             --source-checkout $sourceRoot `
