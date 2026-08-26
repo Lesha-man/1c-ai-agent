@@ -1,6 +1,11 @@
 from __future__ import annotations
 
+import os
+import shutil
+import subprocess
 from pathlib import Path
+
+import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
 RUNNER = ROOT / "scripts" / "ci" / "run-private-realistic-paid.ps1"
@@ -37,6 +42,40 @@ def _quoted_mapping(block: str) -> dict[str, str]:
         assert separator and code.endswith('"')
         pairs[message[1:]] = code[:-1]
     return pairs
+
+
+def test_paid_runner_parses_with_available_powershell() -> None:
+    powershell = shutil.which("powershell") or shutil.which("pwsh")
+    if powershell is None:
+        pytest.skip("PowerShell parser is unavailable")
+    environment = dict(os.environ)
+    environment["ONEC_PAID_RUNNER_PARSE_PATH"] = str(RUNNER)
+    command = r"""
+$tokens = $null
+$errors = $null
+[System.Management.Automation.Language.Parser]::ParseFile(
+    $env:ONEC_PAID_RUNNER_PARSE_PATH,
+    [ref]$tokens,
+    [ref]$errors
+) | Out-Null
+if ($errors.Count -ne 0) {
+    foreach ($item in $errors) {
+        Write-Error $item.Message
+    }
+    exit 1
+}
+"""
+    result = subprocess.run(
+        [powershell, "-NoProfile", "-NonInteractive", "-Command", command],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        env=environment,
+        timeout=30,
+        check=False,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
 
 
 def test_trusted_failure_messages_map_only_to_allowlisted_codes() -> None:
