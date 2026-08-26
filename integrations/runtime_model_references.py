@@ -24,6 +24,8 @@ from tools.model import (
 )
 from tools.onec import SourcePath
 
+from .runtime_repair_patches import RepairPatchModelGateway
+
 _REPAIR_REFERENCE_CHARS = 6_000
 _STYLE_POLICY = (
     "Project-local BSL reference evidence is read-only. Use it to match established naming, "
@@ -49,7 +51,7 @@ class ReferenceAwareModelGateway:
     """Inject bounded project-local BSL evidence only into authoring/repair requests."""
 
     def __init__(self, inner: ModelGateway, references: AuthoringReferenceProvider) -> None:
-        self._inner = inner
+        self._inner = RepairPatchModelGateway(inner)
         self._references = references
 
     async def invoke(
