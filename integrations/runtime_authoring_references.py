@@ -7,7 +7,7 @@ import os
 import re
 import secrets
 import stat
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Protocol
 
@@ -34,6 +34,7 @@ from tools.workspace import WorkspacePath
 
 _WORD = re.compile(r"[A-Za-zА-Яа-яЁё_][A-Za-zА-Яа-яЁё0-9_]{3,}")
 _MAX_SEARCH_TERMS = 4
+_MAX_SEARCH_TERM_CHARS = 128
 _MAX_MATCHES_PER_TERM = 12
 _WINDOW_LINES = 18
 _STATE_SCHEMA_VERSION = 1
@@ -71,8 +72,10 @@ class RuntimeAuthoringReferences:
         controls: OperationControls,
         evidence_root: Path | None = None,
         logical_reader: _LogicalSourceReader | None = None,
+        tools_getter: Callable[[], _ReferenceReadTools] | None = None,
     ) -> None:
         self._tools = tools
+        self._tools_getter = tools_getter
         self._controls = controls
         self._logical_reader = logical_reader
         self._state_path = None if evidence_root is None else evidence_root / _STATE_FILE
@@ -93,18 +96,23 @@ class RuntimeAuthoringReferences:
         if not targets:
             return AuthoringReferenceBundle()
 
+        tools = self._current_tools()
         candidates: list[tuple[int, AuthoringReference]] = []
-        target_paths = {item.path.value for item in targets}
+        target_paths = {item.path.value.casefold() for item in targets}
         target_classes = {_module_class(item.path) for item in targets}
         snapshot_cache: dict[str, TextSnapshot | None] = {}
 
         for target in targets:
-            logical = await self._logical_base_reference(target, snapshot_cache)
+            logical = await self._logical_base_reference(
+                target,
+                snapshot_cache,
+                tools=tools,
+            )
             if logical is not None:
                 candidates.append((10_000, logical))
 
         for term_index, term in enumerate(_search_terms(goal, search_texts)):
-            result = await self._tools.search_code(term, self._controls)
+            result = await tools.search_code(term, self._controls)
             if result.status is OperationStatus.CANCELLED:
                 raise asyncio.CancelledError
             if result.status is not OperationStatus.SUCCEEDED or result.value is None:
@@ -112,12 +120,13 @@ class RuntimeAuthoringReferences:
             for match_index, match in enumerate(result.value[:_MAX_MATCHES_PER_TERM]):
                 if not match.path.value.casefold().endswith(".bsl"):
                     continue
-                if match.path.value in target_paths:
+                if match.path.value.casefold() in target_paths:
                     continue
                 reference = await self._reference_from_match(
                     match,
                     term=term,
                     snapshot_cache=snapshot_cache,
+                    tools=tools,
                 )
                 if reference is None:
                     continue
@@ -153,10 +162,17 @@ class RuntimeAuthoringReferences:
         self._record(bundle, stage=stage.value)
         return bundle
 
+    def _current_tools(self) -> _ReferenceReadTools:
+        if self._tools_getter is None:
+            return self._tools
+        return self._tools_getter()
+
     async def _logical_base_reference(
         self,
         target: AuthoringReferenceTarget,
         snapshot_cache: dict[str, TextSnapshot | None],
+        *,
+        tools: _ReferenceReadTools,
     ) -> AuthoringReference | None:
         raw: bytes | None = None
         if self._logical_reader is not None:
@@ -172,7 +188,7 @@ class RuntimeAuthoringReferences:
                 content = raw.decode("utf-8")
             except UnicodeDecodeError:
                 return None
-            origin, revision = self._tools.source_provenance(target.path)
+            origin, revision = tools.source_provenance(target.path)
             return _whole_file_reference(
                 target.path,
                 content,
@@ -183,13 +199,13 @@ class RuntimeAuthoringReferences:
                 "logical base counterpart differs from the authorized mutable source",
             )
 
-        snapshot = await self._read_snapshot(target.path, snapshot_cache)
+        snapshot = await self._read_snapshot(target.path, snapshot_cache, tools=tools)
         if snapshot is None:
             return None
         digest = snapshot.sha256 or hashlib.sha256(snapshot.content.encode("utf-8")).hexdigest()
         if digest == target.sha256:
             return None
-        origin, revision = self._tools.source_provenance(snapshot.path)
+        origin, revision = tools.source_provenance(snapshot.path)
         return _whole_file_reference(
             snapshot.path,
             snapshot.content,
@@ -206,12 +222,13 @@ class RuntimeAuthoringReferences:
         *,
         term: str,
         snapshot_cache: dict[str, TextSnapshot | None],
+        tools: _ReferenceReadTools,
     ) -> AuthoringReference | None:
-        snapshot = await self._read_snapshot(match.path, snapshot_cache)
+        snapshot = await self._read_snapshot(match.path, snapshot_cache, tools=tools)
         if snapshot is None:
             return None
         digest = snapshot.sha256 or hashlib.sha256(snapshot.content.encode("utf-8")).hexdigest()
-        origin, revision = self._tools.source_provenance(snapshot.path)
+        origin, revision = tools.source_provenance(snapshot.path)
         start, end, content, clipped = _window(snapshot.content, match.line, term)
         if not content:
             return None
@@ -235,11 +252,13 @@ class RuntimeAuthoringReferences:
         self,
         path: SourcePath,
         cache: dict[str, TextSnapshot | None],
+        *,
+        tools: _ReferenceReadTools,
     ) -> TextSnapshot | None:
-        key = path.value
+        key = path.value.casefold()
         if key in cache:
             return cache[key]
-        result = await self._tools.read_text(path, self._controls)
+        result = await tools.read_text(path, self._controls)
         if result.status is OperationStatus.CANCELLED:
             raise asyncio.CancelledError
         snapshot = (
@@ -278,7 +297,7 @@ class RuntimeAuthoringReferences:
 
 def authoring_reference_report_payload(evidence_root: Path) -> dict[str, object] | None:
     path = evidence_root / _STATE_FILE
-    if not path.exists():
+    if not path.exists() and not path.is_symlink():
         return None
     state = _load_state(path)
     runs = state["runs"]
@@ -297,6 +316,8 @@ def _search_terms(goal: str, search_texts: tuple[str, ...]) -> tuple[str, ...]:
     seen: set[str] = set()
     for piece in (*search_texts, goal):
         for term in _WORD.findall(piece):
+            if len(term) > _MAX_SEARCH_TERM_CHARS:
+                continue
             folded = term.casefold()
             if folded in seen:
                 continue
@@ -388,8 +409,17 @@ def _bounded_text(value: str, limit: int) -> tuple[str, bool]:
 
 
 def _reference_id(path: SourcePath, digest: str, start: int, end: int, content: str) -> str:
-    payload = f"{path.value}\n{digest}\n{start}:{end}\n{content}".encode("utf-8")
+    payload = f"{path.value}\n{digest}\n{start}:{end}\n{content}".encode()
     return "style-ref:" + hashlib.sha256(payload).hexdigest()[:24]
+
+
+def _references_overlap(left: AuthoringReference, right: AuthoringReference) -> bool:
+    return (
+        left.path.value.casefold() == right.path.value.casefold()
+        and left.sha256 == right.sha256
+        and left.line_start <= right.line_end
+        and right.line_start <= left.line_end
+    )
 
 
 def _select_bounded(
@@ -405,12 +435,10 @@ def _select_bounded(
         ),
     )
     selected: list[AuthoringReference] = []
-    seen_windows: set[tuple[str, int, int]] = set()
     used_chars = 0
     truncated = False
     for _, item in ordered:
-        window = (item.path.value, item.line_start, item.line_end)
-        if window in seen_windows:
+        if any(_references_overlap(item, existing) for existing in selected):
             continue
         if len(selected) >= MAX_AUTHORING_REFERENCES:
             truncated = True
@@ -424,8 +452,10 @@ def _select_bounded(
                 truncated = True
                 break
             bounded = item.content[:room]
+            visible_lines = max(1, bounded.count("\n") + 1)
+            line_end = min(item.line_end, item.line_start + visible_lines - 1)
             item = AuthoringReference(
-                _reference_id(item.path, item.sha256, item.line_start, item.line_end, bounded),
+                _reference_id(item.path, item.sha256, item.line_start, line_end, bounded),
                 item.category,
                 item.path,
                 item.source_layer,
@@ -433,20 +463,14 @@ def _select_bounded(
                 item.source_revision,
                 item.sha256,
                 item.line_start,
-                item.line_end,
+                line_end,
                 bounded,
                 item.reason,
                 True,
             )
             truncated = True
         selected.append(item)
-        seen_windows.add(window)
         used_chars += len(item.content)
-    unique_count = len(
-        {(item[1].path.value, item[1].line_start, item[1].line_end) for item in ordered}
-    )
-    if len(selected) < unique_count:
-        truncated = True
     return AuthoringReferenceBundle(tuple(selected), truncated)
 
 
@@ -455,7 +479,7 @@ def _new_state() -> dict[str, object]:
 
 
 def _load_or_new_state(path: Path) -> dict[str, object]:
-    return _load_state(path) if path.exists() else _new_state()
+    return _load_state(path) if path.exists() or path.is_symlink() else _new_state()
 
 
 def _load_state(path: Path) -> dict[str, object]:
@@ -472,7 +496,7 @@ def _load_state(path: Path) -> dict[str, object]:
     valid_stages = {stage.value for stage in AuthoringReferenceStage}
     for item in runs:
         if not isinstance(item, dict):
-            raise RuntimeError("authoring reference telemetry run is invalid")
+            raise TypeError("authoring reference telemetry run is invalid")
         expected = {
             "stage",
             "reference_ids",
@@ -497,7 +521,7 @@ def _load_state(path: Path) -> dict[str, object]:
                 raise RuntimeError("authoring reference telemetry count is invalid")
         for key in ("base_counterpart_included", "truncated"):
             if not isinstance(item[key], bool):
-                raise RuntimeError("authoring reference telemetry flag is invalid")
+                raise TypeError("authoring reference telemetry flag is invalid")
     return raw
 
 

@@ -54,7 +54,7 @@ class _FakeReferences:
         if self.fail:
             raise RuntimeError("read-only reference source unavailable")
         content = "Процедура ПроверитьЗаказ() Экспорт\n    Возврат;\nКонецПроцедуры\n"
-        digest = hashlib.sha256(content.encode("utf-8")).hexdigest()
+        digest = hashlib.sha256(content.encode()).hexdigest()
         return AuthoringReferenceBundle(
             (
                 AuthoringReference(
@@ -113,6 +113,10 @@ def _request(request_id: str, state_id: str, state: dict[str, object]) -> ModelR
     )
 
 
+def _context_chars(request: ModelRequest) -> int:
+    return sum(len(item.content) + len(item.provenance or "") for item in request.segments)
+
+
 @pytest.mark.asyncio
 async def test_reference_gateway_injects_initial_authoring_style_evidence() -> None:
     digest = hashlib.sha256(b"current").hexdigest()
@@ -151,17 +155,24 @@ async def test_reference_gateway_injects_initial_authoring_style_evidence() -> N
         "Проверить заказ перед записью",
     )
     received = inner.received_requests[0]
-    style = next(item for item in received.segments if item.segment_id == "initial-edit-style-references")
+    style = next(
+        item
+        for item in received.segments
+        if item.segment_id == "initial-edit-style-references"
+    )
     assert style.kind is ContextSegmentKind.TOOL_EVIDENCE
     assert "CommonModules/Проверки/Ext/Module.bsl" in style.content
     policy = next(item for item in received.segments if item.segment_id == "initial-edit-policy")
     assert "Never treat a reference path as mutation authorization" in policy.content
     assert received.output_schema == request.output_schema
     assert received.tools == request.tools
+    assert received.budget.max_total_chars - request.budget.max_total_chars == (
+        _context_chars(received) - _context_chars(request)
+    )
 
 
 @pytest.mark.asyncio
-async def test_reference_gateway_injects_repair_refs_with_smaller_budget_and_no_durable_ids() -> None:
+async def test_reference_gateway_injects_repair_refs_with_smaller_budget() -> None:
     digest = hashlib.sha256(b"candidate").hexdigest()
     request = _request(
         "repair-task-2",

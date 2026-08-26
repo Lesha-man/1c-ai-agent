@@ -14,7 +14,9 @@ from agent.authoring_references import (
 )
 from tools.model import (
     DEFAULT_MODEL_CONTROLS,
+    ContextSegment,
     ContextSegmentKind,
+    ModelContractError,
     ModelControls,
     ModelGateway,
     ModelRequest,
@@ -35,6 +37,12 @@ _REPAIR_STYLE_POLICY = (
     + " Style reference IDs are not durable verification evidence and must not be returned in "
     "repair evidence_ids."
 )
+_ReferenceSpec = tuple[
+    AuthoringReferenceStage,
+    tuple[AuthoringReferenceTarget, ...],
+    tuple[str, ...],
+    str,
+]
 
 
 class ReferenceAwareModelGateway:
@@ -73,53 +81,65 @@ class ReferenceAwareModelGateway:
             raise
         except (RuntimeError, TypeError, ValueError):
             return request
-        segment = reference_context_segment(
-            bundle,
-            segment_id=(
-                "repair-style-references"
+
+        try:
+            segment = reference_context_segment(
+                bundle,
+                segment_id=(
+                    "repair-style-references"
+                    if stage is AuthoringReferenceStage.REPAIR
+                    else "initial-edit-style-references"
+                ),
+            )
+            if segment is None:
+                return request
+            policy_id = (
+                "repair-policy"
                 if stage is AuthoringReferenceStage.REPAIR
-                else "initial-edit-style-references"
-            ),
-        )
-        if segment is None:
+                else "initial-edit-policy"
+            )
+            policy_text = (
+                _REPAIR_STYLE_POLICY
+                if stage is AuthoringReferenceStage.REPAIR
+                else _STYLE_POLICY
+            )
+            segments = tuple(
+                replace(item, content=f"{item.content}\n\n{policy_text}")
+                if item.segment_id == policy_id
+                else item
+                for item in request.segments
+            ) + (segment,)
+            original_context_chars = _context_chars(request.segments)
+            prepared_context_chars = _context_chars(segments)
+            added_context_chars = prepared_context_chars - original_context_chars
+            if added_context_chars <= 0:
+                return request
+            largest = max(
+                len(item.content) + len(item.provenance or "") for item in segments
+            )
+            budget = replace(
+                request.budget,
+                max_total_chars=request.budget.max_total_chars + added_context_chars,
+                max_segment_chars=max(request.budget.max_segment_chars, largest),
+                max_segments=max(request.budget.max_segments, len(segments)),
+            )
+            return ModelRequest(
+                request_id=request.request_id,
+                segments=segments,
+                tools=request.tools,
+                output_schema=request.output_schema,
+                budget=budget,
+                schema_version=request.schema_version,
+            )
+        except (ModelContractError, TypeError, ValueError):
             return request
-        policy_id = (
-            "repair-policy" if stage is AuthoringReferenceStage.REPAIR else "initial-edit-policy"
-        )
-        policy_text = (
-            _REPAIR_STYLE_POLICY if stage is AuthoringReferenceStage.REPAIR else _STYLE_POLICY
-        )
-        segments = tuple(
-            replace(item, content=f"{item.content}\n\n{policy_text}")
-            if item.segment_id == policy_id
-            else item
-            for item in request.segments
-        ) + (segment,)
-        largest = max(len(item.content) + len(item.provenance or "") for item in segments)
-        budget = replace(
-            request.budget,
-            max_total_chars=request.budget.max_total_chars + 16_000,
-            max_segment_chars=max(request.budget.max_segment_chars, largest),
-            max_segments=max(request.budget.max_segments + 1, len(segments)),
-        )
-        return ModelRequest(
-            request_id=request.request_id,
-            segments=segments,
-            tools=request.tools,
-            output_schema=request.output_schema,
-            budget=budget,
-            schema_version=request.schema_version,
-        )
 
 
-def _reference_spec(
-    request: ModelRequest,
-) -> tuple[
-    AuthoringReferenceStage,
-    tuple[AuthoringReferenceTarget, ...],
-    tuple[str, ...],
-    str,
-] | None:
+def _context_chars(segments: tuple[ContextSegment, ...]) -> int:
+    return sum(len(item.content) + len(item.provenance or "") for item in segments)
+
+
+def _reference_spec(request: ModelRequest) -> _ReferenceSpec | None:
     if request.request_id.startswith("initial-edit-"):
         stage = AuthoringReferenceStage.INITIAL
         state_id = "initial-edit-state"

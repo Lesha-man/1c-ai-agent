@@ -395,13 +395,16 @@ def _attach_runtime_authoring_references(session: _base.LocalRuntimeSession) -> 
     if not hasattr(source_tools, "source_provenance"):
         raise LocalRuntimeError("configured effective source tools do not expose provenance")
     logical_reader = (
-        session.workspace if callable(getattr(session.workspace, "read_logical_bytes", None)) else None
+        session.workspace
+        if callable(getattr(session.workspace, "read_logical_bytes", None))
+        else None
     )
     references = RuntimeAuthoringReferences(
         cast(Any, source_tools),
         controls=session.config.runtime_controls.operation,
         evidence_root=session.paths.task_dir / "evidence",
         logical_reader=cast(Any, logical_reader),
+        tools_getter=lambda: cast(Any, session.recovery.mcp),
     )
     authoring_owner = _authoring_model_owner(session.runner._authoring)
     authoring_model = getattr(authoring_owner, "_model", None)
@@ -554,7 +557,7 @@ def _attach_authoring_reference_report(
 ) -> None:
     try:
         report = authoring_reference_report_payload(session.paths.task_dir / "evidence")
-    except RuntimeError:
+    except (RuntimeError, TypeError):
         payload["project_local_authoring_references"] = {
             "schema_version": 1,
             "reporting_error": _AUTHORING_REFERENCE_REPORT_ERROR,

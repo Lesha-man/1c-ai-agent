@@ -12,6 +12,11 @@ from tools.onec import SourcePath
 MAX_AUTHORING_REFERENCE_CHARS = 12_000
 MAX_AUTHORING_REFERENCES = 5
 MAX_ONE_AUTHORING_REFERENCE_CHARS = 3_500
+_MAX_REFERENCE_ID_CHARS = 128
+_MAX_SOURCE_LAYER_CHARS = 256
+_MAX_SOURCE_ORIGIN_CHARS = 512
+_MAX_SOURCE_REVISION_CHARS = 512
+_MAX_REFERENCE_REASON_CHARS = 1_024
 
 
 class AuthoringReferenceStage(StrEnum):
@@ -55,10 +60,20 @@ class AuthoringReference:
     def __post_init__(self) -> None:
         if not self.reference_id.strip():
             raise ValueError("authoring reference id must be non-empty")
+        if len(self.reference_id) > _MAX_REFERENCE_ID_CHARS:
+            raise ValueError("authoring reference id exceeds the context bound")
         if not self.source_layer.strip() or not self.source_origin.strip():
             raise ValueError("authoring reference source provenance must be explicit")
+        if len(self.source_layer) > _MAX_SOURCE_LAYER_CHARS:
+            raise ValueError("authoring reference source layer exceeds the context bound")
+        if len(self.source_origin) > _MAX_SOURCE_ORIGIN_CHARS:
+            raise ValueError("authoring reference source origin exceeds the context bound")
         if not self.source_revision.strip() or not self.reason.strip():
             raise ValueError("authoring reference revision/reason must be explicit")
+        if len(self.source_revision) > _MAX_SOURCE_REVISION_CHARS:
+            raise ValueError("authoring reference source revision exceeds the context bound")
+        if len(self.reason) > _MAX_REFERENCE_REASON_CHARS:
+            raise ValueError("authoring reference reason exceeds the context bound")
         digest = self.sha256.lower()
         if len(digest) != 64 or any(char not in "0123456789abcdef" for char in digest):
             raise ValueError("authoring reference requires a SHA-256 digest")
@@ -82,7 +97,10 @@ class AuthoringReferenceBundle:
         ids = [item.reference_id for item in self.references]
         if len(ids) != len(set(ids)):
             raise ValueError("authoring reference bundle contains duplicate ids")
-        windows = [(item.path.value, item.line_start, item.line_end) for item in self.references]
+        windows = [
+            (item.path.value.casefold(), item.sha256, item.line_start, item.line_end)
+            for item in self.references
+        ]
         if len(windows) != len(set(windows)):
             raise ValueError("authoring reference bundle contains duplicate source windows")
         if self.context_chars > MAX_AUTHORING_REFERENCE_CHARS:
@@ -116,18 +134,22 @@ def bound_reference_bundle(
 ) -> AuthoringReferenceBundle:
     if max_chars < 0:
         raise ValueError("authoring reference max_chars cannot be negative")
-    if bundle.context_chars <= max_chars:
-        return bundle
     if max_chars == 0:
         return AuthoringReferenceBundle((), bool(bundle.references) or bundle.truncated)
+
     selected: list[AuthoringReference] = []
     used = 0
+    truncated = bundle.truncated
     for item in bundle.references:
+        if any(_windows_overlap(item, existing) for existing in selected):
+            continue
         remaining = max_chars - used
         if remaining <= 0:
+            truncated = True
             break
         content = item.content[:remaining]
         if not content:
+            truncated = True
             break
         clipped = len(content) < len(item.content)
         line_end = item.line_end
@@ -138,7 +160,7 @@ def bound_reference_bundle(
         if clipped:
             payload = (
                 f"{item.path.value}\n{item.sha256}\n{item.line_start}:{line_end}\n{content}"
-            ).encode("utf-8")
+            ).encode()
             reference_id = "style-ref:" + hashlib.sha256(payload).hexdigest()[:24]
         selected.append(
             AuthoringReference(
@@ -157,7 +179,19 @@ def bound_reference_bundle(
             )
         )
         used += len(content)
-    return AuthoringReferenceBundle(tuple(selected), True)
+        if clipped:
+            truncated = True
+            break
+    return AuthoringReferenceBundle(tuple(selected), truncated)
+
+
+def _windows_overlap(left: AuthoringReference, right: AuthoringReference) -> bool:
+    return (
+        left.path.value.casefold() == right.path.value.casefold()
+        and left.sha256 == right.sha256
+        and left.line_start <= right.line_end
+        and right.line_start <= left.line_end
+    )
 
 
 def reference_context_segment(
@@ -197,8 +231,8 @@ def reference_context_segment(
 
 
 __all__ = [
-    "MAX_AUTHORING_REFERENCE_CHARS",
     "MAX_AUTHORING_REFERENCES",
+    "MAX_AUTHORING_REFERENCE_CHARS",
     "MAX_ONE_AUTHORING_REFERENCE_CHARS",
     "AuthoringReference",
     "AuthoringReferenceBundle",

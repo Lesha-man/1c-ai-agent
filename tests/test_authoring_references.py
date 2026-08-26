@@ -82,7 +82,7 @@ def _snapshot(path: str, content: str) -> TextSnapshot:
     return TextSnapshot(
         SourcePath(path),
         content,
-        hashlib.sha256(content.encode("utf-8")).hexdigest(),
+        hashlib.sha256(content.encode()).hexdigest(),
     )
 
 
@@ -91,7 +91,7 @@ async def test_runtime_authoring_references_prioritize_logical_base_and_same_mod
     tmp_path: Path,
 ) -> None:
     target_path = SourcePath("Catalogs/Order/Ext/ObjectModule.bsl")
-    target_content = "&Перед(\"ПередЗаписью\")\nПроцедура Изменение(Отказ)\nКонецПроцедуры\n"
+    target_content = '&Перед("ПередЗаписью")\nПроцедура Изменение(Отказ)\nКонецПроцедуры\n'
     base_content = (
         "#Область Проверки\n"
         "Процедура ПередЗаписью(Отказ)\n"
@@ -104,11 +104,7 @@ async def test_runtime_authoring_references_prioritize_logical_base_and_same_mod
         "    ПроверкиСервер.ПроверитьСчет(ЭтотОбъект, Отказ);\n"
         "КонецПроцедуры\n"
     )
-    helper = (
-        "Процедура ПроверитьЗаказ(Объект, Отказ) Экспорт\n"
-        "    // project helper\n"
-        "КонецПроцедуры\n"
-    )
+    helper = "Процедура ПроверитьЗаказ(Объект, Отказ) Экспорт\n    // project helper\nКонецПроцедуры\n"
     snapshots = {
         target_path.value: _snapshot(target_path.value, base_content),
         "CommonModules/ПроверкиСервер/Ext/Module.bsl": _snapshot(
@@ -138,7 +134,7 @@ async def test_runtime_authoring_references_prioritize_logical_base_and_same_mod
         targets=(
             AuthoringReferenceTarget(
                 target_path,
-                hashlib.sha256(target_content.encode("utf-8")).hexdigest(),
+                hashlib.sha256(target_content.encode()).hexdigest(),
             ),
         ),
     )
@@ -157,7 +153,10 @@ async def test_runtime_authoring_references_prioritize_logical_base_and_same_mod
         if item.path.value == "CommonModules/ПроверкиСервер/Ext/Module.bsl"
     )
     assert analogous_index < helper_index
-    assert bundle.references[analogous_index].category is AuthoringReferenceCategory.ANALOGOUS_MODULE
+    assert (
+        bundle.references[analogous_index].category
+        is AuthoringReferenceCategory.ANALOGOUS_MODULE
+    )
     assert bundle.references[helper_index].category is AuthoringReferenceCategory.PROJECT_USAGE
     assert len({item.reference_id for item in bundle.references}) == len(bundle.references)
     assert bundle.context_chars <= MAX_AUTHORING_REFERENCE_CHARS
@@ -211,7 +210,7 @@ async def test_runtime_authoring_references_deduplicate_overlapping_search_match
 async def test_repair_reference_budget_is_applied_before_telemetry(tmp_path: Path) -> None:
     target = SourcePath("CommonModules/Target/Ext/Module.bsl")
     reference = SourcePath("CommonModules/Large/Ext/Module.bsl")
-    large = "Процедура ОченьДлинная()\n" + ("    Сообщить(\"пример\");\n" * 500) + "КонецПроцедуры\n"
+    large = "Процедура ОченьДлинная()\n" + ('    Сообщить("пример");\n' * 500) + "КонецПроцедуры\n"
     snapshots = {
         target.value: _snapshot(target.value, "same target"),
         reference.value: _snapshot(reference.value, large),
@@ -255,7 +254,7 @@ async def test_repair_reference_budget_is_applied_before_telemetry(tmp_path: Pat
 def test_reference_context_segment_is_separate_read_only_tool_evidence() -> None:
     path = SourcePath("CommonModules/Helper/Ext/Module.bsl")
     content = "Процедура Помощник() Экспорт\nКонецПроцедуры\n"
-    digest = hashlib.sha256(content.encode("utf-8")).hexdigest()
+    digest = hashlib.sha256(content.encode()).hexdigest()
     bundle = AuthoringReferenceBundle(
         (
             AuthoringReference(
