@@ -247,15 +247,13 @@ def test_failure_and_cleanup_paths_persist_summary_before_public_throw() -> None
 
     assert first_summary < first_throw < cleanup_phase < cleanup_summary < cleanup_throw
     assert "-CleanupIntegrityPassed ($null -eq $cleanupFailure)" in failure_path
-    assert '-CleanupIntegrityPassed $false' in failure_path
+    assert "-CleanupIntegrityPassed $false" in failure_path
 
 
 def test_existing_workflow_uploads_the_failure_shaped_sanitized_summary() -> None:
     workflow = WORKFLOW.read_text(encoding="utf-8")
     assert "if: always()" in workflow
     assert 'Join-Path $env:PRIVATE_REALISTIC_EVIDENCE "trusted-realistic-summary.json"' in workflow
-    assert (
-        "path: ${{ env.PRIVATE_REALISTIC_EVIDENCE }}/trusted-realistic-summary.json" in workflow
-    )
+    assert "path: ${{ env.PRIVATE_REALISTIC_EVIDENCE }}/trusted-realistic-summary.json" in workflow
     assert "if-no-files-found: warn" in workflow
     assert "needs.realistic.result == 'success'" in workflow
