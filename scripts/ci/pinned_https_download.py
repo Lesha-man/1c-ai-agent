@@ -7,11 +7,13 @@ import secrets
 import ssl
 import stat
 import urllib.request
+from math import isfinite
 from pathlib import Path
 from urllib.parse import urlsplit
 
 _CHUNK_BYTES = 1024 * 1024
 _MAX_DOWNLOAD_BYTES = 512 * 1024 * 1024
+_MAX_TIMEOUT_SECONDS = 600.0
 _USER_AGENT = "onec-ai-agent-enterprise-bootstrap"
 
 
@@ -60,8 +62,12 @@ def download_pinned_https(
 ) -> None:
     _require_https(url)
     expected = _normalized_sha256(expected_sha256)
-    if timeout_seconds <= 0:
-        raise ValueError("pinned download timeout must be positive")
+    if (
+        not isfinite(timeout_seconds)
+        or timeout_seconds <= 0
+        or timeout_seconds > _MAX_TIMEOUT_SECONDS
+    ):
+        raise ValueError("pinned download timeout is outside the repository bound")
     _require_safe_destination(destination)
 
     temporary = destination.parent / f".{destination.name}.{secrets.token_hex(8)}.tmp"
@@ -88,7 +94,7 @@ def download_pinned_https(
             raise ValueError("pinned download is empty")
         if digest.hexdigest() != expected:
             raise ValueError("pinned download checksum mismatch")
-        os.replace(temporary, destination)
+        os.link(temporary, destination)
     finally:
         temporary.unlink(missing_ok=True)
 
