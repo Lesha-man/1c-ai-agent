@@ -30,6 +30,32 @@ $AllowedCategories = @(
     "upstream-tool",
     "benchmark-environment"
 )
+$AllowedBrokerStopReasons = @(
+    "max-model-turns",
+    "max-paid-input-tokens",
+    "max-paid-output-tokens",
+    "request-input-reservation-exceeds-budget",
+    "provider-output-limit-exceeds-reservation"
+)
+$FailureDiagnosticCodes = @{
+    "Trusted paid-budget broker exited during startup." = "broker-startup-exit"
+    "Timed out starting trusted paid-budget broker." = "broker-startup-timeout"
+    "Trusted broker returned an invalid loopback endpoint." = "broker-endpoint-invalid"
+    "Candidate realistic benchmark did not produce its machine report." = "candidate-report-missing"
+    "Candidate report product commit differs from the trusted SHA." = "candidate-product-sha-mismatch"
+    "Candidate report source profile differs from trusted private source." = "candidate-source-profile-mismatch"
+    "Candidate report CF hash differs from trusted private source." = "candidate-cf-hash-mismatch"
+    "Private realistic benchmark must score 5..10 tasks." = "candidate-task-count-invalid"
+    "Candidate realistic benchmark terminated unexpectedly." = "candidate-unexpected-exit"
+    "Candidate benchmark exit code disagrees with harness_passed." = "candidate-exit-report-mismatch"
+    "Trusted paid-budget broker limits differ from requested limits." = "broker-limit-mismatch"
+    "Candidate paid-budget report differs from trusted limits." = "candidate-budget-limit-mismatch"
+    "Candidate model dispatch count differs from trusted transport count." = "candidate-dispatch-count-mismatch"
+    "Trusted paid-budget broker exceeded a hard limit." = "broker-hard-limit-exceeded"
+    "Candidate follow-up task id is unsafe." = "candidate-follow-up-id-invalid"
+    "Candidate follow-up category is unsupported." = "candidate-follow-up-category-invalid"
+    "Candidate follow-up list exceeds the task bound." = "candidate-follow-up-count-invalid"
+}
 
 function Get-FullPath {
     param([string]$Path, [string]$Label)
@@ -126,6 +152,41 @@ function Remove-OwnedPreparedRun {
     }
     [void](Get-TreeFingerprint $run)
     Remove-Item -LiteralPath $run -Recurse -Force -ErrorAction Stop
+}
+
+function Write-SanitizedFailureDiagnostic {
+    param($Failure, $ProxyState)
+    $message = ""
+    if ($null -ne $Failure -and $null -ne $Failure.Exception) {
+        $message = [string]$Failure.Exception.Message
+    }
+    $code = "trusted-validation-failure"
+    if ($FailureDiagnosticCodes.ContainsKey($message)) {
+        $code = [string]$FailureDiagnosticCodes[$message]
+    }
+    Write-Host "Paid benchmark diagnostic: code=$code"
+
+    if ($null -eq $ProxyState) {
+        Write-Host "Paid benchmark broker usage: unavailable"
+        return
+    }
+    try {
+        $calls = [int64]$ProxyState.dispatched_calls
+        $prevented = [int64]$ProxyState.prevented_calls
+        $inputTokens = [int64]$ProxyState.charged.input_tokens
+        $outputTokens = [int64]$ProxyState.charged.output_tokens
+        $stopReason = [string]$ProxyState.stop_reason
+        if ($stopReason -notin $AllowedBrokerStopReasons) {
+            $stopReason = if ([string]::IsNullOrWhiteSpace($stopReason)) { "none" } else { "other" }
+        }
+        Write-Host (
+            "Paid benchmark broker usage: calls={0} prevented={1} charged_input={2} charged_output={3} stop_reason={4}" -f
+            $calls, $prevented, $inputTokens, $outputTokens, $stopReason
+        )
+    }
+    catch {
+        Write-Host "Paid benchmark broker usage: unavailable"
+    }
 }
 
 if ($ProductCommit -notmatch '^[0-9a-f]{40}$') {
@@ -428,6 +489,7 @@ finally {
 }
 
 if ($null -ne $failure) {
+    Write-SanitizedFailureDiagnostic $failure $proxyState
     throw "Private realistic paid benchmark failed trusted validation."
 }
 if ($null -ne $cleanupFailure) {
