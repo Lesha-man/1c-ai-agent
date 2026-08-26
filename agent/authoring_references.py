@@ -154,8 +154,10 @@ def bound_reference_bundle(
         clipped = len(content) < len(item.content)
         line_end = item.line_end
         if clipped:
-            visible_lines = max(1, content.count("\n") + 1)
-            line_end = min(item.line_end, item.line_start + visible_lines - 1)
+            line_end = min(
+                item.line_end,
+                item.line_start + _visible_line_count(content) - 1,
+            )
         reference_id = item.reference_id
         if clipped:
             payload = (
@@ -183,6 +185,10 @@ def bound_reference_bundle(
             truncated = True
             break
     return AuthoringReferenceBundle(tuple(selected), truncated)
+
+
+def _visible_line_count(content: str) -> int:
+    return max(1, content.count("\n") + (0 if content.endswith("\n") else 1))
 
 
 def _windows_overlap(left: AuthoringReference, right: AuthoringReference) -> bool:
