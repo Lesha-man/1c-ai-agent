@@ -90,12 +90,13 @@ class _CodeAwareSearchTools:
 
 
 def test_search_terms_prioritize_code_identifiers_over_leading_prose() -> None:
+    plan_text = (
+        "Использовать существующую проверку перед записью через "
+        "ПроверкиСервер.ПроверитьЗаказ(ЭтотОбъект)"
+    )
     terms = _search_terms(
         "Добавить проверку заказа",
-        (
-            "Использовать существующую проверку перед записью через "
-            "ПроверкиСервер.ПроверитьЗаказ(ЭтотОбъект)",
-        ),
+        (plan_text,),
     )
 
     assert terms[:2] == ("ПроверитьЗаказ", "ПроверкиСервер")
@@ -164,14 +165,15 @@ async def test_runtime_reference_lookup_reaches_helper_named_late_in_plan_text()
     )
     target_sha = tools.snapshots[tools.target.value].sha256
     assert target_sha is not None
+    plan_text = (
+        "Использовать существующую проверку перед записью через "
+        "ПроверкиСервер.ПроверитьЗаказ(ЭтотОбъект)"
+    )
 
     bundle = await provider.collect(
         stage=AuthoringReferenceStage.INITIAL,
         goal="Добавить проверку заказа",
-        search_texts=(
-            "Использовать существующую проверку перед записью через "
-            "ПроверкиСервер.ПроверитьЗаказ(ЭтотОбъект)",
-        ),
+        search_texts=(plan_text,),
         targets=(AuthoringReferenceTarget(tools.target, target_sha),),
     )
 
