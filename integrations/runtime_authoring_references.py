@@ -8,7 +8,7 @@ import re
 import secrets
 import stat
 from collections.abc import Callable, Mapping
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Protocol
 
@@ -125,9 +125,7 @@ class RuntimeAuthoringReferences:
                             raise asyncio.CancelledError
                         if result.status is not OperationStatus.SUCCEEDED or result.value is None:
                             continue
-                        for match_index, match in enumerate(
-                            result.value[:_MAX_MATCHES_PER_TERM]
-                        ):
+                        for match_index, match in enumerate(result.value[:_MAX_MATCHES_PER_TERM]):
                             if not match.path.value.casefold().endswith(".bsl"):
                                 continue
                             if match.path.value.casefold() in target_paths:
@@ -165,11 +163,7 @@ class RuntimeAuthoringReferences:
                                 + repr(term),
                                 reference.truncated,
                             )
-                            score = (
-                                (2_000 if same_class else 1_000)
-                                - term_index * 50
-                                - match_index
-                            )
+                            score = (2_000 if same_class else 1_000) - term_index * 50 - match_index
                             candidates.append((score, reference))
             except TimeoutError:
                 timed_out = True
@@ -321,9 +315,7 @@ def _reference_pass_timeout_seconds(controls: OperationControls) -> float:
     if controls.timeout_seconds is not None:
         remaining.append(controls.timeout_seconds)
     if controls.deadline is not None:
-        remaining.append(
-            (controls.deadline - datetime.now(timezone.utc)).total_seconds()
-        )
+        remaining.append((controls.deadline - datetime.now(UTC)).total_seconds())
     return max(0.0, min(remaining))
 
 
