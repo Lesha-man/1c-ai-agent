@@ -94,6 +94,7 @@ def download_pinned_https(
             raise ValueError("pinned download is empty")
         if digest.hexdigest() != expected:
             raise ValueError("pinned download checksum mismatch")
+        _require_safe_destination(destination)
         os.link(temporary, destination)
     finally:
         temporary.unlink(missing_ok=True)
