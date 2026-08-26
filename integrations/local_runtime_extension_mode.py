@@ -189,6 +189,9 @@ class LocalRuntimeSession(_base.LocalRuntimeSession):
                         "plan_revision": target.plan_revision,
                     }
                 ),
+                "extension_bindings": (
+                    [] if target is None else [item.to_dict() for item in target.extension_bindings]
+                ),
                 "diff_scopes": diff_scopes,
             }
         )
@@ -346,6 +349,7 @@ def _upgrade_session(
         session.store,
         mode=session.config.change_mode,
         allow_direct_fallback=session.config.allow_direct_fallback,
+        preexisting_extensions=session.config.preexisting_extensions,
     )
     base_orchestrator = cast(RepairOrchestrator, runner._orchestrator)
     extension_orchestrator = RepairOrchestrator(

@@ -19,7 +19,15 @@ from tests.executor_test_support import (
     _state_and_plan,
 )
 from tools.model import ModelFinishReason, RawModelResponse
-from tools.workspace import Workspace
+from tools.workspace import Workspace, WorkspacePath
+
+_LOGICAL_BASE = b"Procedure Calculation()\n    Result = 0;\nEndProcedure\n"
+
+
+class _LogicalContextWorkspace(FakeWorkspace):
+    def read_logical_bytes(self, path: WorkspacePath) -> bytes | None:
+        assert path == WorkspacePath(PATH.value)
+        return _LOGICAL_BASE
 
 
 def _response(
@@ -62,6 +70,50 @@ async def test_initial_authoring_returns_hash_bound_authorized_edit() -> None:
         }
     ]
     assert OTHER.value not in state_segment.content
+
+
+@pytest.mark.asyncio
+async def test_initial_authoring_includes_distinct_logical_base_as_read_only_context() -> None:
+    state, plan = _state_and_plan()
+    workspace = _LogicalContextWorkspace()
+    model = ScriptedModel((ScriptedStep(response=_response()),))
+
+    result = await InitialEditAuthor(model, cast(Workspace, workspace)).author(state, plan)
+
+    assert result.decision is InitialAuthoringDecision.SUCCEEDED
+    request = model.received_requests[0]
+    policy_segment = next(
+        item for item in request.segments if item.segment_id == "initial-edit-policy"
+    )
+    state_segment = next(
+        item for item in request.segments if item.segment_id == "initial-edit-state"
+    )
+    source = json.loads(state_segment.content)["authorized_sources"][0]
+    assert source == {
+        "path": PATH.value,
+        "sha256": hashlib.sha256(ORIGINAL).hexdigest(),
+        "content": ORIGINAL.decode("utf-8"),
+        "logical_base_sha256": hashlib.sha256(_LOGICAL_BASE).hexdigest(),
+        "logical_base_content": _LOGICAL_BASE.decode("utf-8"),
+    }
+    assert "read-only context only" in policy_segment.content
+    assert "never use logical_base_sha256 as writable authorization" in policy_segment.content
+
+
+@pytest.mark.asyncio
+async def test_logical_base_hash_cannot_authorize_writable_extension_edit() -> None:
+    state, plan = _state_and_plan()
+    model = ScriptedModel(
+        (ScriptedStep(response=_response(sha256=hashlib.sha256(_LOGICAL_BASE).hexdigest())),)
+    )
+
+    result = await InitialEditAuthor(
+        model,
+        cast(Workspace, _LogicalContextWorkspace()),
+    ).author(state, plan)
+
+    assert result.decision is InitialAuthoringDecision.BLOCKED
+    assert "stale or fabricated" in result.reason
 
 
 @pytest.mark.asyncio
