@@ -41,7 +41,7 @@ def test_stream_timeout_cleans_temporary_state_before_publication(
         return response
 
     monkeypatch.setattr(download, "monotonic", lambda: clock[0])
-    monkeypatch.setattr(download.urllib.request, "urlopen", urlopen)
+    monkeypatch.setattr("scripts.ci.pinned_https_download.urllib.request.urlopen", urlopen)
     destination = tmp_path / "artifact.zip"
 
     with pytest.raises(TimeoutError, match="exceeded timeout"):
