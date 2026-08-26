@@ -10,7 +10,15 @@ from agent.orchestrator import OrchestrationDecision, RepairOrchestrator
 from agent.retry import RetryController, _corrective_schema
 from integrations.llm import ScriptedModel, ScriptedStep
 from integrations.runtime_repair_patches import RepairPatchModelGateway
-from tests.executor_test_support import NOW, PATH, UPDATED, FakeWorkspace, _edit, _state_and_plan, _success_check
+from tests.executor_test_support import (
+    NOW,
+    PATH,
+    UPDATED,
+    FakeWorkspace,
+    _edit,
+    _state_and_plan,
+    _success_check,
+)
 from tests.test_acceptance_retry import REPAIRED, SequencedCheckTools, _failed_check
 from tools.model import (
     ContextBudget,
@@ -75,7 +83,12 @@ def _repair_request(content: str = UPDATED) -> ModelRequest:
 @pytest.mark.asyncio
 async def test_repair_patch_adapter_exposes_compact_schema_and_preserves_usage() -> None:
     digest = hashlib.sha256(UPDATED.encode("utf-8")).hexdigest()
-    usage = ModelUsage(input_tokens=100, output_tokens=12, total_tokens=112, cost_usd=0.01)
+    usage = ModelUsage(
+        input_tokens=100,
+        output_tokens=12,
+        total_tokens=112,
+        cost_usd=0.01,
+    )
     inner = ScriptedModel(
         (
             ScriptedStep(
@@ -109,7 +122,8 @@ async def test_repair_patch_adapter_exposes_compact_schema_and_preserves_usage()
     schema = provider_request.output_schema
     assert schema is not None
     expanded = schema.to_json_schema()
-    edits = cast(dict[str, object], cast(dict[str, object], expanded["properties"])["edits"])
+    properties = cast(dict[str, object], expanded["properties"])
+    edits = cast(dict[str, object], properties["edits"])
     item_schema = cast(dict[str, object], edits["items"])
     patch_properties = cast(dict[str, object], item_schema["properties"])
     assert set(patch_properties) == {"path", "expected_sha256", "operations"}
@@ -139,7 +153,7 @@ async def test_repair_patch_adapter_rejects_stale_patch_before_retry_controller(
 
 
 @pytest.mark.asyncio
-async def test_orchestrator_materializes_repair_patch_then_retests_existing_candidate_contract() -> None:
+async def test_orchestrator_retries_materialized_repair_patch() -> None:
     workspace = FakeWorkspace()
     tools = SequencedCheckTools(
         workspace,
