@@ -141,7 +141,7 @@ async def test_runtime_planner_efficiency_composes_with_golden_instrumentation()
 
     assert result.model_turns == 1
     assert telemetry.planner_model_turns == 1
-    assert len(model.requests) == 1
+    assert len(model.received_requests) == 1
     assert raw.mutations == []
     assert payload is not None
     assert payload["model_turns"] == 1
