@@ -4,8 +4,20 @@ import hashlib
 
 import pytest
 
-from agent.authoring_references import AuthoringReferenceStage, AuthoringReferenceTarget
-from integrations.runtime_authoring_references import RuntimeAuthoringReferences, _search_terms
+from agent.authoring_references import (
+    AuthoringReference,
+    AuthoringReferenceBundle,
+    AuthoringReferenceCategory,
+    AuthoringReferenceStage,
+    AuthoringReferenceTarget,
+    bound_reference_bundle,
+)
+from integrations.runtime_authoring_references import (
+    RuntimeAuthoringReferences,
+    _module_class,
+    _search_terms,
+    _window,
+)
 from tools.onec import (
     CapabilityName,
     OperationControls,
@@ -96,6 +108,51 @@ def test_search_terms_keep_stable_prose_fallback_without_code_signals() -> None:
     )
 
     assert terms == ("использовать", "существующую", "проверку", "перед")
+
+
+def test_module_class_normalizes_named_extension_prefix() -> None:
+    base = SourcePath("CommonModules/Checks/Ext/Module.bsl")
+    extension = SourcePath("Extensions/CustomerExt/CommonModules/Checks/Ext/Module.bsl")
+
+    assert _module_class(base) == "common-module"
+    assert _module_class(extension) == "common-module"
+
+
+def test_bound_reference_clip_keeps_exact_line_end_on_newline_boundary() -> None:
+    content = "one\ntwo\n"
+    path = SourcePath("CommonModules/Checks/Ext/Module.bsl")
+    digest = hashlib.sha256(content.encode()).hexdigest()
+    reference = AuthoringReference(
+        "style-ref:newline-boundary",
+        AuthoringReferenceCategory.PROJECT_USAGE,
+        path,
+        "base",
+        "fixture",
+        "revision",
+        digest,
+        10,
+        11,
+        content,
+        "newline-boundary regression",
+    )
+
+    bounded = bound_reference_bundle(AuthoringReferenceBundle((reference,)), max_chars=4)
+
+    assert bounded.references[0].content == "one\n"
+    assert bounded.references[0].line_start == 10
+    assert bounded.references[0].line_end == 10
+
+
+def test_runtime_window_clip_keeps_exact_line_end_on_newline_boundary() -> None:
+    first_line = "A" * 3_499 + "\n"
+    content = first_line + "second\n"
+
+    start, end, bounded, clipped = _window(content, 1, "A")
+
+    assert clipped is True
+    assert bounded == first_line
+    assert start == 1
+    assert end == 1
 
 
 @pytest.mark.asyncio
