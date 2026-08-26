@@ -117,6 +117,7 @@ def download_pinned_https(
     _require_safe_destination(destination)
 
     temporary = destination.parent / f".{destination.name}.{secrets.token_hex(8)}.tmp"
+    temporary_created = False
     digest = hashlib.sha256()
     total = 0
     request = urllib.request.Request(url, headers={"User-Agent": _USER_AGENT})
@@ -130,6 +131,7 @@ def download_pinned_https(
             _remaining_seconds(deadline)
             _require_https(response.geturl())
             with temporary.open("xb") as stream:
+                temporary_created = True
                 while True:
                     _remaining_seconds(deadline)
                     chunk = response.read(_CHUNK_BYTES)
@@ -152,7 +154,8 @@ def download_pinned_https(
         _remaining_seconds(deadline)
         os.link(temporary, destination)
     finally:
-        temporary.unlink(missing_ok=True)
+        if temporary_created:
+            temporary.unlink(missing_ok=True)
 
 
 def main() -> int:
