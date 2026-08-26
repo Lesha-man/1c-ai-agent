@@ -30,10 +30,15 @@ from .scenario import AcceptanceEvidence, AcceptanceMutationMode, AcceptanceScen
 _SCREENSHOT_OUTCOMES = frozenset(
     {EnterpriseOutcome.ASSERTION_FAILED, EnterpriseOutcome.APPLICATION_ERROR}
 )
-_TRANSIENT_CHROMIUM_STARTUP_MARKERS = (
+_TRANSIENT_CHROMIUM_GPU_MARKERS = (
     "GPU process launch failed",
     "GPU process isn't usable",
 )
+_TRANSIENT_CHROMIUM_CONTEXT_CLOSED_MARKER = (
+    "browser.newContext: Target page, context or browser has been closed"
+)
+_GPU_STARTUP_SIGNATURE = "gpu-process"
+_CONTEXT_CLOSED_STARTUP_SIGNATURE = "context-closed"
 
 
 class Cc1cWebTestBackend:
@@ -187,23 +192,32 @@ class Cc1cWebTestBackend:
                 deadline=deadline,
                 web_url=web_url,
             )
-            if _is_transient_chromium_startup_failure(result, execution):
+            retry_signatures: tuple[str, ...] = ()
+            while True:
+                signature = _transient_chromium_startup_signature(result, execution)
+                if signature is None or not _browser_startup_retry_allowed(
+                    retry_signatures,
+                    signature,
+                ):
+                    break
                 retry_ready, terminal = await self._prepare_browser_retry(
                     controls,
                     started=started,
                     deadline=deadline,
                     result=result,
                 )
-                if retry_ready:
-                    result, _ = await self._run_web_attempt(
-                        scenario,
-                        controls,
-                        started=started,
-                        deadline=deadline,
-                        web_url=web_url,
-                    )
-                elif terminal is not None:
-                    result = terminal
+                if not retry_ready:
+                    if terminal is not None:
+                        result = terminal
+                    break
+                retry_signatures = (*retry_signatures, signature)
+                result, execution = await self._run_web_attempt(
+                    scenario,
+                    controls,
+                    started=started,
+                    deadline=deadline,
+                    web_url=web_url,
+                )
             if (
                 AcceptanceEvidence.SCREENSHOT_ON_FAILURE in scenario.expected_evidence
                 and result.outcome in _SCREENSHOT_OUTCOMES
@@ -315,18 +329,35 @@ class Cc1cWebTestBackend:
         return apache_clean and browser_clean and artifact_clean and runtime_clean
 
 
-def _is_transient_chromium_startup_failure(
+def _transient_chromium_startup_signature(
     result: EnterpriseBackendResult,
     execution: TreeProcessOutcome,
-) -> bool:
-    return (
+) -> str | None:
+    if not (
         result.outcome is EnterpriseOutcome.BROWSER_ERROR
         and result.mutation_state is MutationState.NOT_MUTATED
         and execution.started
         and not execution.timed_out
         and not execution.cancelled
         and execution.termination_confirmed
-        and all(marker in execution.stderr for marker in _TRANSIENT_CHROMIUM_STARTUP_MARKERS)
+    ):
+        return None
+    if all(marker in execution.stderr for marker in _TRANSIENT_CHROMIUM_GPU_MARKERS):
+        return _GPU_STARTUP_SIGNATURE
+    if _TRANSIENT_CHROMIUM_CONTEXT_CLOSED_MARKER in execution.stderr:
+        return _CONTEXT_CLOSED_STARTUP_SIGNATURE
+    return None
+
+
+def _browser_startup_retry_allowed(
+    previous_signatures: tuple[str, ...],
+    current_signature: str,
+) -> bool:
+    if not previous_signatures:
+        return True
+    return (
+        previous_signatures == (_GPU_STARTUP_SIGNATURE,)
+        and current_signature == _CONTEXT_CLOSED_STARTUP_SIGNATURE
     )
 
 

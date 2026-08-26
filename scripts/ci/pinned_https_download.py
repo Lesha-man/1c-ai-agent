@@ -6,15 +6,30 @@ import os
 import secrets
 import ssl
 import stat
+import urllib.error
 import urllib.request
 from math import isfinite
 from pathlib import Path
+from time import monotonic, sleep
+from typing import Protocol, Self, cast
 from urllib.parse import urlsplit
 
 _CHUNK_BYTES = 1024 * 1024
 _MAX_DOWNLOAD_BYTES = 512 * 1024 * 1024
 _MAX_TIMEOUT_SECONDS = 600.0
+_MAX_TRANSPORT_ATTEMPTS = 2
+_TRANSPORT_RETRY_DELAY_SECONDS = 0.25
 _USER_AGENT = "onec-ai-agent-enterprise-bootstrap"
+
+
+class _DownloadResponse(Protocol):
+    def __enter__(self) -> Self: ...
+
+    def __exit__(self, *_args: object) -> object: ...
+
+    def read(self, size: int) -> bytes: ...
+
+    def geturl(self) -> str: ...
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -53,6 +68,32 @@ def _require_safe_destination(path: Path) -> None:
         raise ValueError("pinned download destination parent must be a real directory")
 
 
+def _open_with_transport_retry(
+    request: urllib.request.Request,
+    context: ssl.SSLContext,
+    *,
+    timeout_seconds: float,
+) -> _DownloadResponse:
+    deadline = monotonic() + timeout_seconds
+    for attempt in range(_MAX_TRANSPORT_ATTEMPTS):
+        remaining = max(0.001, deadline - monotonic())
+        try:
+            return cast(
+                _DownloadResponse,
+                urllib.request.urlopen(request, timeout=remaining, context=context),
+            )
+        except urllib.error.HTTPError:
+            raise
+        except urllib.error.URLError:
+            if attempt + 1 >= _MAX_TRANSPORT_ATTEMPTS:
+                raise
+            delay = min(_TRANSPORT_RETRY_DELAY_SECONDS, max(0.0, deadline - monotonic()))
+            if delay <= 0:
+                raise
+            sleep(delay)
+    raise AssertionError("unreachable transport retry state")
+
+
 def download_pinned_https(
     url: str,
     destination: Path,
@@ -76,7 +117,11 @@ def download_pinned_https(
     request = urllib.request.Request(url, headers={"User-Agent": _USER_AGENT})
     context = ssl.create_default_context()
     try:
-        with urllib.request.urlopen(request, timeout=timeout_seconds, context=context) as response:
+        with _open_with_transport_retry(
+            request,
+            context,
+            timeout_seconds=timeout_seconds,
+        ) as response:
             _require_https(response.geturl())
             with temporary.open("xb") as stream:
                 while True:
