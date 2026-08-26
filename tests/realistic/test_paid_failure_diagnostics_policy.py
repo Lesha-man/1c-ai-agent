@@ -211,7 +211,7 @@ def test_failure_summary_is_bounded_and_contains_no_private_payload() -> None:
     summary = _section(
         text,
         "function Write-SanitizedFailureSummary",
-        "\n}\n\nif ($ProductCommit",
+        "\n}\n\n$evidence = Assert-RealDirectory",
     )
 
     for required in (
@@ -250,6 +250,34 @@ def test_failure_summary_is_bounded_and_contains_no_private_payload() -> None:
         "Get-Content",
     ):
         assert forbidden not in summary
+
+
+def test_precondition_failures_persist_sanitized_evidence_before_broker_start() -> None:
+    text = _runner_text()
+    evidence = text.index('$evidence = Assert-RealDirectory $EvidenceRoot "trusted evidence root"')
+    cf_hash_default = text.index("$cfHash = $null", evidence)
+    precondition_try = text.index("try {", cf_hash_default)
+    product_check = text.index("if ($ProductCommit -notmatch", precondition_try)
+    precondition_catch = text.index("$preconditionFailure = $_", product_check)
+    failure_path = text.index("if ($null -ne $preconditionFailure) {", precondition_catch)
+    broker_state = text.index("$broker = $null", failure_path)
+    broker_phase = text.index('$phase = "broker-startup"', broker_state)
+
+    assert evidence < cf_hash_default < precondition_try < product_check
+    assert product_check < precondition_catch < failure_path < broker_state < broker_phase
+
+    block = text[failure_path:broker_state]
+    assert "Get-SanitizedFailureCode $preconditionFailure" in block
+    assert "Get-SanitizedBrokerUsage $null" in block
+    assert 'Write-SanitizedFailureDiagnostic $code "preconditions" $brokerUsage' in block
+    assert "Write-SanitizedFailureSummary" in block
+    assert '-Phase "preconditions"' in block
+    assert "-CandidateStarted $false" in block
+    assert "-CandidateCompleted $false" in block
+    assert "-CandidateExitCode -1" in block
+    assert "-BrokerReady $false" in block
+    assert "-CleanupIntegrityPassed $false" in block
+    assert 'throw "Private realistic paid benchmark failed trusted validation."' in block
 
 
 def test_phase_transitions_precede_the_operations_they_classify() -> None:

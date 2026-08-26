@@ -295,6 +295,10 @@ function Write-SanitizedFailureSummary {
         Set-Content -LiteralPath (Join-Path $evidence "trusted-realistic-summary.json") -Encoding UTF8
 }
 
+$evidence = Assert-RealDirectory $EvidenceRoot "trusted evidence root"
+$cfHash = $null
+$preconditionFailure = $null
+try {
 if ($ProductCommit -notmatch '^[0-9a-f]{40}$') {
     throw "ProductCommit must be one full lowercase 40-hex SHA."
 }
@@ -354,6 +358,31 @@ foreach ($path in @($output, $localLog, $readyFile)) {
     if (Test-Path -LiteralPath $path) {
         throw "Refusing to reuse private realistic run state."
     }
+}
+}
+catch {
+    $preconditionFailure = $_
+}
+
+if ($null -ne $preconditionFailure) {
+    $code = Get-SanitizedFailureCode $preconditionFailure
+    $brokerUsage = Get-SanitizedBrokerUsage $null
+    Write-SanitizedFailureDiagnostic $code "preconditions" $brokerUsage
+    try {
+        Write-SanitizedFailureSummary `
+            -Code $code `
+            -Phase "preconditions" `
+            -CandidateStarted $false `
+            -CandidateCompleted $false `
+            -CandidateExitCode -1 `
+            -BrokerReady $false `
+            -BrokerUsage $brokerUsage `
+            -CleanupIntegrityPassed $false
+    }
+    catch {
+        throw "Private realistic paid benchmark sanitized failure evidence persistence failed."
+    }
+    throw "Private realistic paid benchmark failed trusted validation."
 }
 
 $broker = $null
