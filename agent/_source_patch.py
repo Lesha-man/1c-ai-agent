@@ -27,8 +27,6 @@ class SourcePatchOperation:
     replacement: str
 
     def __post_init__(self) -> None:
-        if not self.old_fragment:
-            raise SourcePatchError("source patch old_fragment must be non-empty")
         if len(self.old_fragment) > MAX_OLD_FRAGMENT_CHARS:
             raise SourcePatchError("source patch old_fragment exceeds the bounded operation limit")
         if len(self.replacement) > MAX_REPLACEMENT_CHARS:
@@ -119,6 +117,13 @@ def materialize_source_patch(
 
     resolved: list[tuple[int, int, SourcePatchOperation]] = []
     for operation in patch.operations:
+        if not operation.old_fragment:
+            if current_content or len(patch.operations) != 1:
+                raise SourcePatchError(
+                    "empty source patch anchor is allowed only for one operation on an empty source"
+                )
+            resolved.append((0, 0, operation))
+            continue
         start = current_content.find(operation.old_fragment)
         if start < 0:
             raise SourcePatchError("source patch old_fragment is missing from the current source")
