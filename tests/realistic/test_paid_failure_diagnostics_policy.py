@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import subprocess
@@ -44,8 +45,12 @@ def _quoted_mapping(block: str) -> dict[str, str]:
     return pairs
 
 
+def _available_powershell() -> str | None:
+    return shutil.which("powershell") or shutil.which("pwsh")
+
+
 def test_paid_runner_parses_with_available_powershell() -> None:
-    powershell = shutil.which("powershell") or shutil.which("pwsh")
+    powershell = _available_powershell()
     if powershell is None:
         pytest.skip("PowerShell parser is unavailable")
     environment = dict(os.environ)
@@ -76,6 +81,58 @@ if ($errors.Count -ne 0) {
         check=False,
     )
     assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_invalid_product_commit_persists_bounded_precondition_summary(tmp_path: Path) -> None:
+    powershell = _available_powershell()
+    if powershell is None:
+        pytest.skip("PowerShell runtime is unavailable")
+    evidence = tmp_path / "evidence"
+    evidence.mkdir()
+    invalid_product_commit = "private-not-a-sha-" + ("x" * 512)
+    environment = dict(os.environ)
+    environment["ONEC_PAID_RUNNER_PATH"] = str(RUNNER)
+    environment["ONEC_PAID_EVIDENCE_ROOT"] = str(evidence)
+    environment["ONEC_INVALID_PRODUCT_COMMIT"] = invalid_product_commit
+    command = r"""
+& $env:ONEC_PAID_RUNNER_PATH `
+    -CandidateRoot "unused-candidate" `
+    -ConfigPath "unused-config" `
+    -ProductCommit $env:ONEC_INVALID_PRODUCT_COMMIT `
+    -PreparedManifest "unused-manifest" `
+    -EvidenceRoot $env:ONEC_PAID_EVIDENCE_ROOT `
+    -MaxModelTurns 1 `
+    -MaxPaidInputTokens 1 `
+    -MaxPaidOutputTokens 1 `
+    -EffectiveProfile "base-only" `
+    -ExtensionCount 0 `
+    -InputTokenAllowancePerCall 1 `
+    -OutputTokenAllowancePerCall 1
+"""
+    result = subprocess.run(
+        [powershell, "-NoProfile", "-NonInteractive", "-Command", command],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        env=environment,
+        timeout=30,
+        check=False,
+    )
+
+    assert result.returncode != 0
+    summary_path = evidence / "trusted-realistic-summary.json"
+    assert summary_path.is_file()
+    summary = json.loads(summary_path.read_text(encoding="utf-8-sig"))
+    assert summary["product_commit"] is None
+    assert summary["source"]["cf_sha256"] is None
+    assert summary["failure"]["code"] == "trusted-validation-failure"
+    assert summary["failure"]["phase"] == "preconditions"
+    assert summary["failure"]["candidate_started"] is False
+    assert summary["failure"]["candidate_completed"] is False
+    assert summary["failure"]["broker_ready"] is False
+    assert summary["failure"]["cleanup_integrity_passed"] is False
+    assert invalid_product_commit not in summary_path.read_text(encoding="utf-8-sig")
 
 
 def test_trusted_failure_messages_map_only_to_allowlisted_codes() -> None:
@@ -216,7 +273,7 @@ def test_failure_summary_is_bounded_and_contains_no_private_payload() -> None:
 
     for required in (
         '"trusted-realistic-summary.json"',
-        "product_commit = $ProductCommit",
+        "product_commit = $safeProductCommit",
         "effective_profile = $EffectiveProfile",
         "extension_count = $ExtensionCount",
         "cf_sha256 = $cfHash",
@@ -237,6 +294,7 @@ def test_failure_summary_is_bounded_and_contains_no_private_payload() -> None:
     assert "$paidInput = $null" in summary
     assert "$paidOutput = $null" in summary
     for forbidden in (
+        "$ProductCommit",
         "$Failure",
         "$message",
         "$localLog",
@@ -255,15 +313,18 @@ def test_failure_summary_is_bounded_and_contains_no_private_payload() -> None:
 def test_precondition_failures_persist_sanitized_evidence_before_broker_start() -> None:
     text = _runner_text()
     evidence = text.index('$evidence = Assert-RealDirectory $EvidenceRoot "trusted evidence root"')
-    cf_hash_default = text.index("$cfHash = $null", evidence)
+    safe_product_default = text.index("$safeProductCommit = $null", evidence)
+    safe_product_set = text.index("$safeProductCommit = $ProductCommit", safe_product_default)
+    cf_hash_default = text.index("$cfHash = $null", safe_product_set)
     precondition_try = text.index("try {", cf_hash_default)
-    product_check = text.index("if ($ProductCommit -notmatch", precondition_try)
+    product_check = text.index("if ($null -eq $safeProductCommit)", precondition_try)
     precondition_catch = text.index("$preconditionFailure = $_", product_check)
     failure_path = text.index("if ($null -ne $preconditionFailure) {", precondition_catch)
     broker_state = text.index("$broker = $null", failure_path)
     broker_phase = text.index('$phase = "broker-startup"', broker_state)
 
-    assert evidence < cf_hash_default < precondition_try < product_check
+    assert evidence < safe_product_default < safe_product_set < cf_hash_default
+    assert cf_hash_default < precondition_try < product_check
     assert product_check < precondition_catch < failure_path < broker_state < broker_phase
 
     block = text[failure_path:broker_state]
@@ -278,6 +339,19 @@ def test_precondition_failures_persist_sanitized_evidence_before_broker_start() 
     assert "-BrokerReady $false" in block
     assert "-CleanupIntegrityPassed $false" in block
     assert 'throw "Private realistic paid benchmark failed trusted validation."' in block
+
+
+def test_precondition_hash_is_not_exposed_until_validated() -> None:
+    text = _runner_text()
+    block = _section(
+        text,
+        "$prepared = Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json",
+        "\n$runnerTemp = Assert-RealDirectory",
+    )
+    assert "$preparedCfHash = ([string]$prepared.cf_sha256).ToLowerInvariant()" in block
+    assert "$preparedCfHash -notmatch '^[0-9a-f]{64}$'" in block
+    assert "$cfHash = $preparedCfHash" in block
+    assert "$cfHash = ([string]$prepared.cf_sha256).ToLowerInvariant()" not in block
 
 
 def test_phase_transitions_precede_the_operations_they_classify() -> None:

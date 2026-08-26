@@ -259,7 +259,7 @@ function Write-SanitizedFailureSummary {
     }
     $summary = [ordered]@{
         schema_version = 1
-        product_commit = $ProductCommit
+        product_commit = $safeProductCommit
         source = [ordered]@{
             profile = $ExpectedProfile
             effective_profile = $EffectiveProfile
@@ -296,10 +296,14 @@ function Write-SanitizedFailureSummary {
 }
 
 $evidence = Assert-RealDirectory $EvidenceRoot "trusted evidence root"
+$safeProductCommit = $null
+if ($ProductCommit -match '^[0-9a-f]{40}$') {
+    $safeProductCommit = $ProductCommit
+}
 $cfHash = $null
 $preconditionFailure = $null
 try {
-if ($ProductCommit -notmatch '^[0-9a-f]{40}$') {
+if ($null -eq $safeProductCommit) {
     throw "ProductCommit must be one full lowercase 40-hex SHA."
 }
 if (($EffectiveProfile -eq "base-only") -ne ($ExtensionCount -eq 0)) {
@@ -332,10 +336,11 @@ $prepared = Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json
 if ([string]$prepared.profile -ne $ExpectedProfile) {
     throw "Prepared private CF profile is not trusted."
 }
-$cfHash = ([string]$prepared.cf_sha256).ToLowerInvariant()
-if ($cfHash -notmatch '^[0-9a-f]{64}$') {
+$preparedCfHash = ([string]$prepared.cf_sha256).ToLowerInvariant()
+if ($preparedCfHash -notmatch '^[0-9a-f]{64}$') {
     throw "Prepared private CF hash is malformed."
 }
+$cfHash = $preparedCfHash
 $runnerTemp = Assert-RealDirectory $env:RUNNER_TEMP "RUNNER_TEMP"
 $runRoot = Assert-ContainedPath ([string]$prepared.run_root) $runnerTemp "prepared run root"
 $sourceRoot = Assert-ContainedPath ([string]$prepared.source_root) $runRoot "prepared source root"
