@@ -104,7 +104,9 @@ async def test_runtime_authoring_references_prioritize_logical_base_and_same_mod
         "    ПроверкиСервер.ПроверитьСчет(ЭтотОбъект, Отказ);\n"
         "КонецПроцедуры\n"
     )
-    helper = "Процедура ПроверитьЗаказ(Объект, Отказ) Экспорт\n    // project helper\nКонецПроцедуры\n"
+    helper = (
+        "Процедура ПроверитьЗаказ(Объект, Отказ) Экспорт\n    // project helper\nКонецПроцедуры\n"
+    )
     snapshots = {
         target_path.value: _snapshot(target_path.value, base_content),
         "CommonModules/ПроверкиСервер/Ext/Module.bsl": _snapshot(
@@ -154,8 +156,7 @@ async def test_runtime_authoring_references_prioritize_logical_base_and_same_mod
     )
     assert analogous_index < helper_index
     assert (
-        bundle.references[analogous_index].category
-        is AuthoringReferenceCategory.ANALOGOUS_MODULE
+        bundle.references[analogous_index].category is AuthoringReferenceCategory.ANALOGOUS_MODULE
     )
     assert bundle.references[helper_index].category is AuthoringReferenceCategory.PROJECT_USAGE
     assert len({item.reference_id for item in bundle.references}) == len(bundle.references)
@@ -231,17 +232,17 @@ async def test_repair_reference_budget_is_applied_before_telemetry(tmp_path: Pat
         stage=AuthoringReferenceStage.REPAIR,
         goal="Изменить ОченьДлинная",
         targets=(AuthoringReferenceTarget(target, target_sha),),
-        max_chars=2_000,
+        max_chars=300,
     )
     second = await provider.collect(
         stage=AuthoringReferenceStage.REPAIR,
         goal="Изменить ОченьДлинная",
         targets=(AuthoringReferenceTarget(target, target_sha),),
-        max_chars=2_000,
+        max_chars=300,
     )
 
     assert first == second
-    assert first.context_chars <= 2_000
+    assert first.context_chars <= 300
     assert first.truncated is True
     report = authoring_reference_report_payload(tmp_path)
     assert report is not None

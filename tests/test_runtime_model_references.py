@@ -156,9 +156,7 @@ async def test_reference_gateway_injects_initial_authoring_style_evidence() -> N
     )
     received = inner.received_requests[0]
     style = next(
-        item
-        for item in received.segments
-        if item.segment_id == "initial-edit-style-references"
+        item for item in received.segments if item.segment_id == "initial-edit-style-references"
     )
     assert style.kind is ContextSegmentKind.TOOL_EVIDENCE
     assert "CommonModules/Проверки/Ext/Module.bsl" in style.content

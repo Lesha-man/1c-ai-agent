@@ -173,9 +173,7 @@ async def test_reference_only_path_cannot_become_initial_authoring_write_target(
     assert "outside plan-authorized" in result.reason
     request = inner.received_requests[0]
     style = next(
-        item
-        for item in request.segments
-        if item.segment_id == "initial-edit-style-references"
+        item for item in request.segments if item.segment_id == "initial-edit-style-references"
     )
     assert OTHER.value in style.content
 
@@ -376,9 +374,7 @@ async def test_style_reference_corpus_keeps_established_pattern_in_authorized_ed
     assert expected_pattern in result.edits[0].content
     request = inner.received_requests[0]
     style = next(
-        item
-        for item in request.segments
-        if item.segment_id == "initial-edit-style-references"
+        item for item in request.segments if item.segment_id == "initial-edit-style-references"
     )
     assert expected_pattern in style.content
     assert "НезаконнаяПравка" not in result.edits[0].content

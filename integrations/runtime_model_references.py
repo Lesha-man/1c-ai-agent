@@ -99,9 +99,7 @@ class ReferenceAwareModelGateway:
                 else "initial-edit-policy"
             )
             policy_text = (
-                _REPAIR_STYLE_POLICY
-                if stage is AuthoringReferenceStage.REPAIR
-                else _STYLE_POLICY
+                _REPAIR_STYLE_POLICY if stage is AuthoringReferenceStage.REPAIR else _STYLE_POLICY
             )
             segments = tuple(
                 replace(item, content=f"{item.content}\n\n{policy_text}")
@@ -114,9 +112,7 @@ class ReferenceAwareModelGateway:
             added_context_chars = prepared_context_chars - original_context_chars
             if added_context_chars <= 0:
                 return request
-            largest = max(
-                len(item.content) + len(item.provenance or "") for item in segments
-            )
+            largest = max(len(item.content) + len(item.provenance or "") for item in segments)
             budget = replace(
                 request.budget,
                 max_total_chars=request.budget.max_total_chars + added_context_chars,
