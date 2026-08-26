@@ -357,6 +357,9 @@ def _search_term_score(piece: str, start: int, end: int, term: str) -> int:
 
 def _module_class(path: SourcePath) -> str:
     value = path.value.casefold()
+    parts = value.split("/")
+    if len(parts) >= 3 and parts[0] == "extensions":
+        value = "/".join(parts[2:])
     if value.endswith("managedapplicationmodule.bsl"):
         return "managed-application-module"
     if value.endswith("objectmodule.bsl"):
