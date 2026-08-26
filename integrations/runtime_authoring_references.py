@@ -312,20 +312,47 @@ def authoring_reference_report_payload(evidence_root: Path) -> dict[str, object]
 
 
 def _search_terms(goal: str, search_texts: tuple[str, ...]) -> tuple[str, ...]:
-    result: list[str] = []
-    seen: set[str] = set()
+    candidates: dict[str, tuple[str, int, int]] = {}
+    ordinal = 0
     for piece in (*search_texts, goal):
-        for term in _WORD.findall(piece):
+        for match in _WORD.finditer(piece):
+            term = match.group(0)
             if len(term) > _MAX_SEARCH_TERM_CHARS:
                 continue
             folded = term.casefold()
-            if folded in seen:
-                continue
-            seen.add(folded)
-            result.append(term)
-            if len(result) >= _MAX_SEARCH_TERMS:
-                return tuple(result)
-    return tuple(result)
+            score = _search_term_score(piece, match.start(), match.end(), term)
+            existing = candidates.get(folded)
+            if existing is None:
+                candidates[folded] = (term, score, ordinal)
+                ordinal += 1
+            elif score > existing[1]:
+                candidates[folded] = (existing[0], score, existing[2])
+    ordered = sorted(
+        candidates.values(),
+        key=lambda item: (-item[1], item[2], item[0].casefold()),
+    )
+    return tuple(item[0] for item in ordered[:_MAX_SEARCH_TERMS])
+
+
+def _search_term_score(piece: str, start: int, end: int, term: str) -> int:
+    score = 0
+    before = piece[start - 1] if start else ""
+    after = piece[end] if end < len(piece) else ""
+    if before == "." or after == ".":
+        score += 6
+    if after == "(":
+        score += 8
+    if "_" in term or any(char.isdigit() for char in term):
+        score += 4
+    letters = [char for char in term if char.isalpha()]
+    if letters:
+        if any(char.islower() for char in letters) and any(char.isupper() for char in term[1:]):
+            score += 4
+        elif len(letters) >= 4 and all(char.isupper() for char in letters):
+            score += 3
+    if len(term) >= 8:
+        score += 1
+    return score
 
 
 def _module_class(path: SourcePath) -> str:
