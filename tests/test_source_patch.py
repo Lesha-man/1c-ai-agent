@@ -36,12 +36,7 @@ def _apply(source: str, *operations: SourcePatchOperation) -> str:
 
 
 def test_source_patch_replaces_one_line_and_preserves_surrounding_crlf_unicode() -> None:
-    source = (
-        "Процедура Расчет()\r\n"
-        "    Сумма = 1;\r\n"
-        "    Сообщить(\"готово\");\r\n"
-        "КонецПроцедуры\r\n"
-    )
+    source = 'Процедура Расчет()\r\n    Сумма = 1;\r\n    Сообщить("готово");\r\nКонецПроцедуры\r\n'
 
     candidate = _apply(
         source,
@@ -50,7 +45,7 @@ def test_source_patch_replaces_one_line_and_preserves_surrounding_crlf_unicode()
 
     assert candidate == source.replace("    Сумма = 1;", "    Сумма = 2;")
     assert candidate.startswith("Процедура Расчет()\r\n")
-    assert candidate.endswith("    Сообщить(\"готово\");\r\nКонецПроцедуры\r\n")
+    assert candidate.endswith('    Сообщить("готово");\r\nКонецПроцедуры\r\n')
 
 
 def test_source_patch_supports_insertion_by_replacing_unique_anchor_with_itself() -> None:
@@ -76,7 +71,9 @@ def test_source_patch_supports_deletion() -> None:
     assert candidate == "Процедура Расчет()\n    Возврат;\nКонецПроцедуры\n"
 
 
-def test_source_patch_applies_multiple_non_overlapping_operations_against_original_snapshot() -> None:
+def test_source_patch_applies_multiple_non_overlapping_operations_against_original_snapshot() -> (
+    None
+):
     source = "A = 1;\nMiddle = 2;\nZ = 3;\n"
 
     candidate = _apply(
