@@ -58,11 +58,13 @@ class PlannerEfficiencyTelemetry:
         source_calls_before: int,
     ) -> None:
         source_delta = self.source_follow_up_calls - source_calls_before
-        if source_delta < 0 or source_delta > result.follow_up_calls:
-            raise RuntimeError("planner telemetry follow-up counters are inconsistent")
+        if source_delta < 0:
+            raise RuntimeError("planner telemetry source counter moved backwards")
+        reported_source_calls = min(source_delta, result.follow_up_calls)
+        unreported_source_calls = source_delta - reported_source_calls
         self.model_turns += result.model_turns
-        self.follow_up_calls += result.follow_up_calls
-        self.documentation_follow_up_calls += result.follow_up_calls - source_delta
+        self.follow_up_calls += result.follow_up_calls + unreported_source_calls
+        self.documentation_follow_up_calls += result.follow_up_calls - reported_source_calls
 
     def payload(self) -> dict[str, object]:
         source = {

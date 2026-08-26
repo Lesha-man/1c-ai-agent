@@ -6,6 +6,8 @@ from typing import cast
 
 import pytest
 
+import agent.planner as planner_module
+from agent._planner_documentation import documentation_follow_up_evidence
 from agent._planner_types import PlannerBudget, PlanningDecision
 from agent.discovery import (
     DISCOVERY_SCHEMA_VERSION,
@@ -45,8 +47,10 @@ from tools.onec import (
     SourcePath,
     TextSnapshot,
 )
+from tools.onec_docs import DocumentationResult, DocumentationStatus
 
 from tests.test_planner import FakeTools, NOW, _bundle, _plan, _response, _state, _tools
+from tests.test_planner_documentation import FakeDocumentation, _snippet
 
 _SOURCE_PREFETCH_ID = "followup-prefetch-source-1"
 _METADATA_PREFETCH_ID = "followup-prefetch-metadata-1"
@@ -208,6 +212,96 @@ async def test_strong_source_prefetch_allows_one_paid_model_turn() -> None:
         CapabilityName.SEARCH_CODE,
         CapabilityName.READ_TEXT,
     }
+
+
+@pytest.mark.asyncio
+async def test_prefetch_reduces_turns_without_changing_plan_semantics(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    state = _state()
+    baseline_tools, baseline_raw = _tools()
+    baseline_model = ScriptedModel(
+        (
+            ScriptedStep(
+                response=RawModelResponse(
+                    ModelFinishReason.TOOL_CALLS,
+                    tool_calls=(
+                        RawToolCall(
+                            "call-1",
+                            "read_text",
+                            '{"path":"CommonModules/Calculation/Ext/Module.bsl"}',
+                        ),
+                    ),
+                )
+            ),
+            ScriptedStep(response=_response(_plan(state, evidence="followup-call-1"))),
+        )
+    )
+    with monkeypatch.context() as disabled_prefetch:
+        disabled_prefetch.setattr(
+            planner_module,
+            "select_prefetch_call",
+            lambda *_args, **_kwargs: None,
+        )
+        baseline = await Planner(baseline_model, baseline_tools).plan(
+            state,
+            _bundle(state),
+            now=NOW,
+        )
+
+    optimized_tools, optimized_raw = _tools()
+    optimized_model = ScriptedModel(
+        (ScriptedStep(response=_response(_plan(state, evidence=_SOURCE_PREFETCH_ID))),)
+    )
+    optimized = await Planner(optimized_model, optimized_tools).plan(
+        state,
+        _bundle(state),
+        now=NOW,
+    )
+
+    assert baseline.decision is optimized.decision is PlanningDecision.PLAN
+    assert baseline.state.status is optimized.state.status is TaskStatus.EXECUTING
+    assert baseline.model_turns == 2
+    assert optimized.model_turns == 1
+    assert baseline.follow_up_calls == optimized.follow_up_calls == 1
+    assert baseline.state.plan_revisions[-1].plan_id == optimized.state.plan_revisions[-1].plan_id
+    assert baseline.state.plan_revisions[-1].summary == optimized.state.plan_revisions[-1].summary
+    assert baseline_raw.mutations == []
+    assert optimized_raw.mutations == []
+
+
+@pytest.mark.asyncio
+async def test_cached_official_documentation_is_reused_before_first_paid_turn() -> None:
+    state = _state()
+    tools, raw = _tools()
+    snippet = _snippet()
+    documentation_evidence_id = documentation_follow_up_evidence((snippet,))[0].segment_id
+    final = _plan(state, evidence=_SOURCE_PREFETCH_ID)
+    plan = final["plan"]
+    assert isinstance(plan, dict)
+    provenance_ids = plan["provenance_ids"]
+    assert isinstance(provenance_ids, list)
+    provenance_ids.append(documentation_evidence_id)
+    docs = FakeDocumentation(
+        DocumentationResult(DocumentationStatus.SUCCEEDED, "8.3.27", (snippet,)),
+        cached_snippets=(snippet,),
+    )
+    model = ScriptedModel((ScriptedStep(response=_response(final)),))
+
+    result = await Planner(model, tools, documentation=docs).plan(
+        state,
+        _bundle(state),
+        now=NOW,
+    )
+
+    assert result.decision is PlanningDecision.PLAN
+    assert result.model_turns == 1
+    assert result.follow_up_calls == 1
+    assert docs.cache_reads == 1
+    assert docs.lookups == []
+    assert len(model.received_requests) == 1
+    assert {_SOURCE_PREFETCH_ID, documentation_evidence_id}.issubset(_segment_ids(model))
+    assert raw.mutations == []
 
 
 @pytest.mark.asyncio

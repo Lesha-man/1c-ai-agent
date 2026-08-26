@@ -6,6 +6,7 @@ from typing import Any, cast
 
 import pytest
 
+from agent._planner_types import PlannerBudget, PlanningDecision
 from agent.planner import Planner
 from integrations.llm import ScriptedModel, ScriptedStep
 from integrations.local_runtime import _attach_planner_efficiency_report
@@ -51,6 +52,32 @@ async def test_runtime_planner_efficiency_counts_deterministic_source_prefetch()
         },
         "documentation_follow_up_calls": 0,
     }
+
+
+@pytest.mark.asyncio
+async def test_runtime_planner_efficiency_counts_read_before_budget_block() -> None:
+    state = _state()
+    tools, raw = _tools()
+    planner = instrument_runtime_planner_efficiency(
+        Planner(
+            ScriptedModel(()),
+            tools,
+            budget=PlannerBudget(max_follow_up_evidence_chars=32),
+        )
+    )
+
+    result = await planner.plan(state, _bundle(state), now=NOW)
+    payload = planner_efficiency_report_payload(planner)
+
+    assert result.decision is PlanningDecision.BLOCKED
+    assert result.model_turns == 0
+    assert result.follow_up_calls == 0
+    assert raw.mutations == []
+    assert payload is not None
+    assert payload["model_turns"] == 0
+    assert payload["follow_up_calls"] == 1
+    assert payload["source_follow_up_calls"] == 1
+    assert payload["documentation_follow_up_calls"] == 0
 
 
 @pytest.mark.asyncio
