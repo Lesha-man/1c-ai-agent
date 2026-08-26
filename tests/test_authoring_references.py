@@ -169,6 +169,19 @@ async def test_runtime_authoring_references_prioritize_logical_base_and_same_mod
     assert runs[-1]["stage"] == AuthoringReferenceStage.INITIAL.value
     assert runs[-1]["base_counterpart_included"] is True
     assert runs[-1]["reference_count"] == len(bundle.references)
+    references = runs[-1]["references"]
+    assert isinstance(references, list)
+    reported = references[0]
+    assert reported["reference_id"] == bundle.references[0].reference_id
+    assert reported["path"] == target_path.value
+    assert reported["source_layer"] == "base"
+    assert reported["source_origin"] == "customer-base"
+    assert reported["source_revision"] == "base-revision"
+    assert reported["sha256"] == bundle.references[0].sha256
+    assert reported["line_start"] == bundle.references[0].line_start
+    assert reported["line_end"] == bundle.references[0].line_end
+    assert "content" not in reported
+    assert base_content not in json.dumps(report, ensure_ascii=False)
 
 
 @pytest.mark.asyncio
