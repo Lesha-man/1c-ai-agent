@@ -275,6 +275,7 @@ class RuntimeAuthoringReferences:
         state = _load_or_new_state(self._state_path)
         runs = state["runs"]
         assert isinstance(runs, list)
+        references = [_reference_telemetry(item) for item in bundle.references]
         runs.append(
             {
                 "stage": stage,
@@ -283,6 +284,7 @@ class RuntimeAuthoringReferences:
                 "context_chars": bundle.context_chars,
                 "categories": [item.category.value for item in bundle.references],
                 "layers": [item.source_layer for item in bundle.references],
+                "references": references,
                 "base_counterpart_included": any(
                     item.category is AuthoringReferenceCategory.LOGICAL_BASE
                     for item in bundle.references
@@ -293,6 +295,22 @@ class RuntimeAuthoringReferences:
         if len(runs) > 16:
             del runs[:-16]
         _persist_state(self._state_path, state)
+
+
+def _reference_telemetry(reference: AuthoringReference) -> dict[str, object]:
+    return {
+        "reference_id": reference.reference_id,
+        "category": reference.category.value,
+        "source_layer": reference.source_layer,
+        "path": reference.path.value,
+        "source_origin": reference.source_origin,
+        "source_revision": reference.source_revision,
+        "sha256": reference.sha256,
+        "line_start": reference.line_start,
+        "line_end": reference.line_end,
+        "reason": reference.reason,
+        "truncated": reference.truncated,
+    }
 
 
 def authoring_reference_report_payload(evidence_root: Path) -> dict[str, object] | None:
@@ -529,6 +547,7 @@ def _load_state(path: Path) -> dict[str, object]:
     if not isinstance(runs, list) or len(runs) > 16:
         raise RuntimeError("authoring reference telemetry runs are invalid")
     valid_stages = {stage.value for stage in AuthoringReferenceStage}
+    valid_categories = {category.value for category in AuthoringReferenceCategory}
     for item in runs:
         if not isinstance(item, dict):
             raise TypeError("authoring reference telemetry run is invalid")
@@ -539,6 +558,7 @@ def _load_state(path: Path) -> dict[str, object]:
             "context_chars",
             "categories",
             "layers",
+            "references",
             "base_counterpart_included",
             "truncated",
         }
@@ -546,18 +566,106 @@ def _load_state(path: Path) -> dict[str, object]:
             raise RuntimeError("authoring reference telemetry run schema is invalid")
         if item["stage"] not in valid_stages:
             raise RuntimeError("authoring reference telemetry stage is invalid")
+        for key in ("reference_ids", "categories", "layers", "references"):
+            if not isinstance(item[key], list):
+                raise RuntimeError("authoring reference telemetry list is invalid")
         for key in ("reference_ids", "categories", "layers"):
-            if not isinstance(item[key], list) or any(
-                not isinstance(value, str) for value in item[key]
-            ):
+            if any(not isinstance(value, str) for value in item[key]):
                 raise RuntimeError("authoring reference telemetry list is invalid")
         for key in ("reference_count", "context_chars"):
             if isinstance(item[key], bool) or not isinstance(item[key], int) or item[key] < 0:
                 raise RuntimeError("authoring reference telemetry count is invalid")
+        reference_count = item["reference_count"]
+        context_chars = item["context_chars"]
+        assert isinstance(reference_count, int)
+        assert isinstance(context_chars, int)
+        if reference_count > MAX_AUTHORING_REFERENCES:
+            raise RuntimeError("authoring reference telemetry count exceeds the bound")
+        if context_chars > MAX_AUTHORING_REFERENCE_CHARS:
+            raise RuntimeError("authoring reference telemetry context exceeds the bound")
+        references = item["references"]
+        reference_ids = item["reference_ids"]
+        categories = item["categories"]
+        layers = item["layers"]
+        assert isinstance(references, list)
+        assert isinstance(reference_ids, list)
+        assert isinstance(categories, list)
+        assert isinstance(layers, list)
+        if not all(
+            len(values) == reference_count
+            for values in (references, reference_ids, categories, layers)
+        ):
+            raise RuntimeError("authoring reference telemetry selection counts disagree")
+        for reference in references:
+            _validate_reference_telemetry(reference, valid_categories=valid_categories)
+        if reference_ids != [reference["reference_id"] for reference in references]:
+            raise RuntimeError("authoring reference telemetry ids disagree")
+        if categories != [reference["category"] for reference in references]:
+            raise RuntimeError("authoring reference telemetry categories disagree")
+        if layers != [reference["source_layer"] for reference in references]:
+            raise RuntimeError("authoring reference telemetry layers disagree")
         for key in ("base_counterpart_included", "truncated"):
             if not isinstance(item[key], bool):
                 raise TypeError("authoring reference telemetry flag is invalid")
     return raw
+
+
+def _validate_reference_telemetry(
+    value: object,
+    *,
+    valid_categories: set[str],
+) -> None:
+    if not isinstance(value, dict):
+        raise TypeError("authoring reference telemetry provenance is invalid")
+    expected = {
+        "reference_id",
+        "category",
+        "source_layer",
+        "path",
+        "source_origin",
+        "source_revision",
+        "sha256",
+        "line_start",
+        "line_end",
+        "reason",
+        "truncated",
+    }
+    if set(value) != expected:
+        raise RuntimeError("authoring reference telemetry provenance schema is invalid")
+    for key in (
+        "reference_id",
+        "category",
+        "source_layer",
+        "path",
+        "source_origin",
+        "source_revision",
+        "sha256",
+        "reason",
+    ):
+        if not isinstance(value[key], str) or not value[key].strip():
+            raise RuntimeError("authoring reference telemetry provenance text is invalid")
+    if value["category"] not in valid_categories:
+        raise RuntimeError("authoring reference telemetry category is invalid")
+    try:
+        SourcePath(value["path"])
+    except ValueError as exc:
+        raise RuntimeError("authoring reference telemetry path is invalid") from exc
+    digest = value["sha256"].lower()
+    if len(digest) != 64 or any(char not in "0123456789abcdef" for char in digest):
+        raise RuntimeError("authoring reference telemetry fingerprint is invalid")
+    line_start = value["line_start"]
+    line_end = value["line_end"]
+    if (
+        isinstance(line_start, bool)
+        or not isinstance(line_start, int)
+        or line_start < 1
+        or isinstance(line_end, bool)
+        or not isinstance(line_end, int)
+        or line_end < line_start
+    ):
+        raise RuntimeError("authoring reference telemetry line range is invalid")
+    if not isinstance(value["truncated"], bool):
+        raise TypeError("authoring reference telemetry truncation flag is invalid")
 
 
 def _persist_state(path: Path, state: Mapping[str, object]) -> None:
