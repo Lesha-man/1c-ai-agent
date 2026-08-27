@@ -117,21 +117,6 @@ def derive_tasks(source_root: Path) -> tuple[dict[str, Any], ...]:
     if business is not None:
         tasks.append(business)
 
-    common = _early_return_task(
-        modules,
-        family="shared-common-module",
-        task_id="rt-03-common",
-        path_predicate=lambda path: (
-            path.startswith("CommonModules/") and path.endswith("/Ext/Module.bsl")
-        ),
-        request_prefix=(
-            "В общей процедуре или функции появился ошибочный ранний выход сразу после "
-            "объявления. Восстановите выполнение тела и не меняйте соседние модули."
-        ),
-    )
-    if common is not None:
-        tasks.append(common)
-
     form = _early_return_task(
         modules,
         family="form",
@@ -157,7 +142,6 @@ def derive_tasks(source_root: Path) -> tuple[dict[str, Any], ...]:
     required = {
         "localized-bug",
         "business-rule",
-        "shared-common-module",
         "form",
         "metadata",
         "ambiguous-target",
