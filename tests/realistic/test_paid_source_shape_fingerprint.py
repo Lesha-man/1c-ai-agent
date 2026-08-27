@@ -35,11 +35,5 @@ def test_paid_source_shape_is_compared_before_and_after_candidate() -> None:
 def test_owner_cf_still_uses_content_sha256_before_and_after_candidate() -> None:
     text = RUNNER.read_text(encoding="utf-8")
 
-    assert (
-        "$currentCfHash = (Get-FileHash -LiteralPath $ExpectedCfPath -Algorithm SHA256)"
-        in text
-    )
-    assert (
-        "$finalCfHash = (Get-FileHash -LiteralPath $ExpectedCfPath -Algorithm SHA256)"
-        in text
-    )
+    assert "$currentCfHash = (Get-FileHash -LiteralPath $ExpectedCfPath -Algorithm SHA256)" in text
+    assert "$finalCfHash = (Get-FileHash -LiteralPath $ExpectedCfPath -Algorithm SHA256)" in text
