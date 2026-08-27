@@ -44,19 +44,33 @@ def test_paid_comment_command_dispatches_only_the_protected_workflow_with_fixed_
     assert "DEEPSEEK_API_KEY" not in text
 
 
-def test_paid_comment_command_publishes_only_uniquely_correlated_run_link() -> None:
+def test_paid_comment_command_uses_dispatch_response_for_exact_run_link() -> None:
     text = COMMAND_WORKFLOW.read_text(encoding="utf-8")
 
-    assert "const beforeIds = new Set" in text
-    assert "!beforeIds.has(run.id)" in text
-    assert "run.event === 'workflow_dispatch'" in text
-    assert "run.head_branch === 'main'" in text
-    assert "run.head_sha === trustedSha" in text
-    assert "run.name === workflowName" in text
-    assert "candidates.length > 1" in text
-    assert "finalCandidates.length !== 1" in text
+    assert "const dispatchResponse = await github.rest.actions.createWorkflowDispatch" in text
+    assert "dispatchResponse?.data?.workflow_run_id" in text
+    assert "dispatchResponse?.data?.html_url" in text
+    assert "runUrl !== `${actionRunPrefix}${paidRunId}`" in text
+    assert "github.rest.issues.updateComment" in text
+    assert "`Run: ${runUrl}`" in text
+    assert "listWorkflowRuns" not in text
+    assert "setTimeout" not in text
+
+
+def test_paid_comment_command_is_idempotent_per_owner_comment() -> None:
+    text = COMMAND_WORKFLOW.read_text(encoding="utf-8")
+
+    assert "context.payload.comment?.id" in text
+    assert "PAID_REALISTIC_REQUEST comment=${commandCommentId} candidate=${candidateSha}" in text
+    assert "github.paginate(github.rest.issues.listComments" in text
+    assert "priorClaims.length > 1" in text
+    assert "Paid realistic run already dispatched" in text
+    assert "already claimed without a trusted run link; refusing duplicate spend" in text
     assert "github.rest.issues.createComment" in text
-    assert "/actions/runs/${paidRun.id}" in text
+    claim = text.index("github.rest.issues.createComment")
+    dispatch = text.index("github.rest.actions.createWorkflowDispatch")
+    publish = text.index("github.rest.issues.updateComment")
+    assert claim < dispatch < publish
 
 
 def test_paid_comment_command_uses_local_runner_and_manual_paid_dispatch_remains_available() -> None:

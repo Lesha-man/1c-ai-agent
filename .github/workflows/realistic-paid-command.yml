@@ -48,9 +48,11 @@ jobs:
 
             const candidateSha = match[1];
             const prNumber = Number(context.payload.issue.number);
+            const commandCommentId = Number(context.payload.comment?.id);
+            if (!Number.isSafeInteger(commandCommentId) || commandCommentId <= 0) {
+              throw new Error('Owner command comment identity is unavailable.');
+            }
             const workflowId = 'realistic-benchmark.yml';
-            const workflowName = 'Realistic 1C Paid Benchmark';
-            const requestedAt = Date.now();
 
             const [{ data: pr }, { data: repository }, { data: trustedBranch }] = await Promise.all([
               github.rest.pulls.get({
@@ -91,17 +93,53 @@ jobs:
               throw new Error('Trusted main SHA is unavailable.');
             }
 
-            const listPaidRuns = () => github.rest.actions.listWorkflowRuns({
+            const requestMarker =
+              `<!-- PAID_REALISTIC_REQUEST comment=${commandCommentId} candidate=${candidateSha} -->`;
+            const actionRunPrefix =
+              `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/`;
+            const comments = await github.paginate(github.rest.issues.listComments, {
               owner: context.repo.owner,
               repo: context.repo.repo,
-              workflow_id: workflowId,
-              event: 'workflow_dispatch',
+              issue_number: prNumber,
               per_page: 100,
             });
-            const { data: before } = await listPaidRuns();
-            const beforeIds = new Set(before.workflow_runs.map((run) => run.id));
+            const priorClaims = comments.filter((item) =>
+              String(item.body ?? '').includes(requestMarker)
+            );
+            if (priorClaims.length > 1) {
+              throw new Error('Paid realistic request has duplicate claim records; refusing another dispatch.');
+            }
+            if (priorClaims.length === 1) {
+              const priorBody = String(priorClaims[0].body ?? '');
+              const runLine = priorBody.split('\n').find((line) => line.startsWith('Run: '));
+              const priorRunUrl = runLine ? runLine.slice('Run: '.length).trim() : '';
+              if (priorRunUrl.startsWith(actionRunPrefix) &&
+                  /^[1-9][0-9]*$/.test(priorRunUrl.slice(actionRunPrefix.length))) {
+                core.notice(`Paid realistic run already dispatched: ${priorRunUrl}`);
+                return;
+              }
+              throw new Error(
+                'Paid realistic request is already claimed without a trusted run link; refusing duplicate spend.'
+              );
+            }
 
-            await github.rest.actions.createWorkflowDispatch({
+            const { data: claimComment } = await github.rest.issues.createComment({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: prNumber,
+              body: [
+                requestMarker,
+                'OWNER-AUTHORIZED PAID REALISTIC REQUEST CLAIMED',
+                '',
+                `Candidate: \`${candidateSha}\``,
+                `Trusted main policy: \`${trustedSha}\``,
+                `Command run: ${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`,
+                '',
+                'No second dispatch will be attempted for this same owner command if run identity becomes ambiguous.',
+              ].join('\n'),
+            });
+
+            const dispatchResponse = await github.rest.actions.createWorkflowDispatch({
               owner: context.repo.owner,
               repo: context.repo.repo,
               workflow_id: workflowId,
@@ -117,57 +155,19 @@ jobs:
               },
             });
 
-            const sleep = (milliseconds) =>
-              new Promise((resolve) => setTimeout(resolve, milliseconds));
-            const deadline = Date.now() + 30000;
-            let paidRun = null;
-            while (Date.now() < deadline) {
-              await sleep(1000);
-              const { data: after } = await listPaidRuns();
-              const candidates = after.workflow_runs.filter((run) => {
-                const createdAt = Date.parse(String(run.created_at ?? ''));
-                return !beforeIds.has(run.id) &&
-                  run.event === 'workflow_dispatch' &&
-                  run.head_branch === 'main' &&
-                  run.head_sha === trustedSha &&
-                  run.name === workflowName &&
-                  Number.isFinite(createdAt) &&
-                  createdAt >= requestedAt - 5000;
-              });
-              if (candidates.length > 1) {
-                throw new Error('Paid realistic dispatch correlation is ambiguous; refusing to publish a guessed run link.');
-              }
-              if (candidates.length === 1) {
-                paidRun = candidates[0];
-                break;
-              }
-            }
-            if (paidRun === null) {
-              throw new Error('Paid realistic workflow was dispatched but its run could not be correlated within 30 seconds.');
+            const paidRunId = Number(dispatchResponse?.data?.workflow_run_id);
+            const runUrl = String(dispatchResponse?.data?.html_url ?? '');
+            if (!Number.isSafeInteger(paidRunId) || paidRunId <= 0 ||
+                runUrl !== `${actionRunPrefix}${paidRunId}`) {
+              throw new Error('Paid realistic dispatch did not return a trustworthy Actions run identity.');
             }
 
-            await sleep(1000);
-            const { data: finalRuns } = await listPaidRuns();
-            const finalCandidates = finalRuns.workflow_runs.filter((run) => {
-              const createdAt = Date.parse(String(run.created_at ?? ''));
-              return !beforeIds.has(run.id) &&
-                run.event === 'workflow_dispatch' &&
-                run.head_branch === 'main' &&
-                run.head_sha === trustedSha &&
-                run.name === workflowName &&
-                Number.isFinite(createdAt) &&
-                createdAt >= requestedAt - 5000;
-            });
-            if (finalCandidates.length !== 1 || finalCandidates[0].id !== paidRun.id) {
-              throw new Error('Paid realistic dispatch correlation changed; refusing to publish a guessed run link.');
-            }
-
-            const runUrl = `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${paidRun.id}`;
-            await github.rest.issues.createComment({
+            await github.rest.issues.updateComment({
               owner: context.repo.owner,
               repo: context.repo.repo,
-              issue_number: prNumber,
+              comment_id: claimComment.id,
               body: [
+                requestMarker,
                 'OWNER-AUTHORIZED PAID REALISTIC RUN DISPATCHED',
                 '',
                 `Candidate: \`${candidateSha}\``,
