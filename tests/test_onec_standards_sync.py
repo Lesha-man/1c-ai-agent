@@ -6,12 +6,20 @@ from pathlib import Path
 import pytest
 
 from integrations.onec_docs.http import HttpResponse
-from integrations.onec_standards import SQLiteStandardsCache, StandardDocumentInput, StandardSectionInput
+from integrations.onec_standards import (
+    SQLiteStandardsCache,
+    StandardDocumentInput,
+    StandardSectionInput,
+)
 from integrations.onec_standards.provider import (
     OneCOfficialStandardsProvider,
     StandardsFreshnessPolicy,
 )
-from tools.onec_standards import StandardsSearchRequest, StandardsStatus, StandardsSyncBudget
+from tools.onec_standards import (
+    StandardsSearchRequest,
+    StandardsStatus,
+    StandardsSyncBudget,
+)
 
 
 class FakeTransport:
@@ -61,11 +69,20 @@ async def test_complete_sync_builds_searchable_offline_snapshot(tmp_path: Path) 
     transport = FakeTransport(
         {
             root: _response(root, _root(first, second)),
-            first: _response(first, _standard_page("std455", "Серверные вызовы", "Код выполняется на сервере.")),
-            second: _response(second, _standard_page("std467", "Запросы", "Запрос должен быть ограничен.")),
+            first: _response(
+                first,
+                _standard_page("std455", "Серверные вызовы", "Код выполняется на сервере."),
+            ),
+            second: _response(
+                second,
+                _standard_page("std467", "Запросы", "Запрос должен быть ограничен."),
+            ),
         }
     )
-    provider = OneCOfficialStandardsProvider(SQLiteStandardsCache(tmp_path / "v8std.sqlite"), transport)
+    provider = OneCOfficialStandardsProvider(
+        SQLiteStandardsCache(tmp_path / "v8std.sqlite"),
+        transport,
+    )
 
     outcome = await provider.sync()
 
@@ -78,6 +95,7 @@ async def test_complete_sync_builds_searchable_offline_snapshot(tmp_path: Path) 
     assert result.snippets[0].standard_id == "std455"
     assert result.snippets[0].canonical_locator == first
     assert result.snippets[0].applicability == "управляемое приложение"
+    assert "Стандарты разработки" not in result.snippets[0].text
 
 
 @pytest.mark.asyncio
