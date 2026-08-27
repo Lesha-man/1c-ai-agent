@@ -453,19 +453,26 @@ try {
     Push-Location $candidate
     try {
         $candidateStarted = $true
-        & python .\scripts\run-realistic-benchmark.py `
-            --config $config `
-            --source-checkout $sourceRoot `
-            --output $output `
-            --product-commit $ProductCommit `
-            --max-model-turns $MaxModelTurns `
-            --max-paid-input-tokens $MaxPaidInputTokens `
-            --max-paid-output-tokens $MaxPaidOutputTokens `
-            --input-token-allowance-per-call $InputTokenAllowancePerCall `
-            --output-token-allowance-per-call $OutputTokenAllowancePerCall `
-            --confirm-paid-live-run *> $localLog
-        $benchmarkExit = $LASTEXITCODE
-        $candidateCompleted = $true
+        $previousErrorActionPreference = $ErrorActionPreference
+        try {
+            $ErrorActionPreference = "Continue"
+            & python .\scripts\run-realistic-benchmark.py `
+                --config $config `
+                --source-checkout $sourceRoot `
+                --output $output `
+                --product-commit $ProductCommit `
+                --max-model-turns $MaxModelTurns `
+                --max-paid-input-tokens $MaxPaidInputTokens `
+                --max-paid-output-tokens $MaxPaidOutputTokens `
+                --input-token-allowance-per-call $InputTokenAllowancePerCall `
+                --output-token-allowance-per-call $OutputTokenAllowancePerCall `
+                --confirm-paid-live-run *> $localLog
+            $benchmarkExit = $LASTEXITCODE
+            $candidateCompleted = $true
+        }
+        finally {
+            $ErrorActionPreference = $previousErrorActionPreference
+        }
     }
     finally {
         Pop-Location
