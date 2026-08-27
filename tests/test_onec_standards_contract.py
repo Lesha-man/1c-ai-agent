@@ -6,8 +6,8 @@ import pytest
 
 from tools.onec_standards import (
     STANDARDS_CORPUS,
-    StandardSnippet,
     StandardsBudget,
+    StandardSnippet,
     StandardsReadRequest,
     StandardsResult,
     StandardsSearchRequest,
