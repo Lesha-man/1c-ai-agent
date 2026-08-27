@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import shutil
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
@@ -21,11 +20,12 @@ from tests.realistic.runner import (
     _cleanup_aborted_session,
     _cleanup_session_owned,
     _load_discovered_resources,
-    _preflight_source,
+    _prepare_task_environment,
+    _require_baseline_infobase,
     _require_bound_source_check_profile,
     _snapshot_workspace,
 )
-from tools.onec import OperationStatus
+from tools.onec import OperationResult, OperationScope, OperationStatus
 
 
 class _FakeEnvironment:
@@ -102,6 +102,89 @@ def test_realistic_source_identity_requires_bound_server_profile() -> None:
             )
 
 
+def test_realistic_requires_materialized_trusted_baseline(tmp_path: Path) -> None:
+    baseline = tmp_path / "baseline"
+    baseline.mkdir()
+    (baseline / "1Cv8.1CD").write_bytes(b"baseline")
+
+    assert _require_baseline_infobase(baseline) == baseline.resolve()
+
+    (baseline / "1Cv8.1CD").unlink()
+    with pytest.raises(RealisticTaskPackError, match="missing 1Cv8.1CD"):
+        _require_baseline_infobase(baseline)
+
+
+@pytest.mark.asyncio
+async def test_task_provisioning_clones_baseline_and_seeds_before_scored_run(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[str] = []
+    baseline = tmp_path / "baseline"
+    baseline.mkdir()
+    (baseline / "1Cv8.1CD").write_bytes(b"baseline")
+    infobase = tmp_path / "task" / "infobase"
+    infobase.parent.mkdir()
+
+    class Environment:
+        settings = SimpleNamespace(onec_executable=tmp_path / "1cv8")
+        infobase_path = infobase
+
+        async def clone_from_baseline(self, source: Path, controls: Any) -> bool:
+            del controls
+            assert source == baseline.resolve()
+            infobase.mkdir()
+            (infobase / "1Cv8.1CD").write_bytes(b"clone")
+            calls.append("clone")
+            return True
+
+    class Mcp:
+        async def load_changes(self, paths: Any, scope: OperationScope, controls: Any) -> Any:
+            del paths, scope, controls
+            calls.append("targeted-load")
+            return SimpleNamespace(status=OperationStatus.SUCCEEDED)
+
+    class Cli:
+        def __init__(self, settings: Any) -> None:
+            del settings
+
+        async def update_database(self, controls: Any) -> Any:
+            del controls
+            calls.append("update")
+            return SimpleNamespace(status=OperationStatus.SUCCEEDED)
+
+    monkeypatch.setattr(realistic_runner, "OneCCliAdapter", Cli)
+    session = cast(
+        Any,
+        SimpleNamespace(
+            environment=Environment(),
+            recovery=SimpleNamespace(mcp=Mcp()),
+            paths=SimpleNamespace(evidence_root=tmp_path / "evidence"),
+        ),
+    )
+    config = cast(
+        Any,
+        SimpleNamespace(
+            runtime_controls=SimpleNamespace(operation=object()),
+            source_origin=bind_configuration_check_profile_to_source_origin(
+                "private-profile:owner-real-cf",
+                ConfigurationCheckProfile.SERVER,
+            ),
+        ),
+    )
+    target = cast(Any, SimpleNamespace(reference="Catalog.Items"))
+
+    await _prepare_task_environment(
+        session,
+        config,
+        baseline.resolve(),
+        "Catalogs/Items/Ext/ObjectModule.bsl",
+        target,
+    )
+
+    assert calls == ["clone", "targeted-load", "update"]
+
+
 @pytest.mark.asyncio
 async def test_aborted_realistic_task_closes_provider_and_owned_runtime_state(
     tmp_path: Path,
@@ -144,70 +227,6 @@ def test_realistic_cleanup_removes_effective_extension_snapshot(tmp_path: Path) 
     assert not effective_root.exists()
 
 
-@pytest.mark.asyncio
-async def test_preflight_restores_complete_effective_configuration(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    executable = tmp_path / "1cv8"
-    executable.write_bytes(b"")
-    source_root = tmp_path / "base-source"
-    source_root.mkdir()
-    extension = _existing_extension(tmp_path / "extension-source")
-    output_root = tmp_path / "output"
-    output_root.mkdir()
-    captured: dict[str, Any] = {}
-
-    class FakeEnvironment:
-        def __init__(self, settings: Any) -> None:
-            captured["settings"] = settings
-            self.settings = settings
-            self.infobase_path = settings.run_root / "infobase"
-
-        async def ensure(self, controls: Any) -> bool:
-            del controls
-            self.settings.run_root.mkdir()
-            self.infobase_path.mkdir()
-            return True
-
-        def cleanup(self) -> None:
-            shutil.rmtree(self.settings.run_root)
-
-    class FakeCli:
-        def __init__(self, settings: Any) -> None:
-            captured["cli_settings"] = settings
-
-        async def check_configuration(self, controls: Any) -> Any:
-            del controls
-            return SimpleNamespace(status=OperationStatus.SUCCEEDED)
-
-    monkeypatch.setattr(realistic_runner, "DisposableOneCEnvironment", FakeEnvironment)
-    monkeypatch.setattr(realistic_runner, "OneCCliAdapter", FakeCli)
-
-    def check_profile(source_origin: str) -> ConfigurationCheckProfile:
-        assert source_origin == "trusted-private-source"
-        return ConfigurationCheckProfile.SERVER
-
-    monkeypatch.setattr(
-        realistic_runner,
-        "configuration_check_profile_for_source_origin",
-        check_profile,
-    )
-    config = cast(
-        Any,
-        SimpleNamespace(
-            preexisting_extensions=(extension,),
-            runtime_controls=SimpleNamespace(operation=object()),
-            source_origin="trusted-private-source",
-        ),
-    )
-
-    await _preflight_source(config, source_root, output_root, executable)
-
-    assert captured["settings"].preexisting_extensions == (extension,)
-    assert captured["cli_settings"].configuration_check_profile is ConfigurationCheckProfile.SERVER
-
-
 def test_realistic_cleanup_rejects_a_snapshot_that_survives_cleanup(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -228,7 +247,7 @@ def test_realistic_cleanup_rejects_a_snapshot_that_survives_cleanup(
 
 
 def test_missing_workspace_is_a_scored_snapshot_failure(tmp_path: Path) -> None:
-    snapshot, reason = _snapshot_workspace(tmp_path / "missing-workspace")
+    snapshot, reason = _snapshot_workspace(tmp_path / "missing-workspace", ())
 
     assert snapshot == {}
     assert reason == "workspace snapshot failed: RealisticTaskPackError"
