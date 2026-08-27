@@ -121,10 +121,11 @@ class _Parser(HTMLParser):
             return
         if self._document_title:
             self.title_parts.append(data)
-        if self._heading_level is not None:
-            self._heading_parts.append(data)
         if self._href is not None:
             self._anchor_parts.append(data)
+        if self._heading_level is not None:
+            self._heading_parts.append(data)
+            return
         self._append_text(data)
 
     def _append_text(self, value: str) -> None:
