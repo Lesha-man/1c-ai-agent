@@ -120,6 +120,36 @@ def test_snapshot_reports_incremental_add_change_remove(tmp_path: Path) -> None:
     assert second.previous_cache_valid is True
     assert second.corpus_revision != first.corpus_revision
 
+    relocated = cache.replace_snapshot(
+        (
+            _document(
+                "std455",
+                "Структура модуля",
+                "Вторая редакция.",
+                locator="https://its.1c.ru/db/v8std/content/455/hdoc",
+            ),
+            _document("std467", "Клиент-сервер", "Новый стандарт."),
+        ),
+        complete=True,
+    )
+    assert (relocated.added, relocated.changed, relocated.removed, relocated.unchanged) == (
+        0,
+        1,
+        0,
+        1,
+    )
+    assert relocated.corpus_revision != second.corpus_revision
+
+
+def test_cache_rejects_non_official_document_provenance(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match="canonical approved"):
+        _document(
+            "std455",
+            "Структура модуля",
+            "Текст.",
+            locator="https://example.com/db/v8std/content/455",
+        )
+
 
 def test_duplicate_standard_identity_deduplicates_only_identical_content(tmp_path: Path) -> None:
     cache = SQLiteStandardsCache(tmp_path / "v8std.sqlite")
@@ -212,6 +242,40 @@ def test_invalid_manifest_reports_malformed_and_can_be_rebuilt(tmp_path: Path) -
     )
     assert report.previous_cache_valid is False
     assert cache.manifest()["complete"] is True
+
+
+def test_manifest_detects_table_drift_and_search_rejects_malformed_rows(tmp_path: Path) -> None:
+    path = tmp_path / "v8std.sqlite"
+    cache = SQLiteStandardsCache(path)
+    cache.replace_snapshot(
+        (_document("std455", "Структура модуля", "Исходный индекс."),),
+        complete=True,
+    )
+    with closing(sqlite3.connect(path)) as connection:
+        connection.execute("UPDATE chunks SET content_sha256 = 'invalid'")
+        connection.commit()
+
+    malformed = asyncio.run(cache.search(StandardsSearchRequest("исходный")))
+    assert malformed.status is StandardsStatus.MALFORMED
+
+    with closing(sqlite3.connect(path)) as connection:
+        connection.execute("DELETE FROM chunks")
+        connection.commit()
+    with pytest.raises(StandardsCacheError, match="manifest is invalid"):
+        cache.manifest()
+
+
+def test_snapshot_rejects_timestamp_without_timezone(tmp_path: Path) -> None:
+    cache = SQLiteStandardsCache(tmp_path / "v8std.sqlite")
+
+    with pytest.raises(StandardsCacheError, match="timezone-aware"):
+        cache.replace_snapshot(
+            (
+                _document("std455", "Структура модуля", "Текст стандарта."),
+            ),
+            synced_at="2026-08-27T08:00:00",
+            complete=True,
+        )
 
 
 def test_missing_cache_requires_explicit_sync(tmp_path: Path) -> None:

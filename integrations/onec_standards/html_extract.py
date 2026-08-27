@@ -27,6 +27,17 @@ _IGNORED_TAGS = frozenset(
     }
 )
 _AUTH_TEXT = ("login", "sign in", "log in", "авторизац", "вход в систему")
+_ERROR_TITLES = frozenset(
+    {
+        "bad gateway",
+        "error",
+        "internal server error",
+        "not found",
+        "service unavailable",
+        "ошибка",
+        "страница не найдена",
+    }
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -37,6 +48,8 @@ class ParsedStandardsPage:
     sections: tuple[StandardSectionInput, ...]
     links: tuple[tuple[str, str], ...]
     authentication_form: bool = False
+    authentication_text: bool = False
+    error_page: bool = False
 
 
 class _Parser(HTMLParser):
@@ -109,8 +122,7 @@ class _Parser(HTMLParser):
         elif tag == "a":
             if self._href:
                 label = _clean_inline(" ".join(self._anchor_parts))
-                if label:
-                    self.links.append((self._href, label))
+                self.links.append((self._href, label))
             self._href = None
             self._anchor_parts = []
         elif tag in {"p", "div", "li", "tr", "pre", "blockquote"}:
@@ -154,6 +166,11 @@ def parse_standards_page(body: bytes) -> ParsedStandardsPage:
         if text:
             sections.append(StandardSectionInput("Основные положения", text))
 
+    body_casefold = body_text.casefold()
+    authentication_text = standard_id is None and len(body_text) <= 4096 and any(
+        body_casefold.startswith(marker) for marker in _AUTH_TEXT
+    )
+    error_page = standard_id is None and title.casefold() in _ERROR_TITLES
     return ParsedStandardsPage(
         title=title,
         standard_id=standard_id,
@@ -161,14 +178,20 @@ def parse_standards_page(body: bytes) -> ParsedStandardsPage:
         sections=tuple(sections),
         links=tuple(parser.links),
         authentication_form=parser.authentication_form,
+        authentication_text=authentication_text,
+        error_page=error_page,
     )
 
 
 def looks_like_authentication_page(page: ParsedStandardsPage) -> bool:
-    if page.authentication_form:
+    if page.authentication_form or page.authentication_text:
         return True
     title = page.title.casefold()
     return any(marker in title for marker in _AUTH_TEXT)
+
+
+def looks_like_error_page(page: ParsedStandardsPage) -> bool:
+    return page.error_page
 
 
 def _select_title(h1_values: list[str], title_parts: list[str]) -> str:
@@ -219,5 +242,6 @@ def _clean_block(value: str) -> str:
 __all__ = [
     "ParsedStandardsPage",
     "looks_like_authentication_page",
+    "looks_like_error_page",
     "parse_standards_page",
 ]

@@ -56,6 +56,7 @@ class StandardsSyncBudget:
     max_redirects: int = 3
     max_concurrency: int = 4
     max_links_per_page: int = 4096
+    max_depth: int = 16
 
     def __post_init__(self) -> None:
         if not 1 <= self.max_pages <= 20_000:
@@ -70,6 +71,8 @@ class StandardsSyncBudget:
             raise ValueError("standards concurrency must be between 1 and 8")
         if not 1 <= self.max_links_per_page <= 16_384:
             raise ValueError("standards per-page link budget is outside the supported range")
+        if not 0 <= self.max_depth <= 64:
+            raise ValueError("standards navigation depth is outside the supported range")
 
 
 @dataclass(frozen=True, slots=True)

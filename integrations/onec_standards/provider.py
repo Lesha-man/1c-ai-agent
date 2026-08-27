@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 from collections import deque
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -23,7 +24,11 @@ from .cache import (
     StandardsCacheError,
     StandardsSyncReport,
 )
-from .html_extract import looks_like_authentication_page, parse_standards_page
+from .html_extract import (
+    looks_like_authentication_page,
+    looks_like_error_page,
+    parse_standards_page,
+)
 from .source import (
     authentication_required_locator,
     fetch_identity,
@@ -124,7 +129,7 @@ class OneCOfficialStandardsProvider:
     async def sync(self, budget: StandardsSyncBudget | None = None) -> StandardsSyncOutcome:
         effective = budget or StandardsSyncBudget()
         previous_valid = self._valid_manifest_exists()
-        queue: deque[str] = deque((standards_root(),))
+        queue: deque[tuple[str, int]] = deque(((standards_root(), 0),))
         queued = {standards_root()}
         documents: list[StandardDocumentInput] = []
         pages_scanned = 0
@@ -133,63 +138,42 @@ class OneCOfficialStandardsProvider:
         failure_message = ""
 
         while queue and pages_scanned < effective.max_pages:
-            locator = queue.popleft()
-            pages_scanned += 1
-            fetched = await self._fetch(locator, effective)
-            if isinstance(fetched, _FetchFailure):
-                incomplete = True
-                failure_status = failure_status or fetched.status
-                failure_message = failure_message or fetched.message
-                continue
+            batch_size = min(
+                len(queue),
+                effective.max_concurrency,
+                effective.max_pages - pages_scanned,
+            )
+            batch = [queue.popleft() for _ in range(batch_size)]
+            tasks = [
+                asyncio.create_task(self._fetch(locator, effective))
+                for locator, _depth in batch
+            ]
+            try:
+                fetched_batch = await asyncio.gather(*tasks)
+            except asyncio.CancelledError:
+                for task in tasks:
+                    task.cancel()
+                await asyncio.gather(*tasks, return_exceptions=True)
+                raise
+            except Exception:
+                for task in tasks:
+                    task.cancel()
+                await asyncio.gather(*tasks, return_exceptions=True)
+                raise
+            pages_scanned += len(batch)
 
-            page = parse_standards_page(fetched.body)
-            if looks_like_authentication_page(page):
-                incomplete = True
-                failure_status = failure_status or StandardsStatus.ACCESS_REQUIRED
-                failure_message = (
-                    failure_message or "official standards page requires authentication"
+            for (_locator, depth), fetched in zip(batch, fetched_batch, strict=True):
+                incomplete, failure_status, failure_message = self._collect_page(
+                    depth,
+                    fetched,
+                    effective,
+                    queue,
+                    queued,
+                    documents,
+                    incomplete,
+                    failure_status,
+                    failure_message,
                 )
-                continue
-
-            public = public_locator(fetched.url)
-            if public is None:
-                incomplete = True
-                failure_status = failure_status or StandardsStatus.UNSUPPORTED_SOURCE
-                failure_message = (
-                    failure_message or "official standards page resolved outside v8std"
-                )
-                continue
-
-            if (
-                _looks_like_standard_document(public, page.standard_id)
-                and page.title
-                and page.sections
-            ):
-                documents.append(
-                    StandardDocumentInput(
-                        canonical_locator=public,
-                        standard_id=page.standard_id,
-                        title=page.title,
-                        applicability=page.applicability,
-                        sections=page.sections,
-                    )
-                )
-
-            accepted_links: list[str] = []
-            for href, _label in page.links:
-                candidate = urljoin(fetched.url, href)
-                identity = fetch_identity(candidate)
-                if identity is not None and identity not in queued:
-                    accepted_links.append(identity)
-            accepted_links = sorted(set(accepted_links))
-            if len(accepted_links) > effective.max_links_per_page:
-                accepted_links = accepted_links[: effective.max_links_per_page]
-                incomplete = True
-                failure_status = failure_status or StandardsStatus.PARTIAL_SYNC
-                failure_message = failure_message or "standards per-page link budget was exhausted"
-            for identity in accepted_links:
-                queued.add(identity)
-                queue.append(identity)
 
         if queue:
             incomplete = True
@@ -213,7 +197,16 @@ class OneCOfficialStandardsProvider:
                 ),
             )
 
-        report = self._cache.replace_snapshot(tuple(documents), complete=not incomplete)
+        try:
+            report = self._cache.replace_snapshot(tuple(documents), complete=not incomplete)
+        except StandardsCacheError:
+            return StandardsSyncOutcome(
+                StandardsStatus.PARTIAL_SYNC,
+                pages_scanned,
+                len(documents),
+                False,
+                message="standards changed ambiguously during refresh; no snapshot was committed",
+            )
         status = StandardsStatus.PARTIAL_SYNC if incomplete else StandardsStatus.SUCCEEDED
         return StandardsSyncOutcome(
             status,
@@ -223,6 +216,80 @@ class OneCOfficialStandardsProvider:
             report=report,
             message=failure_message,
         )
+
+    def _collect_page(
+        self,
+        depth: int,
+        fetched: HttpResponse | _FetchFailure,
+        budget: StandardsSyncBudget,
+        queue: deque[tuple[str, int]],
+        queued: set[str],
+        documents: list[StandardDocumentInput],
+        incomplete: bool,
+        failure_status: StandardsStatus | None,
+        failure_message: str,
+    ) -> tuple[bool, StandardsStatus | None, str]:
+        if isinstance(fetched, _FetchFailure):
+            incomplete = True
+            failure_status = failure_status or fetched.status
+            failure_message = failure_message or fetched.message
+            return incomplete, failure_status, failure_message
+
+        page = parse_standards_page(fetched.body)
+        if looks_like_authentication_page(page):
+            incomplete = True
+            failure_status = failure_status or StandardsStatus.ACCESS_REQUIRED
+            failure_message = failure_message or "official standards page requires authentication"
+            return incomplete, failure_status, failure_message
+        if looks_like_error_page(page):
+            incomplete = True
+            failure_status = failure_status or StandardsStatus.SOURCE_UNAVAILABLE
+            failure_message = failure_message or "official standards source returned an error page"
+            return incomplete, failure_status, failure_message
+
+        public = public_locator(fetched.url)
+        if public is None:
+            incomplete = True
+            failure_status = failure_status or StandardsStatus.UNSUPPORTED_SOURCE
+            failure_message = failure_message or "official standards page resolved outside v8std"
+            return incomplete, failure_status, failure_message
+
+        if (
+            _looks_like_standard_document(public, page.standard_id)
+            and page.title
+            and page.sections
+        ):
+            documents.append(
+                StandardDocumentInput(
+                    canonical_locator=public,
+                    standard_id=page.standard_id,
+                    title=page.title,
+                    applicability=page.applicability,
+                    sections=page.sections,
+                )
+            )
+
+        accepted_links: list[str] = []
+        for href, _label in page.links:
+            candidate = urljoin(fetched.url, href)
+            identity = fetch_identity(candidate)
+            if identity is not None and identity not in queued:
+                accepted_links.append(identity)
+        accepted_links = sorted(set(accepted_links))
+        if len(accepted_links) > budget.max_links_per_page:
+            accepted_links = accepted_links[: budget.max_links_per_page]
+            incomplete = True
+            failure_status = failure_status or StandardsStatus.PARTIAL_SYNC
+            failure_message = failure_message or "standards per-page link budget was exhausted"
+        if accepted_links and depth >= budget.max_depth:
+            incomplete = True
+            failure_status = failure_status or StandardsStatus.PARTIAL_SYNC
+            failure_message = failure_message or "standards navigation depth was exhausted"
+            return incomplete, failure_status, failure_message
+        for identity in accepted_links:
+            queued.add(identity)
+            queue.append((identity, depth + 1))
+        return incomplete, failure_status, failure_message
 
     def _cache_state(self) -> tuple[bool, str, bool] | StandardsResult:
         if not self._cache.path.is_file():

@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import asyncio
+import sqlite3
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -34,6 +36,41 @@ class FakeTransport:
             raise ValueError("fake response exceeded max_bytes")
         assert timeout_seconds > 0
         return response
+
+
+class MeasuringTransport(FakeTransport):
+    def __init__(self, responses: dict[str, HttpResponse]) -> None:
+        super().__init__(responses)
+        self.active = 0
+        self.max_active = 0
+
+    async def get(self, url: str, *, timeout_seconds: float, max_bytes: int) -> HttpResponse:
+        self.active += 1
+        self.max_active = max(self.max_active, self.active)
+        try:
+            await asyncio.sleep(0)
+            return await super().get(
+                url,
+                timeout_seconds=timeout_seconds,
+                max_bytes=max_bytes,
+            )
+        finally:
+            self.active -= 1
+
+
+class BlockingTransport:
+    def __init__(self) -> None:
+        self.started = asyncio.Event()
+        self.cancelled = False
+
+    async def get(self, url: str, *, timeout_seconds: float, max_bytes: int) -> HttpResponse:
+        del url, timeout_seconds, max_bytes
+        self.started.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            self.cancelled = True
+        raise AssertionError("unreachable")
 
 
 def _response(url: str, body: str, status: int = 200, **headers: str) -> HttpResponse:
@@ -182,6 +219,47 @@ async def test_authentication_redirect_fails_without_caching_login_page(tmp_path
 
 
 @pytest.mark.asyncio
+async def test_http_200_error_page_fails_without_becoming_standard_text(tmp_path: Path) -> None:
+    root = "https://its.1c.ru/db/v8std"
+    error = "https://its.1c.ru/db/v8std/content/455"
+    provider = OneCOfficialStandardsProvider(
+        SQLiteStandardsCache(tmp_path / "v8std.sqlite"),
+        FakeTransport(
+            {
+                root: _response(root, _root(error)),
+                error: _response(
+                    error,
+                    "<html><head><title>Internal Server Error</title></head>"
+                    "<body><h2>Failure</h2><p>Proxy failed.</p></body></html>",
+                ),
+            }
+        ),
+    )
+
+    outcome = await provider.sync()
+
+    assert outcome.status is StandardsStatus.SOURCE_UNAVAILABLE
+    assert outcome.cache_replaced is False
+
+
+@pytest.mark.asyncio
+async def test_sync_cancellation_propagates_and_cleans_up_fetch_tasks(tmp_path: Path) -> None:
+    transport = BlockingTransport()
+    provider = OneCOfficialStandardsProvider(
+        SQLiteStandardsCache(tmp_path / "v8std.sqlite"),
+        transport,
+    )
+    task = asyncio.create_task(provider.sync())
+    await transport.started.wait()
+
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    assert transport.cancelled is True
+
+
+@pytest.mark.asyncio
 async def test_stale_cache_requires_or_uses_explicit_policy(tmp_path: Path) -> None:
     cache = SQLiteStandardsCache(tmp_path / "v8std.sqlite")
     cache.replace_snapshot(
@@ -214,3 +292,126 @@ async def test_stale_cache_requires_or_uses_explicit_policy(tmp_path: Path) -> N
     permissive_result = await permissive.search(StandardsSearchRequest("серверные"))
     assert permissive_result.status is StandardsStatus.SUCCEEDED
     assert "stale" in permissive_result.message
+
+
+@pytest.mark.asyncio
+async def test_sync_honors_concurrency_and_depth_bounds(tmp_path: Path) -> None:
+    root = "https://its.1c.ru/db/v8std"
+    browse = "https://its.1c.ru/db/v8std/browse/13/-1/35"
+    first = "https://its.1c.ru/db/v8std/content/455"
+    second = "https://its.1c.ru/db/v8std/content/467"
+    transport = MeasuringTransport(
+        {
+            root: _response(root, _root(first, second)),
+            first: _response(
+                first, _standard_page("std455", "Первый", "Текст один.")
+            ),
+            second: _response(
+                second, _standard_page("std467", "Второй", "Текст два.")
+            ),
+        }
+    )
+    provider = OneCOfficialStandardsProvider(
+        SQLiteStandardsCache(tmp_path / "bounded.sqlite"),
+        transport,
+    )
+
+    complete = await provider.sync(StandardsSyncBudget(max_concurrency=2))
+
+    assert complete.status is StandardsStatus.SUCCEEDED
+    assert transport.max_active == 2
+
+    depth_transport = FakeTransport(
+        {
+            root: _response(root, _root(browse)),
+            browse: _response(browse, _root(first)),
+            first: _response(
+                first, _standard_page("std455", "Первый", "Текст один.")
+            ),
+        }
+    )
+    depth_provider = OneCOfficialStandardsProvider(
+        SQLiteStandardsCache(tmp_path / "depth.sqlite"),
+        depth_transport,
+    )
+
+    partial = await depth_provider.sync(StandardsSyncBudget(max_depth=1))
+
+    assert partial.status is StandardsStatus.PARTIAL_SYNC
+    assert partial.cache_replaced is False
+    assert depth_transport.calls == [root, browse]
+    assert "depth" in partial.message
+
+
+@pytest.mark.asyncio
+async def test_partial_refresh_rebuilds_cache_with_drifted_tables(tmp_path: Path) -> None:
+    root = "https://its.1c.ru/db/v8std"
+    first = "https://its.1c.ru/db/v8std/content/455"
+    second = "https://its.1c.ru/db/v8std/content/467"
+    path = tmp_path / "v8std.sqlite"
+    cache = SQLiteStandardsCache(path)
+    cache.replace_snapshot(
+        (
+            StandardDocumentInput(
+                canonical_locator=first,
+                standard_id="std455",
+                title="Первый",
+                applicability="",
+                sections=(StandardSectionInput("Требование", "Старый текст."),),
+            ),
+        ),
+        complete=True,
+    )
+    with sqlite3.connect(path) as connection:
+        connection.execute("DELETE FROM chunks")
+        connection.commit()
+
+    provider = OneCOfficialStandardsProvider(
+        cache,
+        FakeTransport(
+            {
+                root: _response(root, _root(first, second)),
+                first: _response(
+                    first, _standard_page("std455", "Первый", "Новый текст.")
+                ),
+                second: _response(
+                    second, _standard_page("std467", "Второй", "Еще текст.")
+                ),
+            }
+        ),
+    )
+
+    outcome = await provider.sync(StandardsSyncBudget(max_pages=2))
+
+    assert outcome.status is StandardsStatus.PARTIAL_SYNC
+    assert outcome.cache_replaced is True
+    assert outcome.report is not None and outcome.report.previous_cache_valid is False
+    assert cache.manifest()["complete"] is False
+
+
+@pytest.mark.asyncio
+async def test_ambiguous_duplicate_during_refresh_commits_nothing(tmp_path: Path) -> None:
+    root = "https://its.1c.ru/db/v8std"
+    first = "https://its.1c.ru/db/v8std/content/455"
+    alternate = "https://its.1c.ru/db/content/v8std/src/455"
+    provider = OneCOfficialStandardsProvider(
+        SQLiteStandardsCache(tmp_path / "v8std.sqlite"),
+        FakeTransport(
+            {
+                root: _response(root, _root(first, alternate)),
+                first: _response(
+                    first, _standard_page("std455", "Первый", "Редакция один.")
+                ),
+                alternate: _response(
+                    alternate,
+                    _standard_page("std455", "Первый", "Редакция два."),
+                ),
+            }
+        ),
+    )
+
+    outcome = await provider.sync()
+
+    assert outcome.status is StandardsStatus.PARTIAL_SYNC
+    assert outcome.cache_replaced is False
+    assert "ambiguously" in outcome.message

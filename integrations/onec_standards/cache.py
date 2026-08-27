@@ -23,7 +23,9 @@ from tools.onec_standards import (
     StandardsStatus,
 )
 
-_CACHE_SCHEMA_VERSION = 1
+from .source import public_locator
+
+_CACHE_SCHEMA_VERSION = 2
 _DEFAULT_CHUNK_BYTES = 32 * 1024
 _FTS_TERMS = re.compile(r"[^\W_]+", re.UNICODE)
 
@@ -61,6 +63,8 @@ class StandardDocumentInput:
         standard_id = self.standard_id.strip().lower() if self.standard_id is not None else None
         if not locator or not title or not self.sections:
             raise ValueError("standard document requires locator, title and sections")
+        if public_locator(locator) != locator:
+            raise ValueError("standard document locator must be canonical approved v8std HTTPS")
         if standard_id is not None and (
             not standard_id.startswith("std") or not standard_id[3:].isdigit()
         ):
@@ -106,16 +110,19 @@ class SQLiteStandardsCache:
     ) -> StandardsSyncReport:
         if not documents:
             raise ValueError("standards snapshot must contain at least one document")
-        timestamp = synced_at or datetime.now(UTC).isoformat()
+        timestamp = _normalize_timestamp(synced_at or datetime.now(UTC).isoformat())
         normalized = _normalize_documents(documents)
-        current, previous_valid = self._existing_hashes()
-        next_hashes = {key: item.content_sha256 for key, item in normalized.items()}
-        added = len(next_hashes.keys() - current.keys())
-        removed = len(current.keys() - next_hashes.keys())
-        common = next_hashes.keys() & current.keys()
-        changed = sum(current[key] != next_hashes[key] for key in common)
+        current, previous_valid = self._existing_fingerprints()
+        next_fingerprints = {
+            key: _document_fingerprint(item.content_sha256, item.canonical_locator)
+            for key, item in normalized.items()
+        }
+        added = len(next_fingerprints.keys() - current.keys())
+        removed = len(current.keys() - next_fingerprints.keys())
+        common = next_fingerprints.keys() & current.keys()
+        changed = sum(current[key] != next_fingerprints[key] for key in common)
         unchanged = len(common) - changed
-        revision = _corpus_revision(next_hashes, complete)
+        revision = _corpus_revision(next_fingerprints, complete)
 
         self.path.parent.mkdir(parents=True, exist_ok=True)
         temporary = self.path.with_name(f".{self.path.name}.{uuid4().hex}.tmp")
@@ -166,7 +173,7 @@ class SQLiteStandardsCache:
         try:
             with closing(sqlite3.connect(f"file:{self.path}?mode=ro", uri=True)) as connection:
                 values = dict(connection.execute("SELECT key, value FROM metadata"))
-                _validate_metadata(values)
+                _validate_snapshot(connection, values)
                 return {
                     "schema_version": int(values["schema_version"]),
                     "contract_schema_version": int(values["contract_schema_version"]),
@@ -306,7 +313,7 @@ class SQLiteStandardsCache:
                 corpus_revision=metadata["corpus_revision"],
                 corpus_complete=metadata["complete"] == "1",
             )
-        except sqlite3.Error:
+        except (sqlite3.Error, ValueError):
             return StandardsResult(
                 StandardsStatus.MALFORMED,
                 message="standards cache query failed",
@@ -351,7 +358,7 @@ class SQLiteStandardsCache:
                 corpus_revision=metadata["corpus_revision"],
                 corpus_complete=metadata["complete"] == "1",
             )
-        except sqlite3.Error:
+        except (sqlite3.Error, ValueError):
             return StandardsResult(
                 StandardsStatus.MALFORMED,
                 message="standards cache read failed",
@@ -370,7 +377,7 @@ class SQLiteStandardsCache:
         try:
             connection = sqlite3.connect(f"file:{self.path}?mode=ro", uri=True)
             metadata = dict(connection.execute("SELECT key, value FROM metadata"))
-            _validate_metadata(metadata)
+            _validate_snapshot(connection, metadata)
             return connection, metadata
         except (sqlite3.Error, KeyError, ValueError, StandardsCacheError):
             try:
@@ -382,17 +389,20 @@ class SQLiteStandardsCache:
                 message="standards cache is invalid and must be rebuilt",
             )
 
-    def _existing_hashes(self) -> tuple[dict[str, str], bool]:
+    def _existing_fingerprints(self) -> tuple[dict[str, str], bool]:
         if not self.path.is_file():
             return {}, False
         try:
             with closing(sqlite3.connect(f"file:{self.path}?mode=ro", uri=True)) as connection:
                 metadata = dict(connection.execute("SELECT key, value FROM metadata"))
-                _validate_metadata(metadata)
+                _validate_snapshot(connection, metadata)
                 rows = connection.execute(
-                    "SELECT document_key, content_sha256 FROM documents"
+                    "SELECT document_key, content_sha256, canonical_locator FROM documents"
                 ).fetchall()
-                return {str(key): str(digest) for key, digest in rows}, True
+                return {
+                    str(key): _document_fingerprint(str(digest), str(locator))
+                    for key, digest, locator in rows
+                }, True
         except (sqlite3.Error, KeyError, ValueError, StandardsCacheError):
             return {}, False
 
@@ -506,16 +516,80 @@ def _validate_metadata(metadata: dict[str, str]) -> None:
         raise StandardsCacheError("standards cache completeness marker is invalid")
     if not _is_sha256(metadata["corpus_revision"]):
         raise StandardsCacheError("standards cache revision is invalid")
-    if not metadata["synced_at"].strip():
-        raise StandardsCacheError("standards cache timestamp is missing")
+    _normalize_timestamp(metadata["synced_at"])
     if int(metadata["documents"]) < 1 or int(metadata["chunks"]) < 1:
         raise StandardsCacheError("standards cache counts are invalid")
+
+
+def _validate_snapshot(connection: sqlite3.Connection, metadata: dict[str, str]) -> None:
+    _validate_metadata(metadata)
+    if connection.execute("PRAGMA quick_check").fetchall() != [("ok",)]:
+        raise StandardsCacheError("standards cache integrity check failed")
+    expected_documents = int(metadata["documents"])
+    expected_chunks = int(metadata["chunks"])
+    actual_documents = _table_count(connection, "documents")
+    actual_chunks = _table_count(connection, "chunks")
+    indexed_chunks = _table_count(connection, "chunks_fts")
+    if (actual_documents, actual_chunks, indexed_chunks) != (
+        expected_documents,
+        expected_chunks,
+        expected_chunks,
+    ):
+        raise StandardsCacheError("standards cache contents do not match its manifest")
+    fingerprints: dict[str, str] = {}
+    document_rows = connection.execute(
+        "SELECT document_key, canonical_locator, content_sha256 FROM documents"
+    ).fetchall()
+    for key, locator, digest in document_rows:
+        normalized_locator = str(locator)
+        normalized_digest = str(digest)
+        if public_locator(normalized_locator) != normalized_locator or not _is_sha256(
+            normalized_digest
+        ):
+            raise StandardsCacheError("standards cache document provenance is invalid")
+        fingerprints[str(key)] = _document_fingerprint(normalized_digest, normalized_locator)
+    expected_revision = _corpus_revision(fingerprints, metadata["complete"] == "1")
+    if metadata["corpus_revision"] != expected_revision:
+        raise StandardsCacheError("standards cache revision does not match its documents")
+
+
+def _table_count(connection: sqlite3.Connection, table: str) -> int:
+    statements = {
+        "documents": "SELECT COUNT(*) FROM documents",
+        "chunks": "SELECT COUNT(*) FROM chunks",
+        "chunks_fts": "SELECT COUNT(*) FROM chunks_fts",
+    }
+    statement = statements.get(table)
+    if statement is None:
+        raise StandardsCacheError("standards cache table identity is invalid")
+    row = connection.execute(statement).fetchone()
+    if row is None:
+        raise StandardsCacheError("standards cache table count is unavailable")
+    return int(row[0])
+
+
+def _normalize_timestamp(value: str) -> str:
+    candidate = value.strip()
+    if not candidate or len(candidate) > 128:
+        raise StandardsCacheError("standards cache timestamp is invalid")
+    try:
+        parsed = datetime.fromisoformat(candidate)
+    except ValueError as exc:
+        raise StandardsCacheError("standards cache timestamp is invalid") from exc
+    if parsed.tzinfo is None or parsed.utcoffset() is None:
+        raise StandardsCacheError("standards cache timestamp must be timezone-aware")
+    return parsed.astimezone(UTC).isoformat()
 
 
 def _corpus_revision(hashes: dict[str, str], complete: bool) -> str:
     records = [f"complete={int(complete)}"]
     records.extend(f"{key}|{hashes[key]}" for key in sorted(hashes))
     return hashlib.sha256("\n".join(records).encode("utf-8")).hexdigest()
+
+
+def _document_fingerprint(content_sha256: str, canonical_locator: str) -> str:
+    payload = f"{content_sha256}\n{canonical_locator}".encode("utf-8")
+    return hashlib.sha256(payload).hexdigest()
 
 
 def _evidence_id(document_key: str, section: str, index: int, content_hash: str) -> str:

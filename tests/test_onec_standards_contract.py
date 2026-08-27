@@ -84,6 +84,8 @@ def test_sync_budget_is_explicitly_bounded() -> None:
         StandardsSyncBudget(max_pages=20_001)
     with pytest.raises(ValueError, match="timeout"):
         StandardsSyncBudget(timeout_seconds=0)
+    with pytest.raises(ValueError, match="depth"):
+        StandardsSyncBudget(max_depth=65)
 
 
 def test_success_result_binds_one_corpus_revision() -> None:
