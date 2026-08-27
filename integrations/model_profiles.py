@@ -245,7 +245,10 @@ class StageModelGateway:
         started = monotonic()
         try:
             result = await runtime_model.invoke(request, controls)
-        except (asyncio.CancelledError, Exception):
+        except asyncio.CancelledError:
+            self.usage.record_missing_result()
+            raise
+        except Exception:  # noqa: BLE001
             self.usage.record_missing_result()
             raise
         finally:

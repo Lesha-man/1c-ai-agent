@@ -37,18 +37,24 @@ def aggregate_records(records: tuple[TaskBenchmarkRecord, ...]) -> dict[str, obj
     docs = tuple(item.documentation for item in records if item.documentation is not None)
     categories = Counter(item.failure_category for item in records if not item.verified_pass)
     input_tokens = _sum_optional(item.model_input_tokens for item in records)
-    cached_input_tokens = _sum_optional(
+    complete_input_tokens = _sum_complete_optional(
+        item.model_input_tokens for item in records
+    )
+    cached_input_tokens = _sum_complete_optional(
         item.model_cached_input_tokens for item in records
     )
     token_fields = {
         "input_tokens": input_tokens,
         "cached_input_tokens": cached_input_tokens,
-        "cache_write_tokens": _sum_optional(
+        "cache_write_tokens": _sum_complete_optional(
             item.model_cache_write_tokens for item in records
         ),
-        "cache_read_ratio": _cache_read_ratio(input_tokens, cached_input_tokens),
+        "cache_read_ratio": _cache_read_ratio(
+            complete_input_tokens,
+            cached_input_tokens,
+        ),
         "output_tokens": _sum_optional(item.model_output_tokens for item in records),
-        "reasoning_output_tokens": _sum_optional(
+        "reasoning_output_tokens": _sum_complete_optional(
             item.model_reasoning_output_tokens for item in records
         ),
         "total_tokens": _sum_optional(item.model_total_tokens for item in records),
@@ -215,6 +221,13 @@ def _operation_total(
 def _sum_optional(values: Iterable[int | None]) -> int | None:
     observed = [item for item in values if item is not None]
     return None if not observed else sum(observed)
+
+
+def _sum_complete_optional(values: Iterable[int | None]) -> int | None:
+    items = tuple(values)
+    if not items or any(item is None for item in items):
+        return None
+    return sum(cast(int, item) for item in items)
 
 
 def _sum_optional_float(values: Iterable[float | None]) -> float | None:

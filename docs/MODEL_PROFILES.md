@@ -35,9 +35,9 @@ cache provenance. The complete request is still sent in its original order; the 
 groups requests that share the same stable semantic prefix, while the provider remains
 responsible for exact-prefix cache matching.
 
-Changing the model, reasoning effort, storage mode, output limit, stable policy/skill prefix,
-tool declarations, or output schema invalidates the identity. Different provider adapters do
-not share this OpenAI-specific routing key.
+Changing the model, credential environment binding, reasoning effort, storage mode, output
+limit, stable policy/skill prefix, tool declarations, or output schema invalidates the
+identity. Different provider adapters do not share this OpenAI-specific routing key.
 
 Runtime and Golden/realistic-compatible reports retain aggregate input/output/total token
 semantics and add optional `cached_input_tokens`, `cache_write_tokens`,
@@ -51,5 +51,4 @@ billing data.
 Paid-budget reservations continue to charge conservative full input/output allowances before
 dispatch and settle against total provider-reported input/output tokens. Cached-input details
 are telemetry only: they never lower a pre-dispatch ceiling or authorize another request.
-
 

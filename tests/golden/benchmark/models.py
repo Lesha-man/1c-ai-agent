@@ -113,10 +113,10 @@ class TaskBenchmarkRecord:
     fault_profile: str | None = None
     fault_injected: bool = False
     documentation: DocumentationEvalGrade | None = None
+    model_stages: dict[str, object] | None = None
     model_cached_input_tokens: int | None = None
     model_cache_write_tokens: int | None = None
     model_reasoning_output_tokens: int | None = None
-    model_stages: dict[str, object] | None = None
 
     def __post_init__(self) -> None:
         if not self.task_id.strip() or not self.family.strip():
@@ -384,4 +384,3 @@ class BenchmarkReport:
         for name, passed in sorted(self.exit_gates.items()):
             lines.append(f"- {name}: {'PASS' if passed else 'FAIL'}")
         return "\n".join(lines)
-

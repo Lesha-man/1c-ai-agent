@@ -190,6 +190,18 @@ def test_prompt_cache_key_invalidates_on_profile_or_stable_prefix_change() -> No
         )
         != baseline
     )
+    assert (
+        _cache_key(
+            _request(),
+            OpenAIResponsesSettings(
+                "gpt-5.6-terra",
+                api_key_env="OPENAI_ALT_KEY",
+                reasoning_effort="high",
+                max_transport_retries=0,
+            ),
+        )
+        != baseline
+    )
 
 
 def test_openai_usage_object_details_and_zero_cache_are_preserved() -> None:
@@ -219,4 +231,3 @@ def test_openai_usage_object_details_and_zero_cache_are_preserved() -> None:
     assert usage.cached_input_tokens == 0
     assert usage.cache_write_tokens == 10
     assert usage.reasoning_output_tokens == 2
-

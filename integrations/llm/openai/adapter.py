@@ -350,6 +350,7 @@ def _prompt_cache_key(
         "version": _CACHE_IDENTITY_VERSION,
         "provider": "openai-responses",
         "model": settings.model,
+        "api_key_env": settings.api_key_env,
         "store": settings.store,
         "reasoning_effort": settings.reasoning_effort,
         "max_output_tokens": settings.max_output_tokens,
@@ -746,4 +747,3 @@ def _optional_non_negative_int_field(value: object, name: str) -> int | None:
             f"OpenAI field {name} must be a non-negative integer when present"
         )
     return item
-
