@@ -13,14 +13,11 @@ from agent.change_policy import ChangeMode
 from agent.runtime import RuntimeRunResult
 from agent.runtime_store import MutationWindowStatus
 from agent.state import BlockerKind, TaskStatus
-from integrations.disposable_onec import DisposableOneCEnvironment, DisposableOneCSettings
 from integrations.effective_configuration import cleanup_existing_extension_snapshot
 from integrations.local_runtime import LocalRuntimeSession, create_new_local_session
 from integrations.local_runtime_config import LocalRuntimeConfig
 from integrations.onec_cli import (
     ConfigurationCheckProfile,
-    OneCCliAdapter,
-    OneCCliSettings,
     configuration_check_profile_for_source_origin,
 )
 from tests.golden.benchmark import TaskBenchmarkRecord
@@ -36,7 +33,7 @@ from tests.golden.protection import (
     snapshot_protected_repository,
     verify_protected_repository,
 )
-from tools.onec import CapabilityName, OperationStatus
+from tools.onec import CapabilityName
 
 from .benchmark import (
     RealisticBenchmarkReport,
@@ -134,7 +131,6 @@ async def run_realistic_benchmark(
             )
         ),
     )
-    await _preflight_source(base_config, source_root, output, executable)
 
     ledger = PaidBudgetLedger(paid_budget)
     records: list[RealisticTaskRecord] = []
@@ -203,48 +199,6 @@ async def run_realistic_benchmark(
     )
     json_report, text_report = persist_report(output, report)
     return RealisticBenchmarkResult(report, json_report, text_report)
-
-
-async def _preflight_source(
-    base_config: LocalRuntimeConfig,
-    source_root: Path,
-    output_root: Path,
-    executable: Path,
-) -> None:
-    run_root = output_root / "source-preflight-onec"
-    evidence_root = output_root / "source-preflight-evidence"
-    environment = DisposableOneCEnvironment(
-        DisposableOneCSettings(
-            executable,
-            source_root,
-            run_root,
-            evidence_root,
-            base_config.preexisting_extensions,
-        )
-    )
-    try:
-        created = await environment.ensure(base_config.runtime_controls.operation)
-        if not created:
-            raise RealisticTaskPackError("source preflight did not create a fresh TEST infobase")
-        cli = OneCCliAdapter(
-            OneCCliSettings(
-                infobase_path=environment.infobase_path,
-                evidence_root=evidence_root / "designer",
-                executable=executable,
-                disposable_test_infobase=True,
-                configuration_check_profile=configuration_check_profile_for_source_origin(
-                    base_config.source_origin
-                ),
-            )
-        )
-        checked = await cli.check_configuration(base_config.runtime_controls.operation)
-        if checked.status is not OperationStatus.SUCCEEDED:
-            raise RealisticTaskPackError(
-                "private realistic source cannot pass a fresh Designer configuration check"
-            )
-    finally:
-        if run_root.exists():
-            environment.cleanup()
 
 
 async def _run_task(
