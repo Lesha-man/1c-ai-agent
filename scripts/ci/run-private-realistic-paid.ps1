@@ -118,9 +118,8 @@ function Get-TreeFingerprint {
     $totalBytes = [int64]0
     foreach ($file in ($files | Sort-Object FullName)) {
         $relative = $file.FullName.Substring($rootFull.Length).TrimStart('\', '/').Replace('\', '/')
-        $hash = (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
         $totalBytes += [int64]$file.Length
-        $records.Add("$relative|$hash|$($file.Length)")
+        $records.Add("$relative|$($file.Length)")
     }
     if ($records.Count -lt 1) {
         throw "Private realistic source is empty."
