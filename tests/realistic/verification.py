@@ -59,7 +59,11 @@ async def verify_task_infobase(
         dumped = await mcp.dump_objects((target,), scope, controls)
         if dumped.status is not OperationStatus.SUCCEEDED:
             return False, "independent TEST object dump failed"
-        actual = snapshot_tree(dump_root, content_paths=(target_path,))
+        expected_object = object_projection(pristine, target_path)
+        hashed_paths = tuple(
+            path for path, value in expected_object.items() if value.startswith("sha256:")
+        )
+        actual = snapshot_tree(dump_root, content_paths=hashed_paths)
         if not object_projection_matches(pristine, actual, target_path):
             return False, TEST_ORACLE_MISMATCH_REASON
         return True, None
