@@ -6,6 +6,7 @@ import json
 import os
 import shutil
 import stat
+import subprocess
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -184,7 +185,7 @@ class DisposableOneCEnvironment:
         try:
             run.mkdir()
             (run / _MARKER).write_text(_MARKER_VALUE, encoding="ascii")
-            shutil.copytree(baseline, self.infobase_path, symlinks=False)
+            _copy_tree_fast(baseline, self.infobase_path)
             copied = self.infobase_path / "1Cv8.1CD"
             if not copied.is_file() or copied.is_symlink():
                 raise DisposableOneCError("baseline clone did not materialize 1Cv8.1CD")
@@ -435,6 +436,36 @@ class DisposableOneCEnvironment:
         self._validate_owned_root()
         _validate_tree_without_links(run)
         shutil.rmtree(run)
+
+
+def _copy_tree_fast(source: Path, destination: Path) -> None:
+    robocopy = shutil.which("robocopy") if os.name == "nt" else None
+    if robocopy is None:
+        shutil.copytree(source, destination, symlinks=False)
+        return
+    completed = subprocess.run(
+        (
+            robocopy,
+            str(source),
+            str(destination),
+            "/E",
+            "/COPY:DAT",
+            "/DCOPY:DAT",
+            "/R:1",
+            "/W:1",
+            "/MT:16",
+            "/NFL",
+            "/NDL",
+            "/NJH",
+            "/NJS",
+            "/NP",
+        ),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if completed.returncode > 7:
+        raise OSError(f"robocopy failed with exit code {completed.returncode}")
 
 
 def _validate_tree_without_links(root: Path) -> None:
