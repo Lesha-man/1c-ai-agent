@@ -304,7 +304,9 @@ async def _prepare_task_environment(
         controls,
     )
     if loaded.status is not OperationStatus.SUCCEEDED:
-        raise RealisticTaskPackError("seeded benchmark object could not be loaded into baseline TEST")
+        raise RealisticTaskPackError(
+            "seeded benchmark object could not be loaded into baseline TEST"
+        )
     cli = OneCCliAdapter(
         OneCCliSettings(
             infobase_path=session.environment.infobase_path,
