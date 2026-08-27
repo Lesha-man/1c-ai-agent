@@ -21,24 +21,41 @@ from tests.executor_test_support import (
 from tools.model import ModelFinishReason, RawModelResponse
 from tools.workspace import Workspace
 
+_OLD_LINE = "    Result = 1;"
+_UPDATED_LINE = "    Result = 2;"
+
 
 def _response(
     *,
     path: str = PATH.value,
     sha256: str | None = None,
-    content: str = UPDATED,
+    old_fragment: str = _OLD_LINE,
+    replacement: str = _UPDATED_LINE,
 ) -> RawModelResponse:
     digest = hashlib.sha256(ORIGINAL).hexdigest() if sha256 is None else sha256
     return RawModelResponse(
         ModelFinishReason.STOP,
         structured_output_json=json.dumps(
-            {"edits": [{"path": path, "expected_sha256": digest, "content": content}]}
+            {
+                "patches": [
+                    {
+                        "path": path,
+                        "expected_sha256": digest,
+                        "operations": [
+                            {
+                                "old_fragment": old_fragment,
+                                "replacement": replacement,
+                            }
+                        ],
+                    }
+                ]
+            }
         ),
     )
 
 
 @pytest.mark.asyncio
-async def test_initial_authoring_returns_hash_bound_authorized_edit() -> None:
+async def test_initial_authoring_returns_hash_bound_authorized_edit_from_compact_patch() -> None:
     state, plan = _state_and_plan()
     workspace = FakeWorkspace()
     model = ScriptedModel((ScriptedStep(response=_response()),))
@@ -62,6 +79,16 @@ async def test_initial_authoring_returns_hash_bound_authorized_edit() -> None:
         }
     ]
     assert OTHER.value not in state_segment.content
+    assert request.output_schema is not None
+    schema = request.output_schema.to_json_schema()
+    properties = cast(dict[str, object], schema["properties"])
+    patches = cast(dict[str, object], properties["patches"])
+    patch_item = cast(dict[str, object], patches["items"])
+    patch_properties = cast(dict[str, object], patch_item["properties"])
+    assert "content" not in patch_properties
+    operations = cast(dict[str, object], patch_properties["operations"])
+    assert operations["maxItems"] == 12
+    assert request.budget.max_structured_output_chars == 65_536
 
 
 @pytest.mark.asyncio
@@ -93,7 +120,7 @@ async def test_initial_authoring_rejects_stale_or_fabricated_hash() -> None:
 
 
 @pytest.mark.asyncio
-async def test_initial_authoring_rejects_edit_outside_plan_authorized_paths() -> None:
+async def test_initial_authoring_rejects_patch_outside_plan_authorized_paths() -> None:
     state, plan = _state_and_plan()
     model = ScriptedModel((ScriptedStep(response=_response(path=OTHER.value)),))
 
@@ -104,9 +131,9 @@ async def test_initial_authoring_rejects_edit_outside_plan_authorized_paths() ->
 
 
 @pytest.mark.asyncio
-async def test_initial_authoring_rejects_noop_edit() -> None:
+async def test_initial_authoring_rejects_noop_patch_operation() -> None:
     state, plan = _state_and_plan()
-    model = ScriptedModel((ScriptedStep(response=_response(content=ORIGINAL.decode("utf-8"))),))
+    model = ScriptedModel((ScriptedStep(response=_response(replacement=_OLD_LINE)),))
 
     result = await InitialEditAuthor(model, cast(Workspace, FakeWorkspace())).author(state, plan)
 
@@ -115,14 +142,14 @@ async def test_initial_authoring_rejects_noop_edit() -> None:
 
 
 @pytest.mark.asyncio
-async def test_initial_authoring_rejects_empty_edit_set_even_if_schema_accepts_array() -> None:
+async def test_initial_authoring_rejects_empty_patch_set_even_if_schema_accepts_array() -> None:
     state, plan = _state_and_plan()
     model = ScriptedModel(
         (
             ScriptedStep(
                 response=RawModelResponse(
                     ModelFinishReason.STOP,
-                    structured_output_json=json.dumps({"edits": []}),
+                    structured_output_json=json.dumps({"patches": []}),
                 )
             ),
         )
@@ -131,4 +158,4 @@ async def test_initial_authoring_rejects_empty_edit_set_even_if_schema_accepts_a
     result = await InitialEditAuthor(model, cast(Workspace, FakeWorkspace())).author(state, plan)
 
     assert result.decision is InitialAuthoringDecision.BLOCKED
-    assert "at least one edit" in result.reason
+    assert "at least one patch" in result.reason

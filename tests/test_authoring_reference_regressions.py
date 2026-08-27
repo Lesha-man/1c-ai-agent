@@ -145,23 +145,41 @@ class _ReferenceProvider:
         )
 
 
-@pytest.mark.asyncio
-async def test_reference_only_path_cannot_become_initial_authoring_write_target() -> None:
-    state, plan = _state_and_plan()
-    response = RawModelResponse(
+def _patch_response(
+    *,
+    path: str,
+    expected_sha256: str,
+    operations: list[dict[str, str]],
+) -> RawModelResponse:
+    return RawModelResponse(
         ModelFinishReason.STOP,
         structured_output_json=json.dumps(
             {
-                "edits": [
+                "patches": [
                     {
-                        "path": OTHER.value,
-                        "expected_sha256": hashlib.sha256(ORIGINAL).hexdigest(),
-                        "content": "Процедура НезаконнаяПравка()\nКонецПроцедуры\n",
+                        "path": path,
+                        "expected_sha256": expected_sha256,
+                        "operations": operations,
                     }
                 ]
             },
             ensure_ascii=False,
         ),
+    )
+
+
+@pytest.mark.asyncio
+async def test_reference_only_path_cannot_become_initial_authoring_write_target() -> None:
+    state, plan = _state_and_plan()
+    response = _patch_response(
+        path=OTHER.value,
+        expected_sha256=hashlib.sha256(ORIGINAL).hexdigest(),
+        operations=[
+            {
+                "old_fragment": "Procedure Calculation()",
+                "replacement": "Процедура НезаконнаяПравка()",
+            }
+        ],
     )
     inner = ScriptedModel((ScriptedStep(response=response),))
     provider = _ReferenceProvider("Процедура Помощник() Экспорт\nКонецПроцедуры\n")
@@ -246,19 +264,10 @@ async def test_empty_mutable_target_injects_logical_base_before_first_model_turn
         controls=OperationControls(timeout_seconds=30),
     )
     candidate = "Procedure Calculation()\n    Result = 2;\nEndProcedure\n"
-    response = RawModelResponse(
-        ModelFinishReason.STOP,
-        structured_output_json=json.dumps(
-            {
-                "edits": [
-                    {
-                        "path": PATH.value,
-                        "expected_sha256": hashlib.sha256(b"").hexdigest(),
-                        "content": candidate,
-                    }
-                ]
-            }
-        ),
+    response = _patch_response(
+        path=PATH.value,
+        expected_sha256=hashlib.sha256(b"").hexdigest(),
+        operations=[{"old_fragment": "", "replacement": candidate}],
     )
     inner = ScriptedModel((ScriptedStep(response=response),))
     model = ReferenceAwareModelGateway(inner, provider)
@@ -274,6 +283,7 @@ async def test_empty_mutable_target_injects_logical_base_before_first_model_turn
     assert payload["references"][0]["category"] == "logical-base"
     assert payload["references"][0]["content"] == base_content
     assert result.edits[0].expected_sha256 == hashlib.sha256(b"").hexdigest()
+    assert result.edits[0].content == candidate
 
 
 @pytest.mark.asyncio
@@ -368,6 +378,30 @@ async def test_reference_provider_resolves_current_tools_again_for_repair() -> N
     assert helper.value in second_tools.reads
 
 
+def _style_operations(expected_pattern: str) -> list[dict[str, str]]:
+    if expected_pattern == "#Область Проверки":
+        return [
+            {
+                "old_fragment": "Procedure Calculation()\n",
+                "replacement": "#Область Проверки\nProcedure Calculation()\n",
+            },
+            {
+                "old_fragment": "    Result = 1;\n",
+                "replacement": "",
+            },
+            {
+                "old_fragment": "EndProcedure\n",
+                "replacement": "EndProcedure\n#КонецОбласти\n",
+            },
+        ]
+    return [
+        {
+            "old_fragment": "    Result = 1;",
+            "replacement": f"    {expected_pattern}",
+        }
+    ]
+
+
 @pytest.mark.parametrize(
     ("reference_content", "expected_pattern", "candidate_content"),
     (
@@ -395,20 +429,10 @@ async def test_style_reference_corpus_keeps_established_pattern_in_authorized_ed
     candidate_content: str,
 ) -> None:
     state, plan = _state_and_plan()
-    response = RawModelResponse(
-        ModelFinishReason.STOP,
-        structured_output_json=json.dumps(
-            {
-                "edits": [
-                    {
-                        "path": PATH.value,
-                        "expected_sha256": hashlib.sha256(ORIGINAL).hexdigest(),
-                        "content": candidate_content,
-                    }
-                ]
-            },
-            ensure_ascii=False,
-        ),
+    response = _patch_response(
+        path=PATH.value,
+        expected_sha256=hashlib.sha256(ORIGINAL).hexdigest(),
+        operations=_style_operations(expected_pattern),
     )
     inner = ScriptedModel((ScriptedStep(response=response),))
     model = ReferenceAwareModelGateway(inner, _ReferenceProvider(reference_content))
@@ -416,6 +440,7 @@ async def test_style_reference_corpus_keeps_established_pattern_in_authorized_ed
     result = await InitialEditAuthor(model, cast(Workspace, FakeWorkspace())).author(state, plan)
 
     assert result.decision is InitialAuthoringDecision.SUCCEEDED
+    assert result.edits[0].content == candidate_content
     assert expected_pattern in result.edits[0].content
     request = inner.received_requests[0]
     style = next(
