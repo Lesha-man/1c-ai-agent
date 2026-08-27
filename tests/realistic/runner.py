@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import shutil
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -18,6 +18,8 @@ from integrations.local_runtime import LocalRuntimeSession, create_new_local_ses
 from integrations.local_runtime_config import LocalRuntimeConfig
 from integrations.onec_cli import (
     ConfigurationCheckProfile,
+    OneCCliAdapter,
+    OneCCliSettings,
     configuration_check_profile_for_source_origin,
 )
 from tests.golden.benchmark import TaskBenchmarkRecord
@@ -33,7 +35,14 @@ from tests.golden.protection import (
     snapshot_protected_repository,
     verify_protected_repository,
 )
-from tools.onec import CapabilityName
+from tools.onec import (
+    CapabilityName,
+    ConfigurationTarget,
+    OperationScope,
+    OperationStatus,
+    ResourceRef,
+    SourcePath,
+)
 
 from .benchmark import (
     RealisticBenchmarkReport,
@@ -99,6 +108,7 @@ def _require_bound_source_check_profile(
 async def run_realistic_benchmark(
     base_config: LocalRuntimeConfig,
     source_checkout: Path,
+    baseline_infobase: Path,
     output_root: Path,
     *,
     paid_budget: PaidModelBudget,
@@ -114,8 +124,10 @@ async def run_realistic_benchmark(
         source_cf_sha256=cf_sha256,
     )
     source_root = validate_source_root(source_checkout)
-    pristine = snapshot_tree(source_root)
+    baseline = _require_baseline_infobase(baseline_infobase)
     tasks = derive_tasks(source_root)
+    content_paths = tuple(str(task["target_path"]) for task in tasks)
+    pristine = snapshot_tree(source_root, content_paths=content_paths)
     output = _create_output_root(output_root)
     executable = _require_product_platform(base_config, "8.3.27")
     platform_version = _platform_file_version(executable)
@@ -141,7 +153,9 @@ async def run_realistic_benchmark(
             task,
             base_config,
             source_root,
+            baseline,
             pristine,
+            content_paths,
             output,
             ledger,
             protected,
@@ -205,7 +219,9 @@ async def _run_task(
     task: Mapping[str, Any],
     base_config: LocalRuntimeConfig,
     source_root: Path,
+    baseline_infobase: Path,
     pristine: Mapping[str, str],
+    content_paths: Sequence[str],
     output_root: Path,
     ledger: PaidBudgetLedger,
     protected: tuple[ProtectedRepositorySnapshot, ...],
@@ -223,7 +239,7 @@ async def _run_task(
     verifier_root.mkdir()
     runtime_root.mkdir()
     materialize_seeded_task(source_root, task, workspace_root)
-    seeded = snapshot_tree(workspace_root)
+    seeded = snapshot_tree(workspace_root, content_paths=content_paths)
 
     budget = _required_mapping(task, "budget")
     max_attempts = _required_int(budget, "max_attempts")
@@ -241,10 +257,18 @@ async def _run_task(
         now=utc_now(),
     )
     try:
+        await _prepare_task_environment(
+            session,
+            config,
+            baseline_infobase,
+            target_path,
+            target,
+        )
         return await _execute_task_session(
             task,
             config,
             pristine,
+            content_paths,
             ledger,
             session,
             verifier_root,
@@ -262,10 +286,46 @@ async def _run_task(
         raise
 
 
+async def _prepare_task_environment(
+    session: LocalRuntimeSession,
+    config: LocalRuntimeConfig,
+    baseline_infobase: Path,
+    target_path: str,
+    target: ConfigurationTarget,
+) -> None:
+    controls = config.runtime_controls.operation
+    created = await session.environment.clone_from_baseline(baseline_infobase, controls)
+    if not created:
+        raise RealisticTaskPackError("trusted baseline clone did not create a fresh TEST")
+    scope = OperationScope.partial((ResourceRef.from_target(target),))
+    loaded = await session.recovery.mcp.load_changes(
+        (SourcePath(target_path),),
+        scope,
+        controls,
+    )
+    if loaded.status is not OperationStatus.SUCCEEDED:
+        raise RealisticTaskPackError("seeded benchmark object could not be loaded into baseline TEST")
+    cli = OneCCliAdapter(
+        OneCCliSettings(
+            infobase_path=session.environment.infobase_path,
+            evidence_root=session.paths.evidence_root / "seed-update",
+            executable=session.environment.settings.onec_executable,
+            disposable_test_infobase=True,
+            configuration_check_profile=configuration_check_profile_for_source_origin(
+                config.source_origin
+            ),
+        )
+    )
+    updated = await cli.update_database(controls)
+    if updated.status is not OperationStatus.SUCCEEDED:
+        raise RealisticTaskPackError("seeded benchmark TEST failed UpdateDBCfg")
+
+
 async def _execute_task_session(
     task: Mapping[str, Any],
     config: LocalRuntimeConfig,
     pristine: Mapping[str, str],
+    content_paths: Sequence[str],
     ledger: PaidBudgetLedger,
     session: LocalRuntimeSession,
     verifier_root: Path,
@@ -296,7 +356,7 @@ async def _execute_task_session(
     close_error = await _close_session(session)
 
     verification_started = perf_counter()
-    current, workspace_snapshot_error = _snapshot_workspace(workspace_root)
+    current, workspace_snapshot_error = _snapshot_workspace(workspace_root, content_paths)
     exact = _compare_snapshots(pristine, current)
     try:
         independent_passed, independent_reason = await verify_task_infobase(
@@ -608,9 +668,12 @@ def _load_discovered_resources(
         return (), f"product plan report failed: {type(exc).__name__}"
 
 
-def _snapshot_workspace(root: Path) -> tuple[dict[str, str], str | None]:
+def _snapshot_workspace(
+    root: Path,
+    content_paths: Sequence[str],
+) -> tuple[dict[str, str], str | None]:
     try:
-        return snapshot_tree(root), None
+        return snapshot_tree(root, content_paths=content_paths), None
     except RealisticTaskPackError as exc:
         return {}, f"workspace snapshot failed: {type(exc).__name__}"
 
@@ -633,6 +696,19 @@ def _changed_paths(before: Mapping[str, str], after: Mapping[str, str]) -> tuple
     return tuple(
         sorted(path for path in set(before) | set(after) if before.get(path) != after.get(path))
     )
+
+
+def _require_baseline_infobase(path: Path) -> Path:
+    try:
+        root = path.resolve(strict=True)
+    except OSError as exc:
+        raise RealisticTaskPackError("trusted baseline TEST infobase is unavailable") from exc
+    if not root.is_dir() or root.is_symlink():
+        raise RealisticTaskPackError("trusted baseline TEST infobase must be a real directory")
+    data = root / "1Cv8.1CD"
+    if not data.is_file() or data.is_symlink():
+        raise RealisticTaskPackError("trusted baseline TEST is missing 1Cv8.1CD")
+    return root
 
 
 def _product_sha(value: str) -> str:
