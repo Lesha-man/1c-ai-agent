@@ -22,7 +22,8 @@ def test_paid_comment_command_is_owner_pr_and_exact_head_only() -> None:
     assert "pr.head?.sha !== candidateSha" in text
     assert "repository.default_branch !== 'main'" in text
     assert "context.ref !== 'refs/heads/main'" in text
-    assert "trustedBranch.commit?.sha !== context.sha" in text
+    assert "trustedBranch.commit?.sha !== trustedSha" in text
+    assert text.count("requireTrustedState(await getTrustedState(), trustedSha)") == 2
 
 
 def test_paid_comment_command_dispatches_only_the_protected_workflow_with_fixed_budget() -> None:
@@ -44,9 +45,11 @@ def test_paid_comment_command_dispatches_only_the_protected_workflow_with_fixed_
     assert "DEEPSEEK_API_KEY" not in text
 
 
-def test_paid_comment_command_uses_dispatch_response_for_exact_run_link() -> None:
+def test_paid_comment_command_pins_dispatch_api_and_uses_exact_response_link() -> None:
     text = COMMAND_WORKFLOW.read_text(encoding="utf-8")
 
+    assert "const apiVersion = '2026-03-10';" in text
+    assert "'X-GitHub-Api-Version': apiVersion" in text
     assert "const dispatchResponse = await github.rest.actions.createWorkflowDispatch" in text
     assert "dispatchResponse?.data?.workflow_run_id" in text
     assert "dispatchResponse?.data?.html_url" in text

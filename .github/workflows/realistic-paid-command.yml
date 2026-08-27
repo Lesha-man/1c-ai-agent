@@ -53,45 +53,53 @@ jobs:
               throw new Error('Owner command comment identity is unavailable.');
             }
             const workflowId = 'realistic-benchmark.yml';
+            const apiVersion = '2026-03-10';
 
-            const [{ data: pr }, { data: repository }, { data: trustedBranch }] = await Promise.all([
-              github.rest.pulls.get({
-                owner: context.repo.owner,
-                repo: context.repo.repo,
-                pull_number: prNumber,
-              }),
-              github.rest.repos.get({
-                owner: context.repo.owner,
-                repo: context.repo.repo,
-              }),
-              github.rest.repos.getBranch({
-                owner: context.repo.owner,
-                repo: context.repo.repo,
-                branch: 'main',
-              }),
-            ]);
+            const getTrustedState = async () => {
+              const [{ data: pr }, { data: repository }, { data: trustedBranch }] = await Promise.all([
+                github.rest.pulls.get({
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                  pull_number: prNumber,
+                }),
+                github.rest.repos.get({
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                }),
+                github.rest.repos.getBranch({
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                  branch: 'main',
+                }),
+              ]);
+              return { pr, repository, trustedBranch };
+            };
+            const requireTrustedState = ({ pr, repository, trustedBranch }, trustedSha) => {
+              if (pr.state !== 'open') {
+                throw new Error('Paid realistic command requires an open PR.');
+              }
+              if (pr.base?.ref !== 'main') {
+                throw new Error('Paid realistic command requires a PR targeting main.');
+              }
+              if (pr.head?.repo?.full_name !== `${context.repo.owner}/${context.repo.repo}`) {
+                throw new Error('Fork PRs cannot authorize private paid realistic execution.');
+              }
+              if (pr.head?.sha !== candidateSha) {
+                throw new Error('Requested candidate SHA is stale or is not the PR current head.');
+              }
+              if (repository.default_branch !== 'main' ||
+                  context.ref !== 'refs/heads/main' ||
+                  trustedBranch.commit?.sha !== trustedSha ||
+                  context.sha !== trustedSha) {
+                throw new Error('Paid realistic command requires the current default-branch main policy.');
+              }
+            };
 
-            if (pr.state !== 'open') {
-              throw new Error('Paid realistic command requires an open PR.');
-            }
-            if (pr.base?.ref !== 'main') {
-              throw new Error('Paid realistic command requires a PR targeting main.');
-            }
-            if (pr.head?.repo?.full_name !== `${context.repo.owner}/${context.repo.repo}`) {
-              throw new Error('Fork PRs cannot authorize private paid realistic execution.');
-            }
-            if (pr.head?.sha !== candidateSha) {
-              throw new Error('Requested candidate SHA is stale or is not the PR current head.');
-            }
-            if (repository.default_branch !== 'main' ||
-                context.ref !== 'refs/heads/main' ||
-                trustedBranch.commit?.sha !== context.sha) {
-              throw new Error('Paid realistic command requires the current default-branch main policy.');
-            }
             const trustedSha = String(context.sha ?? '');
             if (!/^[0-9a-f]{40}$/.test(trustedSha)) {
               throw new Error('Trusted main SHA is unavailable.');
             }
+            requireTrustedState(await getTrustedState(), trustedSha);
 
             const requestMarker =
               `<!-- PAID_REALISTIC_REQUEST comment=${commandCommentId} candidate=${candidateSha} -->`;
@@ -123,6 +131,10 @@ jobs:
               );
             }
 
+            // Recheck after comment enumeration so a moved PR head or main cannot spend
+            // against state that changed while the command was authorizing.
+            requireTrustedState(await getTrustedState(), trustedSha);
+
             const { data: claimComment } = await github.rest.issues.createComment({
               owner: context.repo.owner,
               repo: context.repo.repo,
@@ -144,6 +156,9 @@ jobs:
               repo: context.repo.repo,
               workflow_id: workflowId,
               ref: 'main',
+              headers: {
+                'X-GitHub-Api-Version': apiVersion,
+              },
               inputs: {
                 product_ref: candidateSha,
                 max_model_turns: '30',
