@@ -134,6 +134,7 @@ class OneCOfficialStandardsProvider:
 
         while queue and pages_scanned < effective.max_pages:
             locator = queue.popleft()
+            pages_scanned += 1
             fetched = await self._fetch(locator, effective)
             if isinstance(fetched, _FetchFailure):
                 incomplete = True
@@ -141,7 +142,6 @@ class OneCOfficialStandardsProvider:
                 failure_message = failure_message or fetched.message
                 continue
 
-            pages_scanned += 1
             page = parse_standards_page(fetched.body)
             if looks_like_authentication_page(page):
                 incomplete = True
