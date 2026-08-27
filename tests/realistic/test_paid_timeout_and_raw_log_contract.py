@@ -42,7 +42,10 @@ def test_workflow_uploads_raw_failure_log_separately_before_evidence_cleanup() -
     assert raw_upload < sanitized_upload < cleanup
     raw_block = workflow[raw_upload:sanitized_upload]
     assert "if: failure() && env.PRIVATE_REALISTIC_EVIDENCE != ''" in raw_block
-    assert "private-realistic-candidate-log-${{ github.run_id }}-${{ github.run_attempt }}" in raw_block
+    assert (
+        "private-realistic-candidate-log-${{ github.run_id }}-${{ github.run_attempt }}"
+        in raw_block
+    )
     assert "${{ env.PRIVATE_REALISTIC_EVIDENCE }}/candidate-raw.log" in raw_block
     assert "if-no-files-found: ignore" in raw_block
     assert "retention-days: 3" in raw_block
