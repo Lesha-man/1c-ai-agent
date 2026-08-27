@@ -189,6 +189,19 @@ class DisposableOneCEnvironment:
             copied = self.infobase_path / "1Cv8.1CD"
             if not copied.is_file() or copied.is_symlink():
                 raise DisposableOneCError("baseline clone did not materialize 1Cv8.1CD")
+            await self._run_phase(
+                "disable-support",
+                (
+                    "DESIGNER",
+                    "/F",
+                    str(self.infobase_path),
+                    "/ManageCfgSupport",
+                    "-disableSupport",
+                    "-force",
+                    "/DisableStartupDialogs",
+                ),
+                controls,
+            )
             await self._restore_preexisting_extensions(controls)
             self._validate_extension_sources()
             self._write_ready_marker()

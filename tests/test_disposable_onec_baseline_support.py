@@ -1,0 +1,95 @@
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from integrations.disposable_onec import (
+    DisposableOneCEnvironment,
+    DisposableOneCError,
+    DisposableOneCSettings,
+)
+from integrations.onec_cli.process import ProcessOutcome, ProcessRequest
+from tools.onec import OperationControls
+
+
+class _Runner:
+    def __init__(self, *, fail_support: bool = False) -> None:
+        self.fail_support = fail_support
+        self.requests: list[ProcessRequest] = []
+
+    async def run(self, request: ProcessRequest, controls: OperationControls) -> ProcessOutcome:
+        del controls
+        self.requests.append(request)
+        arguments = request.arguments
+        result_path = Path(arguments[arguments.index("/DumpResult") + 1])
+        result_path.parent.mkdir(parents=True, exist_ok=True)
+        failed = self.fail_support and "/ManageCfgSupport" in arguments
+        result_path.write_text("1" if failed else "0", encoding="utf-8")
+        return ProcessOutcome(True, 1 if failed else 0, 0.01)
+
+
+def _settings(tmp_path: Path) -> DisposableOneCSettings:
+    executable = tmp_path / "1cv8.exe"
+    executable.write_bytes(b"stub")
+    source = tmp_path / "source"
+    source.mkdir()
+    (source / "Configuration.xml").write_text("<MetaDataObject/>", encoding="utf-8")
+    return DisposableOneCSettings(
+        executable,
+        source,
+        tmp_path / "run",
+        tmp_path / "evidence",
+    )
+
+
+def _baseline(tmp_path: Path) -> Path:
+    baseline = tmp_path / "baseline"
+    baseline.mkdir()
+    (baseline / "1Cv8.1CD").write_bytes(b"trusted-baseline")
+    return baseline
+
+
+@pytest.mark.asyncio
+async def test_baseline_clone_disables_support_before_ready(tmp_path: Path) -> None:
+    settings = _settings(tmp_path)
+    baseline = _baseline(tmp_path)
+    runner = _Runner()
+    environment = DisposableOneCEnvironment(settings, runner=runner)
+
+    created = await environment.clone_from_baseline(
+        baseline,
+        OperationControls(timeout_seconds=30),
+    )
+
+    assert created is True
+    assert len(runner.requests) == 1
+    arguments = runner.requests[0].arguments
+    assert arguments[:7] == (
+        "DESIGNER",
+        "/F",
+        str(environment.infobase_path),
+        "/ManageCfgSupport",
+        "-disableSupport",
+        "-force",
+        "/DisableStartupDialogs",
+    )
+    assert (baseline / "1Cv8.1CD").read_bytes() == b"trusted-baseline"
+    assert (environment.infobase_path / "1Cv8.1CD").read_bytes() == b"trusted-baseline"
+
+
+@pytest.mark.asyncio
+async def test_baseline_clone_cleans_up_when_support_disable_fails(tmp_path: Path) -> None:
+    settings = _settings(tmp_path)
+    baseline = _baseline(tmp_path)
+    runner = _Runner(fail_support=True)
+    environment = DisposableOneCEnvironment(settings, runner=runner)
+
+    with pytest.raises(DisposableOneCError, match="disable-support"):
+        await environment.clone_from_baseline(
+            baseline,
+            OperationControls(timeout_seconds=30),
+        )
+
+    assert not settings.run_root.exists()
+    assert (baseline / "1Cv8.1CD").read_bytes() == b"trusted-baseline"
