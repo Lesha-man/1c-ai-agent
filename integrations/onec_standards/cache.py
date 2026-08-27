@@ -6,6 +6,7 @@ import json
 import os
 import re
 import sqlite3
+from contextlib import closing
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -163,7 +164,7 @@ class SQLiteStandardsCache:
         if not self.path.is_file():
             raise StandardsCacheError("standards cache is missing")
         try:
-            with sqlite3.connect(f"file:{self.path}?mode=ro", uri=True) as connection:
+            with closing(sqlite3.connect(f"file:{self.path}?mode=ro", uri=True)) as connection:
                 values = dict(connection.execute("SELECT key, value FROM metadata"))
                 _validate_metadata(values)
                 return {
@@ -385,7 +386,7 @@ class SQLiteStandardsCache:
         if not self.path.is_file():
             return {}, False
         try:
-            with sqlite3.connect(f"file:{self.path}?mode=ro", uri=True) as connection:
+            with closing(sqlite3.connect(f"file:{self.path}?mode=ro", uri=True)) as connection:
                 metadata = dict(connection.execute("SELECT key, value FROM metadata"))
                 _validate_metadata(metadata)
                 rows = connection.execute(
