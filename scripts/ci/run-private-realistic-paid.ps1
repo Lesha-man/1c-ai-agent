@@ -473,6 +473,22 @@ try {
         finally {
             $ErrorActionPreference = $previousErrorActionPreference
         }
+
+        if (Test-Path -LiteralPath $localLog -PathType Leaf) {
+            $trustedLocalLog = Assert-ContainedPath $localLog $runnerTemp "private realistic candidate log"
+            $logItem = Get-Item -LiteralPath $trustedLocalLog -Force -ErrorAction Stop
+            if ($logItem.PSIsContainer -or ($logItem.Attributes -band $ReparsePoint)) {
+                throw "Candidate local log is unsafe."
+            }
+            $retainedLog = Assert-ContainedPath `
+                (Join-Path $evidence "candidate-raw.log") `
+                $evidence `
+                "private realistic retained candidate log"
+            if (Test-Path -LiteralPath $retainedLog) {
+                throw "Refusing to overwrite retained private candidate log."
+            }
+            Copy-Item -LiteralPath $trustedLocalLog -Destination $retainedLog -ErrorAction Stop
+        }
     }
     finally {
         Pop-Location
