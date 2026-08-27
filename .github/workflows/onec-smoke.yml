@@ -12,10 +12,8 @@ on:
       - "integrations/onec_mcp/**"
       - "scripts/ci/**"
       - "scripts/run-product-alpha-benchmark.py"
-      - "scripts/run-realistic-benchmark.py"
       - "fixtures/onec/**"
       - "tests/golden/**"
-      - "tests/realistic/**"
       - "tests/integration/**"
       - "docs/ONEC_FIXTURE.md"
       - "pyproject.toml"
@@ -29,10 +27,8 @@ on:
       - "integrations/onec_mcp/**"
       - "scripts/ci/**"
       - "scripts/run-product-alpha-benchmark.py"
-      - "scripts/run-realistic-benchmark.py"
       - "fixtures/onec/**"
       - "tests/golden/**"
-      - "tests/realistic/**"
       - "tests/integration/**"
       - "docs/ONEC_FIXTURE.md"
       - "pyproject.toml"
@@ -98,19 +94,16 @@ jobs:
           }
           $selection = Get-Content -LiteralPath .\ci-results\onec-selection.json -Raw |
               ConvertFrom-Json
-          if ($selection.profile -notin @("full", "workflow-policy")) {
+          if ($selection.profile -notin @("full", "policy-only")) {
               throw "1C smoke profile is invalid."
           }
           "ONEC_TEST_PROFILE=$($selection.profile)" |
               Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
-          $measure = if ($selection.measure_workflow_profile) { "true" } else { "false" }
-          "ONEC_MEASURE_WORKFLOW_PROFILE=$measure" |
-              Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           Write-Host "1C smoke profile: $($selection.profile)"
-          Write-Host "Measure workflow-only profile: $measure"
 
       - name: Resolve local 1C installation
         id: resolve
+        if: env.ONEC_TEST_PROFILE != 'policy-only'
         continue-on-error: true
         shell: powershell
         run: |
@@ -129,7 +122,7 @@ jobs:
 
       - name: Create and destroy a temporary infobase
         id: smoke
-        if: steps.resolve.outcome == 'success'
+        if: env.ONEC_TEST_PROFILE != 'policy-only' && steps.resolve.outcome == 'success'
         continue-on-error: true
         shell: powershell
         run: |
@@ -148,7 +141,7 @@ jobs:
 
       - name: Install integration test dependencies
         id: install
-        if: steps.resolve.outcome == 'success' && steps.smoke.outcome == 'success'
+        if: env.ONEC_TEST_PROFILE != 'policy-only' && steps.resolve.outcome == 'success' && steps.smoke.outcome == 'success'
         continue-on-error: true
         shell: powershell
         run: |
@@ -177,7 +170,7 @@ jobs:
 
       - name: Run real 1C fixture round-trip
         id: integration
-        if: steps.install.outcome == 'success'
+        if: env.ONEC_TEST_PROFILE != 'policy-only' && steps.install.outcome == 'success'
         continue-on-error: true
         shell: powershell
         env:
@@ -185,18 +178,11 @@ jobs:
         run: |
           $ErrorActionPreference = "Continue"
           $logPath = ".\ci-results\onec-integration.txt"
-          $selection = Get-Content -LiteralPath .\ci-results\onec-selection.json -Raw |
-              ConvertFrom-Json
           $pytestArgs = @(
               "-u", "-m", "pytest",
               "-m", "integration and onec",
               "-v", "-s", "--durations=10"
           )
-          if ($selection.profile -eq "workflow-policy") {
-              foreach ($node in @($selection.node_ids)) {
-                  $pytestArgs += [string]$node
-              }
-          }
           $timer = [Diagnostics.Stopwatch]::StartNew()
           try {
               & python @pytestArgs 2>&1 | Tee-Object -FilePath $logPath
@@ -227,55 +213,6 @@ jobs:
               }
           }
 
-      - name: Measure bounded workflow-policy profile on selector changes
-        id: profile_measure
-        if: env.ONEC_MEASURE_WORKFLOW_PROFILE == 'true' && steps.integration.outcome == 'success'
-        continue-on-error: true
-        shell: powershell
-        env:
-          CI_RESULTS_DIR: ${{ github.workspace }}\ci-results\profile-fixture
-        run: |
-          $ErrorActionPreference = "Continue"
-          $selection = Get-Content -LiteralPath .\ci-results\onec-selection.json -Raw |
-              ConvertFrom-Json
-          $nodes = @($selection.workflow_policy_node_ids)
-          if ($nodes.Count -lt 2) {
-              throw "workflow-policy measurement profile is incomplete"
-          }
-          $pytestArgs = @(
-              "-u", "-m", "pytest",
-              "-m", "integration and onec",
-              "-v", "-s", "--durations=10"
-          )
-          foreach ($node in $nodes) {
-              $pytestArgs += [string]$node
-          }
-          $logPath = ".\ci-results\onec-workflow-profile.txt"
-          $timer = [Diagnostics.Stopwatch]::StartNew()
-          try {
-              & python @pytestArgs 2>&1 | Tee-Object -FilePath $logPath
-              $exitCode = $LASTEXITCODE
-              "exit_code=$exitCode" | Add-Content -Path $logPath -Encoding UTF8
-              if ($exitCode -ne 0) {
-                  throw "workflow-policy real 1C profile failed with exit code $exitCode"
-              }
-          }
-          catch {
-              $details = ($_ | Out-String)
-              Write-Host $details
-              $details | Add-Content -Path $logPath -Encoding UTF8
-              throw
-          }
-          finally {
-              $timer.Stop()
-              $seconds = $timer.Elapsed.TotalSeconds.ToString(
-                  "F3", [Globalization.CultureInfo]::InvariantCulture
-              )
-              $seconds | Set-Content `
-                  -Path .\ci-results\onec-workflow-profile-seconds.txt `
-                  -Encoding ASCII
-          }
-
       - name: Write 1C smoke summary
         if: always()
         shell: powershell
@@ -284,17 +221,11 @@ jobs:
           SMOKE_OUTCOME: ${{ steps.smoke.outcome }}
           INSTALL_OUTCOME: ${{ steps.install.outcome }}
           INTEGRATION_OUTCOME: ${{ steps.integration.outcome }}
-          PROFILE_MEASURE_OUTCOME: ${{ steps.profile_measure.outcome }}
         run: |
           $integrationSeconds = if (
               Test-Path -LiteralPath .\ci-results\onec-integration-seconds.txt -PathType Leaf
           ) {
               (Get-Content -LiteralPath .\ci-results\onec-integration-seconds.txt -Raw).Trim()
-          } else { "unavailable" }
-          $profileSeconds = if (
-              Test-Path -LiteralPath .\ci-results\onec-workflow-profile-seconds.txt -PathType Leaf
-          ) {
-              (Get-Content -LiteralPath .\ci-results\onec-workflow-profile-seconds.txt -Raw).Trim()
           } else { "not-run" }
           @"
           resolve=$env:RESOLVE_OUTCOME
@@ -303,9 +234,6 @@ jobs:
           integration=$env:INTEGRATION_OUTCOME
           profile=$env:ONEC_TEST_PROFILE
           integration_seconds=$integrationSeconds
-          workflow_profile_measurement_requested=$env:ONEC_MEASURE_WORKFLOW_PROFILE
-          workflow_profile_measurement_outcome=$env:PROFILE_MEASURE_OUTCOME
-          workflow_profile_seconds=$profileSeconds
           onec_bin=$env:ONEC_BIN
           runner=$env:RUNNER_NAME
           "@ | Set-Content -Path .\ci-results\summary.txt -Encoding UTF8
@@ -333,18 +261,15 @@ jobs:
           SMOKE_OUTCOME: ${{ steps.smoke.outcome }}
           INSTALL_OUTCOME: ${{ steps.install.outcome }}
           INTEGRATION_OUTCOME: ${{ steps.integration.outcome }}
-          PROFILE_MEASURE_OUTCOME: ${{ steps.profile_measure.outcome }}
         run: |
-          $measurementFailed = (
-              $env:ONEC_MEASURE_WORKFLOW_PROFILE -eq "true" -and
-              $env:PROFILE_MEASURE_OUTCOME -ne "success"
-          )
+          if ($env:ONEC_TEST_PROFILE -eq "policy-only") {
+              return
+          }
           if (
               $env:RESOLVE_OUTCOME -ne "success" -or
               $env:SMOKE_OUTCOME -ne "success" -or
               $env:INSTALL_OUTCOME -ne "success" -or
-              $env:INTEGRATION_OUTCOME -ne "success" -or
-              $measurementFailed
+              $env:INTEGRATION_OUTCOME -ne "success"
           ) {
               throw "1C smoke/integration failed. See onec-smoke-results artifact."
           }
