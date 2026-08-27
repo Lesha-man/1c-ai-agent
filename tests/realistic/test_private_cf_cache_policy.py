@@ -6,7 +6,6 @@ from pathlib import Path
 
 import pytest
 
-
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "scripts" / "ci" / "smoke-private-cf-source.ps1"
 
@@ -22,9 +21,9 @@ def test_paid_preserved_private_cf_preparation_uses_sha_and_platform_version_cac
     assert "$beforeHash = (Get-FileHash -LiteralPath $resolvedCf -Algorithm SHA256)" in text
     assert "$oneCVersion = Get-OneCVersion $oneCExe" in text
     assert "$cache = Get-CachePaths $beforeHash $oneCVersion" in text
-    assert 'if ($PreservePreparedRun) {' in text
+    assert "if ($PreservePreparedRun) {" in text
     assert "$cacheHit = Test-PreparedCache $cache $beforeHash" in text
-    assert 'private-cf-cache' in text
+    assert "private-cf-cache" in text
     assert '$CacheMarkerValue = "onec-ai-private-cf-cache-v1"' in text
 
 
@@ -62,7 +61,10 @@ def test_cache_publication_is_best_effort_and_does_not_fail_current_run() -> Non
 
     assert "Copy-TreeFast $dumpDir $stagingSource" in publish
     assert "Copy-TreeFast $infobaseDir $stagingInfobase" in publish
-    assert "Trusted private CF cache publication failed; current run will continue uncached." in publish
+    assert (
+        "Trusted private CF cache publication failed; current run will continue uncached."
+        in publish
+    )
 
 
 def test_benchmark_temp_and_cache_paths_are_best_effort_defender_exclusions() -> None:
