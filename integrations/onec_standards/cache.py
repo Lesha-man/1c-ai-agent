@@ -6,6 +6,7 @@ import json
 import os
 import re
 import sqlite3
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -304,7 +305,7 @@ class SQLiteStandardsCache:
                 corpus_revision=metadata["corpus_revision"],
                 corpus_complete=metadata["complete"] == "1",
             )
-        except sqlite3.Error as exc:
+        except sqlite3.Error:
             return StandardsResult(
                 StandardsStatus.MALFORMED,
                 message="standards cache query failed",
@@ -517,7 +518,7 @@ def _corpus_revision(hashes: dict[str, str], complete: bool) -> str:
 
 
 def _evidence_id(document_key: str, section: str, index: int, content_hash: str) -> str:
-    payload = f"{document_key}\n{section}\n{index}\n{content_hash}".encode("utf-8")
+    payload = f"{document_key}\n{section}\n{index}\n{content_hash}".encode()
     return "v8std:" + hashlib.sha256(payload).hexdigest()
 
 
@@ -576,14 +577,14 @@ def _fts_expression(query: str) -> str:
 
 
 def _rows_to_snippets(
-    rows: tuple[object, ...] | list[object],
+    rows: Sequence[Sequence[object]],
     metadata: dict[str, str],
     max_context_bytes: int,
 ) -> list[StandardSnippet]:
     snippets: list[StandardSnippet] = []
     remaining = max_context_bytes
     for raw in rows:
-        row = tuple(raw)  # type: ignore[arg-type]
+        row: tuple[object, ...] = tuple(raw)
         text = str(row[5])
         bounded, truncated = _bound_utf8(text, remaining)
         if not bounded:
