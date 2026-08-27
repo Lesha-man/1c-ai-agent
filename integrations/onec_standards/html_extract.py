@@ -59,7 +59,7 @@ class _Parser(HTMLParser):
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         tag = tag.casefold()
         attributes = {key.casefold(): (value or "") for key, value in attrs}
-        for name in ("id", "name", "href"):
+        for name in ("id", "name"):
             value = attributes.get(name, "")
             if value:
                 self.identity_candidates.append(value)
