@@ -99,7 +99,9 @@ def snapshot_tree(
             else:
                 result[relative] = f"size:{size}"
         except OSError as exc:
-            raise RealisticTaskPackError(f"cannot snapshot realistic source file: {relative}") from exc
+            raise RealisticTaskPackError(
+                f"cannot snapshot realistic source file: {relative}"
+            ) from exc
     if not result:
         raise RealisticTaskPackError("private realistic source tree is empty")
     missing_hashed = hashed - result.keys()
