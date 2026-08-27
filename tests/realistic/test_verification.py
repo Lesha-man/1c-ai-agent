@@ -68,9 +68,9 @@ def test_missing_test_object_is_an_oracle_mismatch() -> None:
     )
 
 
-def test_independent_designer_uses_provenance_bound_check_profile() -> None:
+def test_independent_verifier_avoids_redundant_full_designer_check() -> None:
     text = Path(__file__).with_name("verification.py").read_text(encoding="utf-8")
 
-    assert "configuration_check_profile_for_source_origin" in text
-    assert "configuration_check_profile=configuration_check_profile_for_source_origin(" in text
-    assert "config.source_origin" in text
+    assert "mcp.dump_objects" in text
+    assert "OneCCliAdapter" not in text
+    assert ".check_configuration(" not in text
