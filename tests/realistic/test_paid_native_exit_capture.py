@@ -16,6 +16,13 @@ def _available_powershell() -> str | None:
     return shutil.which("powershell") or shutil.which("pwsh")
 
 
+def _decode_powershell_redirect(path: Path) -> str:
+    payload = path.read_bytes()
+    if payload.startswith((b"\xff\xfe", b"\xfe\xff")):
+        return payload.decode("utf-16")
+    return payload.decode("utf-8", errors="replace")
+
+
 def test_paid_runner_temporarily_relaxes_native_stderr_error_policy() -> None:
     text = RUNNER.read_text(encoding="utf-8")
     start = text.index('$phase = "candidate-execution"')
@@ -86,4 +93,4 @@ finally {
     payload = json.loads(result.stdout.strip().splitlines()[-1])
     assert payload == {"captured": 7, "completed": True, "restored": "Stop"}
     assert local_log.is_file()
-    assert "native diagnostic" in local_log.read_text(encoding="utf-8", errors="replace")
+    assert "native diagnostic" in _decode_powershell_redirect(local_log)
