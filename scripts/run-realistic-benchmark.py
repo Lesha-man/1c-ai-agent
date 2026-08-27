@@ -28,6 +28,7 @@ def _parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--config", type=Path, required=True)
     parser.add_argument("--source-checkout", type=Path, required=True)
+    parser.add_argument("--baseline-infobase", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--product-commit", required=True)
     parser.add_argument("--max-model-turns", type=int, required=True)
@@ -114,6 +115,7 @@ async def _run(args: argparse.Namespace) -> int:
     result = await run_realistic_benchmark(
         config,
         args.source_checkout,
+        args.baseline_infobase,
         args.output,
         paid_budget=_budget(args),
         product_commit=commit,
