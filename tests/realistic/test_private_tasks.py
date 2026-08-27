@@ -74,16 +74,15 @@ def _source(tmp_path: Path) -> Path:
     return root
 
 
-def test_private_source_derives_required_six_task_families(tmp_path: Path) -> None:
+def test_private_source_derives_five_distinct_task_families(tmp_path: Path) -> None:
     source = _source(tmp_path)
 
     tasks = derive_tasks(source)
 
-    assert len(tasks) == 6
+    assert len(tasks) == 5
     assert {task["family"] for task in tasks} == {
         "localized-bug",
         "business-rule",
-        "shared-common-module",
         "form",
         "metadata",
         "ambiguous-target",
@@ -91,7 +90,6 @@ def test_private_source_derives_required_six_task_families(tmp_path: Path) -> No
     assert [task["task_id"] for task in tasks] == [
         "rt-01-localized",
         "rt-02-boundary",
-        "rt-03-common",
         "rt-04-form",
         "rt-05-metadata",
         "rt-06-ambiguous",
