@@ -16,26 +16,26 @@ def _select(*paths: str, event: str = "pull_request") -> OneCSmokeSelection:
     return select_onec_smoke_profile(event, tuple(paths))
 
 
-def test_realistic_workflow_only_change_uses_bounded_real_onec_profile() -> None:
+def test_realistic_workflow_only_change_skips_real_onec_profile() -> None:
     selection = _select(
         ".github/workflows/realistic-benchmark.yml",
         "tests/realistic/test_local_runner_policy.py",
         "docs/REALISTIC_BENCHMARK.md",
     )
 
-    assert selection.profile == "workflow-policy"
-    assert selection.node_ids == WORKFLOW_POLICY_NODE_IDS
+    assert selection.profile == "policy-only"
+    assert selection.node_ids == ()
     assert selection.measure_workflow_profile is False
 
 
-def test_realistic_preflight_policy_change_uses_same_bounded_profile() -> None:
+def test_realistic_preflight_policy_change_uses_same_policy_only_profile() -> None:
     selection = _select(
         ".github/workflows/realistic-preflight.yml",
         "tests/realistic/test_private_cf_workflow_policy.py",
     )
 
-    assert selection.profile == "workflow-policy"
-    assert selection.node_ids == WORKFLOW_POLICY_NODE_IDS
+    assert selection.profile == "policy-only"
+    assert selection.node_ids == ()
 
 
 @pytest.mark.parametrize(
@@ -117,8 +117,5 @@ def test_changed_file_reader_accepts_powershell_utf8_bom(tmp_path: Path) -> None
     assert _read_changed_files(changed) == (".github/workflows/realistic-preflight.yml",)
 
 
-def test_workflow_profile_keeps_real_fixture_and_private_cleanup_oracles() -> None:
-    assert WORKFLOW_POLICY_NODE_IDS == (
-        "tests/integration/test_onec_fixture.py::test_onec_fixture_round_trip",
-        "tests/realistic/test_private_cf_createinfobase_regression.py::test_private_cf_summary_persistence_failure_executes_owned_cleanup",
-    )
+def test_policy_only_profile_has_no_real_onec_nodes() -> None:
+    assert WORKFLOW_POLICY_NODE_IDS == ()
