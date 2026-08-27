@@ -225,8 +225,8 @@ function Write-SanitizedFailureDiagnostic {
         "Paid benchmark broker usage: calls={0} prevented={1} charged_input={2} charged_output={3} stop_reason={4}" -f
         [int64]$BrokerUsage.dispatched_calls,
         [int64]$BrokerUsage.prevented_calls,
-        [int64]$BrokerUsage.charged.input_tokens,
-        [int64]$BrokerUsage.charged.output_tokens,
+        [int64]$BrokerUsage.charged_input_tokens,
+        [int64]$BrokerUsage.charged_output_tokens,
         [string]$BrokerUsage.stop_reason
     )
 }
@@ -254,8 +254,8 @@ function Write-SanitizedFailureSummary {
     $paidOutput = $null
     if ([bool]$BrokerUsage.available) {
         $paidCalls = [int64]$BrokerUsage.dispatched_calls
-        $paidInput = [int64]$BrokerUsage.charged.input_tokens
-        $paidOutput = [int64]$BrokerUsage.charged.output_tokens
+        $paidInput = [int64]$BrokerUsage.charged_input_tokens
+        $paidOutput = [int64]$BrokerUsage.charged_output_tokens
     }
     $summary = [ordered]@{
         schema_version = 1
