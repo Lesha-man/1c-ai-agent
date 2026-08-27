@@ -38,12 +38,18 @@ class ModelUsage:
     output_tokens: int | None = None
     total_tokens: int | None = None
     cost_usd: float | None = None
+    cached_input_tokens: int | None = None
+    cache_write_tokens: int | None = None
+    reasoning_output_tokens: int | None = None
 
     def __post_init__(self) -> None:
         for name, value in (
             ("input_tokens", self.input_tokens),
             ("output_tokens", self.output_tokens),
             ("total_tokens", self.total_tokens),
+            ("cached_input_tokens", self.cached_input_tokens),
+            ("cache_write_tokens", self.cache_write_tokens),
+            ("reasoning_output_tokens", self.reasoning_output_tokens),
         ):
             if value is not None:
                 _require_non_negative_int(value, name)
@@ -54,6 +60,24 @@ class ModelUsage:
             and self.total_tokens != self.input_tokens + self.output_tokens
         ):
             raise ValueError("total_tokens must equal input_tokens + output_tokens")
+        if (
+            self.input_tokens is not None
+            and self.cached_input_tokens is not None
+            and self.cached_input_tokens > self.input_tokens
+        ):
+            raise ValueError("cached_input_tokens cannot exceed input_tokens")
+        if (
+            self.input_tokens is not None
+            and self.cache_write_tokens is not None
+            and self.cache_write_tokens > self.input_tokens
+        ):
+            raise ValueError("cache_write_tokens cannot exceed input_tokens")
+        if (
+            self.output_tokens is not None
+            and self.reasoning_output_tokens is not None
+            and self.reasoning_output_tokens > self.output_tokens
+        ):
+            raise ValueError("reasoning_output_tokens cannot exceed output_tokens")
         if self.cost_usd is not None:
             _require_non_negative_number(self.cost_usd, "cost_usd")
 
