@@ -59,6 +59,12 @@ def test_candidate_runner_disables_bytecode_before_runtime_repo_imports() -> Non
     assert runtime_imports
 
 
+def test_realistic_harness_requires_a_live_model_dispatch() -> None:
+    text = RUNTIME.read_text(encoding="utf-8")
+
+    assert '"model-dispatch-observed": ledger.dispatched_calls > 0' in text
+
+
 def test_runtime_derived_tasks_do_not_embed_owner_configuration_names() -> None:
     text = TASKS.read_text(encoding="utf-8")
     assert "1C-Gitter" not in text
