@@ -38,9 +38,7 @@ def test_candidate_runner_disables_bytecode_before_runtime_repo_imports() -> Non
     assert top_level_repo_imports == []
 
     run = next(
-        node
-        for node in tree.body
-        if isinstance(node, ast.AsyncFunctionDef) and node.name == "_run"
+        node for node in tree.body if isinstance(node, ast.AsyncFunctionDef) and node.name == "_run"
     )
     bytecode_guard = run.body[0]
     assert isinstance(bytecode_guard, ast.Assign)
