@@ -86,6 +86,8 @@ def test_paid_comment_command_uses_local_runner_and_manual_paid_dispatch_remains
     assert "runs-on: ubuntu-latest" not in command
     assert "actions: write" in command
     assert "issues: write" in command
+    assert "pull-requests: write" in command
+    assert "pull-requests: read" not in command
     assert "workflow_dispatch:" in paid
     assert "environment: live-benchmark" in paid
     assert "PAID_PROXY_OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}" in paid
