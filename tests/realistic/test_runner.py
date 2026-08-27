@@ -25,7 +25,7 @@ from tests.realistic.runner import (
     _require_bound_source_check_profile,
     _snapshot_workspace,
 )
-from tools.onec import OperationResult, OperationScope, OperationStatus
+from tools.onec import OperationScope, OperationStatus
 
 
 class _FakeEnvironment:
