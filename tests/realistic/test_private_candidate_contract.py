@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import ast
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -21,6 +22,43 @@ def test_candidate_runner_uses_only_trusted_private_source_identity() -> None:
     assert "C:\\1c-ai-sources" not in text
     assert "load_manifest" not in text
     assert "source_fetch" not in text
+
+
+def test_candidate_runner_disables_bytecode_before_runtime_repo_imports() -> None:
+    tree = ast.parse(ENTRYPOINT.read_text(encoding="utf-8"))
+
+    repo_roots = {"agent", "integrations", "tests", "tools"}
+    top_level_repo_imports = [
+        node
+        for node in tree.body
+        if isinstance(node, ast.ImportFrom)
+        and node.module is not None
+        and node.module.split(".", 1)[0] in repo_roots
+    ]
+    assert top_level_repo_imports == []
+
+    run = next(
+        node
+        for node in tree.body
+        if isinstance(node, ast.AsyncFunctionDef) and node.name == "_run"
+    )
+    bytecode_guard = run.body[0]
+    assert isinstance(bytecode_guard, ast.Assign)
+    assert isinstance(bytecode_guard.targets[0], ast.Attribute)
+    assert isinstance(bytecode_guard.targets[0].value, ast.Name)
+    assert bytecode_guard.targets[0].value.id == "sys"
+    assert bytecode_guard.targets[0].attr == "dont_write_bytecode"
+    assert isinstance(bytecode_guard.value, ast.Constant)
+    assert bytecode_guard.value.value is True
+
+    runtime_imports = [
+        node
+        for node in run.body[1:]
+        if isinstance(node, ast.ImportFrom)
+        and node.module is not None
+        and node.module.split(".", 1)[0] in repo_roots
+    ]
+    assert runtime_imports
 
 
 def test_runtime_derived_tasks_do_not_embed_owner_configuration_names() -> None:

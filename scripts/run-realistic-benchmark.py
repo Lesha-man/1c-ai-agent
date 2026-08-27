@@ -4,14 +4,14 @@ import argparse
 import asyncio
 import os
 import shutil
+import sys
 from dataclasses import replace
 from pathlib import Path
+from typing import TYPE_CHECKING
 
-from integrations.local_runtime_config import LocalRuntimeConfig, load_local_runtime_config
-from integrations.onec_cli import ConfigurationCheckProfile
-from tests.golden.benchmark.provenance import attest_product_checkout
-from tests.golden.paid_budget import PaidModelBudget
-from tests.realistic.runner import run_realistic_benchmark
+if TYPE_CHECKING:
+    from integrations.local_runtime_config import LocalRuntimeConfig
+    from tests.golden.paid_budget import PaidModelBudget
 
 ROOT = Path(__file__).resolve().parents[1]
 _TRUSTED_PRODUCT_SHA_ENV = "ONEC_REALISTIC_TRUSTED_PRODUCT_SHA"
@@ -40,6 +40,8 @@ def _parser() -> argparse.ArgumentParser:
 
 
 def _budget(args: argparse.Namespace) -> PaidModelBudget:
+    from tests.golden.paid_budget import PaidModelBudget
+
     return PaidModelBudget(
         max_model_turns=args.max_model_turns,
         max_input_tokens=args.max_paid_input_tokens,
@@ -64,6 +66,8 @@ def _bind_source_identity(
     profile: str,
     cf_sha256: str,
 ) -> LocalRuntimeConfig:
+    from integrations.onec_cli import ConfigurationCheckProfile
+
     return replace(
         config,
         source_origin=f"private-profile:{profile}",
@@ -73,6 +77,8 @@ def _bind_source_identity(
 
 
 def _attest_product_commit(expected_commit: str) -> str:
+    from tests.golden.benchmark.provenance import attest_product_checkout
+
     expected = expected_commit.strip().casefold()
     if len(expected) != 40 or any(char not in "0123456789abcdef" for char in expected):
         raise SystemExit("product commit must be a full lowercase Git SHA")
@@ -88,6 +94,14 @@ def _attest_product_commit(expected_commit: str) -> str:
 
 
 async def _run(args: argparse.Namespace) -> int:
+    # The checkout provenance gate rejects ignored importable artifacts, including .pyc.
+    # Disable bytecode before the first runtime import from this repository so the
+    # benchmark process cannot invalidate its own clean-checkout attestation.
+    sys.dont_write_bytecode = True
+
+    from integrations.local_runtime_config import load_local_runtime_config
+    from tests.realistic.runner import run_realistic_benchmark
+
     if not args.confirm_paid_live_run:
         raise SystemExit("refusing realistic live benchmark without --confirm-paid-live-run")
     commit = _attest_product_commit(args.product_commit)
