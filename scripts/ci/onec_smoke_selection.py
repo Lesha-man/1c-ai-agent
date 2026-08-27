@@ -32,13 +32,6 @@ _WORKFLOW_ENTRYPOINTS = frozenset(
         ".github/workflows/realistic-preflight.yml",
     }
 )
-_POLICY_SELF_PATHS = frozenset(
-    {
-        ".github/workflows/onec-smoke.yml",
-        "scripts/ci/onec_smoke_selection.py",
-        "tests/test_onec_smoke_selection.py",
-    }
-)
 
 
 @dataclass(frozen=True, slots=True)
@@ -55,10 +48,9 @@ def select_onec_smoke_profile(
 ) -> OneCSmokeSelection:
     event = event_name.strip()
     files = _normalize_paths(changed_files)
-    measure = event == "pull_request" and any(path in _POLICY_SELF_PATHS for path in files)
 
     if event != "pull_request" or not files:
-        return OneCSmokeSelection(_FULL_PROFILE, (), measure)
+        return OneCSmokeSelection(_FULL_PROFILE, (), False)
 
     if files.issubset(_WORKFLOW_POLICY_PATHS) and bool(files & _WORKFLOW_ENTRYPOINTS):
         return OneCSmokeSelection(
@@ -67,7 +59,7 @@ def select_onec_smoke_profile(
             False,
         )
 
-    return OneCSmokeSelection(_FULL_PROFILE, (), measure)
+    return OneCSmokeSelection(_FULL_PROFILE, (), False)
 
 
 def _normalize_paths(paths: tuple[str, ...]) -> frozenset[str]:
