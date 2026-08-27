@@ -1,11 +1,13 @@
 from __future__ import annotations
 
 import hashlib
+import os
 import re
 import shutil
 import stat
+import subprocess
 from collections import defaultdict
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from os import stat_result
 from pathlib import Path
@@ -76,23 +78,38 @@ def validate_source_root(source_root: Path) -> Path:
     return root
 
 
-def snapshot_tree(root: Path) -> dict[str, str]:
+def snapshot_tree(
+    root: Path,
+    *,
+    content_paths: Iterable[str] = (),
+) -> dict[str, str]:
+    """Snapshot the whole shape cheaply and hash only explicitly important files."""
+
     source = _real_directory(root, "snapshot root")
     _assert_no_links(source)
+    hashed = frozenset(content_paths)
     result: dict[str, str] = {}
     for path in sorted(item for item in source.rglob("*") if item.is_file()):
         relative = path.relative_to(source).as_posix()
         try:
-            result[relative] = hashlib.sha256(path.read_bytes()).hexdigest()
+            size = path.stat().st_size
+            if relative in hashed:
+                digest = hashlib.sha256(path.read_bytes()).hexdigest()
+                result[relative] = f"sha256:{digest}|size:{size}"
+            else:
+                result[relative] = f"size:{size}"
         except OSError as exc:
-            raise RealisticTaskPackError(f"cannot hash realistic source file: {relative}") from exc
+            raise RealisticTaskPackError(f"cannot snapshot realistic source file: {relative}") from exc
     if not result:
         raise RealisticTaskPackError("private realistic source tree is empty")
+    missing_hashed = hashed - result.keys()
+    if missing_hashed:
+        raise RealisticTaskPackError("content-hashed realistic source target is missing")
     return result
 
 
 def compare_snapshot(expected: Mapping[str, str], root: Path) -> TreeComparison:
-    actual = snapshot_tree(root)
+    actual = snapshot_tree(root, content_paths=_hashed_snapshot_paths(expected))
     expected_keys = set(expected)
     actual_keys = set(actual)
     shared = expected_keys & actual_keys
@@ -179,12 +196,46 @@ def materialize_seeded_task(
     if destination.exists() or destination.is_symlink():
         raise RealisticTaskPackError("task destination must not already exist")
     try:
-        shutil.copytree(source, destination, symlinks=False)
+        _copy_tree_fast(source, destination)
         destination_target = destination / target_relative
         seeded = destination_target.read_bytes()
         destination_target.write_bytes(seeded.replace(before_bytes, after.encode("utf-8"), 1))
-    except OSError as exc:
+    except (OSError, subprocess.SubprocessError) as exc:
         raise RealisticTaskPackError("cannot materialize private realistic task") from exc
+
+
+def _copy_tree_fast(source: Path, destination: Path) -> None:
+    robocopy = shutil.which("robocopy") if os.name == "nt" else None
+    if robocopy is None:
+        shutil.copytree(source, destination, symlinks=False)
+        return
+    result = subprocess.run(
+        (
+            robocopy,
+            str(source),
+            str(destination),
+            "/E",
+            "/COPY:DAT",
+            "/DCOPY:DAT",
+            "/R:1",
+            "/W:1",
+            "/MT:16",
+            "/NFL",
+            "/NDL",
+            "/NJH",
+            "/NJS",
+            "/NP",
+        ),
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    if result.returncode > 7:
+        raise OSError(f"robocopy failed with exit code {result.returncode}")
+
+
+def _hashed_snapshot_paths(snapshot: Mapping[str, str]) -> frozenset[str]:
+    return frozenset(path for path, value in snapshot.items() if value.startswith("sha256:"))
 
 
 def _localized_bug_task(
