@@ -8,8 +8,8 @@ import pytest
 from integrations.onec_standards import (
     SQLiteStandardsCache,
     StandardDocumentInput,
-    StandardSectionInput,
     StandardsCacheError,
+    StandardSectionInput,
 )
 from tools.onec_standards import (
     StandardsBudget,
@@ -29,8 +29,7 @@ def _document(
 ) -> StandardDocumentInput:
     number = standard_id.removeprefix("std")
     return StandardDocumentInput(
-        canonical_locator=locator
-        or f"https://its.1c.ru/db/content/v8std/src/i8100{number}.htm",
+        canonical_locator=locator or f"https://its.1c.ru/db/content/v8std/src/i8100{number}.htm",
         standard_id=standard_id,
         title=title,
         applicability=applicability,
