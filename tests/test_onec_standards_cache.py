@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import asyncio
+import sqlite3
+from contextlib import closing
 from pathlib import Path
 
 import pytest
@@ -188,6 +190,28 @@ def test_corrupt_cache_reports_malformed_and_can_be_rebuilt(tmp_path: Path) -> N
     assert report.previous_cache_valid is False
     assert report.complete is False
     assert cache.manifest()["complete"] is False
+
+
+def test_invalid_manifest_reports_malformed_and_can_be_rebuilt(tmp_path: Path) -> None:
+    path = tmp_path / "v8std.sqlite"
+    cache = SQLiteStandardsCache(path)
+    cache.replace_snapshot(
+        (_document("std455", "Структура модуля", "Исходный индекс."),),
+        complete=True,
+    )
+    with closing(sqlite3.connect(path)) as connection:
+        connection.execute("UPDATE metadata SET value = '2' WHERE key = 'complete'")
+        connection.commit()
+
+    malformed = asyncio.run(cache.search(StandardsSearchRequest("модуль")))
+    assert malformed.status is StandardsStatus.MALFORMED
+
+    report = cache.replace_snapshot(
+        (_document("std455", "Структура модуля", "Перестроенный индекс."),),
+        complete=True,
+    )
+    assert report.previous_cache_valid is False
+    assert cache.manifest()["complete"] is True
 
 
 def test_missing_cache_requires_explicit_sync(tmp_path: Path) -> None:

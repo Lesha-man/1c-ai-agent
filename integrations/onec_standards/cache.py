@@ -176,7 +176,7 @@ class SQLiteStandardsCache:
                     "documents": int(values["documents"]),
                     "chunks": int(values["chunks"]),
                 }
-        except (sqlite3.Error, KeyError, ValueError) as exc:
+        except (sqlite3.Error, KeyError, ValueError, StandardsCacheError) as exc:
             raise StandardsCacheError("standards cache manifest is invalid") from exc
 
     def _populate(
@@ -372,7 +372,7 @@ class SQLiteStandardsCache:
             metadata = dict(connection.execute("SELECT key, value FROM metadata"))
             _validate_metadata(metadata)
             return connection, metadata
-        except (sqlite3.Error, KeyError, ValueError):
+        except (sqlite3.Error, KeyError, ValueError, StandardsCacheError):
             try:
                 connection.close()
             except UnboundLocalError:
@@ -393,7 +393,7 @@ class SQLiteStandardsCache:
                     "SELECT document_key, content_sha256 FROM documents"
                 ).fetchall()
                 return {str(key): str(digest) for key, digest in rows}, True
-        except (sqlite3.Error, KeyError, ValueError):
+        except (sqlite3.Error, KeyError, ValueError, StandardsCacheError):
             return {}, False
 
 
