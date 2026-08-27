@@ -13,13 +13,13 @@ from uuid import uuid4
 from ..documentation import aggregate_documentation_metrics
 from .models import (
     _MAX_REPORT_BYTES,
-    _cache_read_ratio,
     REPORT_FILE,
     REPORT_TEXT_FILE,
     BenchmarkError,
     BenchmarkReport,
     BenchmarkThresholds,
     TaskBenchmarkRecord,
+    _cache_read_ratio,
 )
 
 
@@ -37,12 +37,8 @@ def aggregate_records(records: tuple[TaskBenchmarkRecord, ...]) -> dict[str, obj
     docs = tuple(item.documentation for item in records if item.documentation is not None)
     categories = Counter(item.failure_category for item in records if not item.verified_pass)
     input_tokens = _sum_optional(item.model_input_tokens for item in records)
-    complete_input_tokens = _sum_complete_optional(
-        item.model_input_tokens for item in records
-    )
-    cached_input_tokens = _sum_complete_optional(
-        item.model_cached_input_tokens for item in records
-    )
+    complete_input_tokens = _sum_complete_optional(item.model_input_tokens for item in records)
+    cached_input_tokens = _sum_complete_optional(item.model_cached_input_tokens for item in records)
     token_fields = {
         "input_tokens": input_tokens,
         "cached_input_tokens": cached_input_tokens,

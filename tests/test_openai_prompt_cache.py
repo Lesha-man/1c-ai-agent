@@ -20,9 +20,7 @@ from tools.model import (
 def _output_schema(*, max_length: int = 32) -> JsonSchema:
     return JsonSchema(
         JsonType.OBJECT,
-        properties=(
-            JsonProperty("decision", JsonSchema(JsonType.STRING, max_length=max_length)),
-        ),
+        properties=(JsonProperty("decision", JsonSchema(JsonType.STRING, max_length=max_length)),),
         max_properties=1,
     )
 
@@ -150,34 +148,31 @@ def test_prompt_cache_key_invalidates_on_profile_or_stable_prefix_change() -> No
     )
     baseline = _cache_key(_request(), base_settings)
 
-    assert _cache_key(
-        _request(),
-        OpenAIResponsesSettings(
-            "gpt-5.6-terra-alt",
-            reasoning_effort="high",
-            max_transport_retries=0,
-        ),
-    ) != baseline
-    assert _cache_key(
-        _request(),
-        OpenAIResponsesSettings(
-            "gpt-5.6-terra",
-            reasoning_effort="medium",
-            max_transport_retries=0,
-        ),
-    ) != baseline
     assert (
-        _cache_key(_request(policy="Different stable policy."), base_settings)
+        _cache_key(
+            _request(),
+            OpenAIResponsesSettings(
+                "gpt-5.6-terra-alt",
+                reasoning_effort="high",
+                max_transport_retries=0,
+            ),
+        )
         != baseline
     )
     assert (
-        _cache_key(_request(skill="Different selected skill."), base_settings)
+        _cache_key(
+            _request(),
+            OpenAIResponsesSettings(
+                "gpt-5.6-terra",
+                reasoning_effort="medium",
+                max_transport_retries=0,
+            ),
+        )
         != baseline
     )
-    assert (
-        _cache_key(_request(schema=_output_schema(max_length=64)), base_settings)
-        != baseline
-    )
+    assert _cache_key(_request(policy="Different stable policy."), base_settings) != baseline
+    assert _cache_key(_request(skill="Different selected skill."), base_settings) != baseline
+    assert _cache_key(_request(schema=_output_schema(max_length=64)), base_settings) != baseline
     assert (
         _cache_key(
             _request(),

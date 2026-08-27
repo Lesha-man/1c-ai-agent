@@ -394,4 +394,3 @@ def test_model_telemetry_does_not_report_partial_cache_totals() -> None:
     assert payload["cache_write_tokens"] is None
     assert payload["cache_read_ratio"] is None
     assert payload["reasoning_output_tokens"] is None
-

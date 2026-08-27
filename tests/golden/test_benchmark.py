@@ -373,4 +373,3 @@ def test_thresholds_are_declared_independent_of_results() -> None:
     assert thresholds.min_documentation_verified_pass_rate == 1.0
     assert thresholds.require_recovery_pass
     assert thresholds.to_dict()["max_unsupported_eligible"] == 0
-

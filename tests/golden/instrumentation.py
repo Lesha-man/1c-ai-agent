@@ -134,10 +134,7 @@ class ModelTelemetry:
         return (
             (
                 self.cached_input_tokens
-                if (
-                    self.cached_input_tokens_observed
-                    and self.cached_input_tokens_complete
-                )
+                if (self.cached_input_tokens_observed and self.cached_input_tokens_complete)
                 else None
             ),
             (
@@ -147,8 +144,7 @@ class ModelTelemetry:
             ),
             (
                 self.reasoning_output_tokens
-                if self.reasoning_output_tokens_observed
-                and self.reasoning_output_tokens_complete
+                if self.reasoning_output_tokens_observed and self.reasoning_output_tokens_complete
                 else None
             ),
         )

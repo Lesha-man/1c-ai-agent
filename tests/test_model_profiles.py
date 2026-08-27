@@ -521,4 +521,3 @@ def test_cache_ratio_is_unknown_when_any_observed_turn_lacks_cache_details() -> 
     assert stages["planning"]["cache_read_ratio"] is None
     assert aggregate["cached_input_tokens"] is None
     assert aggregate["cache_read_ratio"] is None
-

@@ -156,9 +156,7 @@ class ModelStageUsage:
                 )
                 setattr(self, observed_name, True)
         if other.turns:
-            self.input_tokens_complete = (
-                self.input_tokens_complete and other.input_tokens_complete
-            )
+            self.input_tokens_complete = self.input_tokens_complete and other.input_tokens_complete
             self.cached_input_tokens_complete = (
                 self.cached_input_tokens_complete and other.cached_input_tokens_complete
             )
@@ -166,8 +164,7 @@ class ModelStageUsage:
                 self.cache_write_tokens_complete and other.cache_write_tokens_complete
             )
             self.reasoning_output_tokens_complete = (
-                self.reasoning_output_tokens_complete
-                and other.reasoning_output_tokens_complete
+                self.reasoning_output_tokens_complete and other.reasoning_output_tokens_complete
             )
 
     def usage_payload(self) -> dict[str, object]:
@@ -183,8 +180,7 @@ class ModelStageUsage:
         )
         reasoning_output_tokens = (
             self.reasoning_output_tokens
-            if self.reasoning_output_tokens_observed
-            and self.reasoning_output_tokens_complete
+            if self.reasoning_output_tokens_observed and self.reasoning_output_tokens_complete
             else None
         )
         cache_read_ratio = (
@@ -248,7 +244,7 @@ class StageModelGateway:
         except asyncio.CancelledError:
             self.usage.record_missing_result()
             raise
-        except Exception:  # noqa: BLE001
+        except Exception:
             self.usage.record_missing_result()
             raise
         finally:
