@@ -24,3 +24,32 @@ Every stage gateway goes through the same provider-neutral paid-budget ledger us
 For schema-v3 Product Alpha tasks, `final_review` runs only after the canonical authoritative verifier has current PASS evidence for every required criterion. A review PASS is bound to the exact cumulative task diff and permits the task to become `completed`; an actionable P1/P2 finding re-enters the existing bounded repair loop, which must materially repair and re-run authoritative verification before another review round. Review refusal, timeout, malformed output, stale candidate state, or exhausted review budget fail closed. The reviewer never replaces Designer, Enterprise, or other authoritative acceptance evidence.
 
 Final runtime reports add `model_stages` plus aggregate `model_usage`. Each stage reports configured provider/model/reasoning, model turns, input/output/total tokens and cost when the provider supplies them, and measured invocation latency. The `final_review` stage additionally carries bounded durable review telemetry: whether review ran, the final verdict, round and re-review counts, and persisted P1/P2 finding summaries. Schema-v3 Golden benchmark reports include effective stage configuration in top-level model provenance and copy per-task stage provenance/usage/review telemetry from the normal final report; if final-report creation itself fails, the benchmark records only sanitized configured provenance plus already-observed stage usage. Existing aggregate benchmark fields and thresholds are unchanged, and legacy task records do not gain a `model_stages` field unless stage data actually exists.
+
+## Prompt cache identity and telemetry
+
+The OpenAI Responses adapter sends a deterministic, bounded `prompt_cache_key` derived
+from the effective model settings, the leading immutable system-policy/selected-skill
+segments, declared tools, and structured-output schema. Dynamic task goals, evidence,
+request IDs, private source contents, credentials, and raw local paths are not persisted in
+cache provenance. The complete request is still sent in its original order; the key only
+groups requests that share the same stable semantic prefix, while the provider remains
+responsible for exact-prefix cache matching.
+
+Changing the model, reasoning effort, storage mode, output limit, stable policy/skill prefix,
+tool declarations, or output schema invalidates the identity. Different provider adapters do
+not share this OpenAI-specific routing key.
+
+Runtime and Golden/realistic-compatible reports retain aggregate input/output/total token
+semantics and add optional `cached_input_tokens`, `cache_write_tokens`,
+`reasoning_output_tokens`, and `cache_read_ratio` fields per stage and in aggregate.
+A field is `null` when the provider did not report it for every contributing turn; reports
+never turn unknown cache details into zero or publish a misleading partial ratio.
+`cache_read_ratio` is cached input divided by total input only when both complete totals are
+known and total input is non-zero. Dollar cost remains `null` unless the provider supplies
+billing data.
+
+Paid-budget reservations continue to charge conservative full input/output allowances before
+dispatch and settle against total provider-reported input/output tokens. Cached-input details
+are telemetry only: they never lower a pre-dispatch ceiling or authorize another request.
+
+

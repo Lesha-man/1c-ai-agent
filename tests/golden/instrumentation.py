@@ -66,10 +66,20 @@ class ModelTelemetry:
     output_tokens: int = 0
     total_tokens: int = 0
     cost_usd: float = 0.0
+    cached_input_tokens: int = 0
+    cache_write_tokens: int = 0
+    reasoning_output_tokens: int = 0
     input_tokens_observed: bool = False
     output_tokens_observed: bool = False
     total_tokens_observed: bool = False
     cost_observed: bool = False
+    cached_input_tokens_observed: bool = False
+    cache_write_tokens_observed: bool = False
+    reasoning_output_tokens_observed: bool = False
+    input_tokens_complete: bool = True
+    cached_input_tokens_complete: bool = True
+    cache_write_tokens_complete: bool = True
+    reasoning_output_tokens_complete: bool = True
     duration_seconds: float = 0.0
 
     def record(self, result: ModelTurnResult) -> None:
@@ -77,8 +87,14 @@ class ModelTelemetry:
         self.duration_seconds += result.duration_seconds
         usage = result.usage
         if usage is None:
+            self.input_tokens_complete = False
+            self.cached_input_tokens_complete = False
+            self.cache_write_tokens_complete = False
+            self.reasoning_output_tokens_complete = False
             return
-        if usage.input_tokens is not None:
+        if usage.input_tokens is None:
+            self.input_tokens_complete = False
+        else:
             self.input_tokens += usage.input_tokens
             self.input_tokens_observed = True
         if usage.output_tokens is not None:
@@ -90,6 +106,21 @@ class ModelTelemetry:
         if usage.cost_usd is not None:
             self.cost_usd += usage.cost_usd
             self.cost_observed = True
+        if usage.cached_input_tokens is None:
+            self.cached_input_tokens_complete = False
+        else:
+            self.cached_input_tokens += usage.cached_input_tokens
+            self.cached_input_tokens_observed = True
+        if usage.cache_write_tokens is None:
+            self.cache_write_tokens_complete = False
+        else:
+            self.cache_write_tokens += usage.cache_write_tokens
+            self.cache_write_tokens_observed = True
+        if usage.reasoning_output_tokens is None:
+            self.reasoning_output_tokens_complete = False
+        else:
+            self.reasoning_output_tokens += usage.reasoning_output_tokens
+            self.reasoning_output_tokens_observed = True
 
     def usage(self) -> tuple[int | None, int | None, int | None, float | None]:
         return (
@@ -99,12 +130,52 @@ class ModelTelemetry:
             self.cost_usd if self.cost_observed else None,
         )
 
+    def cache_usage(self) -> tuple[int | None, int | None, int | None]:
+        return (
+            (
+                self.cached_input_tokens
+                if (
+                    self.cached_input_tokens_observed
+                    and self.cached_input_tokens_complete
+                )
+                else None
+            ),
+            (
+                self.cache_write_tokens
+                if self.cache_write_tokens_observed and self.cache_write_tokens_complete
+                else None
+            ),
+            (
+                self.reasoning_output_tokens
+                if self.reasoning_output_tokens_observed
+                and self.reasoning_output_tokens_complete
+                else None
+            ),
+        )
+
     def payload(self) -> dict[str, object]:
         input_tokens, output_tokens, total_tokens, cost_usd = self.usage()
+        (
+            cached_input_tokens,
+            cache_write_tokens,
+            reasoning_output_tokens,
+        ) = self.cache_usage()
+        cache_read_ratio = (
+            cached_input_tokens / input_tokens
+            if cached_input_tokens is not None
+            and input_tokens is not None
+            and self.input_tokens_complete
+            and input_tokens > 0
+            else None
+        )
         return {
             "turns": self.turns,
             "input_tokens": input_tokens,
+            "cached_input_tokens": cached_input_tokens,
+            "cache_write_tokens": cache_write_tokens,
+            "cache_read_ratio": cache_read_ratio,
             "output_tokens": output_tokens,
+            "reasoning_output_tokens": reasoning_output_tokens,
             "total_tokens": total_tokens,
             "cost_usd": cost_usd,
             "duration_seconds": self.duration_seconds,

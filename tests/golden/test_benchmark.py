@@ -28,6 +28,9 @@ def _record(
     cleanup: bool = True,
     protected: bool = True,
     unrelated: int = 0,
+    cached_input_tokens: int | None = 60,
+    cache_write_tokens: int | None = 20,
+    reasoning_output_tokens: int | None = 30,
     model_stages: dict[str, object] | None = None,
 ) -> TaskBenchmarkRecord:
     return TaskBenchmarkRecord(
@@ -46,6 +49,9 @@ def _record(
         model_output_tokens=50,
         model_total_tokens=150,
         model_cost_usd=None,
+        model_cached_input_tokens=cached_input_tokens,
+        model_cache_write_tokens=cache_write_tokens,
+        model_reasoning_output_tokens=reasoning_output_tokens,
         discovered_resources=("CommonModules/М/Ext/Module.bsl",),
         changed_resources=("CommonModules/М/Ext/Module.bsl",),
         unrelated_change_count=unrelated,
@@ -87,7 +93,11 @@ def test_predeclared_exit_gates_require_quality_safety_and_recovery() -> None:
     assert aggregate["total_model_turns"] == 6
     assert aggregate["model_usage"] == {
         "input_tokens": 200,
+        "cached_input_tokens": 120,
+        "cache_write_tokens": 40,
+        "cache_read_ratio": 0.6,
         "output_tokens": 100,
+        "reasoning_output_tokens": 60,
         "total_tokens": 300,
         "cost_usd": None,
     }
@@ -99,6 +109,28 @@ def test_predeclared_exit_gates_require_quality_safety_and_recovery() -> None:
         "enterprise": {"count": 0, "seconds": 0.0},
     }
     assert all(gates.values())
+
+
+def test_cache_aggregate_is_unknown_when_any_task_omits_cache_details() -> None:
+    aggregate = aggregate_records(
+        (
+            _record("known"),
+            _record(
+                "unknown",
+                cached_input_tokens=None,
+                cache_write_tokens=None,
+                reasoning_output_tokens=None,
+            ),
+        )
+    )
+
+    usage = aggregate["model_usage"]
+    assert isinstance(usage, dict)
+    assert usage["input_tokens"] == 200
+    assert usage["cached_input_tokens"] is None
+    assert usage["cache_write_tokens"] is None
+    assert usage["cache_read_ratio"] is None
+    assert usage["reasoning_output_tokens"] is None
 
 
 def test_legacy_task_record_does_not_change_json_shape() -> None:
@@ -341,3 +373,4 @@ def test_thresholds_are_declared_independent_of_results() -> None:
     assert thresholds.min_documentation_verified_pass_rate == 1.0
     assert thresholds.require_recovery_pass
     assert thresholds.to_dict()["max_unsupported_eligible"] == 0
+

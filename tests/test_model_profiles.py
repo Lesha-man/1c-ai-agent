@@ -439,6 +439,12 @@ def test_stage_report_keeps_per_stage_and_aggregate_usage_without_creating_unuse
     planning.input_tokens_observed = True
     planning.total_tokens = 15
     planning.total_tokens_observed = True
+    planning.cached_input_tokens = 6
+    planning.cached_input_tokens_observed = True
+    planning.cache_write_tokens = 2
+    planning.cache_write_tokens_observed = True
+    planning.reasoning_output_tokens = 3
+    planning.reasoning_output_tokens_observed = True
     planning.latency_seconds = 0.5
     repair.turns = 1
     repair.input_tokens = 7
@@ -447,6 +453,12 @@ def test_stage_report_keeps_per_stage_and_aggregate_usage_without_creating_unuse
     repair.total_tokens_observed = True
     repair.cost_usd = 0.25
     repair.cost_observed = True
+    repair.cached_input_tokens = 3
+    repair.cached_input_tokens_observed = True
+    repair.cache_write_tokens = 1
+    repair.cache_write_tokens_observed = True
+    repair.reasoning_output_tokens = 1
+    repair.reasoning_output_tokens_observed = True
     repair.latency_seconds = 0.2
 
     report = pool.report_payload()
@@ -456,10 +468,18 @@ def test_stage_report_keeps_per_stage_and_aggregate_usage_without_creating_unuse
     assert isinstance(stages, dict)
     assert isinstance(aggregate, dict)
     assert stages["planning"]["turns"] == 2
+    assert stages["planning"]["cached_input_tokens"] == 6
+    assert stages["planning"]["cache_write_tokens"] == 2
+    assert stages["planning"]["cache_read_ratio"] == 0.6
+    assert stages["planning"]["reasoning_output_tokens"] == 3
     assert stages["repair"]["cost_usd"] == 0.25
     assert stages["final_review"]["client_created"] is False
     assert aggregate["turns"] == 3
     assert aggregate["input_tokens"] == 17
+    assert aggregate["cached_input_tokens"] == 9
+    assert aggregate["cache_write_tokens"] == 3
+    assert aggregate["cache_read_ratio"] == 9 / 17
+    assert aggregate["reasoning_output_tokens"] == 4
     assert aggregate["total_tokens"] == 24
     assert aggregate["cost_usd"] == 0.25
     assert pool.owned_models() == ()
@@ -476,3 +496,29 @@ def test_authoring_stage_model_owner_follows_extension_wrapper_without_provider_
 
     inner = _Inner()
     assert _authoring_model_owner(_Wrapper(inner)) is inner
+
+
+def test_cache_ratio_is_unknown_when_any_observed_turn_lacks_cache_details() -> None:
+    profile = ModelProfile("openai", "gpt-5.1", "OPENAI_API_KEY", "high")
+    pool = create_runtime_model_pool(
+        {stage: profile for stage in MODEL_STAGES},
+        environ={"OPENAI_API_KEY": "secret"},
+        factory=lambda *args, **kwargs: _FakeRuntimeModel("shared"),
+    )
+    usage = pool.model(ModelStage.PLANNING).usage
+    usage.turns = 2
+    usage.input_tokens = 20
+    usage.input_tokens_observed = True
+    usage.cached_input_tokens = 8
+    usage.cached_input_tokens_observed = True
+    usage.cached_input_tokens_complete = False
+
+    report = pool.report_payload()
+    stages = cast(dict[str, dict[str, object]], report["stages"])
+    aggregate = cast(dict[str, object], report["aggregate"])
+
+    assert stages["planning"]["cached_input_tokens"] is None
+    assert stages["planning"]["cache_read_ratio"] is None
+    assert aggregate["cached_input_tokens"] is None
+    assert aggregate["cache_read_ratio"] is None
+

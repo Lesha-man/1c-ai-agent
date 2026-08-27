@@ -13,6 +13,7 @@ from uuid import uuid4
 from ..documentation import aggregate_documentation_metrics
 from .models import (
     _MAX_REPORT_BYTES,
+    _cache_read_ratio,
     REPORT_FILE,
     REPORT_TEXT_FILE,
     BenchmarkError,
@@ -35,9 +36,21 @@ def aggregate_records(records: tuple[TaskBenchmarkRecord, ...]) -> dict[str, obj
     wall = [item.wall_seconds for item in records]
     docs = tuple(item.documentation for item in records if item.documentation is not None)
     categories = Counter(item.failure_category for item in records if not item.verified_pass)
+    input_tokens = _sum_optional(item.model_input_tokens for item in records)
+    cached_input_tokens = _sum_optional(
+        item.model_cached_input_tokens for item in records
+    )
     token_fields = {
-        "input_tokens": _sum_optional(item.model_input_tokens for item in records),
+        "input_tokens": input_tokens,
+        "cached_input_tokens": cached_input_tokens,
+        "cache_write_tokens": _sum_optional(
+            item.model_cache_write_tokens for item in records
+        ),
+        "cache_read_ratio": _cache_read_ratio(input_tokens, cached_input_tokens),
         "output_tokens": _sum_optional(item.model_output_tokens for item in records),
+        "reasoning_output_tokens": _sum_optional(
+            item.model_reasoning_output_tokens for item in records
+        ),
         "total_tokens": _sum_optional(item.model_total_tokens for item in records),
         "cost_usd": _sum_optional_float(item.model_cost_usd for item in records),
     }

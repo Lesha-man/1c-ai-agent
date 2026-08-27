@@ -561,3 +561,4 @@ def _malformed_result(
         usage=response.usage,
         provider_request_id=response.provider_request_id,
     )
+

@@ -38,7 +38,9 @@ _STRUCTURED_VALUE_FIELD = "value"
 _RETRYABLE_FAILURES = frozenset(
     {ModelFailureKind.RATE_LIMIT, ModelFailureKind.TIMEOUT, ModelFailureKind.UNAVAILABLE}
 )
-_ALLOWED_REASONING_EFFORTS = frozenset({"none", "minimal", "low", "medium", "high", "xhigh", "max"})
+_ALLOWED_REASONING_EFFORTS = frozenset(
+    {"none", "minimal", "low", "medium", "high", "xhigh", "max"}
+)
 _CACHE_STABLE_SEGMENT_KINDS = frozenset(
     {ContextSegmentKind.SYSTEM_POLICY, ContextSegmentKind.SELECTED_SKILL}
 )
@@ -744,3 +746,4 @@ def _optional_non_negative_int_field(value: object, name: str) -> int | None:
             f"OpenAI field {name} must be a non-negative integer when present"
         )
     return item
+
