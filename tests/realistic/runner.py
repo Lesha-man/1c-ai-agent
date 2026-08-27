@@ -172,6 +172,7 @@ async def run_realistic_benchmark(
         "source-preflight": True,
         "minimum-five-scored-tasks": len(records) >= _MIN_SCORED_TASKS,
         "model-dispatch-observed": ledger.dispatched_calls > 0,
+        "paid-budget-not-exhausted": not ledger.exhausted,
         "paid-budget-not-refused": ledger.prevented_calls == 0,
         "paid-budget-reservations-settled": ledger.snapshot()["open_reservations"] == 0,
         "owned-cleanup": cleanup_ok,

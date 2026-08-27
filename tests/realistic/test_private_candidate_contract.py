@@ -59,10 +59,11 @@ def test_candidate_runner_disables_bytecode_before_runtime_repo_imports() -> Non
     assert runtime_imports
 
 
-def test_realistic_harness_requires_a_live_model_dispatch() -> None:
+def test_realistic_harness_requires_a_live_model_dispatch_and_unexhausted_budget() -> None:
     text = RUNTIME.read_text(encoding="utf-8")
 
     assert '"model-dispatch-observed": ledger.dispatched_calls > 0' in text
+    assert '"paid-budget-not-exhausted": not ledger.exhausted' in text
 
 
 def test_runtime_derived_tasks_do_not_embed_owner_configuration_names() -> None:
