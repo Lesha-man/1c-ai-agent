@@ -61,11 +61,11 @@ def test_shared_unknown_or_policy_self_changes_force_full_profile(path: str) -> 
     assert selection.node_ids == ()
 
 
-def test_selection_policy_changes_request_same_runner_profile_measurement() -> None:
+def test_selection_policy_changes_still_fail_closed_to_full() -> None:
     selection = _select("scripts/ci/onec_smoke_selection.py")
 
     assert selection.profile == "full"
-    assert selection.measure_workflow_profile is True
+    assert selection.measure_workflow_profile is False
     assert selection.workflow_policy_node_ids == WORKFLOW_POLICY_NODE_IDS
 
 
