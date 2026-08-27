@@ -6,8 +6,8 @@ import json
 import os
 import re
 import sqlite3
-from contextlib import closing
 from collections.abc import Sequence
+from contextlib import closing
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
