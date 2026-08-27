@@ -121,6 +121,7 @@ class _Parser(HTMLParser):
             return
         if self._document_title:
             self.title_parts.append(data)
+            return
         if self._href is not None:
             self._anchor_parts.append(data)
         if self._heading_level is not None:
