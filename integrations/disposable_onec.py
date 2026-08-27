@@ -138,6 +138,71 @@ class DisposableOneCEnvironment:
     async def recreate(self, controls: OperationControls) -> bool:
         return await self.ensure(controls, recreate=True)
 
+    async def clone_from_baseline(
+        self,
+        baseline_infobase: Path,
+        controls: OperationControls,
+    ) -> bool:
+        """Materialize a fresh owned TEST by copying a trusted ready file infobase."""
+
+        run = self.settings.run_root
+        if run.exists() or run.is_symlink():
+            raise DisposableOneCError("baseline clone requires a fresh disposable run root")
+        parent = run.parent
+        if not parent.is_dir():
+            raise DisposableOneCError(f"disposable run-root parent is unavailable: {parent}")
+        baseline = Path(os.path.abspath(baseline_infobase))
+        try:
+            info = baseline.lstat()
+        except OSError as exc:
+            raise DisposableOneCError("trusted baseline infobase is unavailable") from exc
+        if _is_reparse(info) or stat.S_ISLNK(info.st_mode) or not stat.S_ISDIR(info.st_mode):
+            raise DisposableOneCError("trusted baseline infobase must be a real directory")
+        if any(
+            _paths_overlap(baseline, other)
+            for other in (
+                self.settings.source_root,
+                self.settings.run_root,
+                self.settings.evidence_root,
+            )
+        ):
+            raise DisposableOneCError("trusted baseline infobase overlaps mutable task state")
+        _validate_tree_without_links(baseline)
+        baseline_file = baseline / "1Cv8.1CD"
+        try:
+            baseline_file_info = baseline_file.lstat()
+        except OSError as exc:
+            raise DisposableOneCError("trusted baseline 1Cv8.1CD is unavailable") from exc
+        if (
+            _is_reparse(baseline_file_info)
+            or stat.S_ISLNK(baseline_file_info.st_mode)
+            or not stat.S_ISREG(baseline_file_info.st_mode)
+        ):
+            raise DisposableOneCError("trusted baseline 1Cv8.1CD must be a real file")
+
+        self.settings.evidence_root.mkdir(parents=True, exist_ok=True)
+        try:
+            run.mkdir()
+            (run / _MARKER).write_text(_MARKER_VALUE, encoding="ascii")
+            shutil.copytree(baseline, self.infobase_path, symlinks=False)
+            copied = self.infobase_path / "1Cv8.1CD"
+            if not copied.is_file() or copied.is_symlink():
+                raise DisposableOneCError("baseline clone did not materialize 1Cv8.1CD")
+            await self._restore_preexisting_extensions(controls)
+            self._validate_extension_sources()
+            self._write_ready_marker()
+            self._validate_ready_existing()
+            return True
+        except BaseException as exc:
+            if run.exists() and self._is_owned_existing():
+                try:
+                    self.cleanup()
+                except (DisposableOneCError, OSError) as cleanup_exc:
+                    exc.add_note(
+                        f"owned baseline clone cleanup also failed: {type(cleanup_exc).__name__}"
+                    )
+            raise
+
     async def _create(self, controls: OperationControls) -> None:
         run = self.settings.run_root
         parent = run.parent
@@ -380,9 +445,7 @@ def _validate_tree_without_links(root: Path) -> None:
             for entry in entries:
                 info = entry.stat(follow_symlinks=False)
                 if _is_reparse(info) or stat.S_ISLNK(info.st_mode):
-                    raise DisposableOneCError(
-                        f"refusing cleanup because disposable TEST contains a link: {entry.path}"
-                    )
+                    raise DisposableOneCError(f"tree contains an unsafe link: {entry.path}")
                 if stat.S_ISDIR(info.st_mode):
                     pending.append(Path(entry.path))
 
