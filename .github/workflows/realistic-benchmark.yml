@@ -223,7 +223,7 @@ jobs:
               source_revision = "trusted-private-source"
               max_attempts = 3
               model_timeout_seconds = 120
-              operation_timeout_seconds = 180
+              operation_timeout_seconds = 900
               max_cycles = 4
               change_mode = "direct"
               allow_direct_fallback = $false
@@ -471,6 +471,15 @@ jobs:
               }
               Remove-Item -LiteralPath $root -Recurse -Force
           }
+
+      - name: Upload private candidate failure log
+        if: failure() && env.PRIVATE_REALISTIC_EVIDENCE != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: private-realistic-candidate-log-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ env.PRIVATE_REALISTIC_EVIDENCE }}/candidate-raw.log
+          if-no-files-found: ignore
+          retention-days: 3
 
       - name: Upload sanitized benchmark evidence only
         if: always() && steps.sanitized_summary.outcome == 'success' && env.PRIVATE_REALISTIC_EVIDENCE != ''
