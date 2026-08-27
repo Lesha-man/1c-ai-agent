@@ -602,7 +602,7 @@ def _rows_to_snippets(
                 synced_at=metadata["synced_at"],
                 content_sha256=str(row[7]),
                 corpus_revision=metadata["corpus_revision"],
-                chunk_index=int(row[8]),
+                chunk_index=int(str(row[8])),
                 truncated=truncated,
             )
         )
