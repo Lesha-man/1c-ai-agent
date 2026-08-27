@@ -1,8 +1,8 @@
 from .cache import (
     SQLiteStandardsCache,
     StandardDocumentInput,
-    StandardSectionInput,
     StandardsCacheError,
+    StandardSectionInput,
     StandardsSyncReport,
 )
 from .provider import (
@@ -16,8 +16,8 @@ __all__ = [
     "OneCOfficialStandardsProvider",
     "SQLiteStandardsCache",
     "StandardDocumentInput",
-    "StandardSectionInput",
     "StandardsCacheError",
+    "StandardSectionInput",
     "StandardsFreshnessPolicy",
     "StandardsHttpTransport",
     "StandardsSyncOutcome",
