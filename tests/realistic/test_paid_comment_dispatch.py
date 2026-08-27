@@ -76,7 +76,9 @@ def test_paid_comment_command_is_idempotent_per_owner_comment() -> None:
     assert claim < dispatch < publish
 
 
-def test_paid_comment_command_uses_local_runner_and_manual_paid_dispatch_remains_available() -> None:
+def test_paid_comment_command_uses_local_runner_and_manual_paid_dispatch_remains_available() -> (
+    None
+):
     command = COMMAND_WORKFLOW.read_text(encoding="utf-8")
     paid = PAID_WORKFLOW.read_text(encoding="utf-8")
 
