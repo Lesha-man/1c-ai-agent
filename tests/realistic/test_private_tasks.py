@@ -103,9 +103,11 @@ def test_each_derived_task_is_seeded_in_fresh_copy_without_mutating_source(
     tmp_path: Path,
 ) -> None:
     source = _source(tmp_path)
-    pristine = snapshot_tree(source)
+    tasks = derive_tasks(source)
+    content_paths = tuple(str(task["target_path"]) for task in tasks)
+    pristine = snapshot_tree(source, content_paths=content_paths)
 
-    for index, task in enumerate(derive_tasks(source), start=1):
+    for index, task in enumerate(tasks, start=1):
         destination = tmp_path / f"task-{index}"
         materialize_seeded_task(source, task, destination)
 
