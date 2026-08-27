@@ -69,9 +69,12 @@ class StandardsSyncOutcome:
             self.report is None or not self.report.complete
         ):
             raise ValueError("successful standards sync requires a complete committed report")
-        if self.status is StandardsStatus.PARTIAL_SYNC and self.report is not None:
-            if self.report.complete:
-                raise ValueError("partial standards sync cannot commit a complete report")
+        if (
+            self.status is StandardsStatus.PARTIAL_SYNC
+            and self.report is not None
+            and self.report.complete
+        ):
+            raise ValueError("partial standards sync cannot commit a complete report")
 
 
 class OneCOfficialStandardsProvider:
@@ -143,17 +146,25 @@ class OneCOfficialStandardsProvider:
             if looks_like_authentication_page(page):
                 incomplete = True
                 failure_status = failure_status or StandardsStatus.ACCESS_REQUIRED
-                failure_message = failure_message or "official standards page requires authentication"
+                failure_message = (
+                    failure_message or "official standards page requires authentication"
+                )
                 continue
 
             public = public_locator(fetched.url)
             if public is None:
                 incomplete = True
                 failure_status = failure_status or StandardsStatus.UNSUPPORTED_SOURCE
-                failure_message = failure_message or "official standards page resolved outside v8std"
+                failure_message = (
+                    failure_message or "official standards page resolved outside v8std"
+                )
                 continue
 
-            if _looks_like_standard_document(public, page.standard_id) and page.title and page.sections:
+            if (
+                _looks_like_standard_document(public, page.standard_id)
+                and page.title
+                and page.sections
+            ):
                 documents.append(
                     StandardDocumentInput(
                         canonical_locator=public,
@@ -265,7 +276,9 @@ class OneCOfficialStandardsProvider:
                     max_bytes=budget.max_response_bytes,
                 )
             except TimeoutError:
-                return _FetchFailure(StandardsStatus.TIMEOUT, "official standards request timed out")
+                return _FetchFailure(
+                    StandardsStatus.TIMEOUT, "official standards request timed out"
+                )
             except (OSError, URLError, HTTPException):
                 return _FetchFailure(
                     StandardsStatus.NETWORK_FAILURE,
