@@ -4,14 +4,14 @@ import hashlib
 
 import pytest
 
-from agent._source_patch import (
+from tools.onec import SourcePath
+from tools.source_patch import (
     SourcePatch,
     SourcePatchError,
     SourcePatchOperation,
     materialize_source_patch,
     parse_source_patch,
 )
-from tools.onec import SourcePath
 
 PATH = SourcePath("CommonModules/PatchTarget/Ext/Module.bsl")
 
@@ -32,7 +32,7 @@ def _apply(source: str, *operations: SourcePatchOperation) -> str:
         _patch(source, *operations),
         current_sha256=digest,
         current_content=source,
-    ).content
+    )
 
 
 def test_source_patch_replaces_one_line_and_preserves_surrounding_crlf_unicode() -> None:

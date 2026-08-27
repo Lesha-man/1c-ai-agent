@@ -101,8 +101,12 @@ async def test_repair_patch_adapter_exposes_compact_schema_and_preserves_usage()
             ),
         )
     )
+    request = _repair_request()
+    original_schema = request.output_schema
+    assert original_schema is not None
+    original_expanded = original_schema.to_json_schema()
 
-    result = await RepairPatchModelGateway(inner).invoke(_repair_request())
+    result = await RepairPatchModelGateway(inner).invoke(request)
 
     assert result.succeeded
     assert result.usage == usage
@@ -123,7 +127,15 @@ async def test_repair_patch_adapter_exposes_compact_schema_and_preserves_usage()
     assert schema is not None
     expanded = schema.to_json_schema()
     properties = cast(dict[str, object], expanded["properties"])
+    original_properties = cast(dict[str, object], original_expanded["properties"])
+    assert expanded["type"] == original_expanded["type"]
+    assert expanded["required"] == original_expanded["required"]
+    assert expanded["additionalProperties"] == original_expanded["additionalProperties"]
+    for name, original_property in original_properties.items():
+        if name != "edits":
+            assert properties[name] == original_property
     edits = cast(dict[str, object], properties["edits"])
+    assert edits["maxItems"] == 12
     item_schema = cast(dict[str, object], edits["items"])
     patch_properties = cast(dict[str, object], item_schema["properties"])
     assert set(patch_properties) == {"path", "expected_sha256", "operations"}

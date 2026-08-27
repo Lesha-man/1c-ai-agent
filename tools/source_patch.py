@@ -3,10 +3,8 @@ from __future__ import annotations
 import hashlib
 from dataclasses import dataclass
 
-from tools.model import JsonProperty, JsonSchema, JsonType
-from tools.onec import SourcePath
-
-from ._executor_types import SourceEdit
+from .model import JsonProperty, JsonSchema, JsonType
+from .onec import SourcePath
 
 MAX_SOURCE_PATCHES = 12
 MAX_PATCH_OPERATIONS = 12
@@ -103,7 +101,7 @@ def materialize_source_patch(
     *,
     current_sha256: str,
     current_content: str,
-) -> SourceEdit:
+) -> str:
     current_digest = current_sha256.lower()
     try:
         current_bytes = current_content.encode("utf-8")
@@ -144,7 +142,7 @@ def materialize_source_patch(
         candidate = candidate[:start] + operation.replacement + candidate[end:]
     if hashlib.sha256(candidate.encode("utf-8")).hexdigest() == actual_digest:
         raise SourcePatchError("source patch materializes to a byte no-op")
-    return SourceEdit(patch.path, patch.expected_sha256, candidate)
+    return candidate
 
 
 def source_patch_schema() -> JsonSchema:

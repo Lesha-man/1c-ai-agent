@@ -3,17 +3,8 @@ from __future__ import annotations
 import json
 from dataclasses import replace
 
-from agent._source_patch import (
-    MAX_SOURCE_PATCHES,
-    SourcePatchError,
-    materialize_source_patch,
-    parse_source_patch,
-    source_patch_schema,
-)
-from agent.retry import CorrectiveDecision
 from tools.model import (
     DEFAULT_MODEL_CONTROLS,
-    JsonProperty,
     JsonSchema,
     JsonType,
     ModelControls,
@@ -25,6 +16,13 @@ from tools.model import (
     normalize_response,
 )
 from tools.onec import SourcePath
+from tools.source_patch import (
+    MAX_SOURCE_PATCHES,
+    SourcePatchError,
+    materialize_source_patch,
+    parse_source_patch,
+    source_patch_schema,
+)
 
 _PATCH_POLICY = (
     "For source corrective edits, return bounded exact-fragment patches instead of complete "
@@ -101,6 +99,8 @@ class RepairPatchModelGateway:
 
 
 def _patch_request(request: ModelRequest) -> ModelRequest:
+    if request.output_schema is None:
+        raise ValueError("repair request lacks output schema")
     segments = tuple(
         replace(item, content=f"{item.content}\n\n{_PATCH_POLICY}")
         if item.segment_id == "repair-policy"
@@ -124,10 +124,41 @@ def _patch_request(request: ModelRequest) -> ModelRequest:
         request_id=request.request_id,
         segments=segments,
         tools=request.tools,
-        output_schema=_corrective_patch_schema(),
+        output_schema=_patch_output_schema(request.output_schema),
         budget=budget,
         schema_version=request.schema_version,
     )
+
+
+def _patch_output_schema(schema: JsonSchema) -> JsonSchema:
+    if schema.type is not JsonType.OBJECT:
+        raise ValueError("repair output schema must be an object")
+    found_edits = False
+    properties = []
+    for item in schema.properties:
+        if item.name != "edits":
+            properties.append(item)
+            continue
+        if item.schema.type is not JsonType.ARRAY:
+            raise ValueError("repair output edits schema must be an array")
+        max_items = item.schema.max_items
+        patch_max_items = (
+            MAX_SOURCE_PATCHES if max_items is None else min(max_items, MAX_SOURCE_PATCHES)
+        )
+        properties.append(
+            replace(
+                item,
+                schema=replace(
+                    item.schema,
+                    items=source_patch_schema(),
+                    max_items=patch_max_items,
+                ),
+            )
+        )
+        found_edits = True
+    if not found_edits:
+        raise ValueError("repair output schema lacks edits property")
+    return replace(schema, properties=tuple(properties))
 
 
 def _repair_sources(request: ModelRequest) -> dict[str, tuple[str, str]]:
@@ -184,61 +215,21 @@ def _translate_patch_output(
         if source is None:
             raise ValueError("repair patch is outside current plan-authorized source context")
         digest, content = source
-        edit = materialize_source_patch(
+        candidate = materialize_source_patch(
             patch,
             current_sha256=digest,
             current_content=content,
         )
         edits.append(
             {
-                "path": edit.path.value,
-                "expected_sha256": edit.expected_sha256,
-                "content": edit.content,
+                "path": patch.path.value,
+                "expected_sha256": patch.expected_sha256,
+                "content": candidate,
             }
         )
     legacy = dict(payload)
     legacy["edits"] = edits
     return json.dumps(legacy, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
-
-
-def _corrective_patch_schema() -> JsonSchema:
-    return JsonSchema(
-        JsonType.OBJECT,
-        properties=(
-            JsonProperty(
-                "decision",
-                JsonSchema(
-                    JsonType.STRING,
-                    enum_values=(
-                        CorrectiveDecision.RETRY.value,
-                        CorrectiveDecision.REPLAN.value,
-                        CorrectiveDecision.NEEDS_HUMAN.value,
-                        CorrectiveDecision.UNSUPPORTED.value,
-                        CorrectiveDecision.STOP_FAILED.value,
-                    ),
-                ),
-            ),
-            JsonProperty("diagnosis", JsonSchema(JsonType.STRING, max_length=2000)),
-            JsonProperty("justification", JsonSchema(JsonType.STRING, max_length=2000)),
-            JsonProperty(
-                "evidence_ids",
-                JsonSchema(
-                    JsonType.ARRAY,
-                    items=JsonSchema(JsonType.STRING, max_length=256),
-                    max_items=32,
-                ),
-            ),
-            JsonProperty(
-                "edits",
-                JsonSchema(
-                    JsonType.ARRAY,
-                    items=source_patch_schema(),
-                    max_items=MAX_SOURCE_PATCHES,
-                ),
-            ),
-            JsonProperty("verification_only", JsonSchema(JsonType.BOOLEAN)),
-        ),
-    )
 
 
 __all__ = ["RepairPatchModelGateway"]

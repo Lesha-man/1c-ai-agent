@@ -21,17 +21,17 @@ from tools.model import (
     ModelRequest,
 )
 from tools.onec import SourcePath
-from tools.workspace import Workspace, WorkspaceError, WorkspacePath
-
-from ._executor_types import SourceEdit
-from ._planner_types import Plan, PlanChangeClass, PlannedResourceKind
-from ._source_patch import (
+from tools.source_patch import (
     MAX_SOURCE_PATCHES,
     SourcePatch,
     materialize_source_patch,
     parse_source_patch,
     source_patch_schema,
 )
+from tools.workspace import Workspace, WorkspaceError, WorkspacePath
+
+from ._executor_types import SourceEdit
+from ._planner_types import Plan, PlanChangeClass, PlannedResourceKind
 from .state import TaskState, TaskStatus
 
 _MAX_SOURCE_CHARS = 16_000
@@ -283,13 +283,12 @@ def _materialize_patches(
         source = by_path.get(patch.path.value)
         if source is None:
             raise ValueError("initial implementation patch is outside plan-authorized source paths")
-        edits.append(
-            materialize_source_patch(
-                patch,
-                current_sha256=source.sha256,
-                current_content=source.content,
-            )
+        candidate = materialize_source_patch(
+            patch,
+            current_sha256=source.sha256,
+            current_content=source.content,
         )
+        edits.append(SourceEdit(patch.path, patch.expected_sha256, candidate))
     return tuple(edits)
 
 
