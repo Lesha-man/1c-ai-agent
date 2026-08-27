@@ -68,7 +68,7 @@ finally {
 [ordered]@{
     captured = $captured
     completed = $completed
-    restored = $ErrorActionPreference
+    restored = [string]$ErrorActionPreference
 } | ConvertTo-Json -Compress
 """
     result = subprocess.run(
