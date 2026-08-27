@@ -86,42 +86,6 @@ def utc_now() -> str:
     return datetime.now(UTC).isoformat().replace("+00:00", "Z")
 
 
-def _safe_result_identifier(value: object, default: str) -> str:
-    if not isinstance(value, str):
-        return default
-    sanitized = "".join(
-        character
-        for character in value
-        if character.isascii() and (character.isalnum() or character in "._-")
-    )
-    return sanitized[:64] or default
-
-
-def _operation_failure_summary(result: Any) -> str:
-    status = _safe_result_identifier(
-        getattr(getattr(result, "status", None), "value", None),
-        "unknown",
-    )
-    failure = getattr(result, "failure", None)
-    failure_kind = _safe_result_identifier(
-        getattr(getattr(failure, "kind", None), "value", None),
-        "none",
-    )
-    raw_diagnostics = getattr(result, "diagnostics", ())
-    try:
-        diagnostics = tuple(raw_diagnostics)[:4]
-    except TypeError:
-        diagnostics = ()
-    codes = tuple(
-        _safe_result_identifier(getattr(item, "code", None), "unknown")
-        for item in diagnostics
-    )
-    return (
-        f"status={status}; failure={failure_kind}; "
-        f"diagnostics={','.join(codes) if codes else 'none'}"
-    )
-
-
 def _require_bound_source_check_profile(
     config: LocalRuntimeConfig,
     *,
@@ -341,8 +305,7 @@ async def _prepare_task_environment(
     )
     if loaded.status is not OperationStatus.SUCCEEDED:
         raise RealisticTaskPackError(
-            "seeded benchmark object could not be loaded into baseline TEST "
-            f"({_operation_failure_summary(loaded)})"
+            "seeded benchmark object could not be loaded into baseline TEST"
         )
     cli = OneCCliAdapter(
         OneCCliSettings(
