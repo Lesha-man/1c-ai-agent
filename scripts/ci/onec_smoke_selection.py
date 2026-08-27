@@ -24,6 +24,7 @@ _WORKFLOW_POLICY_PATHS = frozenset(
         "tests/realistic/test_paid_failure_diagnostics_policy.py",
         "tests/realistic/test_paid_timeout_and_raw_log_contract.py",
         "tests/realistic/test_paid_source_shape_fingerprint.py",
+        "tests/realistic/test_private_cf_cache_policy.py",
     }
 )
 _WORKFLOW_ENTRYPOINTS = frozenset(
