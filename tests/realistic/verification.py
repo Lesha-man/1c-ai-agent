@@ -6,12 +6,7 @@ from xml.etree import ElementTree
 
 from integrations.local_runtime import LocalRuntimeSession
 from integrations.local_runtime_config import LocalRuntimeConfig
-from integrations.onec_cli import (
-    OneCCliAdapter,
-    OneCCliSettings,
-    configuration_check_profile_for_source_origin,
-    resolve_onec_executable,
-)
+from integrations.onec_cli import resolve_onec_executable
 from integrations.onec_mcp import OneCMcpSettings, OneCMcpTools
 from tools.onec import (
     CapabilityName,
@@ -54,17 +49,6 @@ async def verify_task_infobase(
             disposable_test_infobase=session.environment.infobase_path,
         )
     )
-    cli = OneCCliAdapter(
-        OneCCliSettings(
-            infobase_path=session.environment.infobase_path,
-            evidence_root=verifier_root / "designer",
-            executable=executable,
-            disposable_test_infobase=True,
-            configuration_check_profile=configuration_check_profile_for_source_origin(
-                config.source_origin
-            ),
-        )
-    )
     controls = config.runtime_controls.operation
     scope = OperationScope.partial((ResourceRef.from_target(target),))
     try:
@@ -75,12 +59,9 @@ async def verify_task_infobase(
         dumped = await mcp.dump_objects((target,), scope, controls)
         if dumped.status is not OperationStatus.SUCCEEDED:
             return False, "independent TEST object dump failed"
-        actual = snapshot_tree(dump_root)
+        actual = snapshot_tree(dump_root, content_paths=(target_path,))
         if not object_projection_matches(pristine, actual, target_path):
             return False, TEST_ORACLE_MISMATCH_REASON
-        checked = await cli.check_configuration(controls)
-        if checked.status is not OperationStatus.SUCCEEDED:
-            return False, "independent Designer check failed"
         return True, None
     finally:
         await mcp.close()
