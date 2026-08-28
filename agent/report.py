@@ -9,7 +9,14 @@ from uuid import uuid4
 
 from tools.workspace import WorkspaceDiff
 
-from .state import AttemptRecord, CriterionResult, EvidenceRef, TaskState, TaskStatus
+from .state import (
+    AttemptRecord,
+    CriterionResult,
+    EvidenceKind,
+    EvidenceRef,
+    TaskState,
+    TaskStatus,
+)
 
 _FINAL_REPORT_FILE = "final-report.json"
 _MAX_REPORT_BYTES = 2 * 1024 * 1024
@@ -181,6 +188,11 @@ def build_final_report(
             for item in attempt.verification_results
         ],
         "criteria": criteria,
+        "acceptance_observations": [
+            _acceptance_observation_payload(item)
+            for item in state.evidence
+            if item.kind is EvidenceKind.ACCEPTANCE
+        ],
         "evidence_refs": [_evidence_payload(item) for item in state.evidence],
         "plan_revisions": [
             {
@@ -292,6 +304,19 @@ def _attempt_payload(attempt: AttemptRecord) -> dict[str, object]:
             }
             for item in attempt.verification_results
         ],
+    }
+
+
+def _acceptance_observation_payload(item: EvidenceRef) -> dict[str, object]:
+    return {
+        "evidence_id": item.evidence_id,
+        "criterion_id": item.criterion_id,
+        "criterion_revision": item.criterion_revision,
+        "verification_kind": (
+            None if item.verification_kind is None else item.verification_kind.value
+        ),
+        "summary": item.summary,
+        "authoritative": item.authoritative,
     }
 
 
