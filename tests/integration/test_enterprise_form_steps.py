@@ -67,7 +67,9 @@ def test_field_assertion_reports_bounded_state_when_field_is_absent() -> None:
     assert "required field present and usable" in code
 
 
-def test_field_value_assertion_compares_exact_semantic_value_and_emits_bounded_observation() -> None:
+def test_field_value_assertion_compares_exact_semantic_value_and_emits_bounded_observation() -> (
+    None
+):
     code = _compile_scenario(
         _scenario(
             AcceptanceStep(

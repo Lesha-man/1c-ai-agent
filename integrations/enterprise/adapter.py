@@ -133,11 +133,14 @@ class EnterpriseAcceptanceAdapter(EnterpriseSurface):
                 "Enterprise evidence validation failed",
             )
 
-        reserved = 2 if not result.cleanup_confirmed else 1
+        failed_step = _failed_step_diagnostic(result)
+        reserved = 1 + (1 if failed_step is not None else 0) + (0 if result.cleanup_confirmed else 1)
         diagnostics_items = [
             Diagnostic.bounded(f"enterprise.{result.outcome.value}", result.summary),
             *result.diagnostics[: max(0, MAX_DIAGNOSTICS - reserved)],
         ]
+        if failed_step is not None:
+            diagnostics_items.append(failed_step)
         if not result.cleanup_confirmed:
             diagnostics_items.append(
                 Diagnostic.bounded(
@@ -287,3 +290,14 @@ class EnterpriseAcceptanceAdapter(EnterpriseSurface):
             duration=result.duration_seconds,
             diagnostics=diagnostics,
         )
+
+
+def _failed_step_diagnostic(result: EnterpriseBackendResult) -> Diagnostic | None:
+    failed = next((item for item in reversed(result.steps) if not item.passed), None)
+    if failed is None:
+        return None
+    observed = "" if failed.observed_value is None else f"; observed={failed.observed_value!r}"
+    return Diagnostic.bounded(
+        "enterprise.failed-step",
+        f"step={failed.step_id}; {failed.summary}{observed}",
+    )

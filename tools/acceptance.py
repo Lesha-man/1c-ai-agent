@@ -124,6 +124,8 @@ class AcceptanceScenario:
         step_ids = tuple(step.step_id for step in self.steps)
         if len(step_ids) != len(set(step_ids)):
             raise ValueError("scenario step IDs must be unique")
+        if not any(step.kind in ACCEPTANCE_ASSERTION_KINDS for step in self.steps):
+            raise ValueError("acceptance scenario requires at least one semantic assertion")
         if isinstance(self.timeout_seconds, bool) or not isinstance(
             self.timeout_seconds, (int, float)
         ):
