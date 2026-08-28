@@ -177,7 +177,12 @@ class EnterpriseAcceptanceAdapter(EnterpriseSurface):
                     passed=True,
                     summary=result.summary,
                     steps=tuple(
-                        TestStepObservation(item.step_id, item.passed, item.summary)
+                        TestStepObservation(
+                            item.step_id,
+                            item.passed,
+                            item.summary,
+                            item.observed_value,
+                        )
                         for item in result.steps
                     ),
                 ),

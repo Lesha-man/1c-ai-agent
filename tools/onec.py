@@ -47,6 +47,7 @@ __all__ = [
     "MAX_DIAGNOSTIC_MESSAGE_CHARS",
     "MAX_DIAGNOSTIC_RAW_CHARS",
     "MAX_FAILURE_MESSAGE_CHARS",
+    "MAX_TEST_OBSERVED_VALUE_CHARS",
     "MAX_TEST_STEPS",
     "MAX_TEST_STEP_ID_CHARS",
     "MAX_TEST_STEP_SUMMARY_CHARS",
@@ -117,6 +118,7 @@ _READ_ONLY_CAPABILITIES: frozenset[CapabilityName] = _impl._READ_ONLY_CAPABILITI
 MAX_TEST_SUMMARY_CHARS = 2048
 MAX_TEST_STEP_SUMMARY_CHARS = 2048
 MAX_TEST_STEP_ID_CHARS = 128
+MAX_TEST_OBSERVED_VALUE_CHARS = 1024
 MAX_TEST_STEPS = 32
 _DATABASE_UPDATE_SUCCESS_EVIDENCE_KINDS = frozenset({EvidenceKind.NATIVE_RESULT})
 
@@ -130,6 +132,7 @@ class TestStepObservation:
     step_id: str
     passed: bool
     summary: str
+    observed_value: str | None = None
 
     def __post_init__(self) -> None:
         step_id = self.step_id.strip()
@@ -145,6 +148,12 @@ class TestStepObservation:
             raise TypeError("test step observation passed must be boolean")
         if not summary or len(summary) > MAX_TEST_STEP_SUMMARY_CHARS:
             raise ValueError("test step observation summary exceeds the contract bound")
+        observed = self.observed_value
+        if observed is not None:
+            if not isinstance(observed, str):
+                raise TypeError("test step observed_value must be a string or null")
+            if "\x00" in observed or len(observed) > MAX_TEST_OBSERVED_VALUE_CHARS:
+                raise ValueError("test step observed_value exceeds the contract bound")
         object.__setattr__(self, "step_id", step_id)
         object.__setattr__(self, "summary", summary)
 

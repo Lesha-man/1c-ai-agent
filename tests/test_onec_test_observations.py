@@ -12,12 +12,18 @@ def test_test_observation_retains_bounded_semantic_step_observations() -> None:
         "behavior passed",
         steps=(
             TestStepObservation("ready", True, "web client ready"),
-            TestStepObservation("section", True, "required section present"),
+            TestStepObservation(
+                "value",
+                True,
+                "field value equals expected",
+                observed_value="ООО Север",
+            ),
         ),
     )
 
-    assert tuple(item.step_id for item in observation.steps) == ("ready", "section")
+    assert tuple(item.step_id for item in observation.steps) == ("ready", "value")
     assert all(item.passed for item in observation.steps)
+    assert observation.steps[1].observed_value == "ООО Север"
 
 
 def test_test_observation_rejects_forged_or_unbounded_step_payloads() -> None:
@@ -25,6 +31,8 @@ def test_test_observation_rejects_forged_or_unbounded_step_payloads() -> None:
         TestStepObservation("bad step", True, "invalid")
     with pytest.raises(ValueError, match="summary exceeds"):
         TestStepObservation("step", True, "x" * 2049)
+    with pytest.raises(ValueError, match="observed_value exceeds"):
+        TestStepObservation("step", True, "observed", observed_value="x" * 1025)
     with pytest.raises(ValueError, match="step IDs must be unique"):
         TestObservation(
             TestScenarioId("task.duplicate"),

@@ -3,7 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from enum import StrEnum
 from math import isfinite
-from typing import Protocol
+from typing import Protocol, runtime_checkable
 
 from .onec import (
     DEFAULT_CONTROLS,
@@ -46,6 +46,17 @@ class AcceptanceStepKind(StrEnum):
     OPEN_COMMAND = "open-command"
     CLICK_ELEMENT = "click-element"
     ASSERT_FIELD_USABLE = "assert-field-usable"
+    ASSERT_FIELD_VALUE_EQUALS = "assert-field-value-equals"
+
+
+ACCEPTANCE_ASSERTION_KINDS = frozenset(
+    {
+        AcceptanceStepKind.ASSERT_SECTION_PRESENT,
+        AcceptanceStepKind.ASSERT_COMMAND_PRESENT,
+        AcceptanceStepKind.ASSERT_FIELD_USABLE,
+        AcceptanceStepKind.ASSERT_FIELD_VALUE_EQUALS,
+    }
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -55,6 +66,7 @@ class AcceptanceStep:
     step_id: str
     kind: AcceptanceStepKind
     target: str | None = None
+    expected: str | None = None
 
     def __post_init__(self) -> None:
         step_id = _text(self.step_id, "step_id", _MAX_STEP_ID_CHARS, allow_space=False)
@@ -65,8 +77,18 @@ class AcceptanceStep:
         if needs_target != (target is not None):
             state = "requires" if needs_target else "does not accept"
             raise ValueError(f"{self.kind.value} {state} target")
+        needs_expected = self.kind is AcceptanceStepKind.ASSERT_FIELD_VALUE_EQUALS
+        if needs_expected:
+            if self.expected is None:
+                raise ValueError(f"{self.kind.value} requires expected")
+            expected = _expected_text(self.expected, "expected", _MAX_STEP_TEXT_CHARS)
+        else:
+            if self.expected is not None:
+                raise ValueError(f"{self.kind.value} does not accept expected")
+            expected = None
         object.__setattr__(self, "step_id", step_id)
         object.__setattr__(self, "target", target)
+        object.__setattr__(self, "expected", expected)
 
 
 @dataclass(frozen=True, slots=True)
@@ -135,6 +157,7 @@ class AcceptanceScenario:
         object.__setattr__(self, "timeout_seconds", float(self.timeout_seconds))
 
 
+@runtime_checkable
 class AcceptanceTools(Protocol):
     """Execute an already validated semantic acceptance scenario."""
 
@@ -176,6 +199,14 @@ def _optional_text(value: str | None, field: str, max_chars: int) -> str | None:
     return None if value is None else _text(value, field, max_chars)
 
 
+def _expected_text(value: str, field: str, max_chars: int) -> str:
+    if not isinstance(value, str):
+        raise TypeError(f"{field} must be a string")
+    if "\x00" in value or len(value) > max_chars:
+        raise ValueError(f"{field} is outside its bound")
+    return value
+
+
 def _enum_tuple(values: tuple[object, ...], enum_type: type[StrEnum], field: str) -> None:
     if not isinstance(values, tuple) or not values:
         raise ValueError(f"{field} must be a non-empty tuple")
@@ -186,6 +217,7 @@ def _enum_tuple(values: tuple[object, ...], enum_type: type[StrEnum], field: str
 
 
 __all__ = [
+    "ACCEPTANCE_ASSERTION_KINDS",
     "ACCEPTANCE_SCENARIO_SCHEMA_VERSION",
     "AcceptanceCapability",
     "AcceptanceEvidence",

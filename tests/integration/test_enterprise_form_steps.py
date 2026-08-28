@@ -22,6 +22,7 @@ def test_form_acceptance_steps_require_targets() -> None:
         AcceptanceStepKind.NAVIGATE_LINK,
         AcceptanceStepKind.CLICK_ELEMENT,
         AcceptanceStepKind.ASSERT_FIELD_USABLE,
+        AcceptanceStepKind.ASSERT_FIELD_VALUE_EQUALS,
     ):
         with pytest.raises(ValueError, match="requires target"):
             AcceptanceStep("missing", kind)
@@ -64,3 +65,27 @@ def test_field_assertion_reports_bounded_state_when_field_is_absent() -> None:
     assert "required field is disabled" in code
     assert "required field is read-only" in code
     assert "required field present and usable" in code
+
+
+def test_field_value_assertion_compares_exact_semantic_value_and_emits_bounded_observation() -> None:
+    code = _compile_scenario(
+        _scenario(
+            AcceptanceStep(
+                "value",
+                AcceptanceStepKind.ASSERT_FIELD_VALUE_EQUALS,
+                'Наименование "контрагента"',
+                'ООО "Север"',
+            )
+        )
+    )
+
+    assert "const f=await getFormState()" in code
+    assert "const actual=String(field.value??'')" in code
+    assert "if(actual!==expected)" in code
+    assert "actual.slice(0,1024)" in code
+    assert "field value differs from expected" in code
+    assert "field value equals expected" in code
+    assert json.dumps('Наименование "контрагента"', ensure_ascii=False) in code
+    assert json.dumps('ООО "Север"', ensure_ascii=False) in code
+    assert "eval(" not in code
+    assert "require(" not in code

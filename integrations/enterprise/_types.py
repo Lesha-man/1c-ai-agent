@@ -11,6 +11,7 @@ from .scenario import AcceptanceScenario
 
 _MAX_BACKEND_SUMMARY_CHARS = 2048
 _MAX_STEP_SUMMARY_CHARS = 2048
+_MAX_OBSERVED_VALUE_CHARS = 1024
 
 
 class EnterpriseOutcome(StrEnum):
@@ -30,6 +31,7 @@ class EnterpriseStepResult:
     step_id: str
     passed: bool
     summary: str
+    observed_value: str | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.step_id, str):
@@ -44,6 +46,12 @@ class EnterpriseStepResult:
             raise TypeError("enterprise step passed must be boolean")
         if not summary or len(summary) > _MAX_STEP_SUMMARY_CHARS:
             raise ValueError("enterprise step summary is outside its bound")
+        observed = self.observed_value
+        if observed is not None:
+            if not isinstance(observed, str):
+                raise TypeError("enterprise observed value must be a string or null")
+            if "\x00" in observed or len(observed) > _MAX_OBSERVED_VALUE_CHARS:
+                raise ValueError("enterprise observed value is outside its bound")
         object.__setattr__(self, "step_id", step_id)
         object.__setattr__(self, "summary", summary)
 

@@ -6,14 +6,16 @@ from ._types import EnterpriseStepResult
 from .scenario import AcceptanceScenario, AcceptanceStepKind
 
 _RESULT_MARKER = "ONEC_AI_STEP="
+_MAX_EMITTED_OBSERVED_VALUE_CHARS = 1024
 
 
 def _compile_scenario(scenario: AcceptanceScenario) -> str:
     chunks = [
-        "const emit=(step_id,passed,summary)=>console.log('"
+        "const emit=(step_id,passed,summary,observed_value=null)=>console.log('"
         + _RESULT_MARKER
-        + "'+JSON.stringify({step_id,passed,summary}));",
-        "const assertion=(step_id,summary)=>{emit(step_id,false,summary);"
+        + "'+JSON.stringify({step_id,passed,summary,observed_value}));",
+        "const assertion=(step_id,summary,observed_value=null)=>{"
+        + "emit(step_id,false,summary,observed_value);"
         + "throw new Error('ONEC_AI_ASSERTION:'+step_id);};",
     ]
     for step in scenario.steps:
@@ -77,6 +79,18 @@ def _compile_scenario(scenario: AcceptanceScenario) -> str:
                 f"if(x.readonly===true) assertion({sid},'required field is read-only');"
                 f"emit({sid},true,'required field present and usable');}}"
             )
+        elif step.kind is AcceptanceStepKind.ASSERT_FIELD_VALUE_EQUALS:
+            expected = json.dumps(step.expected, ensure_ascii=False)
+            body = (
+                f"{{const f=await getFormState();const t={target};const expected={expected};"
+                "const fields=f&&Array.isArray(f.fields)?f.fields:[];"
+                "const field=fields.find(v=>v.name===t);"
+                f"if(!field) assertion({sid},'required field not present');"
+                "const actual=String(field.value??'');"
+                f"const observed=actual.slice(0,{_MAX_EMITTED_OBSERVED_VALUE_CHARS});"
+                f"if(actual!==expected) assertion({sid},'field value differs from expected',observed);"
+                f"emit({sid},true,'field value equals expected',observed);}}"
+            )
         else:
             raise ValueError(f"unsupported Enterprise acceptance step: {step.kind.value}")
         chunks.append(
@@ -108,11 +122,15 @@ def _parse_web_test_output(
             item = json.loads(line[len(_RESULT_MARKER) :])
             if not isinstance(item, dict):
                 return None
+            observed = item.get("observed_value")
+            if observed is not None and not isinstance(observed, str):
+                return None
             steps.append(
                 EnterpriseStepResult(
                     step_id=item["step_id"],
                     passed=item["passed"],
                     summary=item["summary"],
+                    observed_value=observed,
                 )
             )
         except (KeyError, TypeError, ValueError, json.JSONDecodeError):

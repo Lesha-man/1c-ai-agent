@@ -36,11 +36,14 @@ def test_semantic_compiler_json_escapes_targets_without_eval() -> None:
     assert "require(" not in code
 
 
-def test_parser_extracts_structured_step_marker() -> None:
+def test_parser_extracts_structured_step_marker_with_observed_value() -> None:
     stdout = json.dumps(
         {
             "ok": True,
-            "output": 'ONEC_AI_STEP={"step_id":"ready","passed":true,"summary":"ready"}',
+            "output": (
+                'ONEC_AI_STEP={"step_id":"value","passed":true,'
+                '"summary":"value matched","observed_value":"ООО Север"}'
+            ),
             "elapsed": 0.2,
         }
     )
@@ -50,7 +53,8 @@ def test_parser_extracts_structured_step_marker() -> None:
     assert parsed is not None
     steps, ok, error = parsed
     assert ok is True and error == ""
-    assert steps[0].step_id == "ready" and steps[0].passed
+    assert steps[0].step_id == "value" and steps[0].passed
+    assert steps[0].observed_value == "ООО Север"
 
 
 @pytest.mark.parametrize("field", ("step_id", "summary"))
@@ -65,6 +69,21 @@ def test_parser_rejects_non_string_step_fields(field: str) -> None:
         {
             "ok": True,
             "output": "ONEC_AI_STEP=" + json.dumps(item),
+            "error": "",
+        }
+    )
+
+    assert _parse_web_test_output(stdout) is None
+
+
+def test_parser_rejects_non_string_observed_value() -> None:
+    stdout = json.dumps(
+        {
+            "ok": True,
+            "output": (
+                'ONEC_AI_STEP={"step_id":"value","passed":true,'
+                '"summary":"value matched","observed_value":1}'
+            ),
             "error": "",
         }
     )
