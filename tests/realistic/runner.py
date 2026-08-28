@@ -73,6 +73,9 @@ from .verification import (
 
 _MIN_SCORED_TASKS = 5
 _PRODUCT_TASK_PREFIX = "realistic-"
+_MAX_PROVISIONING_DETAIL_CHARS = 2048
+_MAX_PROVISIONING_DIAGNOSTICS = 3
+_MAX_PROVISIONING_MESSAGE_CHARS = 512
 
 
 @dataclass(frozen=True, slots=True)
@@ -84,6 +87,35 @@ class RealisticBenchmarkResult:
 
 def utc_now() -> str:
     return datetime.now(UTC).isoformat().replace("+00:00", "Z")
+
+
+def _bounded_provisioning_text(value: object) -> str:
+    text = " ".join(str(value).split())
+    if len(text) <= _MAX_PROVISIONING_MESSAGE_CHARS:
+        return text
+    return text[: _MAX_PROVISIONING_MESSAGE_CHARS - 3] + "..."
+
+
+def _operation_failure_details(result: Any) -> str:
+    parts = [f"status={result.status.value}"]
+    failure = getattr(result, "failure", None)
+    if failure is not None:
+        parts.extend(
+            (
+                f"failure={failure.kind.value}",
+                f"retryability={failure.retryability.value}",
+                f"mutation_state={failure.mutation_state.value}",
+                f"message={_bounded_provisioning_text(failure.message)}",
+            )
+        )
+    diagnostics = tuple(getattr(result, "diagnostics", ()))[:_MAX_PROVISIONING_DIAGNOSTICS]
+    for diagnostic in diagnostics:
+        parts.append(
+            "diagnostic="
+            f"{_bounded_provisioning_text(diagnostic.code)}: "
+            f"{_bounded_provisioning_text(diagnostic.message)}"
+        )
+    return "; ".join(parts)[:_MAX_PROVISIONING_DETAIL_CHARS]
 
 
 def _require_bound_source_check_profile(
@@ -305,7 +337,8 @@ async def _prepare_task_environment(
     )
     if loaded.status is not OperationStatus.SUCCEEDED:
         raise RealisticTaskPackError(
-            "seeded benchmark object could not be loaded into baseline TEST"
+            "seeded benchmark object could not be loaded into baseline TEST "
+            f"({_operation_failure_details(loaded)})"
         )
     cli = OneCCliAdapter(
         OneCCliSettings(
@@ -320,7 +353,10 @@ async def _prepare_task_environment(
     )
     updated = await cli.update_database(controls)
     if updated.status is not OperationStatus.SUCCEEDED:
-        raise RealisticTaskPackError("seeded benchmark TEST failed UpdateDBCfg")
+        raise RealisticTaskPackError(
+            "seeded benchmark TEST failed UpdateDBCfg "
+            f"({_operation_failure_details(updated)})"
+        )
 
 
 async def _execute_task_session(
