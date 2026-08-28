@@ -12,6 +12,7 @@ from ._planner_types import (
     PlanStepKind,
     VerificationStep,
 )
+from .planned_acceptance import decode_planned_enterprise_verification
 from .state import AcceptanceCriterion, TaskState, VerificationKind
 
 
@@ -52,11 +53,15 @@ def decode_verifications(
 ) -> tuple[VerificationStep, ...]:
     result: list[VerificationStep] = []
     for item in values:
+        kind = VerificationKind(item["kind"])
+        if "acceptance" in item:
+            result.append(decode_planned_enterprise_verification(item))
+            continue
         raw_capability = item.get("capability")
         result.append(
             VerificationStep(
                 verification_id=item["verification_id"],
-                kind=VerificationKind(item["kind"]),
+                kind=kind,
                 summary=item["summary"],
                 resource_ids=tuple(item["resource_ids"]),
                 criterion_ids=tuple(item["criterion_ids"]),

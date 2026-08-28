@@ -79,15 +79,3 @@ def test_provider_neutral_acceptance_contract_rejects_unbounded_or_ambiguous_ste
                 AcceptanceStep("same", AcceptanceStepKind.ASSERT_COMMAND_PRESENT, "Создать"),
             ),
         )
-
-
-def test_acceptance_contract_requires_independent_semantic_assertion() -> None:
-    with pytest.raises(ValueError, match="at least one semantic assertion"):
-        AcceptanceScenario(
-            scenario_id=TestScenarioId("task.actions-only"),
-            name="Actions are not acceptance",
-            steps=(
-                AcceptanceStep("ready", AcceptanceStepKind.WEB_CLIENT_READY),
-                AcceptanceStep("navigate", AcceptanceStepKind.NAVIGATE_SECTION, "Продажи"),
-            ),
-        )

@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import TypeAlias
+from typing import TypeAlias, cast
 
 from tools.metadata import (
     AddAttributeRequest,
@@ -22,6 +22,11 @@ from ._planner_types import (
     PlanStep,
     PlanStepKind,
     VerificationStep,
+)
+from .planned_acceptance import (
+    PlannedEnterpriseVerification,
+    acceptance_to_dict,
+    decode_acceptance_scenario,
 )
 from .state import AcceptanceCriterion, CriterionResult, VerificationKind
 
@@ -72,17 +77,7 @@ def plan_to_dict(plan: Plan) -> JsonObject:
         "preconditions": list(plan.preconditions),
         "risks": list(plan.risks),
         "unknowns": list(plan.unknowns),
-        "verification_steps": [
-            {
-                "verification_id": item.verification_id,
-                "kind": item.kind.value,
-                "summary": item.summary,
-                "resource_ids": list(item.resource_ids),
-                "criterion_ids": list(item.criterion_ids),
-                "capability": None if item.capability is None else item.capability.value,
-            }
-            for item in plan.verification_steps
-        ],
+        "verification_steps": [_verification_to_dict(item) for item in plan.verification_steps],
         "acceptance_criteria": [
             {
                 "criterion_id": item.criterion_id,
@@ -169,6 +164,20 @@ def plan_from_dict(value: object) -> Plan:
         raise
     except (KeyError, TypeError, ValueError) as exc:
         raise PlanCodecError(f"invalid persisted plan: {exc}") from exc
+
+
+def _verification_to_dict(item: VerificationStep) -> JsonObject:
+    payload: JsonObject = {
+        "verification_id": item.verification_id,
+        "kind": item.kind.value,
+        "summary": item.summary,
+        "resource_ids": list(item.resource_ids),
+        "criterion_ids": list(item.criterion_ids),
+        "capability": None if item.capability is None else item.capability.value,
+    }
+    if isinstance(item, PlannedEnterpriseVerification) and item.acceptance is not None:
+        payload["acceptance"] = cast(JsonObject, acceptance_to_dict(item.acceptance))
+    return payload
 
 
 def _metadata_request_to_dict(item: MetadataPlanRequest) -> JsonObject:
@@ -264,24 +273,44 @@ def _step(value: object) -> PlanStep:
 
 def _verification(value: object) -> VerificationStep:
     item = _object(value, "verification step")
-    _exact_keys(
-        item,
-        {
-            "verification_id",
-            "kind",
-            "summary",
-            "resource_ids",
-            "criterion_ids",
-            "capability",
-        },
-        "verification step",
-    )
+    legacy_keys = {
+        "verification_id",
+        "kind",
+        "summary",
+        "resource_ids",
+        "criterion_ids",
+        "capability",
+    }
+    actual = set(item)
+    allowed_keysets = (legacy_keys, legacy_keys | {"acceptance"})
+    if actual not in allowed_keysets:
+        missing = sorted(legacy_keys - actual)
+        extra = sorted(actual - legacy_keys - {"acceptance"})
+        raise PlanCodecError(
+            f"verification step keys mismatch; missing={missing}; extra={extra}"
+        )
     capability = item.get("capability")
     if capability is not None and not isinstance(capability, str):
         raise PlanCodecError("verification capability must be a string or null")
+    verification_id = _string(item, "verification_id")
+    kind = VerificationKind(_string(item, "kind"))
+    raw_acceptance = item.get("acceptance")
+    if raw_acceptance is not None:
+        if kind is not VerificationKind.ENTERPRISE:
+            raise PlanCodecError("structured acceptance requires enterprise verification kind")
+        scenario = decode_acceptance_scenario(verification_id, raw_acceptance)
+        return PlannedEnterpriseVerification(
+            verification_id=verification_id,
+            kind=kind,
+            summary=_string(item, "summary"),
+            resource_ids=_string_array(item, "resource_ids"),
+            criterion_ids=_string_array(item, "criterion_ids"),
+            capability=None if capability is None else CapabilityName(capability),
+            acceptance=scenario,
+        )
     return VerificationStep(
-        verification_id=_string(item, "verification_id"),
-        kind=VerificationKind(_string(item, "kind")),
+        verification_id=verification_id,
+        kind=kind,
         summary=_string(item, "summary"),
         resource_ids=_string_array(item, "resource_ids"),
         criterion_ids=_string_array(item, "criterion_ids"),

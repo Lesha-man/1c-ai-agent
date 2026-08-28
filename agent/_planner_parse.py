@@ -18,7 +18,8 @@ from ._planner_types import (
 from ._planner_validate import validate_plan_semantics
 from .discovery import DiscoveryBundle
 from .form_intent import validate_form_plan
-from .state import TaskState
+from .planned_acceptance import PlannedEnterpriseVerification
+from .state import TaskState, VerificationKind
 
 _AMBIGUITY_MARKERS = (
     "ambiguous",
@@ -85,11 +86,22 @@ def parse_planning_output(
         metadata_manifest=metadata_manifest,
     )
     validate_plan_semantics(plan, capability_effects)
+    _validate_model_acceptance_contract(plan)
     validate_form_plan(plan)
 
     if ambiguous:
         _validate_ambiguity_resolution(plan, discovery, follow_up_evidence)
     return decision, reason, plan
+
+
+def _validate_model_acceptance_contract(plan: Plan) -> None:
+    for step in plan.verification_steps:
+        if step.kind is not VerificationKind.ENTERPRISE:
+            continue
+        if not isinstance(step, PlannedEnterpriseVerification):
+            raise PlannerValidationError(
+                "model-planned Enterprise verification requires structured acceptance"
+            )
 
 
 def _validate_ambiguity_resolution(

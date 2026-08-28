@@ -19,6 +19,7 @@ from ._planner_types import (
     PlanningDecision,
     PlanStepKind,
 )
+from .planned_acceptance import planned_acceptance_schema
 from .state import VerificationKind
 
 _DOCUMENTATION_DECISION = "documentation"
@@ -130,8 +131,9 @@ _VERIFICATION = JsonSchema(
             ),
         ),
         JsonProperty("capability", _CAPABILITY, required=False),
+        JsonProperty("acceptance", planned_acceptance_schema(), required=False),
     ),
-    max_properties=6,
+    max_properties=7,
 )
 _CRITERION = JsonSchema(
     JsonType.OBJECT,

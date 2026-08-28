@@ -134,7 +134,9 @@ class EnterpriseAcceptanceAdapter(EnterpriseSurface):
             )
 
         failed_step = _failed_step_diagnostic(result)
-        reserved = 1 + (1 if failed_step is not None else 0) + (0 if result.cleanup_confirmed else 1)
+        reserved = (
+            1 + (1 if failed_step is not None else 0) + (0 if result.cleanup_confirmed else 1)
+        )
         diagnostics_items = [
             Diagnostic.bounded(f"enterprise.{result.outcome.value}", result.summary),
             *result.diagnostics[: max(0, MAX_DIAGNOSTICS - reserved)],

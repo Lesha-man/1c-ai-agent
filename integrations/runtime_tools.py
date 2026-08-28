@@ -9,6 +9,7 @@ from time import perf_counter
 from typing import cast
 
 from integrations.metadata_inspection import inspect_metadata_source
+from tools.acceptance import AcceptanceScenario, AcceptanceTools
 from tools.metadata_inspection import (
     MetadataInspection,
     MetadataInspectionError,
@@ -400,6 +401,18 @@ class ProductOneCTools:
         if self._enterprise is None:
             return cast(OperationResult[TestObservation], _unavailable_run_test_result(scenario))
         return await self._enterprise.run_test(scenario, controls)
+
+    async def run_acceptance(
+        self,
+        scenario: AcceptanceScenario,
+        controls: OperationControls = DEFAULT_CONTROLS,
+    ) -> OperationResult[TestObservation]:
+        if self._enterprise is None or not isinstance(self._enterprise, AcceptanceTools):
+            return cast(
+                OperationResult[TestObservation],
+                _unavailable_run_test_result(scenario.scenario_id),
+            )
+        return await cast(AcceptanceTools, self._enterprise).run_acceptance(scenario, controls)
 
 
 def _capability(manifest: CapabilityManifest, name: CapabilityName) -> Capability:

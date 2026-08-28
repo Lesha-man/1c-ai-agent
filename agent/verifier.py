@@ -5,8 +5,9 @@ import re
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from enum import StrEnum
-from typing import Any
+from typing import Any, cast
 
+from tools.acceptance import AcceptanceScenario, AcceptanceTools
 from tools.forms import managed_form_test_scenario_id
 from tools.onec import (
     DEFAULT_CONTROLS,
@@ -27,6 +28,7 @@ from tools.onec import MutationState as ToolMutationState
 from ._executor_validate import validate_plan_identity
 from ._planner_types import Plan, VerificationStep
 from .form_intent import validate_form_plan
+from .planned_acceptance import PlannedEnterpriseVerification
 from .state import (
     MAX_EVIDENCE_SUMMARY_CHARS,
     MAX_TOOL_DIAGNOSTIC_CHARS,
@@ -311,11 +313,25 @@ class AcceptanceVerifier:
                 return self._unsupported(state, step, criterion_id, criterion_revision, now)
             if not _capability_available(self._tools, CapabilityName.RUN_TEST):
                 return self._unsupported(state, step, criterion_id, criterion_revision, now)
-            scenario = enterprise_scenario or TestScenarioId(step.verification_id)
+            planned = (
+                step.acceptance
+                if isinstance(step, PlannedEnterpriseVerification)
+                else None
+            )
+            if planned is not None:
+                if not isinstance(self._tools, AcceptanceTools):
+                    return self._unsupported(state, step, criterion_id, criterion_revision, now)
+                scenario = planned.scenario_id
+                test_result = await cast(AcceptanceTools, self._tools).run_acceptance(
+                    planned,
+                    controls,
+                )
+            else:
+                scenario = enterprise_scenario or TestScenarioId(step.verification_id)
+                test_result = await self._tools.run_test(scenario, controls)
             expected_scope = OperationScope.partial(
                 (ResourceRef(ResourceKind.TEST_SCENARIO, scenario.value),)
             )
-            test_result = await self._tools.run_test(scenario, controls)
             return self._from_operation(
                 state,
                 step,
@@ -326,6 +342,7 @@ class AcceptanceVerifier:
                 expected=CapabilityName.RUN_TEST,
                 expected_scope=expected_scope,
                 expected_scenario=scenario,
+                expected_acceptance=planned,
             )
 
         return self._unsupported(state, step, criterion_id, criterion_revision, now)
@@ -395,6 +412,7 @@ class AcceptanceVerifier:
         expected: CapabilityName,
         expected_scope: OperationScope | None = None,
         expected_scenario: TestScenarioId | None = None,
+        expected_acceptance: AcceptanceScenario | None = None,
     ) -> tuple[CriterionVerificationResult, TaskState]:
         state = _record_verification_operation(
             state,
@@ -432,11 +450,12 @@ class AcceptanceVerifier:
             )
         if expected_scenario is not None and result.status is OperationStatus.SUCCEEDED:
             observation = result.value
-            if (
-                not isinstance(observation, TestObservation)
-                or observation.scenario != expected_scenario
-                or not observation.passed
-            ):
+            mismatch = _test_observation_mismatch(
+                observation,
+                expected_scenario,
+                expected_acceptance,
+            )
+            if mismatch is not None:
                 return self._record_acceptance(
                     state,
                     verification_id=step.verification_id,
@@ -445,10 +464,7 @@ class AcceptanceVerifier:
                     criterion_revision=criterion_revision,
                     now=now,
                     outcome=VerificationOutcome.BLOCKED,
-                    diagnostic=(
-                        "Enterprise verification returned a successful observation for "
-                        "a different scenario or without a passing result"
-                    ),
+                    diagnostic=mismatch,
                     authoritative=False,
                     artifact_ref=None,
                 )
@@ -462,8 +478,10 @@ class AcceptanceVerifier:
         diagnostics = [item.message for item in result.diagnostics]
         if result.failure is not None:
             diagnostics.insert(0, result.failure.message)
-        if not diagnostics and isinstance(result.value, TestObservation) and result.value.summary:
-            diagnostics.append(result.value.summary)
+        if isinstance(result.value, TestObservation):
+            if result.value.summary and result.value.summary not in diagnostics:
+                diagnostics.append(result.value.summary)
+            diagnostics.extend(_test_step_diagnostics(result.value))
         if not diagnostics:
             diagnostics.append(f"{result.operation.value} {result.status.value}")
         artifact_ref = result.evidence[-1].location if result.evidence else None
@@ -547,6 +565,41 @@ class AcceptanceVerifier:
             ),
             state,
         )
+
+
+def _test_observation_mismatch(
+    value: object,
+    expected_scenario: TestScenarioId,
+    expected_acceptance: AcceptanceScenario | None,
+) -> str | None:
+    if (
+        not isinstance(value, TestObservation)
+        or value.scenario != expected_scenario
+        or not value.passed
+    ):
+        return (
+            "Enterprise verification returned a successful observation for "
+            "a different scenario or without a passing result"
+        )
+    if expected_acceptance is None:
+        return None
+    expected_ids = tuple(step.step_id for step in expected_acceptance.steps)
+    actual_ids = tuple(step.step_id for step in value.steps)
+    if actual_ids != expected_ids:
+        return "Enterprise verification observations do not match the planned acceptance steps"
+    if not value.steps or not all(step.passed for step in value.steps):
+        return "Enterprise verification reported success without all planned assertions passing"
+    return None
+
+
+def _test_step_diagnostics(observation: TestObservation) -> list[str]:
+    rendered: list[str] = []
+    for step in observation.steps:
+        observed = "" if step.observed_value is None else f" observed={step.observed_value!r}"
+        rendered.append(
+            f"assertion[{step.step_id}] passed={step.passed} summary={step.summary!r}{observed}"
+        )
+    return rendered
 
 
 def _capability_available(tools: OneCTools, name: CapabilityName) -> bool:
