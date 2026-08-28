@@ -170,6 +170,24 @@ class TaskBenchmarkRecord:
                 isinstance(token_value, bool) or not isinstance(token_value, int) or token_value < 0
             ):
                 raise ValueError(f"{name} must be a non-negative integer when present")
+        if (
+            self.model_input_tokens is not None
+            and self.model_cached_input_tokens is not None
+            and self.model_cached_input_tokens > self.model_input_tokens
+        ):
+            raise ValueError("model_cached_input_tokens cannot exceed model_input_tokens")
+        if (
+            self.model_input_tokens is not None
+            and self.model_cache_write_tokens is not None
+            and self.model_cache_write_tokens > self.model_input_tokens
+        ):
+            raise ValueError("model_cache_write_tokens cannot exceed model_input_tokens")
+        if (
+            self.model_output_tokens is not None
+            and self.model_reasoning_output_tokens is not None
+            and self.model_reasoning_output_tokens > self.model_output_tokens
+        ):
+            raise ValueError("model_reasoning_output_tokens cannot exceed model_output_tokens")
         if self.model_cost_usd is not None and (
             not math.isfinite(self.model_cost_usd) or self.model_cost_usd < 0
         ):
