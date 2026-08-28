@@ -61,6 +61,15 @@ class BenchmarkThresholds:
         }
 
 
+def _cache_read_ratio(
+    input_tokens: int | None,
+    cached_input_tokens: int | None,
+) -> float | None:
+    if input_tokens is None or cached_input_tokens is None or input_tokens <= 0:
+        return None
+    return cached_input_tokens / input_tokens
+
+
 @dataclass(frozen=True, slots=True)
 class TaskBenchmarkRecord:
     task_id: str
@@ -105,6 +114,9 @@ class TaskBenchmarkRecord:
     fault_injected: bool = False
     documentation: DocumentationEvalGrade | None = None
     model_stages: dict[str, object] | None = None
+    model_cached_input_tokens: int | None = None
+    model_cache_write_tokens: int | None = None
+    model_reasoning_output_tokens: int | None = None
 
     def __post_init__(self) -> None:
         if not self.task_id.strip() or not self.family.strip():
@@ -148,7 +160,10 @@ class TaskBenchmarkRecord:
                 raise ValueError(f"{name} must be finite and non-negative")
         for name, token_value in (
             ("model_input_tokens", self.model_input_tokens),
+            ("model_cached_input_tokens", self.model_cached_input_tokens),
+            ("model_cache_write_tokens", self.model_cache_write_tokens),
             ("model_output_tokens", self.model_output_tokens),
+            ("model_reasoning_output_tokens", self.model_reasoning_output_tokens),
             ("model_total_tokens", self.model_total_tokens),
         ):
             if token_value is not None and (
@@ -197,7 +212,14 @@ class TaskBenchmarkRecord:
             "model_turns": self.model_turns,
             "model_usage": {
                 "input_tokens": self.model_input_tokens,
+                "cached_input_tokens": self.model_cached_input_tokens,
+                "cache_write_tokens": self.model_cache_write_tokens,
+                "cache_read_ratio": _cache_read_ratio(
+                    self.model_input_tokens,
+                    self.model_cached_input_tokens,
+                ),
                 "output_tokens": self.model_output_tokens,
+                "reasoning_output_tokens": self.model_reasoning_output_tokens,
                 "total_tokens": self.model_total_tokens,
                 "cost_usd": self.model_cost_usd,
             },
