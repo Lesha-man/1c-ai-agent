@@ -35,7 +35,6 @@ from tests.golden.protection import (
     snapshot_protected_repository,
     verify_protected_repository,
 )
-from tools.metadata import metadata_root_source_path
 from tools.onec import (
     CapabilityName,
     ConfigurationTarget,
@@ -117,6 +116,19 @@ def _operation_failure_details(result: Any) -> str:
             f"{_bounded_provisioning_text(diagnostic.message)}"
         )
     return "; ".join(parts)[:_MAX_PROVISIONING_DETAIL_CHARS]
+
+
+def _target_root_source_path(target_path: str) -> SourcePath:
+    path = SourcePath(target_path)
+    parts = path.value.split("/")
+    if len(parts) < 2:
+        raise RealisticTaskPackError("task target path is not inside a metadata object")
+    name = parts[1]
+    if name.casefold().endswith(".xml"):
+        if len(parts) != 2:
+            raise RealisticTaskPackError("task metadata root path has unexpected descendants")
+        return SourcePath(f"{parts[0]}/{name}")
+    return SourcePath(f"{parts[0]}/{name}.xml")
 
 
 def _require_bound_source_check_profile(
@@ -332,7 +344,7 @@ async def _prepare_task_environment(
         raise RealisticTaskPackError("trusted baseline clone did not create a fresh TEST")
     scope = OperationScope.partial((ResourceRef.from_target(target),))
     loaded = await session.recovery.mcp.load_changes(
-        (metadata_root_source_path(target), SourcePath(target_path)),
+        (_target_root_source_path(target_path), SourcePath(target_path)),
         scope,
         controls,
     )

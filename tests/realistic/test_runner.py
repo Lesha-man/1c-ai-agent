@@ -24,6 +24,7 @@ from tests.realistic.runner import (
     _require_baseline_infobase,
     _require_bound_source_check_profile,
     _snapshot_workspace,
+    _target_root_source_path,
 )
 from tools.onec import OperationScope, OperationStatus
 
@@ -114,6 +115,23 @@ def test_realistic_requires_materialized_trusted_baseline(tmp_path: Path) -> Non
         _require_baseline_infobase(baseline)
 
 
+@pytest.mark.parametrize(
+    ("target_path", "root_path"),
+    (
+        (
+            "AccountingRegisters/Хозрасчетный/Ext/RecordSetModule.bsl",
+            "AccountingRegisters/Хозрасчетный.xml",
+        ),
+        ("Catalogs/Items.xml", "Catalogs/Items.xml"),
+    ),
+)
+def test_realistic_seed_parent_path_uses_validated_source_layout(
+    target_path: str,
+    root_path: str,
+) -> None:
+    assert _target_root_source_path(target_path).value == root_path
+
+
 @pytest.mark.asyncio
 async def test_task_provisioning_clones_baseline_and_seeds_before_scored_run(
     tmp_path: Path,
@@ -142,8 +160,8 @@ async def test_task_provisioning_clones_baseline_and_seeds_before_scored_run(
         async def load_changes(self, paths: Any, scope: OperationScope, controls: Any) -> Any:
             del scope, controls
             assert tuple(path.value for path in paths) == (
-                "Catalogs/Items.xml",
-                "Catalogs/Items/Ext/ObjectModule.bsl",
+                "AccountingRegisters/Хозрасчетный.xml",
+                "AccountingRegisters/Хозрасчетный/Ext/RecordSetModule.bsl",
             )
             calls.append("targeted-load")
             return SimpleNamespace(status=OperationStatus.SUCCEEDED)
@@ -176,13 +194,20 @@ async def test_task_provisioning_clones_baseline_and_seeds_before_scored_run(
             ),
         ),
     )
-    target = cast(Any, SimpleNamespace(object_type="Catalog", name="Items", reference="Catalog.Items"))
+    target = cast(
+        Any,
+        SimpleNamespace(
+            object_type="AccountingRegister",
+            name="Хозрасчетный",
+            reference="AccountingRegister.Хозрасчетный",
+        ),
+    )
 
     await _prepare_task_environment(
         session,
         config,
         baseline.resolve(),
-        "Catalogs/Items/Ext/ObjectModule.bsl",
+        "AccountingRegisters/Хозрасчетный/Ext/RecordSetModule.bsl",
         target,
     )
 
