@@ -282,13 +282,17 @@ function Copy-TreeFast {
     $robocopy = Get-Command robocopy.exe -ErrorAction SilentlyContinue
     if ($null -eq $robocopy) {
         Copy-Item -LiteralPath $Source -Destination $Destination -Recurse -Force -ErrorAction Stop
-        return
     }
-    & $robocopy.Source $Source $Destination /E /COPY:DAT /DCOPY:DAT /R:1 /W:1 /MT:16 /NFL /NDL /NJH /NJS /NP | Out-Null
-    $code = $LASTEXITCODE
-    if ($code -gt 7) {
-        throw "robocopy failed with exit code $code."
+    else {
+        & $robocopy.Source $Source $Destination /E /COPY:DAT /DCOPY:DAT /R:1 /W:1 /MT:16 /NFL /NDL /NJH /NJS /NP | Out-Null
+        $code = $LASTEXITCODE
+        if ($code -gt 7) {
+            throw "robocopy failed with exit code $code."
+        }
     }
+    # GitHub's PowerShell wrapper exits with the last native status. Robocopy
+    # codes 1-7 are successful, so do not leak them past this trusted helper.
+    $global:LASTEXITCODE = 0
 }
 
 function Enable-BenchmarkDefenderExclusions {
