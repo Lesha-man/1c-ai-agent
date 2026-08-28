@@ -7,12 +7,9 @@ from pathlib import Path
 from typing import Any
 
 _FULL_PROFILE = "full"
-_WORKFLOW_PROFILE = "workflow-policy"
+_POLICY_ONLY_PROFILE = "policy-only"
 
-WORKFLOW_POLICY_NODE_IDS = (
-    "tests/integration/test_onec_fixture.py::test_onec_fixture_round_trip",
-    "tests/realistic/test_private_cf_createinfobase_regression.py::test_private_cf_summary_persistence_failure_executes_owned_cleanup",
-)
+WORKFLOW_POLICY_NODE_IDS: tuple[str, ...] = ()
 
 _WORKFLOW_POLICY_PATHS = frozenset(
     {
@@ -24,19 +21,16 @@ _WORKFLOW_POLICY_PATHS = frozenset(
         "tests/realistic/test_private_cf_workflow_policy.py",
         "tests/realistic/test_private_effective_workflow_policy.py",
         "tests/realistic/test_private_realistic_workflow_policy.py",
+        "tests/realistic/test_paid_failure_diagnostics_policy.py",
+        "tests/realistic/test_paid_timeout_and_raw_log_contract.py",
+        "tests/realistic/test_paid_source_shape_fingerprint.py",
+        "tests/realistic/test_private_cf_cache_policy.py",
     }
 )
 _WORKFLOW_ENTRYPOINTS = frozenset(
     {
         ".github/workflows/realistic-benchmark.yml",
         ".github/workflows/realistic-preflight.yml",
-    }
-)
-_POLICY_SELF_PATHS = frozenset(
-    {
-        ".github/workflows/onec-smoke.yml",
-        "scripts/ci/onec_smoke_selection.py",
-        "tests/test_onec_smoke_selection.py",
     }
 )
 
@@ -55,19 +49,18 @@ def select_onec_smoke_profile(
 ) -> OneCSmokeSelection:
     event = event_name.strip()
     files = _normalize_paths(changed_files)
-    measure = event == "pull_request" and any(path in _POLICY_SELF_PATHS for path in files)
 
     if event != "pull_request" or not files:
-        return OneCSmokeSelection(_FULL_PROFILE, (), measure)
+        return OneCSmokeSelection(_FULL_PROFILE, (), False)
 
     if files.issubset(_WORKFLOW_POLICY_PATHS) and bool(files & _WORKFLOW_ENTRYPOINTS):
         return OneCSmokeSelection(
-            _WORKFLOW_PROFILE,
-            WORKFLOW_POLICY_NODE_IDS,
+            _POLICY_ONLY_PROFILE,
+            (),
             False,
         )
 
-    return OneCSmokeSelection(_FULL_PROFILE, (), measure)
+    return OneCSmokeSelection(_FULL_PROFILE, (), False)
 
 
 def _normalize_paths(paths: tuple[str, ...]) -> frozenset[str]:

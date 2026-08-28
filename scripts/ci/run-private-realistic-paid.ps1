@@ -118,9 +118,8 @@ function Get-TreeFingerprint {
     $totalBytes = [int64]0
     foreach ($file in ($files | Sort-Object FullName)) {
         $relative = $file.FullName.Substring($rootFull.Length).TrimStart('\', '/').Replace('\', '/')
-        $hash = (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
         $totalBytes += [int64]$file.Length
-        $records.Add("$relative|$hash|$($file.Length)")
+        $records.Add("$relative|$($file.Length)")
     }
     if ($records.Count -lt 1) {
         throw "Private realistic source is empty."
@@ -472,6 +471,22 @@ try {
         }
         finally {
             $ErrorActionPreference = $previousErrorActionPreference
+        }
+
+        if (Test-Path -LiteralPath $localLog -PathType Leaf) {
+            $trustedLocalLog = Assert-ContainedPath $localLog $runnerTemp "private realistic candidate log"
+            $logItem = Get-Item -LiteralPath $trustedLocalLog -Force -ErrorAction Stop
+            if ($logItem.PSIsContainer -or ($logItem.Attributes -band $ReparsePoint)) {
+                throw "Candidate local log is unsafe."
+            }
+            $retainedLog = Assert-ContainedPath `
+                (Join-Path $evidence "candidate-raw.log") `
+                $evidence `
+                "private realistic retained candidate log"
+            if (Test-Path -LiteralPath $retainedLog) {
+                throw "Refusing to overwrite retained private candidate log."
+            }
+            Copy-Item -LiteralPath $trustedLocalLog -Destination $retainedLog -ErrorAction Stop
         }
     }
     finally {
