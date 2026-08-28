@@ -9,41 +9,9 @@ from tools.onec import OperationScope, ResourceKind, SourcePath
 
 from .adapter import OneCMcpSettings
 from .bootstrap import OneCMcpBootstrapError, _validate_materialization
+from .source_layout import metadata_object_folder
 
 _FILE_ATTRIBUTE_REPARSE_POINT = 0x400
-_PINNED_TYPE_TO_FOLDER = {
-    "Document": "Documents",
-    "Catalog": "Catalogs",
-    "CommonModule": "CommonModules",
-    "InformationRegister": "InformationRegisters",
-    "AccumulationRegister": "AccumulationRegisters",
-    "DataProcessor": "DataProcessors",
-    "Report": "Reports",
-    "Enum": "Enums",
-    "ChartOfCharacteristicTypes": "ChartsOfCharacteristicTypes",
-    "BusinessProcess": "BusinessProcesses",
-    "Task": "Tasks",
-    "Constant": "Constants",
-    "Role": "Roles",
-    "Subsystem": "Subsystems",
-    "AccountingRegister": "AccountingRegisters",
-    "CalculationRegister": "CalculationRegisters",
-    "ChartOfAccounts": "ChartsOfAccounts",
-    "ExchangePlan": "ExchangePlans",
-    "ChartOfCalculationTypes": "ChartsOfCalculationTypes",
-    "CommonForm": "CommonForms",
-    "CommonCommand": "CommonCommands",
-    "CommonTemplate": "CommonTemplates",
-    "CommonPicture": "CommonPictures",
-    "DefinedType": "DefinedTypes",
-    "FunctionalOption": "FunctionalOptions",
-    "SessionParameter": "SessionParameters",
-    "FilterCriterion": "FilterCriteria",
-    "HTTPService": "HTTPServices",
-    "WebService": "WebServices",
-    "WSReference": "WSReferences",
-    "XDTOPackage": "XDTOPackages",
-}
 _PINNED_CHILD_KIND_FOLDER = {
     "Form": "Forms",
     "Command": "Commands",
@@ -224,7 +192,7 @@ def _path_matches_object(source_path: SourcePath, reference: str) -> bool:
             or (bool(parts) and parts[0].casefold() == "ext")
         )
 
-    folder = _PINNED_TYPE_TO_FOLDER.get(object_type)
+    folder = metadata_object_folder(object_type)
     if folder is None or len(parts) < 2 or parts[0].casefold() != folder.casefold():
         return False
     object_name = name.casefold()
