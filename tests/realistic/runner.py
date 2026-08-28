@@ -354,8 +354,7 @@ async def _prepare_task_environment(
     updated = await cli.update_database(controls)
     if updated.status is not OperationStatus.SUCCEEDED:
         raise RealisticTaskPackError(
-            "seeded benchmark TEST failed UpdateDBCfg "
-            f"({_operation_failure_details(updated)})"
+            f"seeded benchmark TEST failed UpdateDBCfg ({_operation_failure_details(updated)})"
         )
 
 
