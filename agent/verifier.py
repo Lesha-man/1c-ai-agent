@@ -313,11 +313,7 @@ class AcceptanceVerifier:
                 return self._unsupported(state, step, criterion_id, criterion_revision, now)
             if not _capability_available(self._tools, CapabilityName.RUN_TEST):
                 return self._unsupported(state, step, criterion_id, criterion_revision, now)
-            planned = (
-                step.acceptance
-                if isinstance(step, PlannedEnterpriseVerification)
-                else None
-            )
+            planned = step.acceptance if isinstance(step, PlannedEnterpriseVerification) else None
             if planned is not None:
                 if not isinstance(self._tools, AcceptanceTools):
                     return self._unsupported(state, step, criterion_id, criterion_revision, now)

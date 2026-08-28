@@ -200,7 +200,7 @@ def decode_acceptance_scenario(
                     raw.get("expected"),
                 )
             )
-        evidence = (AcceptanceEvidence.STRUCTURED_STEPS,)
+        evidence: tuple[AcceptanceEvidence, ...] = (AcceptanceEvidence.STRUCTURED_STEPS,)
         if screenshot:
             evidence = (*evidence, AcceptanceEvidence.SCREENSHOT_ON_FAILURE)
         return AcceptanceScenario(

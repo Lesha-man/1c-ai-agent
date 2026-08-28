@@ -246,6 +246,26 @@ def _plan(
                     "resource_ids": ["r1"],
                     "criterion_ids": ["criterion-1"],
                     "capability": verification_cap,
+                    **(
+                        {
+                            "acceptance": {
+                                "name": "Verify calculated total",
+                                "preconditions": ["The fixture document is open in disposable TEST."],
+                                "steps": [
+                                    {"step_id": "ready", "kind": "web-client-ready"},
+                                    {
+                                        "step_id": "value",
+                                        "kind": "assert-field-value-equals",
+                                        "target": "Итог",
+                                        "expected": "42",
+                                    },
+                                ],
+                                "screenshot_on_failure": True,
+                            }
+                        }
+                        if enterprise
+                        else {}
+                    ),
                 }
             ],
             "acceptance_criteria": [

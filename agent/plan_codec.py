@@ -286,9 +286,7 @@ def _verification(value: object) -> VerificationStep:
     if actual not in allowed_keysets:
         missing = sorted(legacy_keys - actual)
         extra = sorted(actual - legacy_keys - {"acceptance"})
-        raise PlanCodecError(
-            f"verification step keys mismatch; missing={missing}; extra={extra}"
-        )
+        raise PlanCodecError(f"verification step keys mismatch; missing={missing}; extra={extra}")
     capability = item.get("capability")
     if capability is not None and not isinstance(capability, str):
         raise PlanCodecError("verification capability must be a string or null")
