@@ -497,7 +497,6 @@ def normalize_response(
         provider_request_id=response.provider_request_id,
     )
 
-
 def _validate_semantic_tool_arguments(name: CapabilityName, payload: str) -> None:
     value = json.loads(
         payload,
@@ -561,4 +560,3 @@ def _malformed_result(
         usage=response.usage,
         provider_request_id=response.provider_request_id,
     )
-
