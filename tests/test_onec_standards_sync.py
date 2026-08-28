@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import sqlite3
+from contextlib import closing
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -303,12 +304,8 @@ async def test_sync_honors_concurrency_and_depth_bounds(tmp_path: Path) -> None:
     transport = MeasuringTransport(
         {
             root: _response(root, _root(first, second)),
-            first: _response(
-                first, _standard_page("std455", "Первый", "Текст один.")
-            ),
-            second: _response(
-                second, _standard_page("std467", "Второй", "Текст два.")
-            ),
+            first: _response(first, _standard_page("std455", "Первый", "Текст один.")),
+            second: _response(second, _standard_page("std467", "Второй", "Текст два.")),
         }
     )
     provider = OneCOfficialStandardsProvider(
@@ -325,9 +322,7 @@ async def test_sync_honors_concurrency_and_depth_bounds(tmp_path: Path) -> None:
         {
             root: _response(root, _root(browse)),
             browse: _response(browse, _root(first)),
-            first: _response(
-                first, _standard_page("std455", "Первый", "Текст один.")
-            ),
+            first: _response(first, _standard_page("std455", "Первый", "Текст один.")),
         }
     )
     depth_provider = OneCOfficialStandardsProvider(
@@ -362,7 +357,7 @@ async def test_partial_refresh_rebuilds_cache_with_drifted_tables(tmp_path: Path
         ),
         complete=True,
     )
-    with sqlite3.connect(path) as connection:
+    with closing(sqlite3.connect(path)) as connection:
         connection.execute("DELETE FROM chunks")
         connection.commit()
 
@@ -371,12 +366,8 @@ async def test_partial_refresh_rebuilds_cache_with_drifted_tables(tmp_path: Path
         FakeTransport(
             {
                 root: _response(root, _root(first, second)),
-                first: _response(
-                    first, _standard_page("std455", "Первый", "Новый текст.")
-                ),
-                second: _response(
-                    second, _standard_page("std467", "Второй", "Еще текст.")
-                ),
+                first: _response(first, _standard_page("std455", "Первый", "Новый текст.")),
+                second: _response(second, _standard_page("std467", "Второй", "Еще текст.")),
             }
         ),
     )
@@ -399,9 +390,7 @@ async def test_ambiguous_duplicate_during_refresh_commits_nothing(tmp_path: Path
         FakeTransport(
             {
                 root: _response(root, _root(first, alternate)),
-                first: _response(
-                    first, _standard_page("std455", "Первый", "Редакция один.")
-                ),
+                first: _response(first, _standard_page("std455", "Первый", "Редакция один.")),
                 alternate: _response(
                     alternate,
                     _standard_page("std455", "Первый", "Редакция два."),

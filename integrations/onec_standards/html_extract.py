@@ -167,8 +167,10 @@ def parse_standards_page(body: bytes) -> ParsedStandardsPage:
             sections.append(StandardSectionInput("Основные положения", text))
 
     body_casefold = body_text.casefold()
-    authentication_text = standard_id is None and len(body_text) <= 4096 and any(
-        body_casefold.startswith(marker) for marker in _AUTH_TEXT
+    authentication_text = (
+        standard_id is None
+        and len(body_text) <= 4096
+        and any(body_casefold.startswith(marker) for marker in _AUTH_TEXT)
     )
     error_page = standard_id is None and title.casefold() in _ERROR_TITLES
     return ParsedStandardsPage(

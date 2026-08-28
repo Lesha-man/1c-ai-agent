@@ -145,8 +145,7 @@ class OneCOfficialStandardsProvider:
             )
             batch = [queue.popleft() for _ in range(batch_size)]
             tasks = [
-                asyncio.create_task(self._fetch(locator, effective))
-                for locator, _depth in batch
+                asyncio.create_task(self._fetch(locator, effective)) for locator, _depth in batch
             ]
             try:
                 fetched_batch = await asyncio.gather(*tasks)
@@ -254,11 +253,7 @@ class OneCOfficialStandardsProvider:
             failure_message = failure_message or "official standards page resolved outside v8std"
             return incomplete, failure_status, failure_message
 
-        if (
-            _looks_like_standard_document(public, page.standard_id)
-            and page.title
-            and page.sections
-        ):
+        if _looks_like_standard_document(public, page.standard_id) and page.title and page.sections:
             documents.append(
                 StandardDocumentInput(
                     canonical_locator=public,

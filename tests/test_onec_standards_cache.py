@@ -270,9 +270,7 @@ def test_snapshot_rejects_timestamp_without_timezone(tmp_path: Path) -> None:
 
     with pytest.raises(StandardsCacheError, match="timezone-aware"):
         cache.replace_snapshot(
-            (
-                _document("std455", "Структура модуля", "Текст стандарта."),
-            ),
+            (_document("std455", "Структура модуля", "Текст стандарта."),),
             synced_at="2026-08-27T08:00:00",
             complete=True,
         )

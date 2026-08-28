@@ -588,7 +588,7 @@ def _corpus_revision(hashes: dict[str, str], complete: bool) -> str:
 
 
 def _document_fingerprint(content_sha256: str, canonical_locator: str) -> str:
-    payload = f"{content_sha256}\n{canonical_locator}".encode("utf-8")
+    payload = f"{content_sha256}\n{canonical_locator}".encode()
     return hashlib.sha256(payload).hexdigest()
 
 
