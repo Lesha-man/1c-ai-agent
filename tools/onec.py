@@ -181,10 +181,29 @@ class TestObservation(_impl.TestObservation):
 
 
 class OperationResult(_impl.OperationResult[T], Generic[T]):
-    """Operation result with authoritative evidence for database updates."""
+    """Public operation result with bounded run-test observations and native evidence rules."""
 
     def __post_init__(self) -> None:
-        super().__post_init__()
+        failed_test_observation = (
+            self.status is not OperationStatus.SUCCEEDED
+            and self.operation is CapabilityName.RUN_TEST
+            and isinstance(self.value, TestObservation)
+            and not self.value.passed
+        )
+        if failed_test_observation:
+            _impl.OperationResult(
+                operation=self.operation,
+                status=self.status,
+                duration_seconds=self.duration_seconds,
+                scope=self.scope,
+                value=None,
+                affected_resources=self.affected_resources,
+                evidence=self.evidence,
+                diagnostics=self.diagnostics,
+                failure=self.failure,
+            )
+        else:
+            super().__post_init__()
         if (
             self.status is OperationStatus.SUCCEEDED
             and self.operation is CapabilityName.UPDATE_DATABASE

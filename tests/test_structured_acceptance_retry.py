@@ -200,7 +200,4 @@ async def test_structured_acceptance_failure_drives_repair_and_exact_step_retest
         and "observed='2'" in summary
         for summary in summaries
     )
-    assert any(
-        "assertion[value]" in summary and "observed='3'" in summary
-        for summary in summaries
-    )
+    assert any("assertion[value]" in summary and "observed='3'" in summary for summary in summaries)

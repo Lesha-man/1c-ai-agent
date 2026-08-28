@@ -2,7 +2,18 @@ from __future__ import annotations
 
 import pytest
 
-from tools.onec import TestObservation, TestScenarioId, TestStepObservation
+from tools.onec import (
+    CapabilityName,
+    FailureKind,
+    OperationFailure,
+    OperationResult,
+    OperationScope,
+    OperationStatus,
+    Retryability,
+    TestObservation,
+    TestScenarioId,
+    TestStepObservation,
+)
 
 
 def test_test_observation_retains_bounded_semantic_step_observations() -> None:
@@ -47,4 +58,64 @@ def test_test_observation_rejects_forged_or_unbounded_step_payloads() -> None:
             TestScenarioId("task.forged-pass"),
             True,
             steps=(TestStepObservation("assertion", False, "failed"),),
+        )
+
+
+def test_failed_run_test_result_can_carry_bounded_failed_observation() -> None:
+    scenario = TestScenarioId("task.failed")
+    observation = TestObservation(
+        scenario,
+        False,
+        "behavior failed",
+        steps=(
+            TestStepObservation("ready", True, "web client ready"),
+            TestStepObservation("value", False, "value differs", observed_value="2"),
+        ),
+    )
+
+    result = OperationResult(
+        CapabilityName.RUN_TEST,
+        OperationStatus.FAILED,
+        0.1,
+        OperationScope.full(),
+        value=observation,
+        failure=OperationFailure(
+            FailureKind.ACCEPTANCE_TEST,
+            "value differs",
+            Retryability.NEVER,
+        ),
+    )
+
+    assert result.value is observation
+    assert result.value.steps[-1].observed_value == "2"
+
+
+def test_non_success_value_exception_is_restricted_to_failed_run_test_observation() -> None:
+    scenario = TestScenarioId("task.invalid")
+    with pytest.raises(ValueError, match="non-success result cannot carry a success value"):
+        OperationResult(
+            CapabilityName.RUN_TEST,
+            OperationStatus.FAILED,
+            0.1,
+            OperationScope.full(),
+            value=TestObservation(scenario, True, "behavior passed"),
+            failure=OperationFailure(
+                FailureKind.ACCEPTANCE_TEST,
+                "cleanup failed after the assertion",
+                Retryability.NEVER,
+            ),
+        )
+
+    with pytest.raises(ValueError, match="non-success result cannot carry a success value"):
+        OperationResult(
+            CapabilityName.READ_TEXT,
+            OperationStatus.FAILED,
+            0.1,
+            OperationScope.full(),
+            value="not a read result",
+            failure=OperationFailure(
+                FailureKind.INTERNAL,
+                "read failed",
+                Retryability.NEVER,
+            ),
         )

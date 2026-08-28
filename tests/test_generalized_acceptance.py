@@ -12,6 +12,7 @@ from agent.state import TaskStatus
 from integrations.llm import ScriptedModel, ScriptedStep
 from tests.test_planner import _bundle, _plan, _response, _state, _tools
 from tools.acceptance import AcceptanceStepKind
+from tools.onec import SourcePath
 
 
 @pytest.mark.asyncio
@@ -72,9 +73,7 @@ async def test_planner_accepts_materially_different_structured_acceptance_famili
 
 
 @pytest.mark.asyncio
-async def test_model_planned_enterprise_acceptance_without_independent_assertion_fails_closed() -> (
-    None
-):
+async def test_model_planned_enterprise_acceptance_without_independent_assertion_fails_closed() -> None:
     state = _state()
     payload = _plan(state)
     raw_plan = cast(dict[str, object], payload["plan"])
@@ -144,15 +143,22 @@ async def test_model_planned_acceptance_rejects_unbounded_action_escape_hatch() 
 
 
 @pytest.mark.asyncio
-async def test_expected_value_can_be_grounded_in_cited_visible_evidence() -> None:
+async def test_expected_value_can_be_grounded_in_independent_cited_visible_evidence() -> None:
     state = _state("Use the documented fixture expectation.")
     payload = _plan(state)
+    raw_plan = cast(dict[str, object], payload["plan"])
+    raw_plan["provenance_ids"] = ["evidence-1", "oracle-evidence"]
     bundle = _bundle(state)
-    visible = replace(
+    oracle_path = "docs/fixture-expectation.md"
+    oracle = replace(
         bundle.snippets[0],
+        snippet_id="oracle-evidence",
         text="The fixture field Итог must equal 42.",
+        provenance=replace(bundle.snippets[0].provenance, path=oracle_path),
+        source_path=SourcePath(oracle_path),
+        target=None,
     )
-    bundle = replace(bundle, snippets=(visible,))
+    bundle = replace(bundle, snippets=(*bundle.snippets, oracle))
     tools, _ = _tools()
 
     result = await Planner(
@@ -162,6 +168,32 @@ async def test_expected_value_can_be_grounded_in_cited_visible_evidence() -> Non
 
     assert result.state.status is TaskStatus.EXECUTING
     assert result.plan is not None
+
+
+@pytest.mark.asyncio
+async def test_expected_value_cannot_use_mutating_source_as_its_oracle() -> None:
+    state = _state("Use the documented fixture expectation.")
+    payload = _plan(state)
+    raw_plan = cast(dict[str, object], payload["plan"])
+    raw_plan["provenance_ids"] = ["evidence-1", "oracle-evidence"]
+    bundle = _bundle(state)
+    self_oracle = replace(
+        bundle.snippets[0],
+        snippet_id="oracle-evidence",
+        text="The fixture field Итог must equal 42.",
+        target=None,
+    )
+    bundle = replace(bundle, snippets=(*bundle.snippets, self_oracle))
+    tools, _ = _tools()
+
+    result = await Planner(
+        ScriptedModel((ScriptedStep(response=_response(payload)),)),
+        tools,
+    ).plan(state, bundle, now="2026-08-14T00:00:00Z")
+
+    assert result.state.status is TaskStatus.BLOCKED
+    assert result.plan is None
+    assert "independent cited visible evidence" in result.reason
 
 
 @pytest.mark.asyncio

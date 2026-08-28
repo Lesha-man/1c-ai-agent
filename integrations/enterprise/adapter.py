@@ -160,7 +160,6 @@ class EnterpriseAcceptanceAdapter(EnterpriseSurface):
                         scope,
                         result.duration_seconds,
                         "Enterprise acceptance passed but resource cleanup is unconfirmed",
-                        value=observation,
                         evidence=evidence,
                         diagnostics=diagnostics,
                     )
@@ -171,7 +170,6 @@ class EnterpriseAcceptanceAdapter(EnterpriseSurface):
                     state,
                     "Enterprise acceptance passed but resource cleanup is unconfirmed",
                     duration=result.duration_seconds,
-                    value=observation,
                     evidence=evidence,
                     diagnostics=diagnostics,
                 )

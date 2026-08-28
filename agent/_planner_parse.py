@@ -12,6 +12,7 @@ from ._planner_decode import EvidenceRefs, decode_plan
 from ._planner_schema import planner_output_schema
 from ._planner_types import (
     Plan,
+    PlannedResourceKind,
     PlannerAmbiguityError,
     PlannerValidationError,
     PlanningDecision,
@@ -109,12 +110,38 @@ def _validate_model_acceptance_contract(
     initial_evidence_ids: frozenset[str] | None,
     follow_up_evidence: EvidenceRefs,
 ) -> None:
-    target_material = _acceptance_target_material(
+    target_material = _acceptance_grounding_material(
         plan,
         state=state,
         discovery=discovery,
         initial_evidence_ids=initial_evidence_ids,
         follow_up_evidence=follow_up_evidence,
+    )
+    mutation_bound_evidence = frozenset(
+        evidence_id
+        for resource in plan.resources
+        if resource.mutating
+        for evidence_id in resource.evidence_ids
+    )
+    mutating_source_paths = frozenset(
+        resource.reference
+        for resource in plan.resources
+        if resource.mutating and resource.kind is PlannedResourceKind.SOURCE_PATH
+    )
+    mutating_targets = frozenset(
+        resource.reference
+        for resource in plan.resources
+        if resource.mutating and resource.kind is PlannedResourceKind.CONFIGURATION_TARGET
+    )
+    expected_material = _acceptance_grounding_material(
+        plan,
+        state=state,
+        discovery=discovery,
+        initial_evidence_ids=initial_evidence_ids,
+        follow_up_evidence=follow_up_evidence,
+        excluded_evidence_ids=mutation_bound_evidence,
+        excluded_source_paths=mutating_source_paths,
+        excluded_targets=mutating_targets,
     )
     for verification in plan.verification_steps:
         if verification.kind is not VerificationKind.ENTERPRISE:
@@ -131,25 +158,29 @@ def _validate_model_acceptance_contract(
                     f"acceptance target {step.target!r} is not grounded in the user goal "
                     "or cited visible evidence"
                 )
-            if step.expected is not None and not _grounded_in(step.expected, target_material):
+            if step.expected is not None and not _grounded_in(step.expected, expected_material):
                 raise PlannerValidationError(
                     f"acceptance expected value {step.expected!r} is not grounded in the user goal "
-                    "or cited visible evidence"
+                    "or independent cited visible evidence"
                 )
 
 
-def _acceptance_target_material(
+def _acceptance_grounding_material(
     plan: Plan,
     *,
     state: TaskState,
     discovery: DiscoveryBundle,
     initial_evidence_ids: frozenset[str] | None,
     follow_up_evidence: EvidenceRefs,
+    excluded_evidence_ids: frozenset[str] = frozenset(),
+    excluded_source_paths: frozenset[str] = frozenset(),
+    excluded_targets: frozenset[str] = frozenset(),
 ) -> tuple[str, ...]:
     cited = set(plan.provenance_ids)
     cited.update(
         evidence_id for resource in plan.resources for evidence_id in resource.evidence_ids
     )
+    cited.difference_update(excluded_evidence_ids)
     visible = (
         frozenset(item.snippet_id for item in discovery.snippets)
         if initial_evidence_ids is None
@@ -158,6 +189,13 @@ def _acceptance_target_material(
     material = [_normalized_grounding_text(state.goal)]
     for snippet in discovery.snippets:
         if snippet.snippet_id not in cited or snippet.snippet_id not in visible:
+            continue
+        if snippet.source_path is not None and snippet.source_path.value in excluded_source_paths:
+            continue
+        if snippet.target is not None and any(
+            _metadata_references_overlap(snippet.target.reference, reference)
+            for reference in excluded_targets
+        ):
             continue
         material.append(_normalized_grounding_text(snippet.text))
         material.append(_normalized_grounding_text(snippet.reason))
@@ -170,6 +208,10 @@ def _acceptance_target_material(
             _normalized_grounding_text(reference) for reference in follow_up_evidence[evidence_id]
         )
     return tuple(item for item in material if item)
+
+
+def _metadata_references_overlap(left: str, right: str) -> bool:
+    return left == right or left.startswith(f"{right}.") or right.startswith(f"{left}.")
 
 
 def _grounded_in(value: str, material: tuple[str, ...]) -> bool:
