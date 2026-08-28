@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Mapping
 from typing import Any, cast
 
@@ -176,7 +177,14 @@ def _acceptance_target_material(
 
 def _grounded_in(value: str, material: tuple[str, ...]) -> bool:
     needle = _normalized_grounding_text(value)
-    return bool(needle) and any(needle in item for item in material)
+    if not needle:
+        return False
+    bounded = needle[0].isalnum() and needle[-1].isalnum()
+    pattern = re.compile(rf"(?<!\w){re.escape(needle)}(?!\w)") if bounded else None
+    return any(
+        bool(pattern.search(item)) if pattern is not None else needle in item
+        for item in material
+    )
 
 
 def _normalized_grounding_text(value: str) -> str:
