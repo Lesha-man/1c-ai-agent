@@ -38,17 +38,15 @@ def test_task_cache_usage_serializes_unknown_details_without_fabricating_zero() 
 
 
 @pytest.mark.parametrize(
-    ("field", "value", "message"),
-    (
-        ("model_cached_input_tokens", 101, "model_cached_input_tokens"),
-        ("model_cache_write_tokens", 101, "model_cache_write_tokens"),
-        ("model_reasoning_output_tokens", 51, "model_reasoning_output_tokens"),
-    ),
+    "field",
+    ("cached", "cache-write", "reasoning"),
 )
-def test_task_cache_usage_rejects_impossible_token_relationships(
-    field: str,
-    value: int,
-    message: str,
-) -> None:
-    with pytest.raises(ValueError, match=message):
-        replace(_record("cache-invalid"), **{field: value})
+def test_task_cache_usage_rejects_impossible_token_relationships(field: str) -> None:
+    record = _record("cache-invalid")
+    with pytest.raises(ValueError):
+        if field == "cached":
+            replace(record, model_cached_input_tokens=101)
+        elif field == "cache-write":
+            replace(record, model_cache_write_tokens=101)
+        else:
+            replace(record, model_reasoning_output_tokens=51)

@@ -68,19 +68,7 @@ def build_planner_request(
             ContextSegmentKind.SYSTEM_POLICY,
             _SYSTEM_POLICY,
             "repository planner policy",
-        ),
-        ContextSegment(
-            "task-state",
-            ContextSegmentKind.TASK_STATE,
-            _task_state_context(state),
-            "TaskState durable planning seam",
-        ),
-        ContextSegment(
-            "user-goal",
-            ContextSegmentKind.USER_GOAL,
-            state.goal,
-            "TaskState.goal",
-        ),
+        )
     ]
     if discovery.selected_skill_ids:
         segments.append(
@@ -96,6 +84,22 @@ def build_planner_request(
                 "DiscoveryBundle.selected_skill_ids",
             )
         )
+    segments.extend(
+        (
+            ContextSegment(
+                "task-state",
+                ContextSegmentKind.TASK_STATE,
+                _task_state_context(state),
+                "TaskState durable planning seam",
+            ),
+            ContextSegment(
+                "user-goal",
+                ContextSegmentKind.USER_GOAL,
+                state.goal,
+                "TaskState.goal",
+            ),
+        )
+    )
     if metadata_manifest is not None:
         segments.append(
             ContextSegment(
