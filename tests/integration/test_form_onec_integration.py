@@ -42,10 +42,12 @@ from tools.onec import (
     CapabilityManifest,
     CapabilityName,
     ConfigurationTarget,
+    FailureKind,
     OneCTools,
     OperationControls,
     OperationResult,
     OperationScope,
+    OperationStatus,
     ResourceRef,
     SourcePath,
 )
@@ -60,6 +62,8 @@ from tools.workspace import Workspace
 # Reuse the Enterprise integration settings helper, whose disposable marker identity is fixed.
 _RUN_ID = "enterprise-real"
 _SCENARIO_ID = OneCTestScenarioId("enterprise")
+_VALUE_SCENARIO_ID = OneCTestScenarioId("enterprise-field-value")
+_IMPOSSIBLE_CODE_VALUE = "ONEC_AI_IMPOSSIBLE_EXPECTED_VALUE"
 
 
 class _FormExecutorTools:
@@ -189,6 +193,27 @@ def _scenario() -> AcceptanceScenario:
     )
 
 
+def _value_observation_scenario() -> AcceptanceScenario:
+    return AcceptanceScenario(
+        scenario_id=_VALUE_SCENARIO_ID,
+        name="Managed form field returns its real semantic value",
+        preconditions=("semantic form edit loaded into the disposable TEST infobase",),
+        steps=(
+            AcceptanceStep("ready", AcceptanceStepKind.WEB_CLIENT_READY),
+            AcceptanceStep("catalog", AcceptanceStepKind.NAVIGATE_LINK, "Catalog.GoldenItem"),
+            AcceptanceStep("create", AcceptanceStepKind.CLICK_ELEMENT, "Создать"),
+            AcceptanceStep("field", AcceptanceStepKind.ASSERT_FIELD_USABLE, REQUEST.control_name),
+            AcceptanceStep(
+                "value",
+                AcceptanceStepKind.ASSERT_FIELD_VALUE_EQUALS,
+                REQUEST.control_name,
+                _IMPOSSIBLE_CODE_VALUE,
+            ),
+        ),
+        timeout_seconds=120.0,
+    )
+
+
 @pytest.mark.integration
 @pytest.mark.onec
 @pytest.mark.asyncio
@@ -229,6 +254,7 @@ async def test_real_onec_managed_form_semantic_edit_and_enterprise_attestation(
     verifier_mcp: OneCMcpTools | None = None
     workspace: FilesystemWorkspace | None = None
     enterprise: EnterpriseAcceptanceAdapter | None = None
+    value_enterprise: EnterpriseAcceptanceAdapter | None = None
     try:
         materialized_skills = materialize_cc_1c_skills(skills_root)
         powershell = _add_baseline_form(materialized_skills, fixture_source, run_root)
@@ -344,6 +370,47 @@ async def test_real_onec_managed_form_semantic_edit_and_enterprise_attestation(
         assert report.state.status is TaskStatus.COMPLETED
         assert all(item.outcome.value == "passed" for item in report.results)
 
+        await enterprise.close()
+        enterprise = None
+        value_scenario = _value_observation_scenario()
+        value_enterprise = EnterpriseAcceptanceAdapter(
+            (value_scenario,),
+            Cc1cWebTestBackend(
+                _settings(
+                    run_root=run_root,
+                    infobase=infobase,
+                    evidence_root=enterprise_evidence,
+                    onec_bin=executable.parent,
+                    apache_name="apache-form-value",
+                    publication_name="fixtureformvalue",
+                )
+            ),
+            evidence_root=enterprise_evidence,
+        )
+        value_result = await value_enterprise.run_test(value_scenario.scenario_id, controls)
+        assert value_result.status is OperationStatus.FAILED
+        assert value_result.failure is not None
+        assert value_result.failure.kind is FailureKind.ACCEPTANCE_TEST
+        assert value_result.value is not None and not value_result.value.passed
+        assert tuple(item.step_id for item in value_result.value.steps) == (
+            "ready",
+            "catalog",
+            "create",
+            "field",
+            "value",
+        )
+        value_step = value_result.value.steps[-1]
+        assert not value_step.passed
+        assert value_step.observed_value is not None
+        assert value_step.observed_value != _IMPOSSIBLE_CODE_VALUE
+        assert len(value_step.observed_value) <= 1024
+        assert any(
+            item.code == "enterprise.failed-step" and "step=value" in item.message
+            for item in value_result.diagnostics
+        )
+        await value_enterprise.close()
+        value_enterprise = None
+
         await mcp.close()
         mcp = None
         verifier_mcp = OneCMcpTools(
@@ -389,6 +456,7 @@ async def test_real_onec_managed_form_semantic_edit_and_enterprise_attestation(
                     "database_update_called": tools.update_database_calls,
                     "fresh_redump_attested": True,
                     "enterprise_field_attested": True,
+                    "enterprise_field_value_observed": True,
                 },
                 ensure_ascii=False,
                 indent=2,
@@ -398,6 +466,8 @@ async def test_real_onec_managed_form_semantic_edit_and_enterprise_attestation(
             encoding="utf-8",
         )
     finally:
+        if value_enterprise is not None:
+            await value_enterprise.close()
         if enterprise is not None:
             await enterprise.close()
         if verifier_mcp is not None:
