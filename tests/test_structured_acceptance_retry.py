@@ -167,8 +167,8 @@ async def test_structured_acceptance_failure_drives_repair_and_exact_step_retest
     assert tools.calls.count("run_test") == 0
     assert result.state.acceptance_criteria[1].result.value == "passed"
     assert any(
-        item.kind.value == "acceptance"
-        and "assertion[value]" in item.summary
-        and "observed='3'" in item.summary
+        item.observation_summary is not None
+        and "assertion[value]" in item.observation_summary
+        and "observed='3'" in item.observation_summary
         for item in result.state.evidence
     )

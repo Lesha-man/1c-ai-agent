@@ -207,6 +207,11 @@ class AcceptanceVerifier:
                                 if cached_evidence is not None
                                 else None
                             ),
+                            observation_summary=(
+                                cached_evidence.observation_summary
+                                if cached_evidence is not None
+                                else None
+                            ),
                         )
                     step_results.append(step_result)
                 combined = _combine(
@@ -481,6 +486,11 @@ class AcceptanceVerifier:
         if not diagnostics:
             diagnostics.append(f"{result.operation.value} {result.status.value}")
         artifact_ref = result.evidence[-1].location if result.evidence else None
+        observation_summary = (
+            _structured_observation_summary(result)
+            if expected_acceptance is not None
+            else None
+        )
         return self._record_acceptance(
             state,
             verification_id=step.verification_id,
@@ -492,6 +502,7 @@ class AcceptanceVerifier:
             diagnostic=" | ".join(diagnostics),
             authoritative=mapped is VerificationOutcome.PASSED,
             artifact_ref=artifact_ref,
+            observation_summary=observation_summary,
         )
 
     def _unsupported(
@@ -530,6 +541,7 @@ class AcceptanceVerifier:
         diagnostic: str,
         authoritative: bool,
         artifact_ref: str | None,
+        observation_summary: str | None = None,
     ) -> tuple[CriterionVerificationResult, TaskState]:
         round_index = _verification_round(state, verification_id)
         seed = (
@@ -548,6 +560,9 @@ class AcceptanceVerifier:
             criterion_revision=criterion_revision,
             verification_kind=verification_kind,
             authoritative=authoritative,
+            observation_summary=(
+                None if observation_summary is None else observation_summary[:_MAX_SUMMARY]
+            ),
         )
         if not any(item.evidence_id == evidence_id for item in state.evidence):
             state = state.add_evidence(evidence, updated_at=now)
@@ -596,6 +611,22 @@ def _test_step_diagnostics(observation: TestObservation) -> list[str]:
             f"assertion[{step.step_id}] passed={step.passed} summary={step.summary!r}{observed}"
         )
     return rendered
+
+
+def _structured_observation_summary(result: OperationResult[Any]) -> str | None:
+    if isinstance(result.value, TestObservation) and result.value.steps:
+        return " | ".join(_test_step_diagnostics(result.value))[:_MAX_SUMMARY]
+    failed = next(
+        (
+            item.message
+            for item in reversed(result.diagnostics)
+            if item.code == "enterprise.failed-step"
+        ),
+        None,
+    )
+    if failed is None:
+        return None
+    return f"failed assertion: {failed}"[:_MAX_SUMMARY]
 
 
 def _capability_available(tools: OneCTools, name: CapabilityName) -> bool:

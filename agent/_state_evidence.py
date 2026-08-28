@@ -28,6 +28,7 @@ class EvidenceRef:
     attempt_id: str | None = None
     operation_id: str | None = None
     authoritative: bool = False
+    observation_summary: str | None = None
 
     def __post_init__(self) -> None:
         _require_text(self.evidence_id, "evidence_id")
@@ -36,6 +37,16 @@ class EvidenceRef:
         _validate_timestamp(self.recorded_at, "evidence recorded_at")
         if self.artifact_ref is not None:
             _require_text(self.artifact_ref, "evidence artifact_ref")
+        if self.observation_summary is not None:
+            _require_text(
+                self.observation_summary,
+                "evidence observation_summary",
+                MAX_EVIDENCE_SUMMARY_CHARS,
+            )
+            if self.kind is not EvidenceKind.ACCEPTANCE:
+                raise TaskStateError(
+                    "only acceptance evidence can carry a publishable observation summary"
+                )
         if (self.attempt_id is None) != (self.operation_id is None):
             raise TaskStateError(
                 "operation evidence provenance requires both attempt_id and operation_id"

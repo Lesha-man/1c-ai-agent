@@ -7,21 +7,23 @@ from tests.test_acceptance_retry import _enterprise_state_and_plan
 from tests.test_final_report import _diff, _model
 
 
-def test_final_report_includes_bounded_acceptance_observations_and_evidence_refs() -> None:
+def test_final_report_includes_only_publishable_acceptance_observations() -> None:
     state, _ = _enterprise_state_and_plan()
+    internal_summary = "backend diagnostic must remain internal"
+    observation_summary = (
+        "assertion[value] passed=True summary='field value equals expected' observed='3'"
+    )
     evidence = EvidenceRef(
         evidence_id="acceptance:structured-value",
         kind=EvidenceKind.ACCEPTANCE,
         source="agent.verifier.enterprise",
         recorded_at=NOW,
-        summary=(
-            "structured behavior passed | "
-            "assertion[value] passed=True summary='field value equals expected' observed='3'"
-        ),
+        summary=internal_summary,
         criterion_id="criterion-enterprise",
         criterion_revision=1,
         verification_kind=VerificationKind.ENTERPRISE,
         authoritative=True,
+        observation_summary=observation_summary,
     )
     state = state.add_evidence(evidence, updated_at=NOW)
 
@@ -35,10 +37,12 @@ def test_final_report_includes_bounded_acceptance_observations_and_evidence_refs
             "criterion_id": "criterion-enterprise",
             "criterion_revision": 1,
             "verification_kind": "enterprise",
-            "summary": evidence.summary,
+            "summary": observation_summary,
             "authoritative": True,
         }
     ]
+    machine = str(payload)
+    assert internal_summary not in machine
     refs = payload["evidence_refs"]
     assert isinstance(refs, list)
     public_ref = next(item for item in refs if item["evidence_id"] == evidence.evidence_id)
