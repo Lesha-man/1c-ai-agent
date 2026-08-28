@@ -25,7 +25,7 @@ from tools.onec_standards import (
 
 from .source import public_locator
 
-_CACHE_SCHEMA_VERSION = 2
+_CACHE_SCHEMA_VERSION = 3
 _DEFAULT_CHUNK_BYTES = 32 * 1024
 _FTS_TERMS = re.compile(r"[^\W_]+", re.UNICODE)
 
@@ -114,7 +114,14 @@ class SQLiteStandardsCache:
         normalized = _normalize_documents(documents)
         current, previous_valid = self._existing_fingerprints()
         next_fingerprints = {
-            key: _document_fingerprint(item.content_sha256, item.canonical_locator)
+            key: _document_fingerprint(
+                key,
+                item.standard_id,
+                item.title,
+                item.applicability,
+                item.content_sha256,
+                item.canonical_locator,
+            )
             for key, item in normalized.items()
         }
         added = len(next_fingerprints.keys() - current.keys())
@@ -397,12 +404,24 @@ class SQLiteStandardsCache:
                 metadata = dict(connection.execute("SELECT key, value FROM metadata"))
                 _validate_snapshot(connection, metadata)
                 rows = connection.execute(
-                    "SELECT document_key, content_sha256, canonical_locator FROM documents"
+                    """
+                    SELECT document_key, standard_id, title, applicability,
+                           content_sha256, canonical_locator
+                    FROM documents
+                    """
                 ).fetchall()
-                return {
-                    str(key): _document_fingerprint(str(digest), str(locator))
-                    for key, digest, locator in rows
-                }, True
+                fingerprints: dict[str, str] = {}
+                for key, standard_id, title, applicability, digest, locator in rows:
+                    normalized_key = str(key)
+                    fingerprints[normalized_key] = _document_fingerprint(
+                        normalized_key,
+                        str(standard_id) if standard_id is not None else None,
+                        str(title),
+                        str(applicability),
+                        str(digest),
+                        str(locator),
+                    )
+                return fingerprints, True
         except (sqlite3.Error, KeyError, ValueError, StandardsCacheError):
             return {}, False
 
@@ -538,16 +557,42 @@ def _validate_snapshot(connection: sqlite3.Connection, metadata: dict[str, str])
         raise StandardsCacheError("standards cache contents do not match its manifest")
     fingerprints: dict[str, str] = {}
     document_rows = connection.execute(
-        "SELECT document_key, canonical_locator, content_sha256 FROM documents"
+        """
+        SELECT document_key, standard_id, title, applicability,
+               content_sha256, canonical_locator
+        FROM documents
+        """
     ).fetchall()
-    for key, locator, digest in document_rows:
+    for key, standard_id, title, applicability, digest, locator in document_rows:
+        normalized_key = str(key)
+        normalized_standard_id = str(standard_id) if standard_id is not None else None
+        normalized_title = str(title).strip()
+        normalized_applicability = str(applicability)
         normalized_locator = str(locator)
         normalized_digest = str(digest)
-        if public_locator(normalized_locator) != normalized_locator or not _is_sha256(
-            normalized_digest
+        if normalized_standard_id is not None and (
+            not normalized_standard_id.startswith("std")
+            or not normalized_standard_id[3:].isdigit()
+            or normalized_standard_id != normalized_standard_id.lower()
         ):
             raise StandardsCacheError("standards cache document provenance is invalid")
-        fingerprints[str(key)] = _document_fingerprint(normalized_digest, normalized_locator)
+        if (
+            not normalized_title
+            or public_locator(normalized_locator) != normalized_locator
+            or not _is_sha256(normalized_digest)
+        ):
+            raise StandardsCacheError("standards cache document provenance is invalid")
+        expected_key = normalized_standard_id or normalized_locator
+        if normalized_key != expected_key:
+            raise StandardsCacheError("standards cache document identity is invalid")
+        fingerprints[normalized_key] = _document_fingerprint(
+            normalized_key,
+            normalized_standard_id,
+            normalized_title,
+            normalized_applicability,
+            normalized_digest,
+            normalized_locator,
+        )
     expected_revision = _corpus_revision(fingerprints, metadata["complete"] == "1")
     if metadata["corpus_revision"] != expected_revision:
         raise StandardsCacheError("standards cache revision does not match its documents")
@@ -587,9 +632,29 @@ def _corpus_revision(hashes: dict[str, str], complete: bool) -> str:
     return hashlib.sha256("\n".join(records).encode("utf-8")).hexdigest()
 
 
-def _document_fingerprint(content_sha256: str, canonical_locator: str) -> str:
-    payload = f"{content_sha256}\n{canonical_locator}".encode()
-    return hashlib.sha256(payload).hexdigest()
+def _document_fingerprint(
+    document_key: str,
+    standard_id: str | None,
+    title: str,
+    applicability: str,
+    content_sha256: str,
+    canonical_locator: str,
+) -> str:
+    payload = {
+        "applicability": applicability,
+        "canonical_locator": canonical_locator,
+        "content_sha256": content_sha256,
+        "document_key": document_key,
+        "standard_id": standard_id,
+        "title": title,
+    }
+    encoded = json.dumps(
+        payload,
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+    ).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
 
 
 def _evidence_id(document_key: str, section: str, index: int, content_hash: str) -> str:

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import sqlite3
 import threading
+from contextlib import closing
 from pathlib import Path
 
 import pytest
@@ -142,3 +143,29 @@ async def test_sync_normalizes_local_cache_write_failures(
         "standards cache write failed at the local storage boundary; no snapshot was committed"
     )
     assert "private" not in outcome.message
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("statement", "value"),
+    (
+        ("UPDATE documents SET standard_id = ?", "std999"),
+        ("UPDATE documents SET title = ?", "Подмененный заголовок"),
+        ("UPDATE documents SET applicability = ?", "Подмененная область"),
+    ),
+)
+async def test_cache_rejects_forged_document_metadata(
+    tmp_path: Path,
+    statement: str,
+    value: str,
+) -> None:
+    cache = SQLiteStandardsCache(tmp_path / "v8std.sqlite")
+    cache.replace_snapshot((_document(),), complete=True)
+    with closing(sqlite3.connect(cache.path)) as connection:
+        connection.execute(statement, (value,))
+        connection.commit()
+
+    result = await cache.search(StandardsSearchRequest("сервере"))
+
+    assert result.status is StandardsStatus.MALFORMED
+    assert not result.snippets
