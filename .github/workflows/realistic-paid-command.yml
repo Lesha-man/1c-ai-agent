@@ -24,7 +24,7 @@ jobs:
       actions: write
       contents: read
       issues: write
-      pull-requests: read
+      pull-requests: write
     steps:
       - name: Authorize exact PR head, dispatch protected benchmark and publish run link
         uses: actions/github-script@v7

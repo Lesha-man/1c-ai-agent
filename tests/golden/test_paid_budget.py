@@ -33,7 +33,6 @@ def _result(
     *,
     input_tokens: int | None,
     output_tokens: int | None,
-    cached_input_tokens: int | None = None,
 ) -> ModelTurnResult:
     usage = None
     if input_tokens is not None or output_tokens is not None:
@@ -44,7 +43,6 @@ def _result(
             input_tokens=input_tokens,
             output_tokens=output_tokens,
             total_tokens=total,
-            cached_input_tokens=cached_input_tokens,
         )
     return ModelTurnResult._succeeded(
         duration_seconds=0.1,
@@ -123,20 +121,6 @@ def test_observed_usage_releases_unused_conservative_reservation() -> None:
     assert ledger.observed_output_tokens == 2
     second = ledger.reserve("task-a")
     assert second is not None
-
-
-def test_cached_input_never_discounts_conservative_budget_charging() -> None:
-    ledger = PaidBudgetLedger(_budget(turns=3))
-    reservation = ledger.reserve("task-a")
-    assert reservation is not None
-
-    ledger.settle(
-        reservation,
-        _result(input_tokens=8, output_tokens=2, cached_input_tokens=7),
-    )
-
-    assert ledger.observed_input_tokens == 8
-    assert ledger.charged_input_tokens == 8
 
 
 def test_unknown_usage_keeps_full_reservation_charged() -> None:

@@ -93,6 +93,21 @@ def test_private_cf_script_uses_fresh_test_and_authoritative_designer_phases() -
     assert "private-cf-prepared-local.json" in text
 
 
+def test_private_cf_fast_copy_normalizes_accepted_robocopy_exit_codes() -> None:
+    text = _script_text()
+    fast_copy = text[
+        text.index("function Copy-TreeFast") : text.index(
+            "function Enable-BenchmarkDefenderExclusions"
+        )
+    ]
+
+    capture = fast_copy.index("$code = $LASTEXITCODE")
+    reject = fast_copy.index("if ($code -gt 7)", capture)
+    reset = fast_copy.index("$global:LASTEXITCODE = 0", reject)
+    assert capture < reject < reset
+    assert "robocopy failed with exit code $code" in fast_copy
+
+
 def test_private_cf_published_summary_excludes_source_path_and_object_names() -> None:
     text = _script_text()
     summary = text[text.rindex("[ordered]@{") :]
