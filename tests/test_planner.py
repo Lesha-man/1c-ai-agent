@@ -126,7 +126,9 @@ def _state(goal: str | None = None) -> TaskState:
     return TaskState.create(
         task_id="task-24",
         goal=goal
-        or ("When the user posts the fixture document, the calculated total must be correct"),
+        or (
+            "When the user posts the fixture document, the field Итог must equal 42"
+        ),
         created_at=NOW,
     )
 

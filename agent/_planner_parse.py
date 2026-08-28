@@ -86,7 +86,13 @@ def parse_planning_output(
         metadata_manifest=metadata_manifest,
     )
     validate_plan_semantics(plan, capability_effects)
-    _validate_model_acceptance_contract(plan)
+    _validate_model_acceptance_contract(
+        plan,
+        state=state,
+        discovery=discovery,
+        initial_evidence_ids=initial_evidence_ids,
+        follow_up_evidence=follow_up_evidence,
+    )
     validate_form_plan(plan)
 
     if ambiguous:
@@ -94,14 +100,87 @@ def parse_planning_output(
     return decision, reason, plan
 
 
-def _validate_model_acceptance_contract(plan: Plan) -> None:
-    for step in plan.verification_steps:
-        if step.kind is not VerificationKind.ENTERPRISE:
+def _validate_model_acceptance_contract(
+    plan: Plan,
+    *,
+    state: TaskState,
+    discovery: DiscoveryBundle,
+    initial_evidence_ids: frozenset[str] | None,
+    follow_up_evidence: EvidenceRefs,
+) -> None:
+    target_material = _acceptance_target_material(
+        plan,
+        state=state,
+        discovery=discovery,
+        initial_evidence_ids=initial_evidence_ids,
+        follow_up_evidence=follow_up_evidence,
+    )
+    goal = _normalized_grounding_text(state.goal)
+    for verification in plan.verification_steps:
+        if verification.kind is not VerificationKind.ENTERPRISE:
             continue
-        if not isinstance(step, PlannedEnterpriseVerification):
+        if not isinstance(verification, PlannedEnterpriseVerification):
             raise PlannerValidationError(
                 "model-planned Enterprise verification requires structured acceptance"
             )
+        scenario = verification.acceptance
+        assert scenario is not None
+        for step in scenario.steps:
+            if step.target is not None and not _grounded_in(step.target, target_material):
+                raise PlannerValidationError(
+                    f"acceptance target {step.target!r} is not grounded in the user goal "
+                    "or cited visible evidence"
+                )
+            if step.expected is not None and not _grounded_in(step.expected, (goal,)):
+                raise PlannerValidationError(
+                    f"acceptance expected value {step.expected!r} is not grounded in the user goal"
+                )
+
+
+def _acceptance_target_material(
+    plan: Plan,
+    *,
+    state: TaskState,
+    discovery: DiscoveryBundle,
+    initial_evidence_ids: frozenset[str] | None,
+    follow_up_evidence: EvidenceRefs,
+) -> tuple[str, ...]:
+    cited = set(plan.provenance_ids)
+    cited.update(
+        evidence_id
+        for resource in plan.resources
+        for evidence_id in resource.evidence_ids
+    )
+    visible = (
+        frozenset(item.snippet_id for item in discovery.snippets)
+        if initial_evidence_ids is None
+        else initial_evidence_ids
+    )
+    material = [_normalized_grounding_text(state.goal)]
+    for snippet in discovery.snippets:
+        if snippet.snippet_id not in cited or snippet.snippet_id not in visible:
+            continue
+        material.append(_normalized_grounding_text(snippet.text))
+        material.append(_normalized_grounding_text(snippet.reason))
+        if snippet.source_path is not None:
+            material.append(_normalized_grounding_text(snippet.source_path.value))
+        if snippet.target is not None:
+            material.append(_normalized_grounding_text(snippet.target.reference))
+    for evidence_id in cited.intersection(follow_up_evidence):
+        material.extend(
+            _normalized_grounding_text(reference)
+            for reference in follow_up_evidence[evidence_id]
+        )
+    return tuple(item for item in material if item)
+
+
+def _grounded_in(value: str, material: tuple[str, ...]) -> bool:
+    needle = _normalized_grounding_text(value)
+    return bool(needle) and any(needle in item for item in material)
+
+
+def _normalized_grounding_text(value: str) -> str:
+    return " ".join(value.casefold().split())
 
 
 def _validate_ambiguity_resolution(

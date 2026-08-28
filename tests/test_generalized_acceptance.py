@@ -27,7 +27,12 @@ async def test_planner_accepts_materially_different_structured_acceptance_famili
     target: str,
     expected: str | None,
 ) -> None:
-    state = _state()
+    goal = (
+        f"The task must expose {target}"
+        if expected is None
+        else f"The field {target} must equal {expected}"
+    )
+    state = _state(goal)
     payload = _plan(state)
     raw_plan = cast(dict[str, object], payload["plan"])
     verification = cast(list[dict[str, object]], raw_plan["verification_steps"])[0]
@@ -113,3 +118,25 @@ async def test_model_planned_acceptance_rejects_unbounded_action_escape_hatch() 
 
     assert result.state.status is TaskStatus.BLOCKED
     assert result.plan is None
+
+
+@pytest.mark.asyncio
+async def test_expected_value_must_be_grounded_in_user_goal() -> None:
+    state = _state()
+    payload = _plan(state)
+    raw_plan = cast(dict[str, object], payload["plan"])
+    verification = cast(list[dict[str, object]], raw_plan["verification_steps"])[0]
+    acceptance = cast(dict[str, object], verification["acceptance"])
+    steps = cast(list[dict[str, object]], acceptance["steps"])
+    steps[-1]["expected"] = "999"
+    tools, _ = _tools()
+
+    result = await Planner(
+        ScriptedModel((ScriptedStep(response=_response(payload)),)),
+        tools,
+    ).plan(state, _bundle(state), now="2026-08-14T00:00:00Z")
+
+    assert result.state.status is TaskStatus.BLOCKED
+    assert result.plan is None
+    assert "expected value" in result.reason
+    assert "not grounded in the user goal" in result.reason
