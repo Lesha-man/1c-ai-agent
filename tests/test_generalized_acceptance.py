@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from dataclasses import replace
 from typing import cast
 
 import pytest
@@ -71,7 +72,9 @@ async def test_planner_accepts_materially_different_structured_acceptance_famili
 
 
 @pytest.mark.asyncio
-async def test_model_planned_enterprise_acceptance_without_independent_assertion_fails_closed() -> None:
+async def test_model_planned_enterprise_acceptance_without_independent_assertion_fails_closed() -> (
+    None
+):
     state = _state()
     payload = _plan(state)
     raw_plan = cast(dict[str, object], payload["plan"])
@@ -92,6 +95,26 @@ async def test_model_planned_enterprise_acceptance_without_independent_assertion
     assert result.state.status is TaskStatus.BLOCKED
     assert result.plan is None
     assert "independent semantic assertion" in result.reason
+
+
+@pytest.mark.asyncio
+async def test_model_planned_enterprise_acceptance_requires_explicit_preconditions() -> None:
+    state = _state()
+    payload = _plan(state)
+    raw_plan = cast(dict[str, object], payload["plan"])
+    verification = cast(list[dict[str, object]], raw_plan["verification_steps"])[0]
+    acceptance = cast(dict[str, object], verification["acceptance"])
+    acceptance["preconditions"] = []
+    tools, _ = _tools()
+
+    result = await Planner(
+        ScriptedModel((ScriptedStep(response=_response(payload)),)),
+        tools,
+    ).plan(state, _bundle(state), now="2026-08-14T00:00:00Z")
+
+    assert result.state.status is TaskStatus.BLOCKED
+    assert result.plan is None
+    assert "explicit disposable TEST preconditions" in result.reason
 
 
 @pytest.mark.asyncio
@@ -118,6 +141,27 @@ async def test_model_planned_acceptance_rejects_unbounded_action_escape_hatch() 
 
     assert result.state.status is TaskStatus.BLOCKED
     assert result.plan is None
+
+
+@pytest.mark.asyncio
+async def test_expected_value_can_be_grounded_in_cited_visible_evidence() -> None:
+    state = _state("Use the documented fixture expectation.")
+    payload = _plan(state)
+    bundle = _bundle(state)
+    visible = replace(
+        bundle.snippets[0],
+        text="The fixture field Итог must equal 42.",
+    )
+    bundle = replace(bundle, snippets=(visible,))
+    tools, _ = _tools()
+
+    result = await Planner(
+        ScriptedModel((ScriptedStep(response=_response(payload)),)),
+        tools,
+    ).plan(state, bundle, now="2026-08-14T00:00:00Z")
+
+    assert result.state.status is TaskStatus.EXECUTING
+    assert result.plan is not None
 
 
 @pytest.mark.asyncio

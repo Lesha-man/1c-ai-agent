@@ -39,8 +39,7 @@ def _state_with_observation() -> TaskState:
             verification_kind=VerificationKind.ENTERPRISE,
             authoritative=True,
             observation_summary=(
-                "assertion[value] passed=True "
-                "summary='field value equals expected' observed='3'"
+                "assertion[value] passed=True summary='field value equals expected' observed='3'"
             ),
         ),
         updated_at=NOW,

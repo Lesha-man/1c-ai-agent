@@ -125,10 +125,7 @@ def _tools(*, run_test: bool = True) -> tuple[OneCTools, FakeTools]:
 def _state(goal: str | None = None) -> TaskState:
     return TaskState.create(
         task_id="task-24",
-        goal=goal
-        or (
-            "When the user posts the fixture document, the field Итог must equal 42"
-        ),
+        goal=goal or ("When the user posts the fixture document, the field Итог must equal 42"),
         created_at=NOW,
     )
 
@@ -252,7 +249,9 @@ def _plan(
                         {
                             "acceptance": {
                                 "name": "Verify calculated total",
-                                "preconditions": ["The fixture document is open in disposable TEST."],
+                                "preconditions": [
+                                    "The fixture document is open in disposable TEST."
+                                ],
                                 "steps": [
                                     {"step_id": "ready", "kind": "web-client-ready"},
                                     {

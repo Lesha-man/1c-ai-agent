@@ -110,6 +110,10 @@ class PlannedEnterpriseVerification(VerificationStep):
             raise PlannerValidationError(
                 "model-planned acceptance is restricted to read-only disposable TEST observations"
             )
+        if not scenario.preconditions:
+            raise PlannerValidationError(
+                "model-planned acceptance requires explicit disposable TEST preconditions"
+            )
         if any(step.kind not in _MODEL_STEP_KIND_SET for step in scenario.steps):
             raise PlannerValidationError(
                 "planned acceptance contains an unsupported semantic action/assertion kind"

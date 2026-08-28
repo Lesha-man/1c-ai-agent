@@ -116,7 +116,6 @@ def _validate_model_acceptance_contract(
         initial_evidence_ids=initial_evidence_ids,
         follow_up_evidence=follow_up_evidence,
     )
-    goal = _normalized_grounding_text(state.goal)
     for verification in plan.verification_steps:
         if verification.kind is not VerificationKind.ENTERPRISE:
             continue
@@ -132,9 +131,10 @@ def _validate_model_acceptance_contract(
                     f"acceptance target {step.target!r} is not grounded in the user goal "
                     "or cited visible evidence"
                 )
-            if step.expected is not None and not _grounded_in(step.expected, (goal,)):
+            if step.expected is not None and not _grounded_in(step.expected, target_material):
                 raise PlannerValidationError(
-                    f"acceptance expected value {step.expected!r} is not grounded in the user goal"
+                    f"acceptance expected value {step.expected!r} is not grounded in the user goal "
+                    "or cited visible evidence"
                 )
 
 
@@ -148,9 +148,7 @@ def _acceptance_target_material(
 ) -> tuple[str, ...]:
     cited = set(plan.provenance_ids)
     cited.update(
-        evidence_id
-        for resource in plan.resources
-        for evidence_id in resource.evidence_ids
+        evidence_id for resource in plan.resources for evidence_id in resource.evidence_ids
     )
     visible = (
         frozenset(item.snippet_id for item in discovery.snippets)
@@ -169,8 +167,7 @@ def _acceptance_target_material(
             material.append(_normalized_grounding_text(snippet.target.reference))
     for evidence_id in cited.intersection(follow_up_evidence):
         material.extend(
-            _normalized_grounding_text(reference)
-            for reference in follow_up_evidence[evidence_id]
+            _normalized_grounding_text(reference) for reference in follow_up_evidence[evidence_id]
         )
     return tuple(item for item in material if item)
 
@@ -182,8 +179,7 @@ def _grounded_in(value: str, material: tuple[str, ...]) -> bool:
     bounded = needle[0].isalnum() and needle[-1].isalnum()
     pattern = re.compile(rf"(?<!\w){re.escape(needle)}(?!\w)") if bounded else None
     return any(
-        bool(pattern.search(item)) if pattern is not None else needle in item
-        for item in material
+        bool(pattern.search(item)) if pattern is not None else needle in item for item in material
     )
 
 

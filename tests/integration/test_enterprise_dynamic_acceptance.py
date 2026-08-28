@@ -144,6 +144,13 @@ async def test_failed_dynamic_acceptance_surfaces_bounded_observed_value_for_rep
     result = await adapter.run_acceptance(scenario)
 
     assert result.status is OperationStatus.FAILED
+    assert result.value is not None
+    assert result.value.scenario == scenario.scenario_id
+    assert result.value.passed is False
+    assert tuple(item.step_id for item in result.value.steps) == ("ready", "value")
+    assert result.value.steps[0].passed is True
+    assert result.value.steps[1].passed is False
+    assert result.value.steps[1].observed_value == "ООО Факт"
     failed_step = next(item for item in result.diagnostics if item.code == "enterprise.failed-step")
     assert "step=value" in failed_step.message
     assert "field value differs from expected" in failed_step.message

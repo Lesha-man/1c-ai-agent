@@ -133,6 +133,7 @@ class EnterpriseAcceptanceAdapter(EnterpriseSurface):
                 "Enterprise evidence validation failed",
             )
 
+        observation = _observation(selected, result)
         failed_step = _failed_step_diagnostic(result)
         reserved = (
             1 + (1 if failed_step is not None else 0) + (0 if result.cleanup_confirmed else 1)
@@ -159,6 +160,7 @@ class EnterpriseAcceptanceAdapter(EnterpriseSurface):
                         scope,
                         result.duration_seconds,
                         "Enterprise acceptance passed but resource cleanup is unconfirmed",
+                        value=observation,
                         evidence=evidence,
                         diagnostics=diagnostics,
                     )
@@ -169,6 +171,7 @@ class EnterpriseAcceptanceAdapter(EnterpriseSurface):
                     state,
                     "Enterprise acceptance passed but resource cleanup is unconfirmed",
                     duration=result.duration_seconds,
+                    value=observation,
                     evidence=evidence,
                     diagnostics=diagnostics,
                 )
@@ -177,20 +180,7 @@ class EnterpriseAcceptanceAdapter(EnterpriseSurface):
                 status=OperationStatus.SUCCEEDED,
                 duration_seconds=result.duration_seconds,
                 scope=scope,
-                value=TestObservation(
-                    scenario=selected.scenario_id,
-                    passed=True,
-                    summary=result.summary,
-                    steps=tuple(
-                        TestStepObservation(
-                            item.step_id,
-                            item.passed,
-                            item.summary,
-                            item.observed_value,
-                        )
-                        for item in result.steps
-                    ),
-                ),
+                value=observation,
                 evidence=evidence,
                 diagnostics=diagnostics,
             )
@@ -200,6 +190,7 @@ class EnterpriseAcceptanceAdapter(EnterpriseSurface):
                 scope,
                 result.duration_seconds,
                 result.summary,
+                value=observation,
                 evidence=evidence,
                 diagnostics=diagnostics,
             )
@@ -208,6 +199,7 @@ class EnterpriseAcceptanceAdapter(EnterpriseSurface):
                 scope,
                 result.duration_seconds,
                 result.summary,
+                value=observation,
                 evidence=evidence,
                 diagnostics=diagnostics,
             )
@@ -230,6 +222,7 @@ class EnterpriseAcceptanceAdapter(EnterpriseSurface):
                 state,
                 result.summary,
                 duration=result.duration_seconds,
+                value=observation,
                 evidence=evidence,
                 diagnostics=diagnostics,
             )
@@ -241,6 +234,7 @@ class EnterpriseAcceptanceAdapter(EnterpriseSurface):
                 state,
                 result.summary,
                 duration=result.duration_seconds,
+                value=observation,
                 evidence=evidence,
                 diagnostics=diagnostics,
             )
@@ -257,6 +251,7 @@ class EnterpriseAcceptanceAdapter(EnterpriseSurface):
             state,
             result.summary,
             duration=result.duration_seconds,
+            value=observation,
             evidence=evidence,
             diagnostics=diagnostics,
         )
@@ -292,6 +287,26 @@ class EnterpriseAcceptanceAdapter(EnterpriseSurface):
             duration=result.duration_seconds,
             diagnostics=diagnostics,
         )
+
+
+def _observation(
+    scenario: AcceptanceScenario,
+    result: EnterpriseBackendResult,
+) -> TestObservation:
+    return TestObservation(
+        scenario=scenario.scenario_id,
+        passed=result.outcome is EnterpriseOutcome.PASSED,
+        summary=result.summary,
+        steps=tuple(
+            TestStepObservation(
+                item.step_id,
+                item.passed,
+                item.summary,
+                item.observed_value,
+            )
+            for item in result.steps
+        ),
+    )
 
 
 def _failed_step_diagnostic(result: EnterpriseBackendResult) -> Diagnostic | None:

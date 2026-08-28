@@ -6,9 +6,11 @@ from typing import cast
 
 import pytest
 
+from agent._planner_state import apply_plan
 from agent.orchestrator import OrchestrationDecision, RepairOrchestrator
 from agent.planned_acceptance import PlannedEnterpriseVerification
 from agent.retry import RetryController
+from agent.state import TaskState, TaskStatus
 from tests.executor_test_support import NOW, PATH, UPDATED, FakeWorkspace, _edit, _success_check
 from tests.test_acceptance_retry import (
     REPAIRED,
@@ -73,6 +75,20 @@ def _failed_structured_test() -> OperationResult[TestObservation]:
         OperationStatus.FAILED,
         0.01,
         scope,
+        value=TestObservation(
+            scenario,
+            False,
+            "structured behavior failed",
+            steps=(
+                TestStepObservation("ready", True, "web client ready"),
+                TestStepObservation(
+                    "value",
+                    False,
+                    "field value differs from expected",
+                    observed_value="2",
+                ),
+            ),
+        ),
         diagnostics=(
             Diagnostic.bounded(
                 "enterprise.failed-step",
@@ -120,7 +136,7 @@ async def test_structured_acceptance_failure_drives_repair_and_exact_step_retest
         [_success_check(), _success_check(), _success_check(), _success_check()],
         [_failed_structured_test(), _successful_structured_test()],
     )
-    state, legacy_plan = _enterprise_state_and_plan()
+    _, legacy_plan = _enterprise_state_and_plan()
     scenario = _scenario()
     structured = PlannedEnterpriseVerification(
         "enterprise-check",
@@ -135,6 +151,13 @@ async def test_structured_acceptance_failure_drives_repair_and_exact_step_retest
         legacy_plan,
         verification_steps=(*legacy_plan.verification_steps[:-1], structured),
     )
+    state = TaskState.create(
+        task_id=plan.task_id,
+        goal=plan.task_goal,
+        created_at=NOW,
+    )
+    state = state.transition(TaskStatus.PLANNING, updated_at=NOW)
+    state = apply_plan(state, plan, now=NOW)
     expected_sha = hashlib.sha256(UPDATED.encode("utf-8")).hexdigest()
     model = ScriptedRepairModel(
         [
@@ -166,9 +189,18 @@ async def test_structured_acceptance_failure_drives_repair_and_exact_step_retest
     assert tools.calls.count("run_acceptance") == 2
     assert tools.calls.count("run_test") == 0
     assert result.state.acceptance_criteria[1].result.value == "passed"
-    assert any(
-        item.observation_summary is not None
-        and "assertion[value]" in item.observation_summary
-        and "observed='3'" in item.observation_summary
+    summaries = [
+        item.observation_summary
         for item in result.state.evidence
+        if item.observation_summary is not None
+    ]
+    assert any(
+        "assertion[ready]" in summary
+        and "assertion[value]" in summary
+        and "observed='2'" in summary
+        for summary in summaries
+    )
+    assert any(
+        "assertion[value]" in summary and "observed='3'" in summary
+        for summary in summaries
     )

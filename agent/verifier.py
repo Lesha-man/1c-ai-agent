@@ -487,9 +487,7 @@ class AcceptanceVerifier:
             diagnostics.append(f"{result.operation.value} {result.status.value}")
         artifact_ref = result.evidence[-1].location if result.evidence else None
         observation_summary = (
-            _structured_observation_summary(result)
-            if expected_acceptance is not None
-            else None
+            _structured_observation_summary(result) if expected_acceptance is not None else None
         )
         return self._record_acceptance(
             state,
