@@ -29,7 +29,11 @@ async def test_failed_seed_load_preserves_bounded_structured_diagnostics(
 
     class Mcp:
         async def load_changes(self, paths: Any, scope: OperationScope, controls: Any) -> Any:
-            del paths, scope, controls
+            del scope, controls
+            assert tuple(path.value for path in paths) == (
+                "Catalogs/Items.xml",
+                "Catalogs/Items/Ext/ObjectModule.bsl",
+            )
             calls.append("targeted-load")
             return SimpleNamespace(
                 status=OperationStatus.UNKNOWN,
@@ -59,7 +63,10 @@ async def test_failed_seed_load_preserves_bounded_structured_diagnostics(
         Any,
         SimpleNamespace(runtime_controls=SimpleNamespace(operation=object())),
     )
-    target = cast(Any, SimpleNamespace(reference="Catalog.Items"))
+    target = cast(
+        Any,
+        SimpleNamespace(object_type="Catalog", name="Items", reference="Catalog.Items"),
+    )
 
     with pytest.raises(RealisticTaskPackError) as captured:
         await _prepare_task_environment(

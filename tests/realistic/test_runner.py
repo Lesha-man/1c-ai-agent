@@ -140,7 +140,11 @@ async def test_task_provisioning_clones_baseline_and_seeds_before_scored_run(
 
     class Mcp:
         async def load_changes(self, paths: Any, scope: OperationScope, controls: Any) -> Any:
-            del paths, scope, controls
+            del scope, controls
+            assert tuple(path.value for path in paths) == (
+                "Catalogs/Items.xml",
+                "Catalogs/Items/Ext/ObjectModule.bsl",
+            )
             calls.append("targeted-load")
             return SimpleNamespace(status=OperationStatus.SUCCEEDED)
 
@@ -172,7 +176,7 @@ async def test_task_provisioning_clones_baseline_and_seeds_before_scored_run(
             ),
         ),
     )
-    target = cast(Any, SimpleNamespace(reference="Catalog.Items"))
+    target = cast(Any, SimpleNamespace(object_type="Catalog", name="Items", reference="Catalog.Items"))
 
     await _prepare_task_environment(
         session,

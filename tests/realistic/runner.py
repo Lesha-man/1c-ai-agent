@@ -35,6 +35,7 @@ from tests.golden.protection import (
     snapshot_protected_repository,
     verify_protected_repository,
 )
+from tools.metadata import metadata_root_source_path
 from tools.onec import (
     CapabilityName,
     ConfigurationTarget,
@@ -331,7 +332,7 @@ async def _prepare_task_environment(
         raise RealisticTaskPackError("trusted baseline clone did not create a fresh TEST")
     scope = OperationScope.partial((ResourceRef.from_target(target),))
     loaded = await session.recovery.mcp.load_changes(
-        (SourcePath(target_path),),
+        (metadata_root_source_path(target), SourcePath(target_path)),
         scope,
         controls,
     )
