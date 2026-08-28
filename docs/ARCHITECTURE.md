@@ -44,6 +44,15 @@ Owns stable capabilities exposed to the agent core. The core must not know concr
 ### `integrations/`
 Owns concrete adapters for open-source tooling and the 1C platform.
 
+Official development standards use a separate `tools.onec_standards` contract and
+`integrations/onec_standards` provider. An explicit bounded sync reads only the approved
+`https://its.1c.ru/db/v8std` hierarchy and builds an atomic local SQLite/FTS snapshot.
+The snapshot is populated with the operator's authorized official-source access, remains
+outside source control and release/CI artifacts, and must not be redistributed. Runtime
+search/read operations work offline from that snapshot and expose only bounded evidence
+chunks with provenance, completeness and freshness; they never insert the full corpus into
+one model request.
+
 ### `fixtures/onec/`
 Owns deterministic repository-controlled 1C test configuration sources. CI creates a fresh temporary file infobase from these sources and destroys it after the run.
 
