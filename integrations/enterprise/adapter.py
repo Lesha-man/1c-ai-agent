@@ -19,6 +19,7 @@ from tools.onec import (
     Retryability,
     TestObservation,
     TestScenarioId,
+    TestStepObservation,
 )
 
 from ._results import (
@@ -39,7 +40,7 @@ ScenarioResolver = Callable[[TestScenarioId], AcceptanceScenario | None]
 
 
 class EnterpriseAcceptanceAdapter(EnterpriseSurface):
-    """Expose versioned Enterprise acceptance scenarios through OneCTools.run_test."""
+    """Expose versioned Enterprise acceptance scenarios through repository-owned contracts."""
 
     def __init__(
         self,
@@ -76,6 +77,27 @@ class EnterpriseAcceptanceAdapter(EnterpriseSurface):
                 MutationState.NOT_MUTATED,
                 "unknown Enterprise acceptance scenario",
             )
+        return await self._run_scenario(selected, controls)
+
+    async def run_acceptance(
+        self,
+        scenario: AcceptanceScenario,
+        controls: OperationControls = DEFAULT_CONTROLS,
+    ) -> OperationResult[TestObservation]:
+        """Execute one caller-supplied, already validated semantic acceptance scenario."""
+
+        if not isinstance(scenario, AcceptanceScenario):
+            raise TypeError("run_acceptance scenario must be AcceptanceScenario")
+        if not isinstance(controls, OperationControls):
+            raise TypeError("run_acceptance controls must be OperationControls")
+        return await self._run_scenario(scenario, controls)
+
+    async def _run_scenario(
+        self,
+        selected: AcceptanceScenario,
+        controls: OperationControls,
+    ) -> OperationResult[TestObservation]:
+        scope = scenario_scope(selected.scenario_id)
         if self._closed:
             return cast(
                 OperationResult[TestObservation],
@@ -150,7 +172,15 @@ class EnterpriseAcceptanceAdapter(EnterpriseSurface):
                 status=OperationStatus.SUCCEEDED,
                 duration_seconds=result.duration_seconds,
                 scope=scope,
-                value=TestObservation(scenario=scenario, passed=True, summary=result.summary),
+                value=TestObservation(
+                    scenario=selected.scenario_id,
+                    passed=True,
+                    summary=result.summary,
+                    steps=tuple(
+                        TestStepObservation(item.step_id, item.passed, item.summary)
+                        for item in result.steps
+                    ),
+                ),
                 evidence=evidence,
                 diagnostics=diagnostics,
             )

@@ -3,8 +3,15 @@ from __future__ import annotations
 from dataclasses import dataclass
 from enum import StrEnum
 from math import isfinite
+from typing import Protocol
 
-from .onec import TestScenarioId
+from .onec import (
+    DEFAULT_CONTROLS,
+    OperationControls,
+    OperationResult,
+    TestObservation,
+    TestScenarioId,
+)
 
 ACCEPTANCE_SCENARIO_SCHEMA_VERSION = 1
 _MAX_NAME_CHARS = 256
@@ -128,6 +135,16 @@ class AcceptanceScenario:
         object.__setattr__(self, "timeout_seconds", float(self.timeout_seconds))
 
 
+class AcceptanceTools(Protocol):
+    """Execute an already validated semantic acceptance scenario."""
+
+    async def run_acceptance(
+        self,
+        scenario: AcceptanceScenario,
+        controls: OperationControls = DEFAULT_CONTROLS,
+    ) -> OperationResult[TestObservation]: ...
+
+
 def scenario_registry(scenarios: tuple[AcceptanceScenario, ...]) -> dict[str, AcceptanceScenario]:
     if not isinstance(scenarios, tuple) or any(
         not isinstance(item, AcceptanceScenario) for item in scenarios
@@ -176,5 +193,6 @@ __all__ = [
     "AcceptanceScenario",
     "AcceptanceStep",
     "AcceptanceStepKind",
+    "AcceptanceTools",
     "scenario_registry",
 ]

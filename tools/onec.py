@@ -47,6 +47,9 @@ __all__ = [
     "MAX_DIAGNOSTIC_MESSAGE_CHARS",
     "MAX_DIAGNOSTIC_RAW_CHARS",
     "MAX_FAILURE_MESSAGE_CHARS",
+    "MAX_TEST_STEPS",
+    "MAX_TEST_STEP_ID_CHARS",
+    "MAX_TEST_STEP_SUMMARY_CHARS",
     "MAX_TEST_SUMMARY_CHARS",
     "CancellationToken",
     "Capability",
@@ -74,6 +77,7 @@ __all__ = [
     "SourcePath",
     "TestObservation",
     "TestScenarioId",
+    "TestStepObservation",
     "TextSnapshot",
 ]
 
@@ -111,18 +115,60 @@ _INTRINSIC_CAPABILITY_EFFECT: dict[CapabilityName, MutationEffect] = (
 )
 _READ_ONLY_CAPABILITIES: frozenset[CapabilityName] = _impl._READ_ONLY_CAPABILITIES
 MAX_TEST_SUMMARY_CHARS = 2048
+MAX_TEST_STEP_SUMMARY_CHARS = 2048
+MAX_TEST_STEP_ID_CHARS = 128
+MAX_TEST_STEPS = 32
 _DATABASE_UPDATE_SUCCESS_EVIDENCE_KINDS = frozenset({EvidenceKind.NATIVE_RESULT})
 
 T = TypeVar("T")
 
 
 @dataclass(frozen=True, slots=True)
+class TestStepObservation:
+    """Bounded semantic observation produced by one acceptance-test step."""
+
+    step_id: str
+    passed: bool
+    summary: str
+
+    def __post_init__(self) -> None:
+        step_id = self.step_id.strip()
+        summary = self.summary.strip()
+        if (
+            not step_id
+            or len(step_id) > MAX_TEST_STEP_ID_CHARS
+            or any(character.isspace() for character in step_id)
+            or "\x00" in step_id
+        ):
+            raise ValueError("test step observation requires a bounded safe step_id")
+        if not isinstance(self.passed, bool):
+            raise TypeError("test step observation passed must be boolean")
+        if not summary or len(summary) > MAX_TEST_STEP_SUMMARY_CHARS:
+            raise ValueError("test step observation summary exceeds the contract bound")
+        object.__setattr__(self, "step_id", step_id)
+        object.__setattr__(self, "summary", summary)
+
+
+@dataclass(frozen=True, slots=True)
 class TestObservation(_impl.TestObservation):
     """Acceptance-test observation bounded for durable agent context."""
+
+    steps: tuple[TestStepObservation, ...] = ()
 
     def __post_init__(self) -> None:
         if len(self.summary) > MAX_TEST_SUMMARY_CHARS:
             raise ValueError("test observation summary exceeds the contract bound")
+        if not isinstance(self.steps, tuple) or any(
+            not isinstance(item, TestStepObservation) for item in self.steps
+        ):
+            raise TypeError("test observation steps must be TestStepObservation values")
+        if len(self.steps) > MAX_TEST_STEPS:
+            raise ValueError("test observation contains too many structured steps")
+        step_ids = tuple(item.step_id for item in self.steps)
+        if len(step_ids) != len(set(step_ids)):
+            raise ValueError("test observation step IDs must be unique")
+        if self.passed and any(not item.passed for item in self.steps):
+            raise ValueError("passing test observation cannot contain a failed structured step")
 
 
 class OperationResult(_impl.OperationResult[T], Generic[T]):
