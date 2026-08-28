@@ -151,7 +151,7 @@ def parse_standards_page(body: bytes) -> ParsedStandardsPage:
     parser.feed(body.decode("utf-8", errors="replace"))
     body_text = _clean_block("".join(parser.body_parts))
     title = _select_title(parser.h1_values, parser.title_parts)
-    standard_id = _find_standard_id((*parser.identity_candidates, body_text))
+    standard_id = _find_standard_id(tuple(parser.identity_candidates))
     applicability_match = _APPLICABILITY.search(body_text)
     applicability = _clean_inline(applicability_match.group(1)) if applicability_match else ""
 

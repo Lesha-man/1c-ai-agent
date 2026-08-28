@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import sqlite3
 from collections import deque
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -97,7 +98,7 @@ class OneCOfficialStandardsProvider:
         self._freshness = freshness or StandardsFreshnessPolicy()
 
     async def search(self, request: StandardsSearchRequest) -> StandardsResult:
-        state = self._cache_state()
+        state = await asyncio.to_thread(self._cache_state)
         if isinstance(state, StandardsResult):
             return state
         stale, revision, complete = state
@@ -112,7 +113,7 @@ class OneCOfficialStandardsProvider:
         return _with_stale_message(result) if stale else result
 
     async def read(self, request: StandardsReadRequest) -> StandardsResult:
-        state = self._cache_state()
+        state = await asyncio.to_thread(self._cache_state)
         if isinstance(state, StandardsResult):
             return state
         stale, revision, complete = state
@@ -128,7 +129,7 @@ class OneCOfficialStandardsProvider:
 
     async def sync(self, budget: StandardsSyncBudget | None = None) -> StandardsSyncOutcome:
         effective = budget or StandardsSyncBudget()
-        previous_valid = self._valid_manifest_exists()
+        previous_valid = await asyncio.to_thread(self._valid_manifest_exists)
         queue: deque[tuple[str, int]] = deque(((standards_root(), 0),))
         queued = {standards_root()}
         documents: list[StandardDocumentInput] = []
@@ -197,7 +198,11 @@ class OneCOfficialStandardsProvider:
             )
 
         try:
-            report = self._cache.replace_snapshot(tuple(documents), complete=not incomplete)
+            report = await asyncio.to_thread(
+                self._cache.replace_snapshot,
+                tuple(documents),
+                complete=not incomplete,
+            )
         except StandardsCacheError:
             return StandardsSyncOutcome(
                 StandardsStatus.PARTIAL_SYNC,
@@ -205,6 +210,17 @@ class OneCOfficialStandardsProvider:
                 len(documents),
                 False,
                 message="standards changed ambiguously during refresh; no snapshot was committed",
+            )
+        except (OSError, sqlite3.Error):
+            return StandardsSyncOutcome(
+                StandardsStatus.PARTIAL_SYNC,
+                pages_scanned,
+                len(documents),
+                False,
+                message=(
+                    "standards cache write failed at the local storage boundary; "
+                    "no snapshot was committed"
+                ),
             )
         status = StandardsStatus.PARTIAL_SYNC if incomplete else StandardsStatus.SUCCEEDED
         return StandardsSyncOutcome(
