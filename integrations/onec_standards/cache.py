@@ -651,6 +651,22 @@ def _fts_expression(query: str) -> str:
     return " OR ".join('"' + term.replace('"', '""') + '"' for term in terms)
 
 
+def _validate_chunk_row(row: tuple[object, ...]) -> None:
+    evidence_id = str(row[0])
+    standard_id = str(row[1]) if row[1] is not None else None
+    section = str(row[3])
+    text = str(row[5])
+    canonical_locator = str(row[6])
+    content_sha256 = str(row[7]).lower()
+    chunk_index = int(str(row[8]))
+    actual_sha256 = hashlib.sha256(text.encode("utf-8")).hexdigest()
+    if content_sha256 != actual_sha256:
+        raise ValueError("standards chunk content hash does not match cached text")
+    document_key = standard_id or canonical_locator
+    if evidence_id != _evidence_id(document_key, section, chunk_index, content_sha256):
+        raise ValueError("standards evidence identity does not match cached chunk")
+
+
 def _rows_to_snippets(
     rows: Sequence[Sequence[object]],
     metadata: dict[str, str],
@@ -660,6 +676,7 @@ def _rows_to_snippets(
     remaining = max_context_bytes
     for raw in rows:
         row: tuple[object, ...] = tuple(raw)
+        _validate_chunk_row(row)
         text = str(row[5])
         bounded, truncated = _bound_utf8(text, remaining)
         if not bounded:

@@ -265,6 +265,43 @@ def test_manifest_detects_table_drift_and_search_rejects_malformed_rows(tmp_path
         cache.manifest()
 
 
+def test_read_rejects_chunk_text_with_stale_content_hash(tmp_path: Path) -> None:
+    path = tmp_path / "v8std.sqlite"
+    cache = SQLiteStandardsCache(path)
+    cache.replace_snapshot(
+        (_document("std455", "Структура модуля", "Исходный индекс."),),
+        complete=True,
+    )
+    original = asyncio.run(cache.search(StandardsSearchRequest("исходный")))
+    evidence_id = original.snippets[0].evidence_id
+    with closing(sqlite3.connect(path)) as connection:
+        connection.execute("UPDATE chunks SET text = 'Подмененный текст.'")
+        connection.commit()
+
+    malformed = asyncio.run(cache.read(StandardsReadRequest(evidence_id)))
+
+    assert malformed.status is StandardsStatus.MALFORMED
+    assert not malformed.snippets
+
+
+def test_read_rejects_forged_evidence_identity(tmp_path: Path) -> None:
+    path = tmp_path / "v8std.sqlite"
+    cache = SQLiteStandardsCache(path)
+    cache.replace_snapshot(
+        (_document("std455", "Структура модуля", "Исходный индекс."),),
+        complete=True,
+    )
+    forged = "v8std:" + "0" * 64
+    with closing(sqlite3.connect(path)) as connection:
+        connection.execute("UPDATE chunks SET evidence_id = ?", (forged,))
+        connection.commit()
+
+    malformed = asyncio.run(cache.read(StandardsReadRequest(forged)))
+
+    assert malformed.status is StandardsStatus.MALFORMED
+    assert not malformed.snippets
+
+
 def test_snapshot_rejects_timestamp_without_timezone(tmp_path: Path) -> None:
     cache = SQLiteStandardsCache(tmp_path / "v8std.sqlite")
 
