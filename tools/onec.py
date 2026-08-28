@@ -121,6 +121,23 @@ MAX_TEST_STEP_ID_CHARS = 128
 MAX_TEST_OBSERVED_VALUE_CHARS = 1024
 MAX_TEST_STEPS = 32
 _DATABASE_UPDATE_SUCCESS_EVIDENCE_KINDS = frozenset({EvidenceKind.NATIVE_RESULT})
+_PARTIAL_TEST_OBSERVATION_STATUSES = frozenset(
+    {
+        OperationStatus.FAILED,
+        OperationStatus.CANCELLED,
+        OperationStatus.UNKNOWN,
+    }
+)
+_PARTIAL_TEST_OBSERVATION_FAILURE_KINDS = frozenset(
+    {
+        FailureKind.ACCEPTANCE_TEST,
+        FailureKind.TIMEOUT,
+        FailureKind.TOOL_STARTUP,
+        FailureKind.INTERNAL,
+        FailureKind.CANCELLED,
+        FailureKind.UNKNOWN_STATE,
+    }
+)
 
 T = TypeVar("T")
 
@@ -184,13 +201,16 @@ class OperationResult(_impl.OperationResult[T], Generic[T]):
     """Public operation result with bounded run-test observations and native evidence rules."""
 
     def __post_init__(self) -> None:
-        failed_test_observation = (
-            self.status is not OperationStatus.SUCCEEDED
+        partial_test_observation = (
+            self.status in _PARTIAL_TEST_OBSERVATION_STATUSES
             and self.operation is CapabilityName.RUN_TEST
             and isinstance(self.value, TestObservation)
             and not self.value.passed
+            and bool(self.value.steps)
+            and self.failure is not None
+            and self.failure.kind in _PARTIAL_TEST_OBSERVATION_FAILURE_KINDS
         )
-        if failed_test_observation:
+        if partial_test_observation:
             _impl.OperationResult(
                 operation=self.operation,
                 status=self.status,

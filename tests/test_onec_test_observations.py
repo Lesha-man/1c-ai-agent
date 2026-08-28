@@ -61,7 +61,7 @@ def test_test_observation_rejects_forged_or_unbounded_step_payloads() -> None:
         )
 
 
-def test_failed_run_test_result_can_carry_bounded_failed_observation() -> None:
+def test_failed_run_test_result_can_carry_bounded_partial_observation() -> None:
     scenario = TestScenarioId("task.failed")
     observation = TestObservation(
         scenario,
@@ -90,18 +90,49 @@ def test_failed_run_test_result_can_carry_bounded_failed_observation() -> None:
     assert result.value.steps[-1].observed_value == "2"
 
 
-def test_non_success_value_exception_is_restricted_to_failed_run_test_observation() -> None:
+def test_non_success_value_exception_is_restricted_to_executed_run_test_steps() -> None:
     scenario = TestScenarioId("task.invalid")
+    passed_step = TestStepObservation("ready", True, "web client ready")
+    failed_step = TestStepObservation("value", False, "value differs", observed_value="2")
+
     with pytest.raises(ValueError, match="non-success result cannot carry a success value"):
         OperationResult(
             CapabilityName.RUN_TEST,
             OperationStatus.FAILED,
             0.1,
             OperationScope.full(),
-            value=TestObservation(scenario, True, "behavior passed"),
+            value=TestObservation(scenario, True, "behavior passed", steps=(passed_step,)),
             failure=OperationFailure(
                 FailureKind.ACCEPTANCE_TEST,
                 "cleanup failed after the assertion",
+                Retryability.NEVER,
+            ),
+        )
+
+    with pytest.raises(ValueError, match="non-success result cannot carry a success value"):
+        OperationResult(
+            CapabilityName.RUN_TEST,
+            OperationStatus.FAILED,
+            0.1,
+            OperationScope.full(),
+            value=TestObservation(scenario, False, "nothing executed"),
+            failure=OperationFailure(
+                FailureKind.ACCEPTANCE_TEST,
+                "test failed before the first step",
+                Retryability.NEVER,
+            ),
+        )
+
+    with pytest.raises(ValueError, match="non-success result cannot carry a success value"):
+        OperationResult(
+            CapabilityName.RUN_TEST,
+            OperationStatus.UNAVAILABLE,
+            0.1,
+            OperationScope.full(),
+            value=TestObservation(scenario, False, "unavailable", steps=(failed_step,)),
+            failure=OperationFailure(
+                FailureKind.CAPABILITY_UNAVAILABLE,
+                "test capability unavailable",
                 Retryability.NEVER,
             ),
         )

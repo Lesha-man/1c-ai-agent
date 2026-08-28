@@ -134,6 +134,7 @@ class EnterpriseAcceptanceAdapter(EnterpriseSurface):
             )
 
         observation = _observation(selected, result)
+        partial_observation = observation if observation.steps else None
         failed_step = _failed_step_diagnostic(result)
         reserved = (
             1 + (1 if failed_step is not None else 0) + (0 if result.cleanup_confirmed else 1)
@@ -188,7 +189,7 @@ class EnterpriseAcceptanceAdapter(EnterpriseSurface):
                 scope,
                 result.duration_seconds,
                 result.summary,
-                value=observation,
+                value=partial_observation,
                 evidence=evidence,
                 diagnostics=diagnostics,
             )
@@ -197,7 +198,7 @@ class EnterpriseAcceptanceAdapter(EnterpriseSurface):
                 scope,
                 result.duration_seconds,
                 result.summary,
-                value=observation,
+                value=partial_observation,
                 evidence=evidence,
                 diagnostics=diagnostics,
             )
@@ -220,7 +221,7 @@ class EnterpriseAcceptanceAdapter(EnterpriseSurface):
                 state,
                 result.summary,
                 duration=result.duration_seconds,
-                value=observation,
+                value=partial_observation,
                 evidence=evidence,
                 diagnostics=diagnostics,
             )
@@ -232,7 +233,7 @@ class EnterpriseAcceptanceAdapter(EnterpriseSurface):
                 state,
                 result.summary,
                 duration=result.duration_seconds,
-                value=observation,
+                value=partial_observation,
                 evidence=evidence,
                 diagnostics=diagnostics,
             )
@@ -249,7 +250,7 @@ class EnterpriseAcceptanceAdapter(EnterpriseSurface):
             state,
             result.summary,
             duration=result.duration_seconds,
-            value=observation,
+            value=partial_observation,
             evidence=evidence,
             diagnostics=diagnostics,
         )
