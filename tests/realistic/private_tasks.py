@@ -17,6 +17,7 @@ _MIN_TASKS = 5
 _MAX_TASKS = 10
 _TASK_ATTEMPTS = 3
 _TASK_SECONDS = 600.0
+_COPY_TIMEOUT_SECONDS = 120.0
 _REPARSE_POINT = 0x400
 _DECLARATION = re.compile(
     r"(?im)^(?P<indent>[ \t]*)(?P<kind>Процедура|Функция|Procedure|Function)"
@@ -56,51 +57,99 @@ class TreeComparison:
         return not (self.changed or self.missing or self.unexpected)
 
 
+@dataclass(frozen=True, slots=True)
+class _TreeFile:
+    relative: str
+    path: Path
+    size: int
+
+
+@dataclass(frozen=True, slots=True)
+class PrivateSourceIndex:
+    """One validated immutable view of the trusted realistic source for this run."""
+
+    root: Path
+    files: tuple[_TreeFile, ...]
+    modules: tuple[tuple[str, str], ...]
+    metadata: tuple[tuple[str, str], ...]
+
+
+def prepare_source(source_root: Path) -> PrivateSourceIndex:
+    """Validate and index the private source with one filesystem traversal."""
+
+    root = _real_directory(source_root, "private realistic source")
+    files = _walk_real_files(root, "private realistic source")
+    _validate_base_configuration(root, files)
+
+    modules: list[tuple[str, str]] = []
+    metadata: list[tuple[str, str]] = []
+    for entry in files:
+        relative = entry.relative
+        if relative.endswith(".bsl"):
+            try:
+                text = _read_source_text(entry.path)
+            except (OSError, UnicodeError):
+                continue
+            if text.strip():
+                modules.append((relative, text))
+            continue
+        if (
+            relative.endswith(".xml")
+            and relative != "Configuration.xml"
+            and "/Forms/" not in f"/{relative}"
+        ):
+            try:
+                text = _read_source_text(entry.path)
+            except (OSError, UnicodeError):
+                continue
+            if "<Synonym" in text:
+                metadata.append((relative, text))
+
+    return PrivateSourceIndex(
+        root=root,
+        files=files,
+        modules=tuple(modules),
+        metadata=tuple(metadata),
+    )
+
+
 def validate_source_root(source_root: Path) -> Path:
     root = _real_directory(source_root, "private realistic source")
-    config = root / "Configuration.xml"
-    if not config.is_file() or config.is_symlink():
-        raise RealisticTaskPackError(
-            "private realistic source is not a hierarchical 1C configuration dump"
-        )
-    _assert_no_links(root)
-    try:
-        text = _read_source_text(config)
-    except (OSError, UnicodeError) as exc:
-        raise RealisticTaskPackError("private Configuration.xml is unreadable") from exc
-    if (
-        "<ConfigurationExtensionPurpose>" in text
-        or "<ObjectBelonging>Adopted</ObjectBelonging>" in text
-    ):
-        raise RealisticTaskPackError(
-            "private realistic source must be a base configuration, not an extension"
-        )
+    files = _walk_real_files(root, "private realistic source")
+    _validate_base_configuration(root, files)
     return root
 
 
 def snapshot_tree(
-    root: Path,
+    root: Path | PrivateSourceIndex,
     *,
     content_paths: Iterable[str] = (),
 ) -> dict[str, str]:
-    """Snapshot the whole shape cheaply and hash only explicitly important files."""
+    """Snapshot shape in one traversal, or reuse a validated immutable source index."""
 
-    source = _real_directory(root, "snapshot root")
-    _assert_no_links(source)
+    if isinstance(root, PrivateSourceIndex):
+        files = root.files
+    else:
+        source = _real_directory(root, "snapshot root")
+        files = _walk_real_files(source, "snapshot root")
+
     hashed = frozenset(content_paths)
     result: dict[str, str] = {}
-    for path in sorted(item for item in source.rglob("*") if item.is_file()):
-        relative = path.relative_to(source).as_posix()
+    for entry in files:
         try:
-            size = path.stat().st_size
-            if relative in hashed:
-                digest = hashlib.sha256(path.read_bytes()).hexdigest()
-                result[relative] = f"sha256:{digest}|size:{size}"
+            if entry.relative in hashed:
+                data = entry.path.read_bytes()
+                if len(data) != entry.size:
+                    raise RealisticTaskPackError(
+                        f"realistic source file changed during snapshot: {entry.relative}"
+                    )
+                digest = hashlib.sha256(data).hexdigest()
+                result[entry.relative] = f"sha256:{digest}|size:{entry.size}"
             else:
-                result[relative] = f"size:{size}"
+                result[entry.relative] = f"size:{entry.size}"
         except OSError as exc:
             raise RealisticTaskPackError(
-                f"cannot snapshot realistic source file: {relative}"
+                f"cannot snapshot realistic source file: {entry.relative}"
             ) from exc
     if not result:
         raise RealisticTaskPackError("private realistic source tree is empty")
@@ -122,10 +171,10 @@ def compare_snapshot(expected: Mapping[str, str], root: Path) -> TreeComparison:
     )
 
 
-def derive_tasks(source_root: Path) -> tuple[dict[str, Any], ...]:
-    root = validate_source_root(source_root)
-    modules = _module_texts(root)
-    metadata = _metadata_texts(root)
+def derive_tasks(source_root: Path | PrivateSourceIndex) -> tuple[dict[str, Any], ...]:
+    source = prepare_source(source_root) if isinstance(source_root, Path) else source_root
+    modules = source.modules
+    metadata = source.metadata
     tasks: list[dict[str, Any]] = []
 
     localized = _localized_bug_task(modules)
@@ -176,11 +225,15 @@ def derive_tasks(source_root: Path) -> tuple[dict[str, Any], ...]:
 
 
 def materialize_seeded_task(
-    source_root: Path,
+    source_root: Path | PrivateSourceIndex,
     task: Mapping[str, Any],
     destination: Path,
-) -> None:
-    source = validate_source_root(source_root)
+) -> str:
+    source = (
+        source_root.root
+        if isinstance(source_root, PrivateSourceIndex)
+        else validate_source_root(source_root)
+    )
     target_relative = _task_string(task, "target_path")
     mutation = task.get("mutation")
     if not isinstance(mutation, dict):
@@ -201,7 +254,13 @@ def materialize_seeded_task(
         _copy_tree_fast(source, destination)
         destination_target = destination / target_relative
         seeded = destination_target.read_bytes()
-        destination_target.write_bytes(seeded.replace(before_bytes, after.encode("utf-8"), 1))
+        if seeded != data:
+            raise RealisticTaskPackError("run-owned task copy differs from trusted source target")
+        mutated = seeded.replace(before_bytes, after.encode("utf-8"), 1)
+        destination_target.write_bytes(mutated)
+        return _content_snapshot_value(mutated)
+    except RealisticTaskPackError:
+        raise
     except (OSError, subprocess.SubprocessError) as exc:
         raise RealisticTaskPackError("cannot materialize private realistic task") from exc
 
@@ -231,9 +290,14 @@ def _copy_tree_fast(source: Path, destination: Path) -> None:
         check=False,
         capture_output=True,
         text=True,
+        timeout=_COPY_TIMEOUT_SECONDS,
     )
     if result.returncode > 7:
         raise OSError(f"robocopy failed with exit code {result.returncode}")
+
+
+def _content_snapshot_value(data: bytes) -> str:
+    return f"sha256:{hashlib.sha256(data).hexdigest()}|size:{len(data)}"
 
 
 def _hashed_snapshot_paths(snapshot: Mapping[str, str]) -> frozenset[str]:
@@ -424,37 +488,6 @@ def _ambiguous_target_task(
     return None
 
 
-def _module_texts(root: Path) -> tuple[tuple[str, str], ...]:
-    result: list[tuple[str, str]] = []
-    for path in sorted(root.rglob("*.bsl")):
-        if not _is_real_file(path):
-            raise RealisticTaskPackError("private source module must be a real file")
-        try:
-            text = _read_source_text(path)
-        except (OSError, UnicodeError):
-            continue
-        if text.strip():
-            result.append((path.relative_to(root).as_posix(), text))
-    return tuple(result)
-
-
-def _metadata_texts(root: Path) -> tuple[tuple[str, str], ...]:
-    result: list[tuple[str, str]] = []
-    for path in sorted(root.rglob("*.xml")):
-        relative = path.relative_to(root).as_posix()
-        if relative == "Configuration.xml" or "/Forms/" in f"/{relative}":
-            continue
-        if not _is_real_file(path):
-            raise RealisticTaskPackError("private source metadata must be a real file")
-        try:
-            text = _read_source_text(path)
-        except (OSError, UnicodeError):
-            continue
-        if "<Synonym" in text:
-            result.append((relative, text))
-    return tuple(result)
-
-
 def _read_source_text(path: Path) -> str:
     with path.open("r", encoding="utf-8-sig", newline="") as stream:
         return stream.read()
@@ -535,22 +568,56 @@ def _require_real_file(path: Path, label: str) -> None:
         raise RealisticTaskPackError(f"{label} must be a real file")
 
 
-def _is_real_file(path: Path) -> bool:
-    try:
-        info = path.lstat()
-    except OSError:
-        return False
-    return stat.S_ISREG(info.st_mode) and not path.is_symlink() and not _is_reparse(info)
-
-
-def _assert_no_links(root: Path) -> None:
-    for path in root.rglob("*"):
+def _walk_real_files(root: Path, label: str) -> tuple[_TreeFile, ...]:
+    pending = [root]
+    result: list[_TreeFile] = []
+    while pending:
+        directory = pending.pop()
         try:
-            info = path.lstat()
+            with os.scandir(directory) as iterator:
+                entries = tuple(iterator)
         except OSError as exc:
-            raise RealisticTaskPackError("private realistic source entry is unreadable") from exc
-        if stat.S_ISLNK(info.st_mode) or _is_reparse(info):
-            raise RealisticTaskPackError("private realistic source must not contain links")
+            raise RealisticTaskPackError(f"{label} entry is unreadable") from exc
+        for entry in entries:
+            try:
+                info = entry.stat(follow_symlinks=False)
+            except OSError as exc:
+                raise RealisticTaskPackError(f"{label} entry is unreadable") from exc
+            if stat.S_ISLNK(info.st_mode) or _is_reparse(info):
+                raise RealisticTaskPackError(f"{label} must not contain links")
+            path = Path(entry.path)
+            if stat.S_ISDIR(info.st_mode):
+                pending.append(path)
+            elif stat.S_ISREG(info.st_mode):
+                result.append(
+                    _TreeFile(
+                        path.relative_to(root).as_posix(),
+                        path,
+                        int(info.st_size),
+                    )
+                )
+            else:
+                raise RealisticTaskPackError(f"{label} contains a non-file entry")
+    return tuple(sorted(result, key=lambda item: item.relative))
+
+
+def _validate_base_configuration(root: Path, files: tuple[_TreeFile, ...]) -> None:
+    config = next((entry for entry in files if entry.relative == "Configuration.xml"), None)
+    if config is None:
+        raise RealisticTaskPackError(
+            "private realistic source is not a hierarchical 1C configuration dump"
+        )
+    try:
+        text = _read_source_text(config.path)
+    except (OSError, UnicodeError) as exc:
+        raise RealisticTaskPackError("private Configuration.xml is unreadable") from exc
+    if (
+        "<ConfigurationExtensionPurpose>" in text
+        or "<ObjectBelonging>Adopted</ObjectBelonging>" in text
+    ):
+        raise RealisticTaskPackError(
+            "private realistic source must be a base configuration, not an extension"
+        )
 
 
 def _is_reparse(info: stat_result) -> bool:
@@ -561,11 +628,13 @@ __all__ = [
     "BENCHMARK_ID",
     "BENCHMARK_VERSION",
     "PERFORMANCE_CLIFFS",
+    "PrivateSourceIndex",
     "RealisticTaskPackError",
     "TreeComparison",
     "compare_snapshot",
     "derive_tasks",
     "materialize_seeded_task",
+    "prepare_source",
     "snapshot_tree",
     "validate_source_root",
 ]

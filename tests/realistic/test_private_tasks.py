@@ -2,10 +2,14 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
+from tests.realistic import private_tasks as private_tasks_module
 from tests.realistic.private_tasks import (
     compare_snapshot,
     derive_tasks,
     materialize_seeded_task,
+    prepare_source,
     snapshot_tree,
     validate_source_root,
 )
@@ -99,17 +103,48 @@ def test_private_source_derives_five_distinct_task_families(tmp_path: Path) -> N
     assert "BenchmarkBroken" in metadata["mutation"]["after"]
 
 
+def test_prepared_source_reuses_one_tree_walk_for_hot_path(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    source = _source(tmp_path)
+    real_walk = private_tasks_module._walk_real_files
+    walked: list[Path] = []
+
+    def counted_walk(root: Path, label: str) -> object:
+        walked.append(root)
+        return real_walk(root, label)
+
+    monkeypatch.setattr(private_tasks_module, "_walk_real_files", counted_walk)
+
+    prepared = prepare_source(source)
+    tasks = derive_tasks(prepared)
+    content_paths = tuple(str(task["target_path"]) for task in tasks)
+    pristine = snapshot_tree(prepared, content_paths=content_paths)
+    first = tasks[0]
+    destination = tmp_path / "seeded"
+    seeded_value = materialize_seeded_task(prepared, first, destination)
+
+    assert walked == [source.resolve()]
+    assert seeded_value != pristine[first["target_path"]]
+
+
 def test_each_derived_task_is_seeded_in_fresh_copy_without_mutating_source(
     tmp_path: Path,
 ) -> None:
     source = _source(tmp_path)
-    tasks = derive_tasks(source)
+    prepared = prepare_source(source)
+    tasks = derive_tasks(prepared)
     content_paths = tuple(str(task["target_path"]) for task in tasks)
-    pristine = snapshot_tree(source, content_paths=content_paths)
+    pristine = snapshot_tree(prepared, content_paths=content_paths)
 
     for index, task in enumerate(tasks, start=1):
         destination = tmp_path / f"task-{index}"
-        materialize_seeded_task(source, task, destination)
+        seeded_value = materialize_seeded_task(prepared, task, destination)
+
+        seeded_expected = dict(pristine)
+        seeded_expected[task["target_path"]] = seeded_value
+        assert compare_snapshot(seeded_expected, destination).exact
 
         seeded = compare_snapshot(pristine, destination)
         assert not seeded.exact
@@ -117,6 +152,25 @@ def test_each_derived_task_is_seeded_in_fresh_copy_without_mutating_source(
         assert not seeded.missing
         assert not seeded.unexpected
         assert compare_snapshot(pristine, source).exact
+
+
+def test_path_snapshot_validates_tree_with_one_walk(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    source = _source(tmp_path)
+    real_walk = private_tasks_module._walk_real_files
+    calls = 0
+
+    def counted_walk(root: Path, label: str) -> object:
+        nonlocal calls
+        calls += 1
+        return real_walk(root, label)
+
+    monkeypatch.setattr(private_tasks_module, "_walk_real_files", counted_walk)
+
+    snapshot_tree(source)
+
+    assert calls == 1
 
 
 def test_source_validation_requires_hierarchical_configuration(tmp_path: Path) -> None:

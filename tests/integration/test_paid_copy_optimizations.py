@@ -3,11 +3,12 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 
 
-def test_seeded_source_copy_uses_multithreaded_robocopy_on_windows() -> None:
+def test_seeded_source_copy_uses_multithreaded_bounded_robocopy_on_windows() -> None:
     text = (ROOT / "tests" / "realistic" / "private_tasks.py").read_text(encoding="utf-8")
 
     assert 'shutil.which("robocopy") if os.name == "nt" else None' in text
     assert '"/MT:16"' in text
+    assert "timeout=_COPY_TIMEOUT_SECONDS" in text
     assert "if result.returncode > 7:" in text
 
 
