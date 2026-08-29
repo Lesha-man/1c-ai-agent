@@ -283,23 +283,32 @@ def _grounded_in(value: str, material: tuple[str, ...]) -> bool:
 
 def _empty_expected_grounded(material: tuple[str, ...]) -> bool:
     for item in material:
+        if _empty_expectation_negated(item):
+            continue
         if '""' in item or "''" in item:
             return True
-        if re.search(r"\b(?:empty|blank)\b", item) and not re.search(
-            r"\b(?:not|non[- ]?)\s*(?:empty|blank)\b",
-            item,
-        ):
+        if re.search(r"\b(?:empty|blank)\b", item):
             return True
         if re.search(r"\bclear(?:ed|ing)?\s+(?:the\s+)?(?:field|value)\b", item):
             return True
-        if re.search(r"\bпуст\w*\b", item) and not re.search(
-            r"\bне\s+пуст\w*\b",
-            item,
-        ):
+        if re.search(r"\bпуст\w*\b", item):
             return True
         if re.search(r"\bочист\w*\s+(?:поле|значение)\b", item):
             return True
     return False
+
+
+def _empty_expectation_negated(value: str) -> bool:
+    english = re.search(
+        r"\b(?:not|never)\b[^.!?;\n]{0,48}(?:\b(?:empty|blank|clear(?:ed|ing)?)\b|\"\"|'')",
+        value,
+    )
+    non_empty = re.search(r"\bnon[- ]?(?:empty|blank)\b", value)
+    russian = re.search(
+        r"\bне\b[^.!?;\n]{0,48}(?:\bпуст\w*\b|\bочист\w*\b|\"\"|'')",
+        value,
+    )
+    return english is not None or non_empty is not None or russian is not None
 
 
 def _normalized_grounding_text(value: str) -> str:
