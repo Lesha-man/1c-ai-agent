@@ -33,10 +33,17 @@ def test_candidate_process_has_trusted_watchdog_heartbeat_and_hard_live_log_cap(
     assert "$candidateStartInfo.RedirectStandardOutput = $true" in candidate
     assert "$candidateStartInfo.RedirectStandardError = $true" in candidate
     assert "[OnecAiBoundedStreamCapture]::Start(" in candidate
+    assert "function Test-CandidateCaptureFailure" in runner
+    assert "$task.IsFaulted -or $task.IsCanceled" in runner
+    capture_failure = candidate.index("Test-CandidateCaptureFailure $captureTasks")
+    quota_failure = candidate.index("if ($captureQuota.Exceeded)")
+    assert capture_failure < quota_failure
+    assert 'throw "Candidate output capture failed."' in candidate
     assert "$captureQuota.Exceeded" in candidate
     assert "$candidateProcess.WaitForExit($CandidateLogPollMilliseconds)" in candidate
     assert "Complete-CandidateCaptures $captureTasks" in candidate
     assert "Stop-OwnedProcessTree $candidateProcess" in candidate
+    assert "if ($candidateStarted -or $null -eq $candidateError)" in candidate
     assert '@("/PID", [string]$Process.Id, "/T", "/F")' in runner
     assert "$killer.ExitCode -ne 0" in runner
     assert 'throw "Trusted candidate process-tree termination was not confirmed."' in runner

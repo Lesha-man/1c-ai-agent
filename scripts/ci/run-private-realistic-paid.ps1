@@ -461,6 +461,19 @@ function Stop-OwnedProcessTree {
     }
 }
 
+function Test-CandidateCaptureFailure {
+    param([Threading.Tasks.Task[]]$Tasks)
+    if ($null -eq $Tasks -or $Tasks.Count -eq 0) {
+        return $false
+    }
+    foreach ($task in $Tasks) {
+        if ($null -ne $task -and ($task.IsFaulted -or $task.IsCanceled)) {
+            return $true
+        }
+    }
+    return $false
+}
+
 function Complete-CandidateCaptures {
     param([Threading.Tasks.Task[]]$Tasks)
     if ($null -eq $Tasks -or $Tasks.Count -eq 0) {
@@ -906,6 +919,10 @@ try {
 
         while (-not $candidateProcess.WaitForExit($CandidateLogPollMilliseconds)) {
             $now = [DateTime]::UtcNow
+            if (Test-CandidateCaptureFailure $captureTasks) {
+                Stop-OwnedProcessTree $candidateProcess
+                throw "Candidate output capture failed."
+            }
             if ($captureQuota.Exceeded) {
                 Stop-OwnedProcessTree $candidateProcess
                 throw "Candidate realistic benchmark log exceeded trusted byte limit."
@@ -951,7 +968,7 @@ try {
                 }
             }
             catch {
-                if ($null -eq $candidateError) {
+                if ($candidateStarted -or $null -eq $candidateError) {
                     $candidateError = $_
                 }
             }
