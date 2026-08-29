@@ -497,6 +497,7 @@ async def _execute_task_session(
     close_error = await _close_session(session)
 
     verification_started = perf_counter()
+    workspace_snapshot_error: str | None
     if deadline.exhausted():
         current: dict[str, str] = {}
         workspace_snapshot_error = f"{_TASK_BUDGET_REASON} before workspace snapshot"
@@ -504,6 +505,7 @@ async def _execute_task_session(
         current, workspace_snapshot_error = _snapshot_workspace(workspace_root, content_paths)
     exact = _compare_snapshots(pristine, current)
 
+    independent_reason: str | None
     if deadline.exhausted():
         independent_passed = False
         independent_reason = f"{_TASK_BUDGET_REASON} before independent verification"
