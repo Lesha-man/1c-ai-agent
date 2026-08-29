@@ -1151,8 +1151,9 @@ try {
         catch {
             throw "Trusted candidate job ownership could not be established."
         }
-        $candidateBootstrap = "import os,runpy,site,sys,time;gate=os.environ['ONEC_CANDIDATE_JOB_GATE'];deadline=time.monotonic()+30;exec('while not os.path.isfile(gate):\n if time.monotonic()>=deadline: raise TimeoutError()\n time.sleep(0.01)');site.main();sys.argv=sys.argv[1:];runpy.run_path(sys.argv[0],run_name='__main__')"
+        $candidateBootstrap = "import os,runpy,site,sys,time;gate=os.environ['ONEC_CANDIDATE_JOB_GATE'];deadline=time.monotonic()+30;exec('while not os.path.isfile(gate):\n if time.monotonic()>=deadline: raise TimeoutError()\n time.sleep(0.01)');site.main();sys.path.insert(0,os.getcwd());sys.argv=sys.argv[1:];runpy.run_path(sys.argv[0],run_name='__main__')"
         $candidateArgs = @(
+            "-I",
             "-S",
             "-c", (ConvertTo-NativeArgument $candidateBootstrap),
             (ConvertTo-NativeArgument ".\scripts\run-realistic-benchmark.py"),
