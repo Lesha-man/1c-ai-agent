@@ -246,6 +246,8 @@ def materialize_seeded_task(
     source_root: Path | PrivateSourceIndex,
     task: Mapping[str, Any],
     destination: Path,
+    *,
+    timeout_seconds: float | None = None,
 ) -> str:
     source = (
         source_root.root
@@ -269,7 +271,7 @@ def materialize_seeded_task(
     if destination.exists() or destination.is_symlink():
         raise RealisticTaskPackError("task destination must not already exist")
     try:
-        _copy_tree_fast(source, destination)
+        _copy_tree_fast(source, destination, timeout_seconds=timeout_seconds)
         destination_target = destination / target_relative
         seeded = destination_target.read_bytes()
         if seeded != data:
@@ -283,7 +285,17 @@ def materialize_seeded_task(
         raise RealisticTaskPackError("cannot materialize private realistic task") from exc
 
 
-def _copy_tree_fast(source: Path, destination: Path) -> None:
+def _copy_tree_fast(
+    source: Path,
+    destination: Path,
+    *,
+    timeout_seconds: float | None = None,
+) -> None:
+    copy_timeout = _COPY_TIMEOUT_SECONDS
+    if timeout_seconds is not None:
+        if timeout_seconds <= 0:
+            raise TimeoutError("realistic task source-copy budget is exhausted")
+        copy_timeout = min(copy_timeout, timeout_seconds)
     robocopy = shutil.which("robocopy") if os.name == "nt" else None
     if robocopy is None:
         shutil.copytree(source, destination, symlinks=False)
@@ -308,7 +320,7 @@ def _copy_tree_fast(source: Path, destination: Path) -> None:
         check=False,
         capture_output=True,
         text=True,
-        timeout=_COPY_TIMEOUT_SECONDS,
+        timeout=copy_timeout,
     )
     if result.returncode > 7:
         raise OSError(f"robocopy failed with exit code {result.returncode}")

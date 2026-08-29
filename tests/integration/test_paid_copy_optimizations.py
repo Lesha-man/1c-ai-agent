@@ -8,7 +8,8 @@ def test_seeded_source_copy_uses_multithreaded_bounded_robocopy_on_windows() -> 
 
     assert 'shutil.which("robocopy") if os.name == "nt" else None' in text
     assert '"/MT:16"' in text
-    assert "timeout=_COPY_TIMEOUT_SECONDS" in text
+    assert "timeout=copy_timeout" in text
+    assert "copy_timeout = min(copy_timeout, timeout_seconds)" in text
     assert "if result.returncode > 7:" in text
 
 
@@ -18,7 +19,8 @@ def test_realistic_runner_reuses_one_prepared_source_index() -> None:
     assert "source = prepare_source(source_checkout)" in text
     assert "tasks = derive_tasks(source)" in text
     assert "pristine = snapshot_tree(source, content_paths=content_paths)" in text
-    assert "seeded_target = materialize_seeded_task(source, task, workspace_root)" in text
+    assert "seeded_target = materialize_seeded_task(" in text
+    assert 'timeout_seconds=deadline.require_remaining("source materialization")' in text
     assert "seeded[target_path] = seeded_target" in text
     assert "seeded = snapshot_tree(workspace_root" not in text
 

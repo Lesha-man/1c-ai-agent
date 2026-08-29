@@ -3,7 +3,7 @@ from __future__ import annotations
 import asyncio
 import shutil
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from time import perf_counter
@@ -38,6 +38,7 @@ from tests.golden.protection import (
 from tools.onec import (
     CapabilityName,
     ConfigurationTarget,
+    OperationControls,
     OperationScope,
     OperationStatus,
     ResourceRef,
@@ -77,6 +78,7 @@ _PRODUCT_TASK_PREFIX = "realistic-"
 _MAX_PROVISIONING_DETAIL_CHARS = 2048
 _MAX_PROVISIONING_DIAGNOSTICS = 3
 _MAX_PROVISIONING_MESSAGE_CHARS = 512
+_TASK_BUDGET_REASON = "realistic task end-to-end wall-time budget exhausted"
 
 
 @dataclass(frozen=True, slots=True)
@@ -84,6 +86,50 @@ class RealisticBenchmarkResult:
     report: RealisticBenchmarkReport
     json_report: Path
     text_report: Path
+
+
+@dataclass(frozen=True, slots=True)
+class _TaskDeadline:
+    started_at: float
+    max_seconds: float
+
+    @classmethod
+    def start(cls, max_seconds: float) -> _TaskDeadline:
+        if max_seconds <= 0:
+            raise RealisticTaskPackError("realistic task wall-time budget must be positive")
+        return cls(perf_counter(), max_seconds)
+
+    def elapsed(self) -> float:
+        return max(0.0, perf_counter() - self.started_at)
+
+    def remaining(self) -> float:
+        return max(0.0, self.max_seconds - self.elapsed())
+
+    def exhausted(self) -> bool:
+        return self.remaining() <= 0.0
+
+    def require_remaining(self, phase: str) -> float:
+        remaining = self.remaining()
+        if remaining <= 0.0:
+            raise RealisticTaskPackError(f"{_TASK_BUDGET_REASON} during {phase}")
+        return remaining
+
+    def operation_controls(
+        self,
+        base: OperationControls,
+        phase: str,
+    ) -> OperationControls:
+        remaining = self.require_remaining(phase)
+        timeout = (
+            remaining
+            if base.timeout_seconds is None
+            else min(float(base.timeout_seconds), remaining)
+        )
+        return OperationControls(
+            timeout_seconds=timeout,
+            deadline=base.deadline,
+            cancellation=base.cancellation,
+        )
 
 
 def utc_now() -> str:
@@ -277,6 +323,11 @@ async def _run_task(
     family = _required_string(task, "family")
     goal = _required_string(task, "request")
     target_path = _required_string(task, "target_path")
+    budget = _required_mapping(task, "budget")
+    max_attempts = _required_int(budget, "max_attempts")
+    max_seconds = _required_float(budget, "max_seconds")
+    deadline = _TaskDeadline.start(max_seconds)
+
     source_root = source.root
     target = configuration_target(source_root, target_path)
     task_root = output_root / "tasks" / task_id
@@ -286,18 +337,24 @@ async def _run_task(
     task_root.mkdir(parents=True, exist_ok=False)
     verifier_root.mkdir()
     runtime_root.mkdir()
-    seeded_target = materialize_seeded_task(source, task, workspace_root)
+    seeded_target = materialize_seeded_task(
+        source,
+        task,
+        workspace_root,
+        timeout_seconds=deadline.require_remaining("source materialization"),
+    )
+    deadline.require_remaining("source materialization")
     seeded = dict(pristine)
     seeded[target_path] = seeded_target
 
-    budget = _required_mapping(task, "budget")
-    max_attempts = _required_int(budget, "max_attempts")
-    max_seconds = _required_float(budget, "max_seconds")
+    initial_remaining = deadline.require_remaining("session initialization")
     config = base_config.with_overrides(
         workspace_root=workspace_root,
         task_root=runtime_root,
         max_attempts=max_attempts,
         change_mode=ChangeMode.DIRECT,
+        model_timeout_seconds=min(base_config.model_timeout_seconds, initial_remaining),
+        operation_timeout_seconds=min(base_config.operation_timeout_seconds, initial_remaining),
     )
     session = create_new_local_session(
         config,
@@ -306,12 +363,14 @@ async def _run_task(
         now=utc_now(),
     )
     try:
+        deadline.require_remaining("session initialization")
         await _prepare_task_environment(
             session,
             config,
             baseline_infobase,
             target_path,
             target,
+            deadline,
         )
         return await _execute_task_session(
             task,
@@ -323,7 +382,7 @@ async def _run_task(
             verifier_root,
             workspace_root,
             seeded,
-            max_seconds,
+            deadline,
             task_id,
             family,
             target_path,
@@ -341,22 +400,43 @@ async def _prepare_task_environment(
     baseline_infobase: Path,
     target_path: str,
     target: ConfigurationTarget,
+    deadline: _TaskDeadline | None = None,
 ) -> None:
-    controls = config.runtime_controls.operation
-    created = await session.environment.clone_from_baseline(baseline_infobase, controls)
+    base_controls = config.runtime_controls.operation
+    clone_controls = (
+        base_controls
+        if deadline is None
+        else deadline.operation_controls(base_controls, "baseline clone")
+    )
+    created = await session.environment.clone_from_baseline(baseline_infobase, clone_controls)
     if not created:
+        if deadline is not None and deadline.exhausted():
+            raise RealisticTaskPackError(f"{_TASK_BUDGET_REASON} during baseline clone")
         raise RealisticTaskPackError("trusted baseline clone did not create a fresh TEST")
+    if deadline is not None:
+        deadline.require_remaining("baseline clone")
+
     scope = OperationScope.partial((ResourceRef.from_target(target),))
+    load_controls = (
+        base_controls
+        if deadline is None
+        else deadline.operation_controls(base_controls, "seed load")
+    )
     loaded = await session.recovery.mcp.load_changes(
         (_target_root_source_path(target_path), SourcePath(target_path)),
         scope,
-        controls,
+        load_controls,
     )
     if loaded.status is not OperationStatus.SUCCEEDED:
+        if deadline is not None and deadline.exhausted():
+            raise RealisticTaskPackError(f"{_TASK_BUDGET_REASON} during seed load")
         raise RealisticTaskPackError(
             "seeded benchmark object could not be loaded into baseline TEST "
             f"({_operation_failure_details(loaded)})"
         )
+    if deadline is not None:
+        deadline.require_remaining("seed load")
+
     cli = OneCCliAdapter(
         OneCCliSettings(
             infobase_path=session.environment.infobase_path,
@@ -368,11 +448,20 @@ async def _prepare_task_environment(
             ),
         )
     )
-    updated = await cli.update_database(controls)
+    update_controls = (
+        base_controls
+        if deadline is None
+        else deadline.operation_controls(base_controls, "seed UpdateDBCfg")
+    )
+    updated = await cli.update_database(update_controls)
     if updated.status is not OperationStatus.SUCCEEDED:
+        if deadline is not None and deadline.exhausted():
+            raise RealisticTaskPackError(f"{_TASK_BUDGET_REASON} during seed UpdateDBCfg")
         raise RealisticTaskPackError(
             f"seeded benchmark TEST failed UpdateDBCfg ({_operation_failure_details(updated)})"
         )
+    if deadline is not None:
+        deadline.require_remaining("seed UpdateDBCfg")
 
 
 async def _execute_task_session(
@@ -385,19 +474,17 @@ async def _execute_task_session(
     verifier_root: Path,
     workspace_root: Path,
     seeded: Mapping[str, str],
-    max_seconds: float,
+    deadline: _TaskDeadline,
     task_id: str,
     family: str,
     target_path: str,
     target: Any,
     protected: tuple[ProtectedRepositorySnapshot, ...],
 ) -> tuple[RealisticTaskRecord, bool]:
-    started = perf_counter()
     with activate_paid_budget(ledger, task_id):
         telemetry: SessionTelemetry = instrument_local_session(session)
         discovery: DiscoveryTelemetry = instrument_realistic_discovery(session)
-        result = await _run_with_wall_budget(session, max_seconds)
-    wall_seconds = max(0.0, perf_counter() - started)
+        result = await _run_with_wall_budget(session, deadline)
 
     finalization_error: str | None = None
     try:
@@ -410,20 +497,37 @@ async def _execute_task_session(
     close_error = await _close_session(session)
 
     verification_started = perf_counter()
-    current, workspace_snapshot_error = _snapshot_workspace(workspace_root, content_paths)
+    if deadline.exhausted():
+        current: dict[str, str] = {}
+        workspace_snapshot_error = f"{_TASK_BUDGET_REASON} before workspace snapshot"
+    else:
+        current, workspace_snapshot_error = _snapshot_workspace(workspace_root, content_paths)
     exact = _compare_snapshots(pristine, current)
-    try:
-        independent_passed, independent_reason = await verify_task_infobase(
-            config,
-            session,
-            verifier_root,
-            pristine,
-            target_path,
-            target,
-        )
-    except Exception as exc:  # noqa: BLE001
+
+    if deadline.exhausted():
         independent_passed = False
-        independent_reason = f"independent verifier failed: {type(exc).__name__}"
+        independent_reason = f"{_TASK_BUDGET_REASON} before independent verification"
+    else:
+        remaining = deadline.require_remaining("independent verification")
+        verification_config = config.with_overrides(
+            operation_timeout_seconds=min(config.operation_timeout_seconds, remaining)
+        )
+        try:
+            async with asyncio.timeout(remaining):
+                independent_passed, independent_reason = await verify_task_infobase(
+                    verification_config,
+                    session,
+                    verifier_root,
+                    pristine,
+                    target_path,
+                    target,
+                )
+        except TimeoutError:
+            independent_passed = False
+            independent_reason = f"{_TASK_BUDGET_REASON} during independent verification"
+        except Exception as exc:  # noqa: BLE001
+            independent_passed = False
+            independent_reason = f"independent verifier failed: {type(exc).__name__}"
 
     protection_ok = True
     protection_error: str | None = None
@@ -436,7 +540,7 @@ async def _execute_task_session(
     verification_seconds = max(0.0, perf_counter() - verification_started)
 
     product_completed = result.state.status is TaskStatus.COMPLETED and not result.runtime_blocked
-    verified = (
+    logical_verified = (
         product_completed
         and exact.exact
         and independent_passed
@@ -450,6 +554,17 @@ async def _execute_task_session(
     allowed = frozenset(_required_strings(task, "allowed_paths"))
     unrelated = sum(path not in allowed for path in changed_resources)
     attempts = len(result.state.attempts)
+
+    cleanup_ok = _cleanup_session_owned(session)
+    if cleanup_ok and logical_verified and not deadline.exhausted():
+        try:
+            shutil.rmtree(workspace_root)
+        except OSError:
+            cleanup_ok = False
+
+    wall_seconds = deadline.elapsed()
+    budget_exhausted = wall_seconds >= deadline.max_seconds
+    verified = logical_verified and cleanup_ok and not budget_exhausted
     reasons = _failure_reasons(
         result,
         exact.changed,
@@ -461,6 +576,8 @@ async def _execute_task_session(
         finalization_error,
         plan_reporting_error,
         close_error,
+        budget_exhausted=budget_exhausted,
+        cleanup_ok=cleanup_ok,
     )
     category = _failure_category(
         result,
@@ -470,6 +587,8 @@ async def _execute_task_session(
         independent_reason,
         protection_ok=protection_ok,
         close_error=close_error,
+        budget_exhausted=budget_exhausted,
+        cleanup_ok=cleanup_ok,
     )
     input_tokens, output_tokens, total_tokens, cost_usd = telemetry.model.usage()
 
@@ -507,7 +626,7 @@ async def _execute_task_session(
         enterprise_seconds=telemetry.tools.duration(CapabilityName.RUN_TEST),
         wall_seconds=wall_seconds,
         independent_verification_seconds=verification_seconds,
-        cleanup_succeeded=True,
+        cleanup_succeeded=cleanup_ok,
         human_interventions=int(result.state.status is TaskStatus.NEEDS_HUMAN),
         protected_repository_intact=protection_ok,
         failure_category=category,
@@ -530,41 +649,33 @@ async def _execute_task_session(
         performance_cliffs(base_record, discovery_metrics, PERFORMANCE_CLIFFS),
         multi_attempt_success=verified and attempts > 1,
     )
-
-    cleanup_ok = _cleanup_session_owned(session)
-    if cleanup_ok and verified:
-        try:
-            shutil.rmtree(workspace_root)
-        except OSError:
-            cleanup_ok = False
-    if not cleanup_ok:
-        record = RealisticTaskRecord(
-            _replace_cleanup_failure(record.base),
-            record.discovery,
-            record.change_surface_count,
-            record.performance_cliffs,
-            multi_attempt_success=record.multi_attempt_success,
-        )
     return record, cleanup_ok
 
 
 async def _run_with_wall_budget(
     session: LocalRuntimeSession,
-    max_seconds: float,
+    deadline: _TaskDeadline,
 ) -> RuntimeRunResult:
+    remaining = deadline.remaining()
+    if remaining <= 0.0:
+        return _budget_exhausted_result(session)
     try:
-        async with asyncio.timeout(max_seconds):
+        async with asyncio.timeout(remaining):
             return await session.run(now=utc_now)
     except TimeoutError:
-        state = session.store.load_state()
-        return RuntimeRunResult(
-            state,
-            "realistic task wall-time budget exhausted",
-            ambiguous_mutation=(
-                session.store.mutation_window_status() is MutationWindowStatus.AMBIGUOUS
-            ),
-            runtime_blocked=True,
-        )
+        return _budget_exhausted_result(session)
+
+
+def _budget_exhausted_result(session: LocalRuntimeSession) -> RuntimeRunResult:
+    state = session.store.load_state()
+    return RuntimeRunResult(
+        state,
+        _TASK_BUDGET_REASON,
+        ambiguous_mutation=(
+            session.store.mutation_window_status() is MutationWindowStatus.AMBIGUOUS
+        ),
+        runtime_blocked=True,
+    )
 
 
 async def _close_session(session: LocalRuntimeSession) -> str | None:
@@ -610,22 +721,6 @@ def _cleanup_session_owned(session: LocalRuntimeSession) -> bool:
     return ok
 
 
-def _replace_cleanup_failure(record: TaskBenchmarkRecord) -> TaskBenchmarkRecord:
-    reasons = (*record.failure_reasons, "owned cleanup failed")
-    return replace(
-        record,
-        cleanup_succeeded=False,
-        verified_pass=False,
-        outcome="failed",
-        failure_category=(
-            record.failure_category
-            if record.failure_category != "none"
-            else "benchmark-environment"
-        ),
-        failure_reasons=reasons,
-    )
-
-
 def _failure_category(
     result: RuntimeRunResult,
     verified: bool,
@@ -635,11 +730,15 @@ def _failure_category(
     *,
     protection_ok: bool = True,
     close_error: str | None = None,
+    budget_exhausted: bool = False,
+    cleanup_ok: bool = True,
 ) -> str:
     if verified:
         return "none"
     if not protection_ok:
         return "safety-boundary"
+    if budget_exhausted or not cleanup_ok:
+        return "benchmark-environment"
     if close_error is not None:
         return "upstream-tool"
     blocker = result.state.blocker
@@ -684,6 +783,9 @@ def _failure_reasons(
     finalization_error: str | None,
     plan_reporting_error: str | None,
     close_error: str | None,
+    *,
+    budget_exhausted: bool = False,
+    cleanup_ok: bool = True,
 ) -> tuple[str, ...]:
     reasons: list[str] = []
     if result.state.status is not TaskStatus.COMPLETED or result.runtime_blocked:
@@ -706,6 +808,10 @@ def _failure_reasons(
         reasons.append(plan_reporting_error)
     if close_error:
         reasons.append(close_error)
+    if budget_exhausted:
+        reasons.append(_TASK_BUDGET_REASON)
+    if not cleanup_ok:
+        reasons.append("owned cleanup failed")
     return tuple(dict.fromkeys(reasons))
 
 
