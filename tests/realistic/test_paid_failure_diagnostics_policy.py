@@ -168,6 +168,7 @@ def test_trusted_failure_messages_map_only_to_allowlisted_codes() -> None:
         "Candidate realistic benchmark log exceeded trusted byte limit.": (
             "candidate-log-limit"
         ),
+        "Candidate output capture failed.": "candidate-output-capture-failed",
         "Trusted paid-budget broker budget read failed.": "broker-budget-read-failed",
         "Candidate benchmark exit code disagrees with harness_passed.": (
             "candidate-exit-report-mismatch"
@@ -365,7 +366,8 @@ def test_phase_transitions_precede_the_operations_they_classify() -> None:
     text = _runner_text()
     broker = text.index('$phase = "broker-startup"')
     candidate = text.index('$phase = "candidate-execution"')
-    candidate_command = text.index("$candidateProcess = Start-Process", candidate)
+    candidate_process = text.index("$candidateProcess = [Diagnostics.Process]::new()", candidate)
+    candidate_command = text.index("$candidateProcess.Start()", candidate_process)
     candidate_started = text.index("$candidateStarted = $true", candidate_command)
     budget = text.index('$phase = "broker-budget-read"')
     budget_read = text.index("$proxyState = Invoke-RestMethod")
@@ -374,7 +376,8 @@ def test_phase_transitions_precede_the_operations_they_classify() -> None:
     trusted_summary = text.index('$phase = "trusted-summary-validation"')
     success_summary = text.index("$summary = [ordered]@{", trusted_summary)
 
-    assert broker < candidate < candidate_command < candidate_started < budget < budget_read
+    assert broker < candidate < candidate_process < candidate_command < candidate_started
+    assert candidate_started < budget < budget_read
     assert budget_read < report < report_path < trusted_summary < success_summary
     assert "$failurePhase = $phase" in text
     assert "$candidateCompleted = $true" in text
