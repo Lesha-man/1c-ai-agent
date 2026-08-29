@@ -29,6 +29,7 @@ $CandidateLogPollMilliseconds = 100
 $MaxCandidateLiveLogBytes = 64 * 1024 * 1024
 $MaxRetainedCandidateLogBytes = 4 * 1024 * 1024
 $BrokerRequestTimeoutSeconds = 10
+$CleanupTimeoutSeconds = 300
 
 Add-Type -TypeDefinition @'
 using System;
@@ -216,16 +217,25 @@ function Assert-RealDirectory {
     return $full
 }
 
+function Assert-CleanupDeadline {
+    param([DateTime]$DeadlineUtc)
+    if ([DateTime]::UtcNow -ge $DeadlineUtc) {
+        throw "Run-owned cleanup exceeded trusted wall-time limit."
+    }
+}
+
 function Get-TreeFingerprint {
     param(
         [string]$Root,
         [string]$PhaseLabel = "tree-fingerprint",
         [int64]$MaxEntries = 0,
-        [int64]$MaxTotalBytes = 0
+        [int64]$MaxTotalBytes = 0,
+        [DateTime]$DeadlineUtc = [DateTime]::MaxValue
     )
     if ($MaxEntries -lt 0 -or $MaxTotalBytes -lt 0) {
         throw "Private realistic source shape bounds are invalid."
     }
+    Assert-CleanupDeadline $DeadlineUtc
     $rootFull = Assert-RealDirectory $Root "private realistic source"
     $pending = New-Object System.Collections.Generic.Stack[string]
     $pending.Push($rootFull)
@@ -237,8 +247,10 @@ function Get-TreeFingerprint {
     Write-Host "Paid benchmark phase: phase=$PhaseLabel state=started"
 
     while ($pending.Count -gt 0) {
+        Assert-CleanupDeadline $DeadlineUtc
         $directory = $pending.Pop()
         foreach ($entryPath in [IO.Directory]::EnumerateFileSystemEntries($directory)) {
+            Assert-CleanupDeadline $DeadlineUtc
             $entryCount++
             if ($MaxEntries -gt 0 -and $entryCount -gt $MaxEntries) {
                 throw "Private realistic source exceeded trusted shape bounds."
@@ -275,11 +287,13 @@ function Get-TreeFingerprint {
 
     # Sort compact path+size records directly in .NET.  This preserves a deterministic
     # shape contract without retaining heavyweight PowerShell FileInfo objects.
+    Assert-CleanupDeadline $DeadlineUtc
     $records.Sort([StringComparer]::Ordinal)
     $sha = [Security.Cryptography.SHA256]::Create()
     try {
         $newline = [byte[]]@(10)
         for ($index = 0; $index -lt $records.Count; $index++) {
+            Assert-CleanupDeadline $DeadlineUtc
             if ($index -gt 0) {
                 [void]$sha.TransformBlock($newline, 0, $newline.Length, $newline, 0)
             }
@@ -316,15 +330,22 @@ function Clear-ReadOnlyAttribute {
 }
 
 function Remove-TreeWithoutFollowingReparsePoints {
-    param([string]$Root, [string]$PreserveFile = "")
+    param(
+        [string]$Root,
+        [string]$PreserveFile = "",
+        [DateTime]$DeadlineUtc = [DateTime]::MaxValue
+    )
+    Assert-CleanupDeadline $DeadlineUtc
     $rootFull = Assert-RealDirectory $Root "run-owned cleanup root"
     $pending = New-Object System.Collections.Generic.Stack[string]
     $directories = New-Object System.Collections.Generic.List[string]
     $pending.Push($rootFull)
 
     while ($pending.Count -gt 0) {
+        Assert-CleanupDeadline $DeadlineUtc
         $directory = $pending.Pop()
         foreach ($entryPath in [IO.Directory]::EnumerateFileSystemEntries($directory)) {
+            Assert-CleanupDeadline $DeadlineUtc
             if (
                 -not [string]::IsNullOrEmpty($PreserveFile) -and
                 $entryPath.Equals($PreserveFile, [StringComparison]::OrdinalIgnoreCase)
@@ -347,6 +368,7 @@ function Remove-TreeWithoutFollowingReparsePoints {
     }
 
     for ($index = $directories.Count - 1; $index -ge 0; $index--) {
+        Assert-CleanupDeadline $DeadlineUtc
         $directory = $directories[$index]
         $attributes = [IO.File]::GetAttributes($directory)
         if ($attributes -band $ReparsePoint) {
@@ -356,6 +378,7 @@ function Remove-TreeWithoutFollowingReparsePoints {
         [IO.Directory]::Delete($directory, $false)
     }
 
+    Assert-CleanupDeadline $DeadlineUtc
     if (-not [string]::IsNullOrEmpty($PreserveFile)) {
         $preservedAttributes = [IO.File]::GetAttributes($PreserveFile)
         if (
@@ -367,11 +390,17 @@ function Remove-TreeWithoutFollowingReparsePoints {
         Clear-ReadOnlyAttribute $PreserveFile $preservedAttributes
         [IO.File]::Delete($PreserveFile)
     }
+    Assert-CleanupDeadline $DeadlineUtc
     [IO.Directory]::Delete($rootFull, $false)
 }
 
 function Remove-OwnedPreparedRun {
-    param([string]$RunRoot, [string]$RunnerTemp)
+    param(
+        [string]$RunRoot,
+        [string]$RunnerTemp,
+        [DateTime]$DeadlineUtc = [DateTime]::MaxValue
+    )
+    Assert-CleanupDeadline $DeadlineUtc
     if (-not (Test-Path -LiteralPath $RunRoot)) {
         return
     }
@@ -389,11 +418,20 @@ function Remove-OwnedPreparedRun {
     ) {
         throw "Private CF prepared run ownership marker is invalid."
     }
-    Remove-TreeWithoutFollowingReparsePoints -Root $run -PreserveFile $marker
+    Assert-CleanupDeadline $DeadlineUtc
+    Remove-TreeWithoutFollowingReparsePoints `
+        -Root $run `
+        -PreserveFile $marker `
+        -DeadlineUtc $DeadlineUtc
 }
 
 function Remove-RunOwnedLocalState {
-    param([string]$Path, [string]$RunnerTemp)
+    param(
+        [string]$Path,
+        [string]$RunnerTemp,
+        [DateTime]$DeadlineUtc = [DateTime]::MaxValue
+    )
+    Assert-CleanupDeadline $DeadlineUtc
     if (-not (Test-Path -LiteralPath $Path)) {
         return
     }
@@ -403,9 +441,10 @@ function Remove-RunOwnedLocalState {
         throw "Refusing to clean reparse-point private realistic state."
     }
     if ($attributes -band [IO.FileAttributes]::Directory) {
-        Remove-TreeWithoutFollowingReparsePoints -Root $full
+        Remove-TreeWithoutFollowingReparsePoints -Root $full -DeadlineUtc $DeadlineUtc
         return
     }
+    Assert-CleanupDeadline $DeadlineUtc
     Clear-ReadOnlyAttribute $full $attributes
     [IO.File]::Delete($full)
 }
@@ -1160,6 +1199,7 @@ catch {
     $failurePhase = $phase
 }
 finally {
+    $cleanupDeadlineUtc = [DateTime]::UtcNow.AddSeconds($CleanupTimeoutSeconds)
     if ($null -ne $broker) {
         try {
             $process = Get-Process -Id $broker.Id -ErrorAction SilentlyContinue
@@ -1184,7 +1224,8 @@ finally {
             -Root $sourceRoot `
             -PhaseLabel "source-fingerprint-after" `
             -MaxEntries ([int64]$sourceBefore.entry_count) `
-            -MaxTotalBytes ([int64]$sourceBefore.total_bytes)
+            -MaxTotalBytes ([int64]$sourceBefore.total_bytes) `
+            -DeadlineUtc $cleanupDeadlineUtc
         if (
             $sourceAfter.sha256 -ne $sourceBefore.sha256 -or
             $sourceAfter.file_count -ne $sourceBefore.file_count -or
@@ -1192,18 +1233,24 @@ finally {
         ) {
             throw "Candidate changed the trusted prepared source."
         }
+        Assert-CleanupDeadline $cleanupDeadlineUtc
         $finalCfHash = (Get-FileHash -LiteralPath $ExpectedCfPath -Algorithm SHA256).Hash.ToLowerInvariant()
         if ($finalCfHash -ne $cfHash) {
             throw "Owner CF changed during candidate execution."
         }
-        Remove-OwnedPreparedRun $runRoot $runnerTemp
+    }
+    catch {
+        if ($null -eq $cleanupFailure) { $cleanupFailure = $_ }
+    }
+    try {
+        Remove-OwnedPreparedRun -RunRoot $runRoot -RunnerTemp $runnerTemp -DeadlineUtc $cleanupDeadlineUtc
     }
     catch {
         if ($null -eq $cleanupFailure) { $cleanupFailure = $_ }
     }
     foreach ($localPath in @($output, $localLog, $localStdout, $localStderr, $readyFile)) {
         try {
-            Remove-RunOwnedLocalState $localPath $runnerTemp
+            Remove-RunOwnedLocalState -Path $localPath -RunnerTemp $runnerTemp -DeadlineUtc $cleanupDeadlineUtc
         }
         catch {
             if ($null -eq $cleanupFailure) { $cleanupFailure = $_ }

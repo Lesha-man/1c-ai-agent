@@ -45,6 +45,52 @@ def test_post_candidate_source_fingerprint_is_bounded_by_baseline_shape() -> Non
     assert "-MaxTotalBytes ([int64]$sourceBefore.total_bytes)" in after_block
 
 
+def test_post_candidate_integrity_and_cleanup_share_one_deadline() -> None:
+    text = RUNNER.read_text(encoding="utf-8")
+    fingerprint_start = text.index("function Get-TreeFingerprint")
+    fingerprint_end = text.index("function Clear-ReadOnlyAttribute")
+    fingerprint = text[fingerprint_start:fingerprint_end]
+    cleanup_start = text.index("function Remove-TreeWithoutFollowingReparsePoints")
+    cleanup_end = text.index("function Remove-OwnedPreparedRun")
+    cleanup = text[cleanup_start:cleanup_end]
+    owned_start = cleanup_end
+    owned_end = text.index("function Remove-RunOwnedLocalState")
+    owned = text[owned_start:owned_end]
+    local_start = owned_end
+    local_end = text.index("function Get-RunOwnedFileLength")
+    local = text[local_start:local_end]
+
+    assert "$CleanupTimeoutSeconds = 300" in text
+    assert "[DateTime]$DeadlineUtc = [DateTime]::MaxValue" in fingerprint
+    assert "Assert-CleanupDeadline $DeadlineUtc" in fingerprint
+    assert "[DateTime]$DeadlineUtc = [DateTime]::MaxValue" in cleanup
+    assert "Assert-CleanupDeadline $DeadlineUtc" in cleanup
+    assert "-DeadlineUtc $DeadlineUtc" in owned
+    assert "-DeadlineUtc $DeadlineUtc" in local
+
+    outer_finally = text.index(
+        "finally {\n    $cleanupDeadlineUtc = [DateTime]::UtcNow.AddSeconds($CleanupTimeoutSeconds)"
+    )
+    final_block = text[outer_finally:]
+    after = final_block.index("$sourceAfter = Get-TreeFingerprint")
+    after_block = final_block[after : final_block.index("$finalCfHash", after)]
+    assert "-DeadlineUtc $cleanupDeadlineUtc" in after_block
+    assert (
+        "Remove-OwnedPreparedRun -RunRoot $runRoot -RunnerTemp $runnerTemp "
+        "-DeadlineUtc $cleanupDeadlineUtc"
+    ) in final_block
+    assert (
+        "Remove-RunOwnedLocalState -Path $localPath -RunnerTemp $runnerTemp "
+        "-DeadlineUtc $cleanupDeadlineUtc"
+    ) in final_block
+
+    integrity_start = final_block.index(
+        'if (-not (Test-Path -LiteralPath $sourceRoot -PathType Container))'
+    )
+    owned_call = final_block.index("Remove-OwnedPreparedRun -RunRoot", integrity_start)
+    assert "catch {" in final_block[integrity_start:owned_call]
+
+
 def test_paid_source_shape_is_compared_before_and_after_candidate() -> None:
     text = RUNNER.read_text(encoding="utf-8")
 
