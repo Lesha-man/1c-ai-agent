@@ -415,6 +415,34 @@ class AcceptanceVerifier:
         expected_scenario: TestScenarioId | None = None,
         expected_acceptance: AcceptanceScenario | None = None,
     ) -> tuple[CriterionVerificationResult, TaskState]:
+        if expected_scenario is not None:
+            observation = result.value
+            mismatch: str | None = None
+            if result.status is OperationStatus.SUCCEEDED:
+                mismatch = _test_observation_mismatch(
+                    observation,
+                    expected_scenario,
+                    expected_acceptance,
+                )
+            elif isinstance(observation, TestObservation):
+                mismatch = _partial_test_observation_mismatch(
+                    observation,
+                    expected_scenario,
+                    expected_acceptance,
+                )
+            if mismatch is not None:
+                return self._record_acceptance(
+                    state,
+                    verification_id=step.verification_id,
+                    verification_kind=step.kind,
+                    criterion_id=criterion_id,
+                    criterion_revision=criterion_revision,
+                    now=now,
+                    outcome=VerificationOutcome.BLOCKED,
+                    diagnostic=mismatch,
+                    authoritative=False,
+                    artifact_ref=None,
+                )
         state = _record_verification_operation(
             state,
             verification_id=step.verification_id,
@@ -449,26 +477,6 @@ class AcceptanceVerifier:
                 authoritative=False,
                 artifact_ref=None,
             )
-        if expected_scenario is not None and result.status is OperationStatus.SUCCEEDED:
-            observation = result.value
-            mismatch = _test_observation_mismatch(
-                observation,
-                expected_scenario,
-                expected_acceptance,
-            )
-            if mismatch is not None:
-                return self._record_acceptance(
-                    state,
-                    verification_id=step.verification_id,
-                    verification_kind=step.kind,
-                    criterion_id=criterion_id,
-                    criterion_revision=criterion_revision,
-                    now=now,
-                    outcome=VerificationOutcome.BLOCKED,
-                    diagnostic=mismatch,
-                    authoritative=False,
-                    artifact_ref=None,
-                )
         mapped = {
             OperationStatus.SUCCEEDED: VerificationOutcome.PASSED,
             OperationStatus.FAILED: VerificationOutcome.FAILED,
@@ -598,6 +606,28 @@ def _test_observation_mismatch(
         return "Enterprise verification observations do not match the planned acceptance steps"
     if not value.steps or not all(step.passed for step in value.steps):
         return "Enterprise verification reported success without all planned assertions passing"
+    return None
+
+
+def _partial_test_observation_mismatch(
+    value: TestObservation,
+    expected_scenario: TestScenarioId,
+    expected_acceptance: AcceptanceScenario | None,
+) -> str | None:
+    if value.scenario != expected_scenario or value.passed:
+        return (
+            "Enterprise verification returned partial observations for "
+            "a different scenario or with a passing result"
+        )
+    if expected_acceptance is None:
+        return None
+    expected_ids = tuple(step.step_id for step in expected_acceptance.steps)
+    actual_ids = tuple(step.step_id for step in value.steps)
+    if actual_ids != expected_ids[: len(actual_ids)]:
+        return (
+            "Enterprise verification partial observations are not an ordered prefix "
+            "of the planned acceptance steps"
+        )
     return None
 
 

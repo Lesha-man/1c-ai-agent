@@ -41,6 +41,7 @@ def parse_planning_output(
     available_capabilities: frozenset[CapabilityName],
     capability_effects: Mapping[CapabilityName, MutationEffect],
     follow_up_evidence: EvidenceRefs,
+    follow_up_content: Mapping[str, str] | None = None,
     initial_evidence_ids: frozenset[str] | None = None,
     metadata_manifest: MetadataCapabilityManifest | None = None,
 ) -> tuple[PlanningDecision, str, Plan | None]:
@@ -94,6 +95,7 @@ def parse_planning_output(
         discovery=discovery,
         initial_evidence_ids=initial_evidence_ids,
         follow_up_evidence=follow_up_evidence,
+        follow_up_content=follow_up_content,
     )
     validate_form_plan(plan)
 
@@ -109,13 +111,26 @@ def _validate_model_acceptance_contract(
     discovery: DiscoveryBundle,
     initial_evidence_ids: frozenset[str] | None,
     follow_up_evidence: EvidenceRefs,
+    follow_up_content: Mapping[str, str] | None = None,
 ) -> None:
+    content = {} if follow_up_content is None else follow_up_content
+    enterprise_verifications = tuple(
+        verification
+        for verification in plan.verification_steps
+        if verification.kind is VerificationKind.ENTERPRISE
+    )
+    if len(enterprise_verifications) > 1:
+        raise PlannerValidationError(
+            "model-planned Enterprise acceptance must consolidate all Enterprise criteria "
+            "into one structured verification scenario"
+        )
     target_material = _acceptance_grounding_material(
         plan,
         state=state,
         discovery=discovery,
         initial_evidence_ids=initial_evidence_ids,
         follow_up_evidence=follow_up_evidence,
+        follow_up_content=content,
     )
     mutation_bound_evidence = frozenset(
         evidence_id
@@ -139,13 +154,12 @@ def _validate_model_acceptance_contract(
         discovery=discovery,
         initial_evidence_ids=initial_evidence_ids,
         follow_up_evidence=follow_up_evidence,
+        follow_up_content=content,
         excluded_evidence_ids=mutation_bound_evidence,
         excluded_source_paths=mutating_source_paths,
         excluded_targets=mutating_targets,
     )
-    for verification in plan.verification_steps:
-        if verification.kind is not VerificationKind.ENTERPRISE:
-            continue
+    for verification in enterprise_verifications:
         if not isinstance(verification, PlannedEnterpriseVerification):
             raise PlannerValidationError(
                 "model-planned Enterprise verification requires structured acceptance"
@@ -172,10 +186,12 @@ def _acceptance_grounding_material(
     discovery: DiscoveryBundle,
     initial_evidence_ids: frozenset[str] | None,
     follow_up_evidence: EvidenceRefs,
+    follow_up_content: Mapping[str, str] | None = None,
     excluded_evidence_ids: frozenset[str] = frozenset(),
     excluded_source_paths: frozenset[str] = frozenset(),
     excluded_targets: frozenset[str] = frozenset(),
 ) -> tuple[str, ...]:
+    content = {} if follow_up_content is None else follow_up_content
     cited = set(plan.provenance_ids)
     cited.update(
         evidence_id for resource in plan.resources for evidence_id in resource.evidence_ids
@@ -207,10 +223,40 @@ def _acceptance_grounding_material(
         if snippet.target is not None:
             material.append(_normalized_grounding_text(snippet.target.reference))
     for evidence_id in cited.intersection(follow_up_evidence):
-        material.extend(
-            _normalized_grounding_text(reference) for reference in follow_up_evidence[evidence_id]
-        )
+        references = follow_up_evidence[evidence_id]
+        if _follow_up_overlaps_mutation(
+            references,
+            excluded_source_paths=excluded_source_paths,
+            excluded_targets=excluded_targets,
+        ):
+            continue
+        material.extend(_normalized_grounding_text(reference) for reference in references)
+        evidence_content = content.get(evidence_id)
+        if evidence_content is not None:
+            material.append(_normalized_grounding_text(evidence_content))
     return tuple(item for item in material if item)
+
+
+def _follow_up_overlaps_mutation(
+    references: frozenset[str],
+    *,
+    excluded_source_paths: frozenset[str],
+    excluded_targets: frozenset[str],
+) -> bool:
+    for reference in references:
+        if reference in excluded_source_paths:
+            return True
+        if any(
+            _metadata_references_overlap(reference, target) for target in excluded_targets
+        ):
+            return True
+        try:
+            path = SourcePath(reference)
+        except (TypeError, ValueError):
+            continue
+        if _source_path_overlaps_targets(path, excluded_targets):
+            return True
+    return False
 
 
 def _source_path_overlaps_targets(path: SourcePath, references: frozenset[str]) -> bool:
@@ -227,12 +273,33 @@ def _metadata_references_overlap(left: str, right: str) -> bool:
 def _grounded_in(value: str, material: tuple[str, ...]) -> bool:
     needle = _normalized_grounding_text(value)
     if not needle:
-        return False
+        return _empty_expected_grounded(material)
     bounded = needle[0].isalnum() and needle[-1].isalnum()
     pattern = re.compile(rf"(?<!\w){re.escape(needle)}(?!\w)") if bounded else None
     return any(
         bool(pattern.search(item)) if pattern is not None else needle in item for item in material
     )
+
+
+def _empty_expected_grounded(material: tuple[str, ...]) -> bool:
+    for item in material:
+        if '""' in item or "''" in item:
+            return True
+        if re.search(r"\b(?:empty|blank)\b", item) and not re.search(
+            r"\b(?:not|non[- ]?)\s*(?:empty|blank)\b",
+            item,
+        ):
+            return True
+        if re.search(r"\bclear(?:ed|ing)?\s+(?:the\s+)?(?:field|value)\b", item):
+            return True
+        if re.search(r"\bпуст\w*\b", item) and not re.search(
+            r"\bне\s+пуст\w*\b",
+            item,
+        ):
+            return True
+        if re.search(r"\bочист\w*\s+(?:поле|значение)\b", item):
+            return True
+    return False
 
 
 def _normalized_grounding_text(value: str) -> str:
