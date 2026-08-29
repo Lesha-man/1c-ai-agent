@@ -85,7 +85,7 @@ def test_post_candidate_integrity_and_cleanup_share_one_deadline() -> None:
     ) in final_block
 
     integrity_start = final_block.index(
-        'if (-not (Test-Path -LiteralPath $sourceRoot -PathType Container))'
+        "if (-not (Test-Path -LiteralPath $sourceRoot -PathType Container))"
     )
     owned_call = final_block.index("Remove-OwnedPreparedRun -RunRoot", integrity_start)
     assert "catch {" in final_block[integrity_start:owned_call]
