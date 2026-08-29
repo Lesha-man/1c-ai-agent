@@ -22,6 +22,266 @@ $ExpectedCfPath = [IO.Path]::GetFullPath('C:\1c-ai-sources\1Cv8.cf')
 $RunMarkerName = ".onec-ai-private-cf-run"
 $RunMarkerValue = "onec-ai-private-cf-run-v1"
 $ReparsePoint = [IO.FileAttributes]::ReparsePoint
+$FingerprintHeartbeatSeconds = 30
+$CandidateTimeoutSeconds = 6300
+$CandidateHeartbeatSeconds = 60
+$CandidateLogPollMilliseconds = 100
+$MaxCandidateLiveLogBytes = 64 * 1024 * 1024
+$MaxRetainedCandidateLogBytes = 4 * 1024 * 1024
+$BrokerRequestTimeoutSeconds = 10
+$IntegrityTimeoutSeconds = 180
+$CleanupTimeoutSeconds = 300
+$MaxCandidateReportBytes = 4 * 1024 * 1024
+$MaxRunMarkerBytes = 128
+$BrokerShutdownTimeoutMilliseconds = 5000
+
+Add-Type -TypeDefinition @'
+using System;
+using System.ComponentModel;
+using System.Diagnostics;
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Threading;
+using System.Threading.Tasks;
+
+public sealed class OnecAiProcessJob : IDisposable
+{
+    private const uint JobObjectExtendedLimitInformation = 9;
+    private const uint JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x00002000;
+    private IntPtr _handle;
+    private int _terminated;
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct JOBOBJECT_BASIC_LIMIT_INFORMATION
+    {
+        public long PerProcessUserTimeLimit;
+        public long PerJobUserTimeLimit;
+        public uint LimitFlags;
+        public UIntPtr MinimumWorkingSetSize;
+        public UIntPtr MaximumWorkingSetSize;
+        public uint ActiveProcessLimit;
+        public UIntPtr Affinity;
+        public uint PriorityClass;
+        public uint SchedulingClass;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct IO_COUNTERS
+    {
+        public ulong ReadOperationCount;
+        public ulong WriteOperationCount;
+        public ulong OtherOperationCount;
+        public ulong ReadTransferCount;
+        public ulong WriteTransferCount;
+        public ulong OtherTransferCount;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct JOBOBJECT_EXTENDED_LIMIT_INFORMATION
+    {
+        public JOBOBJECT_BASIC_LIMIT_INFORMATION BasicLimitInformation;
+        public IO_COUNTERS IoInfo;
+        public UIntPtr ProcessMemoryLimit;
+        public UIntPtr JobMemoryLimit;
+        public UIntPtr PeakProcessMemoryUsed;
+        public UIntPtr PeakJobMemoryUsed;
+    }
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern IntPtr CreateJobObject(IntPtr jobAttributes, string name);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool SetInformationJobObject(
+        IntPtr job,
+        uint informationClass,
+        ref JOBOBJECT_EXTENDED_LIMIT_INFORMATION information,
+        uint informationLength);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool AssignProcessToJobObject(IntPtr job, IntPtr process);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool TerminateJobObject(IntPtr job, uint exitCode);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool CloseHandle(IntPtr handle);
+
+    public OnecAiProcessJob()
+    {
+        _handle = CreateJobObject(IntPtr.Zero, null);
+        if (_handle == IntPtr.Zero)
+        {
+            throw new Win32Exception(Marshal.GetLastWin32Error());
+        }
+
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION information =
+            new JOBOBJECT_EXTENDED_LIMIT_INFORMATION();
+        information.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        uint length = (uint)Marshal.SizeOf(typeof(JOBOBJECT_EXTENDED_LIMIT_INFORMATION));
+        if (!SetInformationJobObject(
+            _handle,
+            JobObjectExtendedLimitInformation,
+            ref information,
+            length))
+        {
+            int error = Marshal.GetLastWin32Error();
+            CloseHandle(_handle);
+            _handle = IntPtr.Zero;
+            throw new Win32Exception(error);
+        }
+    }
+
+    public void Assign(Process process)
+    {
+        if (process == null)
+        {
+            throw new ArgumentNullException("process");
+        }
+        if (_handle == IntPtr.Zero)
+        {
+            throw new ObjectDisposedException("OnecAiProcessJob");
+        }
+        if (Thread.VolatileRead(ref _terminated) != 0)
+        {
+            throw new InvalidOperationException("job is already terminated");
+        }
+        if (!AssignProcessToJobObject(_handle, process.Handle))
+        {
+            throw new Win32Exception(Marshal.GetLastWin32Error());
+        }
+    }
+
+    public void Terminate()
+    {
+        if (_handle == IntPtr.Zero)
+        {
+            throw new ObjectDisposedException("OnecAiProcessJob");
+        }
+        if (Interlocked.CompareExchange(ref _terminated, 1, 0) != 0)
+        {
+            return;
+        }
+        if (!TerminateJobObject(_handle, 1))
+        {
+            Interlocked.Exchange(ref _terminated, 0);
+            throw new Win32Exception(Marshal.GetLastWin32Error());
+        }
+    }
+
+    public void Dispose()
+    {
+        IntPtr handle = _handle;
+        _handle = IntPtr.Zero;
+        if (handle != IntPtr.Zero)
+        {
+            CloseHandle(handle);
+        }
+        GC.SuppressFinalize(this);
+    }
+}
+
+public sealed class OnecAiBoundedOutputQuota
+{
+    private readonly long _maxBytes;
+    private long _totalBytes;
+    private int _exceeded;
+
+    public OnecAiBoundedOutputQuota(long maxBytes)
+    {
+        if (maxBytes <= 0)
+        {
+            throw new ArgumentOutOfRangeException("maxBytes");
+        }
+        _maxBytes = maxBytes;
+    }
+
+    public bool Exceeded
+    {
+        get { return Thread.VolatileRead(ref _exceeded) != 0; }
+    }
+
+    public long TotalBytes
+    {
+        get { return Interlocked.Read(ref _totalBytes); }
+    }
+
+    public int Claim(int requested)
+    {
+        if (requested <= 0)
+        {
+            return 0;
+        }
+        while (true)
+        {
+            long current = Interlocked.Read(ref _totalBytes);
+            long remaining = _maxBytes - current;
+            if (remaining <= 0)
+            {
+                Interlocked.Exchange(ref _exceeded, 1);
+                return 0;
+            }
+            int allowed = (int)Math.Min((long)requested, remaining);
+            if (Interlocked.CompareExchange(ref _totalBytes, current + allowed, current) == current)
+            {
+                if (allowed < requested)
+                {
+                    Interlocked.Exchange(ref _exceeded, 1);
+                }
+                return allowed;
+            }
+        }
+    }
+}
+
+public static class OnecAiBoundedStreamCapture
+{
+    public static Task Start(Stream source, string destinationPath, OnecAiBoundedOutputQuota quota)
+    {
+        if (source == null)
+        {
+            throw new ArgumentNullException("source");
+        }
+        if (String.IsNullOrWhiteSpace(destinationPath))
+        {
+            throw new ArgumentException("destination path is required", "destinationPath");
+        }
+        if (quota == null)
+        {
+            throw new ArgumentNullException("quota");
+        }
+        return Task.Factory.StartNew(
+            delegate
+            {
+                using (source)
+                using (FileStream destination = new FileStream(
+                    destinationPath,
+                    FileMode.CreateNew,
+                    FileAccess.Write,
+                    FileShare.Read))
+                {
+                    byte[] buffer = new byte[65536];
+                    while (true)
+                    {
+                        int read = source.Read(buffer, 0, buffer.Length);
+                        if (read <= 0)
+                        {
+                            break;
+                        }
+                        int allowed = quota.Claim(read);
+                        if (allowed > 0)
+                        {
+                            destination.Write(buffer, 0, allowed);
+                        }
+                    }
+                }
+            },
+            CancellationToken.None,
+            TaskCreationOptions.LongRunning,
+            TaskScheduler.Default);
+    }
+}
+'@
+
 $AllowedCategories = @(
     "product-bug",
     "unsupported-breadth",
@@ -56,6 +316,11 @@ $FailureDiagnosticCodes = @{
     "Candidate report CF hash differs from trusted private source." = "candidate-cf-hash-mismatch"
     "Private realistic benchmark must score 5..10 tasks." = "candidate-task-count-invalid"
     "Candidate realistic benchmark terminated unexpectedly." = "candidate-unexpected-exit"
+    "Candidate realistic benchmark exceeded trusted wall-time limit." = "candidate-wall-timeout"
+    "Candidate realistic benchmark log exceeded trusted byte limit." = "candidate-log-limit"
+    "Candidate output capture failed." = "candidate-output-capture-failed"
+    "Trusted candidate process-tree termination was not confirmed." = "candidate-tree-termination-unconfirmed"
+    "Trusted paid-budget broker budget read failed." = "broker-budget-read-failed"
     "Candidate benchmark exit code disagrees with harness_passed." = "candidate-exit-report-mismatch"
     "Trusted paid-budget broker limits differ from requested limits." = "broker-limit-mismatch"
     "Candidate paid-budget report differs from trusted limits." = "candidate-budget-limit-mismatch"
@@ -95,52 +360,249 @@ function Assert-RealDirectory {
     return $full
 }
 
+function Assert-CleanupDeadline {
+    param([DateTime]$DeadlineUtc)
+    if ([DateTime]::UtcNow -ge $DeadlineUtc) {
+        throw "Run-owned cleanup exceeded trusted wall-time limit."
+    }
+}
+
+function Get-DeadlineBoundedFileSha256 {
+    param(
+        [string]$Path,
+        [DateTime]$DeadlineUtc
+    )
+    Assert-CleanupDeadline $DeadlineUtc
+    $full = [IO.Path]::GetFullPath($Path)
+    $attributes = [IO.File]::GetAttributes($full)
+    if (
+        ($attributes -band [IO.FileAttributes]::ReparsePoint) -or
+        ($attributes -band [IO.FileAttributes]::Directory)
+    ) {
+        throw "Owner CF changed during candidate execution."
+    }
+    $stream = [IO.FileStream]::new(
+        $full,
+        [IO.FileMode]::Open,
+        [IO.FileAccess]::Read,
+        [IO.FileShare]::Read,
+        1048576,
+        [IO.FileOptions]::Asynchronous
+    )
+    $sha = [Security.Cryptography.SHA256]::Create()
+    try {
+        $buffer = New-Object byte[] 1048576
+        while ($true) {
+            Assert-CleanupDeadline $DeadlineUtc
+            $remainingMilliseconds = [Math]::Ceiling(
+                ($DeadlineUtc - [DateTime]::UtcNow).TotalMilliseconds
+            )
+            if ($remainingMilliseconds -le 0) {
+                Assert-CleanupDeadline $DeadlineUtc
+            }
+            $waitMilliseconds = if ($remainingMilliseconds -gt [int]::MaxValue) {
+                [int]::MaxValue
+            }
+            else {
+                [int][Math]::Max(1, $remainingMilliseconds)
+            }
+            $readTask = $stream.ReadAsync($buffer, 0, $buffer.Length)
+            if (-not $readTask.Wait($waitMilliseconds)) {
+                throw "Run-owned cleanup exceeded trusted wall-time limit."
+            }
+            $read = $readTask.Result
+            if ($read -le 0) {
+                break
+            }
+            [void]$sha.TransformBlock($buffer, 0, $read, $buffer, 0)
+        }
+        Assert-CleanupDeadline $DeadlineUtc
+        [void]$sha.TransformFinalBlock([byte[]]@(), 0, 0)
+        return ([BitConverter]::ToString($sha.Hash)).Replace("-", "").ToLowerInvariant()
+    }
+    finally {
+        $sha.Dispose()
+        $stream.Dispose()
+    }
+}
+
 function Get-TreeFingerprint {
-    param([string]$Root)
+    param(
+        [string]$Root,
+        [string]$PhaseLabel = "tree-fingerprint",
+        [int64]$MaxEntries = 0,
+        [int64]$MaxTotalBytes = 0,
+        [DateTime]$DeadlineUtc = [DateTime]::MaxValue
+    )
+    if ($MaxEntries -lt 0 -or $MaxTotalBytes -lt 0) {
+        throw "Private realistic source shape bounds are invalid."
+    }
+    Assert-CleanupDeadline $DeadlineUtc
     $rootFull = Assert-RealDirectory $Root "private realistic source"
     $pending = New-Object System.Collections.Generic.Stack[string]
     $pending.Push($rootFull)
-    $files = New-Object System.Collections.Generic.List[object]
+    $records = New-Object System.Collections.Generic.List[string]
+    $entryCount = [int64]0
+    $totalBytes = [int64]0
+    $phaseTimer = [Diagnostics.Stopwatch]::StartNew()
+    $heartbeat = [Diagnostics.Stopwatch]::StartNew()
+    Write-Host "Paid benchmark phase: phase=$PhaseLabel state=started"
+
     while ($pending.Count -gt 0) {
+        Assert-CleanupDeadline $DeadlineUtc
         $directory = $pending.Pop()
-        foreach ($item in Get-ChildItem -LiteralPath $directory -Force) {
-            if ($item.Attributes -band $ReparsePoint) {
+        foreach ($entryPath in [IO.Directory]::EnumerateFileSystemEntries($directory)) {
+            Assert-CleanupDeadline $DeadlineUtc
+            $entryCount++
+            if ($MaxEntries -gt 0 -and $entryCount -gt $MaxEntries) {
+                throw "Private realistic source exceeded trusted shape bounds."
+            }
+            $attributes = [IO.File]::GetAttributes($entryPath)
+            if ($attributes -band $ReparsePoint) {
                 throw "Private realistic source contains a reparse point."
             }
-            if ($item.PSIsContainer) {
-                $pending.Push($item.FullName)
-            } else {
-                $files.Add($item)
+            if ($attributes -band [IO.FileAttributes]::Directory) {
+                $pending.Push($entryPath)
+            }
+            else {
+                $length = [int64]([IO.FileInfo]::new($entryPath).Length)
+                $relative = $entryPath.Substring($rootFull.Length).TrimStart('\', '/').Replace('\', '/')
+                $totalBytes += $length
+                if ($MaxTotalBytes -gt 0 -and $totalBytes -gt $MaxTotalBytes) {
+                    throw "Private realistic source exceeded trusted shape bounds."
+                }
+                $records.Add("$relative|$length")
+            }
+            if ($heartbeat.Elapsed.TotalSeconds -ge $FingerprintHeartbeatSeconds) {
+                Write-Host (
+                    "Paid benchmark heartbeat: phase={0} elapsed_seconds={1}" -f
+                    $PhaseLabel,
+                    [int][Math]::Floor($phaseTimer.Elapsed.TotalSeconds)
+                )
+                $heartbeat.Restart()
             }
         }
-    }
-    $records = New-Object System.Collections.Generic.List[string]
-    $totalBytes = [int64]0
-    foreach ($file in ($files | Sort-Object FullName)) {
-        $relative = $file.FullName.Substring($rootFull.Length).TrimStart('\', '/').Replace('\', '/')
-        $totalBytes += [int64]$file.Length
-        $records.Add("$relative|$($file.Length)")
     }
     if ($records.Count -lt 1) {
         throw "Private realistic source is empty."
     }
+
+    # Sort compact path+size records directly in .NET.  This preserves a deterministic
+    # shape contract without retaining heavyweight PowerShell FileInfo objects.
+    Assert-CleanupDeadline $DeadlineUtc
+    $records.Sort([StringComparer]::Ordinal)
     $sha = [Security.Cryptography.SHA256]::Create()
     try {
-        $payload = [Text.Encoding]::UTF8.GetBytes(($records -join "`n"))
-        $digest = $sha.ComputeHash($payload)
+        $newline = [byte[]]@(10)
+        for ($index = 0; $index -lt $records.Count; $index++) {
+            Assert-CleanupDeadline $DeadlineUtc
+            if ($index -gt 0) {
+                [void]$sha.TransformBlock($newline, 0, $newline.Length, $newline, 0)
+            }
+            $recordBytes = [Text.Encoding]::UTF8.GetBytes($records[$index])
+            [void]$sha.TransformBlock($recordBytes, 0, $recordBytes.Length, $recordBytes, 0)
+        }
+        [void]$sha.TransformFinalBlock([byte[]]@(), 0, 0)
+        $digest = $sha.Hash
+        Write-Host (
+            "Paid benchmark phase: phase={0} state=completed elapsed_seconds={1}" -f
+            $PhaseLabel,
+            [int][Math]::Floor($phaseTimer.Elapsed.TotalSeconds)
+        )
     }
     finally {
         $sha.Dispose()
+        $heartbeat.Stop()
+        $phaseTimer.Stop()
     }
     return [pscustomobject]@{
         sha256 = ([BitConverter]::ToString($digest)).Replace("-", "").ToLowerInvariant()
         file_count = $records.Count
+        entry_count = $entryCount
         total_bytes = $totalBytes
     }
 }
 
+function Clear-ReadOnlyAttribute {
+    param([string]$Path, [IO.FileAttributes]$Attributes)
+    if ($Attributes -band [IO.FileAttributes]::ReadOnly) {
+        $writable = [IO.FileAttributes]($Attributes -bxor [IO.FileAttributes]::ReadOnly)
+        [IO.File]::SetAttributes($Path, $writable)
+    }
+}
+
+function Remove-TreeWithoutFollowingReparsePoints {
+    param(
+        [string]$Root,
+        [string]$PreserveFile = "",
+        [DateTime]$DeadlineUtc = [DateTime]::MaxValue
+    )
+    Assert-CleanupDeadline $DeadlineUtc
+    $rootFull = Assert-RealDirectory $Root "run-owned cleanup root"
+    $pending = New-Object System.Collections.Generic.Stack[string]
+    $directories = New-Object System.Collections.Generic.List[string]
+    $pending.Push($rootFull)
+
+    while ($pending.Count -gt 0) {
+        Assert-CleanupDeadline $DeadlineUtc
+        $directory = $pending.Pop()
+        foreach ($entryPath in [IO.Directory]::EnumerateFileSystemEntries($directory)) {
+            Assert-CleanupDeadline $DeadlineUtc
+            if (
+                -not [string]::IsNullOrEmpty($PreserveFile) -and
+                $entryPath.Equals($PreserveFile, [StringComparison]::OrdinalIgnoreCase)
+            ) {
+                continue
+            }
+            $attributes = [IO.File]::GetAttributes($entryPath)
+            if ($attributes -band $ReparsePoint) {
+                throw "Run-owned cleanup tree contains a reparse point."
+            }
+            if ($attributes -band [IO.FileAttributes]::Directory) {
+                $directories.Add($entryPath)
+                $pending.Push($entryPath)
+            }
+            else {
+                Clear-ReadOnlyAttribute $entryPath $attributes
+                [IO.File]::Delete($entryPath)
+            }
+        }
+    }
+
+    for ($index = $directories.Count - 1; $index -ge 0; $index--) {
+        Assert-CleanupDeadline $DeadlineUtc
+        $directory = $directories[$index]
+        $attributes = [IO.File]::GetAttributes($directory)
+        if ($attributes -band $ReparsePoint) {
+            throw "Run-owned cleanup tree contains a reparse point."
+        }
+        Clear-ReadOnlyAttribute $directory $attributes
+        [IO.Directory]::Delete($directory, $false)
+    }
+
+    Assert-CleanupDeadline $DeadlineUtc
+    if (-not [string]::IsNullOrEmpty($PreserveFile)) {
+        $preservedAttributes = [IO.File]::GetAttributes($PreserveFile)
+        if (
+            ($preservedAttributes -band $ReparsePoint) -or
+            ($preservedAttributes -band [IO.FileAttributes]::Directory)
+        ) {
+            throw "Run-owned cleanup preserved file became unsafe."
+        }
+        Clear-ReadOnlyAttribute $PreserveFile $preservedAttributes
+        [IO.File]::Delete($PreserveFile)
+    }
+    Assert-CleanupDeadline $DeadlineUtc
+    [IO.Directory]::Delete($rootFull, $false)
+}
+
 function Remove-OwnedPreparedRun {
-    param([string]$RunRoot, [string]$RunnerTemp)
+    param(
+        [string]$RunRoot,
+        [string]$RunnerTemp,
+        [DateTime]$DeadlineUtc = [DateTime]::MaxValue
+    )
+    Assert-CleanupDeadline $DeadlineUtc
     if (-not (Test-Path -LiteralPath $RunRoot)) {
         return
     }
@@ -154,12 +616,228 @@ function Remove-OwnedPreparedRun {
     if (
         $markerItem.PSIsContainer -or
         ($markerItem.Attributes -band $ReparsePoint) -or
-        ((Get-Content -LiteralPath $marker -Raw).Trim() -ne $RunMarkerValue)
+        [int64]$markerItem.Length -gt $MaxRunMarkerBytes
     ) {
         throw "Private CF prepared run ownership marker is invalid."
     }
-    [void](Get-TreeFingerprint $run)
-    Remove-Item -LiteralPath $run -Recurse -Force -ErrorAction Stop
+    Assert-CleanupDeadline $DeadlineUtc
+    if (([IO.File]::ReadAllText($marker).Trim()) -ne $RunMarkerValue) {
+        throw "Private CF prepared run ownership marker is invalid."
+    }
+    Assert-CleanupDeadline $DeadlineUtc
+    Remove-TreeWithoutFollowingReparsePoints `
+        -Root $run `
+        -PreserveFile $marker `
+        -DeadlineUtc $DeadlineUtc
+}
+
+function Remove-RunOwnedLocalState {
+    param(
+        [string]$Path,
+        [string]$RunnerTemp,
+        [DateTime]$DeadlineUtc = [DateTime]::MaxValue
+    )
+    Assert-CleanupDeadline $DeadlineUtc
+    if (-not (Test-Path -LiteralPath $Path)) {
+        return
+    }
+    $full = Assert-ContainedPath $Path $RunnerTemp "private realistic local state"
+    $attributes = [IO.File]::GetAttributes($full)
+    if ($attributes -band $ReparsePoint) {
+        throw "Refusing to clean reparse-point private realistic state."
+    }
+    if ($attributes -band [IO.FileAttributes]::Directory) {
+        Remove-TreeWithoutFollowingReparsePoints -Root $full -DeadlineUtc $DeadlineUtc
+        return
+    }
+    Assert-CleanupDeadline $DeadlineUtc
+    Clear-ReadOnlyAttribute $full $attributes
+    [IO.File]::Delete($full)
+}
+
+function Get-RunOwnedFileLength {
+    param([string]$Path, [string]$RunnerTemp, [string]$Label)
+    if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) {
+        return [int64]0
+    }
+    $full = Assert-ContainedPath $Path $RunnerTemp $Label
+    $attributes = [IO.File]::GetAttributes($full)
+    if (
+        ($attributes -band $ReparsePoint) -or
+        ($attributes -band [IO.FileAttributes]::Directory)
+    ) {
+        throw "$Label is unsafe."
+    }
+    return [int64]([IO.FileInfo]::new($full).Length)
+}
+
+function ConvertTo-NativeArgument {
+    param([string]$Value)
+    if ($Value.Contains('"')) {
+        throw "Trusted candidate argument contains an unsupported quote."
+    }
+    if ($Value -match '\s') {
+        return '"' + $Value + '"'
+    }
+    return $Value
+}
+
+function Stop-OwnedProcessTree {
+    param(
+        [Diagnostics.Process]$Process,
+        [OnecAiProcessJob]$Job
+    )
+    if ($null -ne $Job) {
+        try {
+            $Job.Terminate()
+            return
+        }
+        catch {
+            # Fall through to taskkill while the root process is still alive.
+        }
+    }
+
+    $Process.Refresh()
+    if ($Process.HasExited) {
+        throw "Trusted candidate process-tree termination was not confirmed."
+    }
+    $taskkill = Join-Path $env:SystemRoot "System32\taskkill.exe"
+    if (-not (Test-Path -LiteralPath $taskkill -PathType Leaf)) {
+        throw "Trusted process-tree terminator is unavailable."
+    }
+    $killer = Start-Process `
+        -FilePath $taskkill `
+        -ArgumentList @("/PID", [string]$Process.Id, "/T", "/F") `
+        -PassThru `
+        -NoNewWindow
+    $treeKillFailed = $false
+    try {
+        if (-not $killer.WaitForExit(5000)) {
+            $treeKillFailed = $true
+            $killer.Kill()
+            [void]$killer.WaitForExit(5000)
+        }
+        elseif ($killer.ExitCode -ne 0) {
+            $treeKillFailed = $true
+        }
+        $Process.Refresh()
+        if (-not $Process.HasExited) {
+            $Process.Kill()
+            if (-not $Process.WaitForExit(5000)) {
+                throw "Trusted candidate process did not terminate."
+            }
+        }
+        if ($treeKillFailed) {
+            throw "Trusted candidate process-tree termination was not confirmed."
+        }
+    }
+    finally {
+        $killer.Dispose()
+    }
+}
+
+function Test-CandidateCaptureFailure {
+    param([Threading.Tasks.Task[]]$Tasks)
+    if ($null -eq $Tasks -or $Tasks.Count -eq 0) {
+        return $false
+    }
+    foreach ($task in $Tasks) {
+        if ($null -ne $task -and ($task.IsFaulted -or $task.IsCanceled)) {
+            return $true
+        }
+    }
+    return $false
+}
+
+function Complete-CandidateCaptures {
+    param([Threading.Tasks.Task[]]$Tasks)
+    if ($null -eq $Tasks -or $Tasks.Count -eq 0) {
+        return
+    }
+    try {
+        if (-not [Threading.Tasks.Task]::WaitAll($Tasks, 10000)) {
+            throw "Candidate output capture failed."
+        }
+    }
+    catch {
+        throw "Candidate output capture failed."
+    }
+}
+
+function Copy-FileTail {
+    param(
+        [string]$Source,
+        [IO.Stream]$Destination,
+        [int64]$MaxBytes
+    )
+    if ($MaxBytes -le 0 -or -not (Test-Path -LiteralPath $Source -PathType Leaf)) {
+        return
+    }
+    $sourceStream = [IO.File]::Open(
+        $Source,
+        [IO.FileMode]::Open,
+        [IO.FileAccess]::Read,
+        [IO.FileShare]::ReadWrite
+    )
+    try {
+        $bytesToCopy = [Math]::Min([int64]$sourceStream.Length, $MaxBytes)
+        if ($sourceStream.Length -gt $bytesToCopy) {
+            [void]$sourceStream.Seek(-$bytesToCopy, [IO.SeekOrigin]::End)
+        }
+        $buffer = New-Object byte[] 65536
+        $remaining = $bytesToCopy
+        while ($remaining -gt 0) {
+            $requested = [int][Math]::Min([int64]$buffer.Length, $remaining)
+            $read = $sourceStream.Read($buffer, 0, $requested)
+            if ($read -le 0) {
+                break
+            }
+            $Destination.Write($buffer, 0, $read)
+            $remaining -= $read
+        }
+    }
+    finally {
+        $sourceStream.Dispose()
+    }
+}
+
+function Write-BoundedCandidateLog {
+    param(
+        [string]$StdoutPath,
+        [string]$StderrPath,
+        [string]$Destination,
+        [string]$RunnerTemp,
+        [int64]$MaxBytes
+    )
+    if ($MaxBytes -lt 1024) {
+        throw "Trusted retained candidate log budget is too small."
+    }
+    [void](Get-RunOwnedFileLength $StdoutPath $RunnerTemp "private realistic candidate stdout")
+    [void](Get-RunOwnedFileLength $StderrPath $RunnerTemp "private realistic candidate stderr")
+    $stream = [IO.File]::Open(
+        $Destination,
+        [IO.FileMode]::CreateNew,
+        [IO.FileAccess]::Write,
+        [IO.FileShare]::None
+    )
+    try {
+        $perStream = [int64](($MaxBytes - 256) / 2)
+        foreach ($entry in @(
+            @("stdout", $StdoutPath),
+            @("stderr", $StderrPath)
+        )) {
+            $header = [Text.Encoding]::UTF8.GetBytes(
+                ("--- {0} tail (bounded) ---`n" -f [string]$entry[0])
+            )
+            $stream.Write($header, 0, $header.Length)
+            Copy-FileTail -Source ([string]$entry[1]) -Destination $stream -MaxBytes $perStream
+            $newline = [byte[]]@(10)
+            $stream.Write($newline, 0, 1)
+        }
+    }
+    finally {
+        $stream.Dispose()
+    }
 }
 
 function Get-SanitizedFailureCode {
@@ -167,6 +845,9 @@ function Get-SanitizedFailureCode {
     $message = ""
     if ($null -ne $Failure -and $null -ne $Failure.Exception) {
         $message = [string]$Failure.Exception.Message
+    }
+    if ($message -eq "Candidate realistic benchmark report exceeded trusted byte limit.") {
+        return "candidate-report-limit"
     }
     if ($FailureDiagnosticCodes.ContainsKey($message)) {
         return [string]$FailureDiagnosticCodes[$message]
@@ -349,16 +1030,24 @@ $infobasePath = Assert-ContainedPath ([string]$prepared.infobase_path) $runRoot 
 if (-not (Test-Path -LiteralPath (Join-Path $sourceRoot "Configuration.xml") -PathType Leaf)) {
     throw "Prepared source is not a hierarchical 1C configuration dump."
 }
+$cfItemBefore = Get-Item -LiteralPath $ExpectedCfPath -Force -ErrorAction Stop
+if ($cfItemBefore.PSIsContainer -or ($cfItemBefore.Attributes -band $ReparsePoint)) {
+    throw "Owner CF must be a real file."
+}
+$cfLengthBefore = [int64]$cfItemBefore.Length
 $currentCfHash = (Get-FileHash -LiteralPath $ExpectedCfPath -Algorithm SHA256).Hash.ToLowerInvariant()
 if ($currentCfHash -ne $cfHash) {
     throw "Owner CF changed after trusted preparation."
 }
-$sourceBefore = Get-TreeFingerprint $sourceRoot
+$sourceBefore = Get-TreeFingerprint $sourceRoot "source-fingerprint-before"
 
 $output = Join-Path $runnerTemp ("private-realistic-paid-{0}-{1}" -f $env:GITHUB_RUN_ID, $env:GITHUB_RUN_ATTEMPT)
 $localLog = Join-Path $runnerTemp ("private-realistic-local-{0}-{1}.log" -f $env:GITHUB_RUN_ID, $env:GITHUB_RUN_ATTEMPT)
+$localStdout = Join-Path $runnerTemp ("private-realistic-stdout-{0}-{1}.log" -f $env:GITHUB_RUN_ID, $env:GITHUB_RUN_ATTEMPT)
+$localStderr = Join-Path $runnerTemp ("private-realistic-stderr-{0}-{1}.log" -f $env:GITHUB_RUN_ID, $env:GITHUB_RUN_ATTEMPT)
 $readyFile = Join-Path $runnerTemp ("private-realistic-broker-{0}-{1}.json" -f $env:GITHUB_RUN_ID, $env:GITHUB_RUN_ATTEMPT)
-foreach ($path in @($output, $localLog, $readyFile)) {
+$candidateGate = Join-Path $runnerTemp ("private-realistic-candidate-gate-{0}-{1}.ready" -f $env:GITHUB_RUN_ID, $env:GITHUB_RUN_ATTEMPT)
+foreach ($path in @($output, $localLog, $localStdout, $localStderr, $readyFile, $candidateGate)) {
     if (Test-Path -LiteralPath $path) {
         throw "Refusing to reuse private realistic run state."
     }
@@ -449,35 +1138,204 @@ try {
     $env:ONEC_REALISTIC_CF_SHA256 = $cfHash
 
     $phase = "candidate-execution"
-    Push-Location $candidate
+    $candidateProcess = $null
+    $candidateJob = $null
+    $candidateJobAssigned = $false
+    $candidateError = $null
+    $captureQuota = $null
+    $captureTasks = [Threading.Tasks.Task[]]@()
     try {
-        $candidateStarted = $true
-        $previousErrorActionPreference = $ErrorActionPreference
         try {
-            $ErrorActionPreference = "Continue"
-            & python .\scripts\run-realistic-benchmark.py `
-                --config $config `
-                --source-checkout $sourceRoot `
-                --output $output `
-                --product-commit $ProductCommit `
-                --max-model-turns $MaxModelTurns `
-                --max-paid-input-tokens $MaxPaidInputTokens `
-                --max-paid-output-tokens $MaxPaidOutputTokens `
-                --input-token-allowance-per-call $InputTokenAllowancePerCall `
-                --output-token-allowance-per-call $OutputTokenAllowancePerCall `
-                --confirm-paid-live-run *> $localLog
-            $benchmarkExit = $LASTEXITCODE
-            $candidateCompleted = $true
+            $candidateJob = [OnecAiProcessJob]::new()
+        }
+        catch {
+            throw "Trusted candidate job ownership could not be established."
+        }
+        $candidateBootstrap = "import os,runpy,site,sys,time;gate=os.environ['ONEC_CANDIDATE_JOB_GATE'];deadline=time.monotonic()+30;exec('while not os.path.isfile(gate):\n if time.monotonic()>=deadline: raise TimeoutError()\n time.sleep(0.01)');site.main();sys.path.insert(0,os.getcwd());sys.argv=sys.argv[1:];runpy.run_path(sys.argv[0],run_name='__main__')"
+        $candidateArgs = @(
+            "-I",
+            "-S",
+            "-c", (ConvertTo-NativeArgument $candidateBootstrap),
+            (ConvertTo-NativeArgument ".\scripts\run-realistic-benchmark.py"),
+            "--config", (ConvertTo-NativeArgument $config),
+            "--source-checkout", (ConvertTo-NativeArgument $sourceRoot),
+            "--output", (ConvertTo-NativeArgument $output),
+            "--product-commit", (ConvertTo-NativeArgument $ProductCommit),
+            "--max-model-turns", [string]$MaxModelTurns,
+            "--max-paid-input-tokens", [string]$MaxPaidInputTokens,
+            "--max-paid-output-tokens", [string]$MaxPaidOutputTokens,
+            "--input-token-allowance-per-call", [string]$InputTokenAllowancePerCall,
+            "--output-token-allowance-per-call", [string]$OutputTokenAllowancePerCall,
+            "--confirm-paid-live-run"
+        )
+        $trustedStdout = Assert-ContainedPath `
+            $localStdout $runnerTemp "private realistic candidate stdout"
+        $trustedStderr = Assert-ContainedPath `
+            $localStderr $runnerTemp "private realistic candidate stderr"
+        $candidateStartInfo = [Diagnostics.ProcessStartInfo]::new()
+        $candidateStartInfo.FileName = "python"
+        $candidateStartInfo.Arguments = ($candidateArgs -join " ")
+        $candidateStartInfo.WorkingDirectory = $candidate
+        $candidateStartInfo.UseShellExecute = $false
+        $candidateStartInfo.RedirectStandardOutput = $true
+        $candidateStartInfo.RedirectStandardError = $true
+        $candidateStartInfo.CreateNoWindow = $true
+        $candidateProcess = [Diagnostics.Process]::new()
+        $candidateProcess.StartInfo = $candidateStartInfo
+        $previousCandidateJobGate = $env:ONEC_CANDIDATE_JOB_GATE
+        $env:ONEC_CANDIDATE_JOB_GATE = $candidateGate
+        try {
+            if (-not $candidateProcess.Start()) {
+                throw "Candidate realistic benchmark terminated unexpectedly."
+            }
+            $candidateStarted = $true
         }
         finally {
-            $ErrorActionPreference = $previousErrorActionPreference
+            $env:ONEC_CANDIDATE_JOB_GATE = $previousCandidateJobGate
+        }
+        try {
+            $candidateHandle = $candidateProcess.Handle
+        }
+        catch {
+            throw "Candidate realistic benchmark could not cache its native process handle."
+        }
+        if ($candidateHandle -eq [IntPtr]::Zero) {
+            throw "Candidate realistic benchmark returned an invalid native process handle."
+        }
+        try {
+            $candidateJob.Assign($candidateProcess)
+            $candidateJobAssigned = $true
+        }
+        catch {
+            throw "Trusted candidate job ownership could not be established."
+        }
+        $gateStream = [IO.File]::Open(
+            $candidateGate,
+            [IO.FileMode]::CreateNew,
+            [IO.FileAccess]::Write,
+            [IO.FileShare]::Read
+        )
+        try {
+            $gateBytes = [Text.Encoding]::ASCII.GetBytes("assigned")
+            $gateStream.Write($gateBytes, 0, $gateBytes.Length)
+        }
+        finally {
+            $gateStream.Dispose()
+        }
+        $captureQuota = [OnecAiBoundedOutputQuota]::new([int64]$MaxCandidateLiveLogBytes)
+        $stdoutCapture = [OnecAiBoundedStreamCapture]::Start(
+            $candidateProcess.StandardOutput.BaseStream,
+            $trustedStdout,
+            $captureQuota
+        )
+        $stderrCapture = [OnecAiBoundedStreamCapture]::Start(
+            $candidateProcess.StandardError.BaseStream,
+            $trustedStderr,
+            $captureQuota
+        )
+        $captureTasks = [Threading.Tasks.Task[]]@($stdoutCapture, $stderrCapture)
+
+        $candidateDeadline = [DateTime]::UtcNow.AddSeconds($CandidateTimeoutSeconds)
+        $candidateStartedAt = [DateTime]::UtcNow
+        $nextHeartbeat = $candidateStartedAt.AddSeconds($CandidateHeartbeatSeconds)
+        Write-Host "Paid benchmark heartbeat: phase=candidate-execution elapsed_seconds=0"
+
+        while (-not $candidateProcess.WaitForExit($CandidateLogPollMilliseconds)) {
+            $now = [DateTime]::UtcNow
+            if (Test-CandidateCaptureFailure $captureTasks) {
+                Stop-OwnedProcessTree -Process $candidateProcess -Job $candidateJob
+                throw "Candidate output capture failed."
+            }
+            if ($captureQuota.Exceeded) {
+                Stop-OwnedProcessTree -Process $candidateProcess -Job $candidateJob
+                throw "Candidate realistic benchmark log exceeded trusted byte limit."
+            }
+            if ($now -ge $candidateDeadline) {
+                Stop-OwnedProcessTree -Process $candidateProcess -Job $candidateJob
+                throw "Candidate realistic benchmark exceeded trusted wall-time limit."
+            }
+            if ($now -ge $nextHeartbeat) {
+                $elapsed = [int][Math]::Floor(($now - $candidateStartedAt).TotalSeconds)
+                Write-Host (
+                    "Paid benchmark heartbeat: phase=candidate-execution elapsed_seconds={0}" -f
+                    $elapsed
+                )
+                $nextHeartbeat = $now.AddSeconds($CandidateHeartbeatSeconds)
+            }
+        }
+        $candidateProcess.WaitForExit()
+        $benchmarkExit = $candidateProcess.ExitCode
+        $candidateCompleted = $true
+        try {
+            $candidateJob.Terminate()
+        }
+        catch {
+            throw "Trusted candidate process-tree termination was not confirmed."
+        }
+        Complete-CandidateCaptures $captureTasks
+        $captureTasks = [Threading.Tasks.Task[]]@()
+        if ($captureQuota.Exceeded) {
+            throw "Candidate realistic benchmark log exceeded trusted byte limit."
+        }
+        $stdoutBytes = Get-RunOwnedFileLength `
+            $localStdout $runnerTemp "private realistic candidate stdout"
+        $stderrBytes = Get-RunOwnedFileLength `
+            $localStderr $runnerTemp "private realistic candidate stderr"
+        if (($stdoutBytes + $stderrBytes) -gt $MaxCandidateLiveLogBytes) {
+            throw "Candidate realistic benchmark log exceeded trusted byte limit."
+        }
+    }
+    catch {
+        $candidateError = $_
+    }
+    finally {
+        if ($null -ne $candidateProcess) {
+            try {
+                if ($candidateJobAssigned) {
+                    Stop-OwnedProcessTree -Process $candidateProcess -Job $candidateJob
+                }
+                else {
+                    $candidateProcess.Refresh()
+                    if (-not $candidateProcess.HasExited) {
+                        Stop-OwnedProcessTree -Process $candidateProcess -Job $null
+                    }
+                }
+            }
+            catch {
+                if ($candidateStarted -or $null -eq $candidateError) {
+                    $candidateError = $_
+                }
+            }
+            try {
+                Complete-CandidateCaptures $captureTasks
+                $captureTasks = [Threading.Tasks.Task[]]@()
+            }
+            catch {
+                if ($null -eq $candidateError) {
+                    $candidateError = $_
+                }
+            }
+            $candidateProcess.Dispose()
+        }
+        if ($null -ne $candidateJob) {
+            $candidateJob.Dispose()
         }
 
-        if (Test-Path -LiteralPath $localLog -PathType Leaf) {
-            $trustedLocalLog = Assert-ContainedPath $localLog $runnerTemp "private realistic candidate log"
+        try {
+            Write-BoundedCandidateLog `
+                -StdoutPath $localStdout `
+                -StderrPath $localStderr `
+                -Destination $localLog `
+                -RunnerTemp $runnerTemp `
+                -MaxBytes $MaxRetainedCandidateLogBytes
+            $trustedLocalLog = Assert-ContainedPath `
+                $localLog $runnerTemp "private realistic candidate log"
             $logItem = Get-Item -LiteralPath $trustedLocalLog -Force -ErrorAction Stop
             if ($logItem.PSIsContainer -or ($logItem.Attributes -band $ReparsePoint)) {
                 throw "Candidate local log is unsafe."
+            }
+            if ([int64]$logItem.Length -gt $MaxRetainedCandidateLogBytes) {
+                throw "Candidate retained log exceeds trusted byte limit."
             }
             $retainedLog = Assert-ContainedPath `
                 (Join-Path $evidence "candidate-raw.log") `
@@ -488,9 +1346,12 @@ try {
             }
             Copy-Item -LiteralPath $trustedLocalLog -Destination $retainedLog -ErrorAction Stop
         }
-    }
-    finally {
-        Pop-Location
+        catch {
+            if ($null -eq $candidateError) {
+                $candidateError = $_
+            }
+        }
+
         $env:OPENAI_API_KEY = $null
         $env:DEEPSEEK_API_KEY = $null
         $env:ONEC_PAID_MODEL_BROKER_URL = $null
@@ -498,17 +1359,32 @@ try {
         $env:ONEC_REALISTIC_SOURCE_PROFILE = $null
         $env:ONEC_REALISTIC_CF_SHA256 = $null
     }
+    if ($null -ne $candidateError) {
+        throw $candidateError.Exception
+    }
 
     $phase = "broker-budget-read"
-    $proxyState = Invoke-RestMethod `
-        -Uri "$brokerUrl/__budget" `
-        -Method Get `
-        -Headers @{ Authorization = "Bearer $brokerToken" }
+    try {
+        $proxyState = Invoke-RestMethod `
+            -Uri "$brokerUrl/__budget" `
+            -Method Get `
+            -Headers @{ Authorization = "Bearer $brokerToken" } `
+            -TimeoutSec $BrokerRequestTimeoutSeconds
+    }
+    catch {
+        throw "Trusted paid-budget broker budget read failed."
+    }
 
     $phase = "candidate-report-validation"
     $reportPath = Join-Path $output "realistic-benchmark.json"
     if (-not (Test-Path -LiteralPath $reportPath -PathType Leaf)) {
         throw "Candidate realistic benchmark did not produce its machine report."
+    }
+    $outputRoot = Assert-RealDirectory $output "candidate realistic output"
+    $reportBytes = Get-RunOwnedFileLength `
+        $reportPath $outputRoot "candidate realistic machine report"
+    if ($reportBytes -gt $MaxCandidateReportBytes) {
+        throw "Candidate realistic benchmark report exceeded trusted byte limit."
     }
     $report = Get-Content -LiteralPath $reportPath -Raw | ConvertFrom-Json
     if ([string]$report.product_commit -ne $ProductCommit) {
@@ -610,6 +1486,7 @@ catch {
     $failurePhase = $phase
 }
 finally {
+    $integrityDeadlineUtc = [DateTime]::UtcNow.AddSeconds($IntegrityTimeoutSeconds)
     if ($null -ne $broker) {
         try {
             $process = Get-Process -Id $broker.Id -ErrorAction SilentlyContinue
@@ -617,8 +1494,12 @@ finally {
                 $null -ne $process -and
                 $process.StartTime.ToUniversalTime().Ticks -eq $brokerStartedTicks
             ) {
+                Assert-CleanupDeadline $integrityDeadlineUtc
                 Stop-Process -Id $process.Id -Force
-                Wait-Process -Id $process.Id -ErrorAction SilentlyContinue
+                if (-not $process.WaitForExit($BrokerShutdownTimeoutMilliseconds)) {
+                    throw "Trusted paid-budget broker did not terminate during cleanup."
+                }
+                Assert-CleanupDeadline $integrityDeadlineUtc
             }
         }
         catch {
@@ -627,35 +1508,52 @@ finally {
         $broker.Dispose()
     }
     try {
-        if (Test-Path -LiteralPath $sourceRoot) {
-            $sourceAfter = Get-TreeFingerprint $sourceRoot
-            if (
-                $sourceAfter.sha256 -ne $sourceBefore.sha256 -or
-                $sourceAfter.file_count -ne $sourceBefore.file_count -or
-                $sourceAfter.total_bytes -ne $sourceBefore.total_bytes
-            ) {
-                throw "Candidate changed the trusted prepared source."
-            }
+        if (-not (Test-Path -LiteralPath $sourceRoot -PathType Container)) {
+            throw "Candidate changed the trusted prepared source."
         }
-        $finalCfHash = (Get-FileHash -LiteralPath $ExpectedCfPath -Algorithm SHA256).Hash.ToLowerInvariant()
+        $sourceAfter = Get-TreeFingerprint `
+            -Root $sourceRoot `
+            -PhaseLabel "source-fingerprint-after" `
+            -MaxEntries ([int64]$sourceBefore.entry_count) `
+            -MaxTotalBytes ([int64]$sourceBefore.total_bytes) `
+            -DeadlineUtc $integrityDeadlineUtc
+        if (
+            $sourceAfter.sha256 -ne $sourceBefore.sha256 -or
+            $sourceAfter.file_count -ne $sourceBefore.file_count -or
+            $sourceAfter.total_bytes -ne $sourceBefore.total_bytes
+        ) {
+            throw "Candidate changed the trusted prepared source."
+        }
+        Assert-CleanupDeadline $integrityDeadlineUtc
+        $finalCfItem = Get-Item -LiteralPath $ExpectedCfPath -Force -ErrorAction Stop
+        if (
+            $finalCfItem.PSIsContainer -or
+            ($finalCfItem.Attributes -band $ReparsePoint) -or
+            [int64]$finalCfItem.Length -ne $cfLengthBefore
+        ) {
+            throw "Owner CF changed during candidate execution."
+        }
+        $finalCfHash = Get-DeadlineBoundedFileSha256 `
+            -Path $ExpectedCfPath `
+            -DeadlineUtc $integrityDeadlineUtc
         if ($finalCfHash -ne $cfHash) {
             throw "Owner CF changed during candidate execution."
         }
-        Remove-OwnedPreparedRun $runRoot $runnerTemp
     }
     catch {
         if ($null -eq $cleanupFailure) { $cleanupFailure = $_ }
     }
-    foreach ($localPath in @($output, $localLog, $readyFile)) {
+
+    $cleanupDeadlineUtc = [DateTime]::UtcNow.AddSeconds($CleanupTimeoutSeconds)
+    try {
+        Remove-OwnedPreparedRun -RunRoot $runRoot -RunnerTemp $runnerTemp -DeadlineUtc $cleanupDeadlineUtc
+    }
+    catch {
+        if ($null -eq $cleanupFailure) { $cleanupFailure = $_ }
+    }
+    foreach ($localPath in @($output, $localLog, $localStdout, $localStderr, $readyFile, $candidateGate)) {
         try {
-            if (Test-Path -LiteralPath $localPath) {
-                $fullLocal = Assert-ContainedPath $localPath $runnerTemp "private realistic local state"
-                $item = Get-Item -LiteralPath $fullLocal -Force
-                if ($item.Attributes -band $ReparsePoint) {
-                    throw "Refusing to clean reparse-point private realistic state."
-                }
-                Remove-Item -LiteralPath $fullLocal -Recurse -Force -ErrorAction Stop
-            }
+            Remove-RunOwnedLocalState -Path $localPath -RunnerTemp $runnerTemp -DeadlineUtc $cleanupDeadlineUtc
         }
         catch {
             if ($null -eq $cleanupFailure) { $cleanupFailure = $_ }
