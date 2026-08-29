@@ -32,7 +32,7 @@ def test_paid_source_shape_is_compared_before_and_after_candidate() -> None:
     candidate = text.index("run-realistic-benchmark.py")
     after = text.index("$sourceAfter = Get-TreeFingerprint $sourceRoot")
     assert before < candidate < after
-    assert '-not (Test-Path -LiteralPath $sourceRoot -PathType Container)' in text
+    assert "-not (Test-Path -LiteralPath $sourceRoot -PathType Container)" in text
     assert 'throw "Candidate changed the trusted prepared source."' in text
     assert "$sourceAfter.sha256 -ne $sourceBefore.sha256" in text
     assert "$sourceAfter.file_count -ne $sourceBefore.file_count" in text

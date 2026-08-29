@@ -22,8 +22,8 @@ def test_candidate_process_has_trusted_watchdog_heartbeat_and_live_log_cap() -> 
     assert "$CandidateHeartbeatSeconds = 60" in runner
     assert "$MaxCandidateLiveLogBytes = 64 * 1024 * 1024" in runner
     assert "Start-Process `" in runner
-    assert '-RedirectStandardOutput $localStdout' in runner
-    assert '-RedirectStandardError $localStderr' in runner
+    assert "-RedirectStandardOutput $localStdout" in runner
+    assert "-RedirectStandardError $localStderr" in runner
     assert "$candidateHandle = $candidateProcess.Handle" in runner
     assert "$candidateHandle -eq [IntPtr]::Zero" in runner
     assert "$candidateProcess.WaitForExit($CandidateLogPollMilliseconds)" in runner
@@ -49,7 +49,7 @@ def test_candidate_raw_log_is_bounded_and_copied_before_runner_local_cleanup() -
     assert bounded < copy < cleanup
     assert "$MaxRetainedCandidateLogBytes = 4 * 1024 * 1024" in runner
     assert 'Join-Path $evidence "candidate-raw.log"' in runner
-    assert 'Assert-ContainedPath `' in runner
+    assert "Assert-ContainedPath `" in runner
     assert '$localLog $runnerTemp "private realistic candidate log"' in runner
     assert "$logItem.PSIsContainer -or ($logItem.Attributes -band $ReparsePoint)" in runner
     assert 'throw "Refusing to overwrite retained private candidate log."' in runner
