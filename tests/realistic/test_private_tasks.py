@@ -62,7 +62,7 @@ def _source(tmp_path: Path) -> Path:
     )
     _write(
         root / "Documents" / "Order" / "Ext" / "ObjectModule.bsl",
-        """Процедура ПроверитьЗаказ(Сумма) Экспорт
+        """Процедура ПооверитьЗаказ(Сумма) Экспорт
     Если Сумма > 0 Тогда
         Сообщить("OK");
     КонецЕсли;
@@ -127,6 +127,33 @@ def test_prepared_source_reuses_one_tree_walk_for_hot_path(
 
     assert walked == [source.resolve()]
     assert seeded_value != pristine[first["target_path"]]
+
+
+def test_task_derivation_streams_each_indexed_candidate_file_once(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    source = _source(tmp_path)
+    prepared = prepare_source(source)
+    assert all(hasattr(entry, "path") and hasattr(entry, "size") for entry in prepared.modules)
+    assert all(hasattr(entry, "path") and hasattr(entry, "size") for entry in prepared.metadata)
+
+    real_read = private_tasks_module._read_source_text
+    reads: list[Path] = []
+
+    def counted_read(path: Path) -> str:
+        reads.append(path)
+        return real_read(path)
+
+    monkeypatch.setattr(private_tasks_module, "_read_source_text", counted_read)
+
+    tasks = derive_tasks(prepared)
+
+    assert len(tasks) == 5
+    expected = [entry.path for entry in prepared.modules]
+    # Metadata derivation stops at the first usable synonym candidate by design.
+    expected.extend(entry.path for entry in prepared.metadata[:1])
+    assert reads == expected
 
 
 def test_each_derived_task_is_seeded_in_fresh_copy_without_mutating_source(

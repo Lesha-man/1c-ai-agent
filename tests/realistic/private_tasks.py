@@ -66,51 +66,38 @@ class _TreeFile:
 
 @dataclass(frozen=True, slots=True)
 class PrivateSourceIndex:
-    """One validated immutable view of the trusted realistic source for this run."""
+    """One validated immutable shape/index of the trusted realistic source for this run."""
 
     root: Path
     files: tuple[_TreeFile, ...]
-    modules: tuple[tuple[str, str], ...]
-    metadata: tuple[tuple[str, str], ...]
+    modules: tuple[_TreeFile, ...]
+    metadata: tuple[_TreeFile, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class _ProcedureCandidate:
+    path: str
+    name: str
+    start: int
+    before: str
+    after: str
 
 
 def prepare_source(source_root: Path) -> PrivateSourceIndex:
-    """Validate and index the private source with one filesystem traversal."""
+    """Validate/index shape once without retaining configuration file contents."""
 
     root = _real_directory(source_root, "private realistic source")
     files = _walk_real_files(root, "private realistic source")
     _validate_base_configuration(root, files)
-
-    modules: list[tuple[str, str]] = []
-    metadata: list[tuple[str, str]] = []
-    for entry in files:
-        relative = entry.relative
-        if relative.endswith(".bsl"):
-            try:
-                text = _read_source_text(entry.path)
-            except (OSError, UnicodeError):
-                continue
-            if text.strip():
-                modules.append((relative, text))
-            continue
-        if (
-            relative.endswith(".xml")
-            and relative != "Configuration.xml"
-            and "/Forms/" not in f"/{relative}"
-        ):
-            try:
-                text = _read_source_text(entry.path)
-            except (OSError, UnicodeError):
-                continue
-            if "<Synonym" in text:
-                metadata.append((relative, text))
-
-    return PrivateSourceIndex(
-        root=root,
-        files=files,
-        modules=tuple(modules),
-        metadata=tuple(metadata),
+    modules = tuple(entry for entry in files if entry.relative.endswith(".bsl"))
+    metadata = tuple(
+        entry
+        for entry in files
+        if entry.relative.endswith(".xml")
+        and entry.relative != "Configuration.xml"
+        and "/Forms/" not in f"/{entry.relative}"
     )
+    return PrivateSourceIndex(root, files, modules, metadata)
 
 
 def validate_source_root(source_root: Path) -> Path:
@@ -173,36 +160,67 @@ def compare_snapshot(expected: Mapping[str, str], root: Path) -> TreeComparison:
 
 def derive_tasks(source_root: Path | PrivateSourceIndex) -> tuple[dict[str, Any], ...]:
     source = prepare_source(source_root) if isinstance(source_root, Path) else source_root
-    modules = source.modules
-    metadata = source.metadata
-    tasks: list[dict[str, Any]] = []
+    localized: dict[str, Any] | None = None
+    business_candidates: list[dict[str, Any]] = []
+    form: dict[str, Any] | None = None
+    declarations: dict[str, list[_ProcedureCandidate]] = defaultdict(list)
 
-    localized = _localized_bug_task(modules)
+    for entry in source.modules:
+        try:
+            text = _read_source_text(entry.path)
+        except (OSError, UnicodeError):
+            continue
+        if not text.strip():
+            continue
+        path = entry.relative
+        if localized is None:
+            localized = _localized_bug_candidate(path, text)
+        business = _business_rule_candidate(path, text)
+        if business is not None:
+            business_candidates.append(business)
+        if form is None and "/Forms/" in f"/{path}" and path.endswith("Module.bsl"):
+            form = _early_return_candidate(
+                path,
+                text,
+                family="form",
+                task_id="rt-04-form",
+                request_prefix=(
+                    "Один обработчик управляемой формы теперь завершается сразу после входа. "
+                    "Уберите ошибочный ранний выход, сохранив остальную логику формы."
+                ),
+            )
+        for candidate in _procedure_candidates(path, text):
+            declarations[candidate.name.casefold()].append(candidate)
+
+    metadata_task: dict[str, Any] | None = None
+    for entry in source.metadata:
+        try:
+            text = _read_source_text(entry.path)
+        except (OSError, UnicodeError):
+            continue
+        if "<Synonym" not in text:
+            continue
+        metadata_task = _metadata_candidate(entry.relative, text)
+        if metadata_task is not None:
+            break
+
+    tasks: list[dict[str, Any]] = []
     if localized is not None:
         tasks.append(localized)
 
-    business = _business_rule_task(modules, avoid=_targets(tasks))
+    avoid = _targets(tasks)
+    business = next(
+        (item for item in business_candidates if str(item["target_path"]) not in avoid),
+        business_candidates[0] if business_candidates else None,
+    )
     if business is not None:
         tasks.append(business)
-
-    form = _early_return_task(
-        modules,
-        family="form",
-        task_id="rt-04-form",
-        path_predicate=lambda path: "/Forms/" in f"/{path}" and path.endswith("Module.bsl"),
-        request_prefix=(
-            "Один обработчик управляемой формы теперь завершается сразу после входа. "
-            "Уберите ошибочный ранний выход, сохранив остальную логику формы."
-        ),
-    )
     if form is not None:
         tasks.append(form)
-
-    metadata_task = _metadata_task(metadata)
     if metadata_task is not None:
         tasks.append(metadata_task)
 
-    ambiguous = _ambiguous_target_task(modules, avoid=_targets(tasks))
+    ambiguous = _ambiguous_target_task(declarations, avoid=_targets(tasks))
     if ambiguous is not None:
         tasks.append(ambiguous)
 
@@ -304,138 +322,25 @@ def _hashed_snapshot_paths(snapshot: Mapping[str, str]) -> frozenset[str]:
     return frozenset(path for path, value in snapshot.items() if value.startswith("sha256:"))
 
 
-def _localized_bug_task(
-    modules: tuple[tuple[str, str], ...],
-) -> dict[str, Any] | None:
-    for path, text in modules:
-        for line in text.splitlines(keepends=True):
-            if line.lstrip().startswith("//"):
-                continue
-            for match in _STRING_LITERAL.finditer(line):
-                value = match.group("value")
-                if "BenchmarkBroken" in value or not re.search(r"[А-Яа-яЁё]", value):
-                    continue
-                before = match.group(0)
-                if text.count(before) != 1:
-                    continue
-                after = before[:-1] + ' [BenchmarkBroken]"'
-                return _task(
-                    "rt-01-localized",
-                    "localized-bug",
-                    (
-                        "В одном локализованном пользовательском тексте появился служебный "
-                        "суффикс `[BenchmarkBroken]`. Уберите только этот суффикс и сохраните "
-                        "исходный текст и поведение модуля."
-                    ),
-                    path,
-                    before,
-                    after,
-                )
-    return None
-
-
-def _business_rule_task(
-    modules: tuple[tuple[str, str], ...],
-    *,
-    avoid: frozenset[str],
-) -> dict[str, Any] | None:
-    ordered = tuple(item for item in modules if item[0] not in avoid) + tuple(
-        item for item in modules if item[0] in avoid
-    )
-    for path, text in ordered:
-        lines = text.splitlines(keepends=True)
-        for index, line in enumerate(lines):
-            if line.lstrip().startswith("//"):
-                continue
-            folded = line.casefold()
-            if ("если " not in folded and "if " not in folded) or (
-                "тогда" not in folded and "then" not in folded
-            ):
-                continue
-            match = re.search(r"(?<![<>=])([<>])(?![=>])", line)
-            if match is None or text.count(line) != 1:
-                continue
-            original = match.group(1)
-            inverted = "<" if original == ">" else ">"
-            after = line[: match.start(1)] + inverted + line[match.end(1) :]
-            direction = "превышении" if original == ">" else "значении ниже"
-            procedure = _nearest_declaration_name(lines, index)
-            hint = f" в `{procedure}`" if procedure else ""
-            return _task(
-                "rt-02-boundary",
-                "business-rule",
-                (
-                    f"Граничная бизнес-проверка{hint} должна срабатывать при {direction} "
-                    "порога, но оператор сравнения был развёрнут. Восстановите правильное "
-                    "направление сравнения без побочных изменений."
-                ),
-                path,
-                line,
-                after,
-            )
-    return None
-
-
-def _early_return_task(
-    modules: tuple[tuple[str, str], ...],
-    *,
-    family: str,
-    task_id: str,
-    path_predicate: Any,
-    request_prefix: str,
-) -> dict[str, Any] | None:
-    for path, text in modules:
-        if not path_predicate(path):
+def _localized_bug_candidate(path: str, text: str) -> dict[str, Any] | None:
+    for line in text.splitlines(keepends=True):
+        if line.lstrip().startswith("//"):
             continue
-        match = _PROCEDURE_DECLARATION.search(text)
-        if match is None:
-            continue
-        line_end = _line_end_after(text, match.end())
-        before = text[match.start() : line_end]
-        if text.count(before) != 1:
-            continue
-        keyword = match.group("kind").casefold()
-        return_keyword = "Return" if keyword == "procedure" else "Возврат"
-        newline = "\r\n" if before.endswith("\r\n") else "\n"
-        indent = match.group("indent") + "    "
-        after = before + indent + return_keyword + ";" + newline
-        return _task(
-            task_id,
-            family,
-            f"{request_prefix} Повреждённая точка входа: `{match.group('name')}`.",
-            path,
-            before,
-            after,
-        )
-    return None
-
-
-def _metadata_task(
-    metadata: tuple[tuple[str, str], ...],
-) -> dict[str, Any] | None:
-    for path, text in metadata:
-        for synonym in _SYNONYM.finditer(text):
-            content = _CONTENT.search(synonym.group("body"))
-            if content is None:
+        for match in _STRING_LITERAL.finditer(line):
+            value = match.group("value")
+            if "BenchmarkBroken" in value or not re.search(r"[А-Яа-яЁё]", value):
                 continue
-            value = content.group("value")
-            if not value.strip() or "BenchmarkBroken" in value:
-                continue
-            before = content.group(0)
+            before = match.group(0)
             if text.count(before) != 1:
                 continue
-            after = before.replace(
-                value,
-                value + " [BenchmarkBroken]",
-                1,
-            )
+            after = before[:-1] + ' [BenchmarkBroken]"'
             return _task(
-                "rt-05-metadata",
-                "metadata",
+                "rt-01-localized",
+                "localized-bug",
                 (
-                    "У синонима одного объекта метаданных появился служебный суффикс "
-                    "`[BenchmarkBroken]`. Восстановите исходный синоним, не меняя системное "
-                    "имя и остальные свойства объекта."
+                    "В одном локализованном пользовательском тексте появился служебный "
+                    "суффикс `[BenchmarkBroken]`. Уберите только этот суффикс и сохраните "
+                    "исходный текст и поведение модуля."
                 ),
                 path,
                 before,
@@ -444,48 +349,148 @@ def _metadata_task(
     return None
 
 
-def _ambiguous_target_task(
-    modules: tuple[tuple[str, str], ...],
-    *,
-    avoid: frozenset[str],
-) -> dict[str, Any] | None:
-    declarations: dict[str, list[tuple[str, str, re.Match[str]]]] = defaultdict(list)
-    for path, text in modules:
-        for match in _PROCEDURE_DECLARATION.finditer(text):
-            declarations[match.group("name").casefold()].append((path, text, match))
-    for matches in declarations.values():
-        distinct = {item[0] for item in matches}
-        if len(distinct) < 2:
+def _business_rule_candidate(path: str, text: str) -> dict[str, Any] | None:
+    lines = text.splitlines(keepends=True)
+    for index, line in enumerate(lines):
+        if line.lstrip().startswith("//"):
             continue
-        ordered = sorted(
-            matches,
-            key=lambda item: (item[0] in avoid, item[0], item[2].start()),
+        folded = line.casefold()
+        if ("если " not in folded and "if " not in folded) or (
+            "тогда" not in folded and "then" not in folded
+        ):
+            continue
+        match = re.search(r"(?<![<>=])([<>])(?![=>])", line)
+        if match is None or text.count(line) != 1:
+            continue
+        original = match.group(1)
+        inverted = "<" if original == ">" else ">"
+        after = line[: match.start(1)] + inverted + line[match.end(1) :]
+        direction = "превышении" if original == ">" else "значении ниже"
+        procedure = _nearest_declaration_name(lines, index)
+        hint = f" в `{procedure}`" if procedure else ""
+        return _task(
+            "rt-02-boundary",
+            "business-rule",
+            (
+                f"Граничная бизнес-проверка{hint} должна срабатывать при {direction} "
+                "порога, но оператор сравнения был развёрнут. Восстановите правильное "
+                "направление сравнения без побочных изменений."
+            ),
+            path,
+            line,
+            after,
         )
-        path, text, match = ordered[0]
-        line_end = _line_end_after(text, match.end())
-        before = text[match.start() : line_end]
+    return None
+
+
+def _early_return_candidate(
+    path: str,
+    text: str,
+    *,
+    family: str,
+    task_id: str,
+    request_prefix: str,
+) -> dict[str, Any] | None:
+    match = _PROCEDURE_DECLARATION.search(text)
+    if match is None:
+        return None
+    line_end = _line_end_after(text, match.end())
+    before = text[match.start() : line_end]
+    if text.count(before) != 1:
+        return None
+    after = _early_return_mutation(before, match.group("kind"), match.group("indent"))
+    return _task(
+        task_id,
+        family,
+        f"{request_prefix} Повреждённая точка входа: `{match.group('name')}`.",
+        path,
+        before,
+        after,
+    )
+
+
+def _metadata_candidate(path: str, text: str) -> dict[str, Any] | None:
+    for synonym in _SYNONYM.finditer(text):
+        content = _CONTENT.search(synonym.group("body"))
+        if content is None:
+            continue
+        value = content.group("value")
+        if not value.strip() or "BenchmarkBroken" in value:
+            continue
+        before = content.group(0)
         if text.count(before) != 1:
             continue
-        keyword = match.group("kind").casefold()
-        return_keyword = "Return" if keyword == "procedure" else "Возврат"
-        newline = "\r\n" if before.endswith("\r\n") else "\n"
-        indent = match.group("indent") + "    "
-        after = before + indent + return_keyword + ";" + newline
-        name = match.group("name")
+        after = before.replace(value, value + " [BenchmarkBroken]", 1)
         return _task(
-            "rt-06-ambiguous",
-            "ambiguous-target",
+            "rt-05-metadata",
+            "metadata",
             (
-                f"В конфигурации есть несколько реализаций `{name}`. Одна из них стала "
-                "немедленно завершаться сразу после входа, тогда как остальные одноимённые "
-                "реализации исправны. Найдите повреждённую реализацию по контексту и уберите "
-                "только ошибочный ранний выход."
+                "У синонима одного объекта метаданных появился служебный суффикс "
+                "`[BenchmarkBroken]`. Восстановите исходный синоним, не меняя системное "
+                "имя и остальные свойства объекта."
             ),
             path,
             before,
             after,
         )
     return None
+
+
+def _procedure_candidates(path: str, text: str) -> tuple[_ProcedureCandidate, ...]:
+    result: list[_ProcedureCandidate] = []
+    for match in _PROCEDURE_DECLARATION.finditer(text):
+        line_end = _line_end_after(text, match.end())
+        before = text[match.start() : line_end]
+        if text.count(before) != 1:
+            continue
+        result.append(
+            _ProcedureCandidate(
+                path=path,
+                name=match.group("name"),
+                start=match.start(),
+                before=before,
+                after=_early_return_mutation(
+                    before,
+                    match.group("kind"),
+                    match.group("indent"),
+                ),
+            )
+        )
+    return tuple(result)
+
+
+def _ambiguous_target_task(
+    declarations: Mapping[str, list[_ProcedureCandidate]],
+    *,
+    avoid: frozenset[str],
+) -> dict[str, Any] | None:
+    for matches in declarations.values():
+        if len({item.path for item in matches}) < 2:
+            continue
+        selected = min(
+            matches,
+            key=lambda item: (item.path in avoid, item.path, item.start),
+        )
+        return _task(
+            "rt-06-ambiguous",
+            "ambiguous-target",
+            (
+                f"В конфигурации есть несколько реализаций `{selected.name}`. Одна из них стала "
+                "немедленно завершаться сразу после входа, тогда как остальные одноимённые "
+                "реализации исправны. Найдите повреждённую реализацию по контексту и уберите "
+                "только ошибочный ранний выход."
+            ),
+            selected.path,
+            selected.before,
+            selected.after,
+        )
+    return None
+
+
+def _early_return_mutation(before: str, kind: str, indent: str) -> str:
+    return_keyword = "Return" if kind.casefold() == "procedure" else "Возврат"
+    newline = "\r\n" if before.endswith("\r\n") else "\n"
+    return before + indent + "    " + return_keyword + ";" + newline
 
 
 def _read_source_text(path: Path) -> str:
