@@ -185,7 +185,11 @@ class DisposableOneCEnvironment:
         try:
             run.mkdir()
             (run / _MARKER).write_text(_MARKER_VALUE, encoding="ascii")
-            _copy_tree_fast(baseline, self.infobase_path)
+            _copy_tree_fast(
+                baseline,
+                self.infobase_path,
+                timeout_seconds=controls.timeout_seconds,
+            )
             copied = self.infobase_path / "1Cv8.1CD"
             if not copied.is_file() or copied.is_symlink():
                 raise DisposableOneCError("baseline clone did not materialize 1Cv8.1CD")
@@ -451,7 +455,12 @@ class DisposableOneCEnvironment:
         shutil.rmtree(run)
 
 
-def _copy_tree_fast(source: Path, destination: Path) -> None:
+def _copy_tree_fast(
+    source: Path,
+    destination: Path,
+    *,
+    timeout_seconds: float | None = None,
+) -> None:
     robocopy = shutil.which("robocopy") if os.name == "nt" else None
     if robocopy is None:
         shutil.copytree(source, destination, symlinks=False)
@@ -476,6 +485,7 @@ def _copy_tree_fast(source: Path, destination: Path) -> None:
         capture_output=True,
         text=True,
         check=False,
+        timeout=timeout_seconds,
     )
     if completed.returncode > 7:
         raise OSError(f"robocopy failed with exit code {completed.returncode}")

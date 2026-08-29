@@ -25,10 +25,12 @@ def test_realistic_runner_reuses_one_prepared_source_index() -> None:
     assert "seeded = snapshot_tree(workspace_root" not in text
 
 
-def test_baseline_infobase_clone_uses_multithreaded_robocopy_on_windows() -> None:
+def test_baseline_infobase_clone_uses_multithreaded_bounded_robocopy_on_windows() -> None:
     text = (ROOT / "integrations" / "disposable_onec.py").read_text(encoding="utf-8")
 
-    assert "_copy_tree_fast(baseline, self.infobase_path)" in text
+    assert "_copy_tree_fast(" in text
+    assert "timeout_seconds=controls.timeout_seconds" in text
     assert 'shutil.which("robocopy") if os.name == "nt" else None' in text
     assert '"/MT:16"' in text
+    assert "timeout=timeout_seconds" in text
     assert "if completed.returncode > 7:" in text

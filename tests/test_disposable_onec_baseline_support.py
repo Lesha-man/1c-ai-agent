@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+import shutil
 from pathlib import Path
 
 import pytest
 
+from integrations import disposable_onec as disposable_onec_module
 from integrations.disposable_onec import (
     DisposableOneCEnvironment,
     DisposableOneCError,
@@ -76,6 +78,37 @@ async def test_baseline_clone_disables_support_before_ready(tmp_path: Path) -> N
     )
     assert (baseline / "1Cv8.1CD").read_bytes() == b"trusted-baseline"
     assert (environment.infobase_path / "1Cv8.1CD").read_bytes() == b"trusted-baseline"
+
+
+@pytest.mark.asyncio
+async def test_baseline_clone_forwards_operation_timeout_to_copy(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    settings = _settings(tmp_path)
+    baseline = _baseline(tmp_path)
+    runner = _Runner()
+    environment = DisposableOneCEnvironment(settings, runner=runner)
+    observed: list[float | None] = []
+
+    def observed_copy(
+        source: Path,
+        destination: Path,
+        *,
+        timeout_seconds: float | None = None,
+    ) -> None:
+        observed.append(timeout_seconds)
+        shutil.copytree(source, destination, symlinks=False)
+
+    monkeypatch.setattr(disposable_onec_module, "_copy_tree_fast", observed_copy)
+
+    created = await environment.clone_from_baseline(
+        baseline,
+        OperationControls(timeout_seconds=17.5),
+    )
+
+    assert created is True
+    assert observed == [17.5]
 
 
 @pytest.mark.asyncio
