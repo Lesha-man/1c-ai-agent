@@ -30,6 +30,9 @@ $MaxCandidateLiveLogBytes = 64 * 1024 * 1024
 $MaxRetainedCandidateLogBytes = 4 * 1024 * 1024
 $BrokerRequestTimeoutSeconds = 10
 $CleanupTimeoutSeconds = 300
+$MaxCandidateReportBytes = 4 * 1024 * 1024
+$MaxRunMarkerBytes = 128
+$BrokerShutdownTimeoutMilliseconds = 5000
 
 Add-Type -TypeDefinition @'
 using System;
@@ -414,8 +417,12 @@ function Remove-OwnedPreparedRun {
     if (
         $markerItem.PSIsContainer -or
         ($markerItem.Attributes -band $ReparsePoint) -or
-        ((Get-Content -LiteralPath $marker -Raw).Trim() -ne $RunMarkerValue)
+        [int64]$markerItem.Length -gt $MaxRunMarkerBytes
     ) {
+        throw "Private CF prepared run ownership marker is invalid."
+    }
+    Assert-CleanupDeadline $DeadlineUtc
+    if (([IO.File]::ReadAllText($marker).Trim()) -ne $RunMarkerValue) {
         throw "Private CF prepared run ownership marker is invalid."
     }
     Assert-CleanupDeadline $DeadlineUtc
@@ -808,6 +815,11 @@ $infobasePath = Assert-ContainedPath ([string]$prepared.infobase_path) $runRoot 
 if (-not (Test-Path -LiteralPath (Join-Path $sourceRoot "Configuration.xml") -PathType Leaf)) {
     throw "Prepared source is not a hierarchical 1C configuration dump."
 }
+$cfItemBefore = Get-Item -LiteralPath $ExpectedCfPath -Force -ErrorAction Stop
+if ($cfItemBefore.PSIsContainer -or ($cfItemBefore.Attributes -band $ReparsePoint)) {
+    throw "Owner CF must be a real file."
+}
+$cfLengthBefore = [int64]$cfItemBefore.Length
 $currentCfHash = (Get-FileHash -LiteralPath $ExpectedCfPath -Algorithm SHA256).Hash.ToLowerInvariant()
 if ($currentCfHash -ne $cfHash) {
     throw "Owner CF changed after trusted preparation."
@@ -1099,6 +1111,12 @@ try {
     if (-not (Test-Path -LiteralPath $reportPath -PathType Leaf)) {
         throw "Candidate realistic benchmark did not produce its machine report."
     }
+    $outputRoot = Assert-RealDirectory $output "candidate realistic output"
+    $reportBytes = Get-RunOwnedFileLength `
+        $reportPath $outputRoot "candidate realistic machine report"
+    if ($reportBytes -gt $MaxCandidateReportBytes) {
+        throw "Candidate realistic benchmark report exceeded trusted byte limit."
+    }
     $report = Get-Content -LiteralPath $reportPath -Raw | ConvertFrom-Json
     if ([string]$report.product_commit -ne $ProductCommit) {
         throw "Candidate report product commit differs from the trusted SHA."
@@ -1207,8 +1225,12 @@ finally {
                 $null -ne $process -and
                 $process.StartTime.ToUniversalTime().Ticks -eq $brokerStartedTicks
             ) {
+                Assert-CleanupDeadline $cleanupDeadlineUtc
                 Stop-Process -Id $process.Id -Force
-                Wait-Process -Id $process.Id -ErrorAction SilentlyContinue
+                if (-not $process.WaitForExit($BrokerShutdownTimeoutMilliseconds)) {
+                    throw "Trusted paid-budget broker did not terminate during cleanup."
+                }
+                Assert-CleanupDeadline $cleanupDeadlineUtc
             }
         }
         catch {
@@ -1232,6 +1254,15 @@ finally {
             $sourceAfter.total_bytes -ne $sourceBefore.total_bytes
         ) {
             throw "Candidate changed the trusted prepared source."
+        }
+        Assert-CleanupDeadline $cleanupDeadlineUtc
+        $finalCfItem = Get-Item -LiteralPath $ExpectedCfPath -Force -ErrorAction Stop
+        if (
+            $finalCfItem.PSIsContainer -or
+            ($finalCfItem.Attributes -band $ReparsePoint) -or
+            [int64]$finalCfItem.Length -ne $cfLengthBefore
+        ) {
+            throw "Owner CF changed during candidate execution."
         }
         Assert-CleanupDeadline $cleanupDeadlineUtc
         $finalCfHash = (Get-FileHash -LiteralPath $ExpectedCfPath -Algorithm SHA256).Hash.ToLowerInvariant()

@@ -40,7 +40,7 @@ def test_post_candidate_source_fingerprint_is_bounded_by_baseline_shape() -> Non
     assert "entry_count = $entryCount" in fingerprint
 
     after = text.index("$sourceAfter = Get-TreeFingerprint")
-    after_block = text[after : text.index("$finalCfHash", after)]
+    after_block = text[after : text.index("$finalCfItem", after)]
     assert "-MaxEntries ([int64]$sourceBefore.entry_count)" in after_block
     assert "-MaxTotalBytes ([int64]$sourceBefore.total_bytes)" in after_block
 
@@ -73,7 +73,7 @@ def test_post_candidate_integrity_and_cleanup_share_one_deadline() -> None:
     )
     final_block = text[outer_finally:]
     after = final_block.index("$sourceAfter = Get-TreeFingerprint")
-    after_block = final_block[after : final_block.index("$finalCfHash", after)]
+    after_block = final_block[after : final_block.index("$finalCfItem", after)]
     assert "-DeadlineUtc $cleanupDeadlineUtc" in after_block
     assert (
         "Remove-OwnedPreparedRun -RunRoot $runRoot -RunnerTemp $runnerTemp "
@@ -117,15 +117,47 @@ def test_owned_cleanup_is_one_pass_and_does_not_refingerprint_run_tree() -> None
     assert "Get-TreeFingerprint" not in owned
     assert "RunMarkerName" in owned
     assert "RunMarkerValue" in owned
-    assert "Remove-TreeWithoutFollowingReparsePoints -Root $run -PreserveFile $marker" in owned
+    assert "Remove-TreeWithoutFollowingReparsePoints `" in owned
+    assert "-Root $run `" in owned
+    assert "-PreserveFile $marker `" in owned
     assert "[IO.Directory]::EnumerateFileSystemEntries" in delete
     assert "Run-owned cleanup tree contains a reparse point." in delete
     assert "[IO.File]::Delete" in delete
     assert "[IO.Directory]::Delete" in delete
 
 
-def test_owner_cf_still_uses_content_sha256_before_and_after_candidate() -> None:
+def test_owned_cleanup_bounds_marker_before_reading_its_content() -> None:
+    text = RUNNER.read_text(encoding="utf-8")
+    start = text.index("function Remove-OwnedPreparedRun")
+    end = text.index("function Remove-RunOwnedLocalState")
+    owned = text[start:end]
+
+    assert "$MaxRunMarkerBytes = 128" in text
+    length_check = owned.index("[int64]$markerItem.Length -gt $MaxRunMarkerBytes")
+    deadline_check = owned.index("Assert-CleanupDeadline $DeadlineUtc", length_check)
+    marker_read = owned.index("[IO.File]::ReadAllText($marker).Trim()", deadline_check)
+    assert length_check < deadline_check < marker_read
+    assert "Get-Content -LiteralPath $marker -Raw" not in owned
+    assert 'throw "Private CF prepared run ownership marker is invalid."' in owned
+
+
+def test_owner_cf_uses_baseline_length_before_post_candidate_sha256() -> None:
     text = RUNNER.read_text(encoding="utf-8")
 
-    assert "$currentCfHash = (Get-FileHash -LiteralPath $ExpectedCfPath -Algorithm SHA256)" in text
-    assert "$finalCfHash = (Get-FileHash -LiteralPath $ExpectedCfPath -Algorithm SHA256)" in text
+    before_item = text.index("$cfItemBefore = Get-Item -LiteralPath $ExpectedCfPath")
+    before_length = text.index("$cfLengthBefore = [int64]$cfItemBefore.Length", before_item)
+    before_hash = text.index(
+        "$currentCfHash = (Get-FileHash -LiteralPath $ExpectedCfPath -Algorithm SHA256)",
+        before_length,
+    )
+    after_item = text.index("$finalCfItem = Get-Item -LiteralPath $ExpectedCfPath")
+    after_length = text.index("[int64]$finalCfItem.Length -ne $cfLengthBefore", after_item)
+    after_hash = text.index(
+        "$finalCfHash = (Get-FileHash -LiteralPath $ExpectedCfPath -Algorithm SHA256)",
+        after_length,
+    )
+
+    assert before_item < before_length < before_hash < after_item < after_length < after_hash
+    assert "$cfItemBefore.Attributes -band $ReparsePoint" in text[before_item:before_hash]
+    assert "$finalCfItem.Attributes -band $ReparsePoint" in text[after_item:after_hash]
+    assert 'throw "Owner CF changed during candidate execution."' in text[after_item:after_hash]

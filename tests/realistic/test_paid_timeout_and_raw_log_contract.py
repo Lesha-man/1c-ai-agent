@@ -74,7 +74,10 @@ def test_candidate_raw_log_is_bounded_and_copied_before_runner_local_cleanup() -
     assert "$logItem.PSIsContainer -or ($logItem.Attributes -band $ReparsePoint)" in runner
     assert 'throw "Refusing to overwrite retained private candidate log."' in runner
     assert "Get-Content -LiteralPath $trustedLocalLog" not in runner
-    assert "Remove-RunOwnedLocalState $localPath $runnerTemp" in runner[cleanup:]
+    assert (
+        "Remove-RunOwnedLocalState -Path $localPath -RunnerTemp $runnerTemp "
+        "-DeadlineUtc $cleanupDeadlineUtc"
+    ) in runner[cleanup:]
 
 
 def test_broker_budget_read_has_explicit_request_timeout() -> None:
@@ -92,6 +95,37 @@ def test_broker_budget_read_has_explicit_request_timeout() -> None:
     assert "$paidOutput = [int64]$BrokerUsage.charged_output_tokens" in runner
     assert "$BrokerUsage.charged.input_tokens" not in runner
     assert "$BrokerUsage.charged.output_tokens" not in runner
+
+
+def test_candidate_machine_report_is_bounded_before_json_parse() -> None:
+    runner = RUNNER.read_text(encoding="utf-8")
+    start = runner.index('$phase = "candidate-report-validation"')
+    end = runner.index('$phase = "trusted-summary-validation"')
+    block = runner[start:end]
+
+    assert "$MaxCandidateReportBytes = 4 * 1024 * 1024" in runner
+    missing = block.index("Test-Path -LiteralPath $reportPath -PathType Leaf")
+    root_check = block.index('Assert-RealDirectory $output "candidate realistic output"')
+    length_check = block.index("Get-RunOwnedFileLength `", root_check)
+    limit_check = block.index("$reportBytes -gt $MaxCandidateReportBytes", length_check)
+    read = block.index("Get-Content -LiteralPath $reportPath -Raw | ConvertFrom-Json", limit_check)
+    assert missing < root_check < length_check < limit_check < read
+    assert 'throw "Candidate realistic benchmark report exceeded trusted byte limit."' in block
+
+
+def test_broker_shutdown_has_explicit_timeout_inside_cleanup_deadline() -> None:
+    runner = RUNNER.read_text(encoding="utf-8")
+    start = runner.index(
+        "finally {\n    $cleanupDeadlineUtc = [DateTime]::UtcNow.AddSeconds($CleanupTimeoutSeconds)"
+    )
+    end = runner.index("    try {\n        if (-not (Test-Path -LiteralPath $sourceRoot", start)
+    block = runner[start:end]
+
+    assert "$BrokerShutdownTimeoutMilliseconds = 5000" in runner
+    assert "Assert-CleanupDeadline $cleanupDeadlineUtc" in block
+    assert "$process.WaitForExit($BrokerShutdownTimeoutMilliseconds)" in block
+    assert 'throw "Trusted paid-budget broker did not terminate during cleanup."' in block
+    assert "Wait-Process -Id $process.Id" not in block
 
 
 def test_workflow_uploads_raw_failure_log_separately_before_evidence_cleanup() -> None:
