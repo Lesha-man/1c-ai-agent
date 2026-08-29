@@ -11,18 +11,18 @@ from contextlib import AsyncExitStack
 from dataclasses import dataclass
 from pathlib import Path
 from time import monotonic
-from typing import Any, cast
+from typing import Any
 
 from integrations import local_runtime_base as _local_runtime_base
 from integrations.onec_mcp import adapter as _mcp_adapter
 from integrations.onec_mcp.transport import (
+    _SERVER_TOOLS,
     MAX_NATIVE_RESPONSE_CHARS,
     McpServerSpec,
     McpTransportError,
     NativeReply,
     NativeTool,
     TransportFailureKind,
-    _SERVER_TOOLS,
     _extract_text_result,
     _parse_native_payload,
     _read_stderr,
@@ -46,9 +46,7 @@ def _target_snapshot_roots(target_path: str) -> tuple[WorkspacePath, ...]:
         raise ValueError("realistic snapshot target must belong to a metadata object")
     folder, object_component = target.parts[:2]
     object_name = (
-        object_component[:-4]
-        if object_component.casefold().endswith(".xml")
-        else object_component
+        object_component[:-4] if object_component.casefold().endswith(".xml") else object_component
     )
     if not object_name:
         raise ValueError("realistic snapshot target has an empty metadata object name")
@@ -300,7 +298,7 @@ class _PersistentSdkStdioTransport:
         if live is not None:
             try:
                 await live.stack.aclose()
-            except Exception:  # noqa: BLE001
+            except Exception:  # noqa: BLE001, S110
                 pass
 
     async def _open_session(self, server: McpServerSpec) -> _PersistentSession:
@@ -318,7 +316,9 @@ class _PersistentSdkStdioTransport:
         session_type: Any = mcp.ClientSession
         stack = AsyncExitStack()
         errlog = stack.enter_context(
-            tempfile.TemporaryFile(mode="w+", encoding="utf-8", errors="replace")
+            tempfile.TemporaryFile(  # noqa: SIM115
+                mode="w+", encoding="utf-8", errors="replace"
+            )
         )
         try:
             params = params_type(
@@ -369,8 +369,8 @@ def install_realistic_runtime_performance() -> None:
     if _INSTALLED:
         return
     _private_tasks.materialize_seeded_task = _materialize_seeded_task_with_marker
-    _local_runtime_base.ResumableFilesystemWorkspace = _RealisticSnapshotWorkspace
-    _mcp_adapter.SdkStdioTransport = cast(Any, _PersistentSdkStdioTransport)
+    vars(_local_runtime_base)["ResumableFilesystemWorkspace"] = _RealisticSnapshotWorkspace
+    vars(_mcp_adapter)["SdkStdioTransport"] = _PersistentSdkStdioTransport
     _INSTALLED = True
 
 

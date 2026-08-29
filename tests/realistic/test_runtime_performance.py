@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import io
 from contextlib import AsyncExitStack
 from pathlib import Path
@@ -11,10 +12,10 @@ from tools.onec import OperationControls
 from tools.workspace import WorkspacePath
 
 from .runtime_performance import (
+    _TARGET_MARKER,
     _PersistentSdkStdioTransport,
     _PersistentSession,
     _RealisticSnapshotWorkspace,
-    _TARGET_MARKER,
     _target_snapshot_roots,
 )
 
@@ -59,7 +60,9 @@ def test_realistic_snapshot_scope_does_not_restrict_workspace_writes(tmp_path: P
     workspace.write_bytes(WorkspacePath("Catalogs/B.xml"), b"changed outside snapshot scope")
     unrelated_only = workspace.create_attempt_snapshot()
     assert unrelated_only.snapshot_id == baseline.snapshot_id
-    assert workspace.read_bytes(WorkspacePath("Catalogs/B.xml")) == b"changed outside snapshot scope"
+    assert (
+        workspace.read_bytes(WorkspacePath("Catalogs/B.xml")) == b"changed outside snapshot scope"
+    )
 
     workspace.write_bytes(WorkspacePath("Catalogs/A/Ext/ObjectModule.bsl"), b"after")
     target_changed = workspace.create_attempt_snapshot()
@@ -80,7 +83,7 @@ async def test_persistent_mcp_transport_reuses_one_session_per_server(
         io.StringIO(),
         object(),
         frozenset({NativeTool.FILES_SEARCH.value, NativeTool.FILES_READ.value}),
-        __import__("asyncio").Lock(),
+        asyncio.Lock(),
     )
 
     async def fake_open(server: McpServerSpec) -> _PersistentSession:
