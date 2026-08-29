@@ -3,8 +3,11 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
+import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -27,32 +30,84 @@ def _write_embedded_csharp(tmp_path: Path) -> Path:
     return source
 
 
+def _candidate_bootstrap(text: str) -> str:
+    match = re.search(r'^\s*\$candidateBootstrap = "([^"]+)"\s*$', text, re.MULTILINE)
+    assert match is not None
+    return match.group(1)
+
+
 def test_oversized_report_has_specific_sanitized_diagnostic() -> None:
     text = RUNNER.read_text(encoding="utf-8")
-    assert (
-        '"Candidate realistic benchmark report exceeded trusted byte limit." = '
-        '"candidate-report-limit"'
-    ) in text
+    mapper_start = text.index("function Get-SanitizedFailureCode")
+    mapper_end = text.index("function Get-SanitizedBrokerUsage", mapper_start)
+    mapper = text[mapper_start:mapper_end]
+
+    assert 'if ($message -eq "Candidate realistic benchmark report exceeded trusted byte limit.")' in mapper
+    assert 'return "candidate-report-limit"' in mapper
 
 
-def test_candidate_tree_is_owned_by_job_before_untrusted_children_can_run() -> None:
+def test_candidate_code_is_gated_until_job_assignment() -> None:
     text = RUNNER.read_text(encoding="utf-8")
     start = text.index('$phase = "candidate-execution"')
     end = text.index('$phase = "broker-budget-read"', start)
     candidate = text[start:end]
 
     create_job = candidate.index("$candidateJob = [OnecAiProcessJob]::new()")
+    bootstrap = candidate.index("$candidateBootstrap = ")
     start_process = candidate.index("$candidateProcess.Start()")
+    mark_started = candidate.index("$candidateStarted = $true", start_process)
     assign_job = candidate.index("$candidateJob.Assign($candidateProcess)")
-    capture = candidate.index("[OnecAiBoundedStreamCapture]::Start(")
+    mark_assigned = candidate.index("$candidateJobAssigned = $true", assign_job)
+    release_gate = candidate.index("[IO.FileMode]::CreateNew", mark_assigned)
+    capture = candidate.index("[OnecAiBoundedStreamCapture]::Start(", release_gate)
     root_exit = candidate.index("$benchmarkExit = $candidateProcess.ExitCode")
     terminate_job = candidate.index("$candidateJob.Terminate()", root_exit)
     complete_capture = candidate.index("Complete-CandidateCaptures $captureTasks", terminate_job)
 
-    assert create_job < start_process < assign_job < capture
+    assert create_job < bootstrap < start_process < mark_started < assign_job
+    assert assign_job < mark_assigned < release_gate < capture
     assert root_exit < terminate_job < complete_capture
+    assert '"-S"' in candidate
+    assert '"-c", (ConvertTo-NativeArgument $candidateBootstrap)' in candidate
+    assert "$env:ONEC_CANDIDATE_JOB_GATE = $candidateGate" in candidate
+    assert "$candidateJobAssigned = $false" in candidate
+    assert "if ($candidateJobAssigned)" in candidate
     assert "Stop-OwnedProcessTree -Process $candidateProcess -Job $candidateJob" in candidate
+    assert "Stop-OwnedProcessTree -Process $candidateProcess -Job $null" in candidate
     assert 'throw "Trusted candidate job ownership could not be established."' in text
+
+
+def test_trusted_bootstrap_does_not_run_candidate_before_gate(tmp_path: Path) -> None:
+    text = RUNNER.read_text(encoding="utf-8")
+    bootstrap = _candidate_bootstrap(text)
+    gate = tmp_path / "job-assigned.ready"
+    marker = tmp_path / "candidate-ran.txt"
+    child = tmp_path / "candidate.py"
+    child.write_text(
+        "from pathlib import Path\n"
+        "import sys\n"
+        "Path(sys.argv[1]).write_text('ran', encoding='ascii')\n",
+        encoding="utf-8",
+    )
+    environment = dict(os.environ)
+    environment["ONEC_CANDIDATE_JOB_GATE"] = str(gate)
+
+    process = subprocess.Popen(
+        [sys.executable, "-S", "-c", bootstrap, str(child), str(marker)],
+        cwd=tmp_path,
+        env=environment,
+    )
+    try:
+        time.sleep(0.3)
+        assert process.poll() is None
+        assert not marker.exists()
+        gate.write_text("assigned", encoding="ascii")
+        assert process.wait(timeout=10) == 0
+        assert marker.read_text(encoding="ascii") == "ran"
+    finally:
+        if process.poll() is None:
+            process.kill()
+            process.wait(timeout=5)
 
 
 def test_windows_job_object_kills_descendant_after_launcher_exits(tmp_path: Path) -> None:
@@ -202,7 +257,8 @@ def test_post_candidate_cf_hash_streams_with_deadline_aware_reads() -> None:
     end = text.index("function ", start + len("function Get-DeadlineBoundedFileSha256"))
     block = text[start:end]
 
-    assert "[IO.File]::Open" in block
+    assert "[IO.FileStream]::new(" in block
+    assert "[IO.FileOptions]::Asynchronous" in block
     assert ".ReadAsync(" in block
     assert ".Wait(" in block
     assert "Assert-CleanupDeadline $DeadlineUtc" in block

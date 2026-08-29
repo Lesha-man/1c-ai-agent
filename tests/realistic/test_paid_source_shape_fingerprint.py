@@ -45,7 +45,7 @@ def test_post_candidate_source_fingerprint_is_bounded_by_baseline_shape() -> Non
     assert "-MaxTotalBytes ([int64]$sourceBefore.total_bytes)" in after_block
 
 
-def test_post_candidate_integrity_and_cleanup_share_one_deadline() -> None:
+def test_post_candidate_integrity_and_cleanup_have_separate_deadlines() -> None:
     text = RUNNER.read_text(encoding="utf-8")
     fingerprint_start = text.index("function Get-TreeFingerprint")
     fingerprint_end = text.index("function Clear-ReadOnlyAttribute")
@@ -60,6 +60,7 @@ def test_post_candidate_integrity_and_cleanup_share_one_deadline() -> None:
     local_end = text.index("function Get-RunOwnedFileLength")
     local = text[local_start:local_end]
 
+    assert "$IntegrityTimeoutSeconds = 180" in text
     assert "$CleanupTimeoutSeconds = 300" in text
     assert "[DateTime]$DeadlineUtc = [DateTime]::MaxValue" in fingerprint
     assert "Assert-CleanupDeadline $DeadlineUtc" in fingerprint
@@ -69,26 +70,32 @@ def test_post_candidate_integrity_and_cleanup_share_one_deadline() -> None:
     assert "-DeadlineUtc $DeadlineUtc" in local
 
     outer_finally = text.index(
-        "finally {\n    $cleanupDeadlineUtc = [DateTime]::UtcNow.AddSeconds($CleanupTimeoutSeconds)"
+        "finally {\n    $integrityDeadlineUtc = "
+        "[DateTime]::UtcNow.AddSeconds($IntegrityTimeoutSeconds)"
     )
     final_block = text[outer_finally:]
     after = final_block.index("$sourceAfter = Get-TreeFingerprint")
     after_block = final_block[after : final_block.index("$finalCfItem", after)]
-    assert "-DeadlineUtc $cleanupDeadlineUtc" in after_block
-    assert (
-        "Remove-OwnedPreparedRun -RunRoot $runRoot -RunnerTemp $runnerTemp "
-        "-DeadlineUtc $cleanupDeadlineUtc"
-    ) in final_block
-    assert (
-        "Remove-RunOwnedLocalState -Path $localPath -RunnerTemp $runnerTemp "
-        "-DeadlineUtc $cleanupDeadlineUtc"
-    ) in final_block
+    assert "-DeadlineUtc $integrityDeadlineUtc" in after_block
 
     integrity_start = final_block.index(
         "if (-not (Test-Path -LiteralPath $sourceRoot -PathType Container))"
     )
-    owned_call = final_block.index("Remove-OwnedPreparedRun -RunRoot", integrity_start)
-    assert "catch {" in final_block[integrity_start:owned_call]
+    integrity_catch = final_block.index("catch {", integrity_start)
+    cleanup_deadline = final_block.index(
+        "$cleanupDeadlineUtc = [DateTime]::UtcNow.AddSeconds($CleanupTimeoutSeconds)",
+        integrity_catch,
+    )
+    owned_call = final_block.index("Remove-OwnedPreparedRun -RunRoot", cleanup_deadline)
+    assert integrity_start < integrity_catch < cleanup_deadline < owned_call
+    assert (
+        "Remove-OwnedPreparedRun -RunRoot $runRoot -RunnerTemp $runnerTemp "
+        "-DeadlineUtc $cleanupDeadlineUtc"
+    ) in final_block[cleanup_deadline:]
+    assert (
+        "Remove-RunOwnedLocalState -Path $localPath -RunnerTemp $runnerTemp "
+        "-DeadlineUtc $cleanupDeadlineUtc"
+    ) in final_block[cleanup_deadline:]
 
 
 def test_paid_source_shape_is_compared_before_and_after_candidate() -> None:
@@ -141,7 +148,7 @@ def test_owned_cleanup_bounds_marker_before_reading_its_content() -> None:
     assert 'throw "Private CF prepared run ownership marker is invalid."' in owned
 
 
-def test_owner_cf_uses_baseline_length_before_post_candidate_sha256() -> None:
+def test_owner_cf_uses_baseline_length_before_deadline_bounded_post_hash() -> None:
     text = RUNNER.read_text(encoding="utf-8")
 
     before_item = text.index("$cfItemBefore = Get-Item -LiteralPath $ExpectedCfPath")
@@ -152,12 +159,11 @@ def test_owner_cf_uses_baseline_length_before_post_candidate_sha256() -> None:
     )
     after_item = text.index("$finalCfItem = Get-Item -LiteralPath $ExpectedCfPath")
     after_length = text.index("[int64]$finalCfItem.Length -ne $cfLengthBefore", after_item)
-    after_hash = text.index(
-        "$finalCfHash = (Get-FileHash -LiteralPath $ExpectedCfPath -Algorithm SHA256)",
-        after_length,
-    )
+    after_hash = text.index("$finalCfHash = Get-DeadlineBoundedFileSha256", after_length)
 
     assert before_item < before_length < before_hash < after_item < after_length < after_hash
     assert "$cfItemBefore.Attributes -band $ReparsePoint" in text[before_item:before_hash]
     assert "$finalCfItem.Attributes -band $ReparsePoint" in text[after_item:after_hash]
-    assert 'throw "Owner CF changed during candidate execution."' in text[after_item:after_hash]
+    post_hash_block = text[after_hash : text.index("if ($finalCfHash -ne $cfHash)", after_hash)]
+    assert "-DeadlineUtc $integrityDeadlineUtc" in post_hash_block
+    assert 'throw "Owner CF changed during candidate execution."' in text[after_item:]

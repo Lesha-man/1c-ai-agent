@@ -30,6 +30,11 @@ def test_candidate_process_has_trusted_watchdog_heartbeat_and_hard_live_log_cap(
     assert "int allowed = quota.Claim(read);" in runner
     assert "destination.Write(buffer, 0, allowed);" in runner
     assert "destination.Write(buffer, 0, read);" not in runner
+    assert "public sealed class OnecAiProcessJob" in runner
+    assert "JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE" in runner
+    assert '"-S"' in candidate
+    assert '"-c", (ConvertTo-NativeArgument $candidateBootstrap)' in candidate
+    assert "$env:ONEC_CANDIDATE_JOB_GATE = $candidateGate" in candidate
     assert "$candidateStartInfo.RedirectStandardOutput = $true" in candidate
     assert "$candidateStartInfo.RedirectStandardError = $true" in candidate
     assert "[OnecAiBoundedStreamCapture]::Start(" in candidate
@@ -42,7 +47,7 @@ def test_candidate_process_has_trusted_watchdog_heartbeat_and_hard_live_log_cap(
     assert "$captureQuota.Exceeded" in candidate
     assert "$candidateProcess.WaitForExit($CandidateLogPollMilliseconds)" in candidate
     assert "Complete-CandidateCaptures $captureTasks" in candidate
-    assert "Stop-OwnedProcessTree $candidateProcess" in candidate
+    assert "Stop-OwnedProcessTree -Process $candidateProcess -Job $candidateJob" in candidate
     assert "if ($candidateStarted -or $null -eq $candidateError)" in candidate
     assert '@("/PID", [string]$Process.Id, "/T", "/F")' in runner
     assert "$killer.ExitCode -ne 0" in runner
@@ -63,7 +68,7 @@ def test_candidate_raw_log_is_bounded_and_copied_before_runner_local_cleanup() -
         "Copy-Item -LiteralPath $trustedLocalLog -Destination $retainedLog -ErrorAction Stop"
     )
     cleanup = runner.index(
-        "foreach ($localPath in @($output, $localLog, $localStdout, $localStderr, $readyFile))"
+        "foreach ($localPath in @($output, $localLog, $localStdout, $localStderr, $readyFile, $candidateGate))"
     )
 
     assert bounded < copy < cleanup
@@ -113,16 +118,17 @@ def test_candidate_machine_report_is_bounded_before_json_parse() -> None:
     assert 'throw "Candidate realistic benchmark report exceeded trusted byte limit."' in block
 
 
-def test_broker_shutdown_has_explicit_timeout_inside_cleanup_deadline() -> None:
+def test_broker_shutdown_has_explicit_timeout_inside_integrity_deadline() -> None:
     runner = RUNNER.read_text(encoding="utf-8")
     start = runner.index(
-        "finally {\n    $cleanupDeadlineUtc = [DateTime]::UtcNow.AddSeconds($CleanupTimeoutSeconds)"
+        "finally {\n    $integrityDeadlineUtc = "
+        "[DateTime]::UtcNow.AddSeconds($IntegrityTimeoutSeconds)"
     )
     end = runner.index("    try {\n        if (-not (Test-Path -LiteralPath $sourceRoot", start)
     block = runner[start:end]
 
     assert "$BrokerShutdownTimeoutMilliseconds = 5000" in runner
-    assert "Assert-CleanupDeadline $cleanupDeadlineUtc" in block
+    assert "Assert-CleanupDeadline $integrityDeadlineUtc" in block
     assert "$process.WaitForExit($BrokerShutdownTimeoutMilliseconds)" in block
     assert 'throw "Trusted paid-budget broker did not terminate during cleanup."' in block
     assert "Wait-Process -Id $process.Id" not in block
