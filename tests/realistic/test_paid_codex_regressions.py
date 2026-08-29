@@ -42,7 +42,10 @@ def test_oversized_report_has_specific_sanitized_diagnostic() -> None:
     mapper_end = text.index("function Get-SanitizedBrokerUsage", mapper_start)
     mapper = text[mapper_start:mapper_end]
 
-    assert 'if ($message -eq "Candidate realistic benchmark report exceeded trusted byte limit.")' in mapper
+    assert (
+        'if ($message -eq "Candidate realistic benchmark report exceeded trusted byte limit.")'
+        in mapper
+    )
     assert 'return "candidate-report-limit"' in mapper
 
 
