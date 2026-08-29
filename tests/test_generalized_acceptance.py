@@ -73,7 +73,9 @@ async def test_planner_accepts_materially_different_structured_acceptance_famili
 
 
 @pytest.mark.asyncio
-async def test_model_planned_enterprise_acceptance_without_independent_assertion_fails_closed() -> None:
+async def test_model_planned_enterprise_acceptance_without_independent_assertion_fails_closed() -> (
+    None
+):
     state = _state()
     payload = _plan(state)
     raw_plan = cast(dict[str, object], payload["plan"])

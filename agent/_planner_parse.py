@@ -6,7 +6,7 @@ from collections.abc import Mapping
 from typing import Any, cast
 
 from tools.metadata import MetadataCapabilityManifest
-from tools.onec import CapabilityName, MutationEffect
+from tools.onec import CapabilityName, MutationEffect, SourcePath
 
 from ._planner_decode import EvidenceRefs, decode_plan
 from ._planner_schema import planner_output_schema
@@ -18,7 +18,7 @@ from ._planner_types import (
     PlanningDecision,
 )
 from ._planner_validate import validate_plan_semantics
-from .discovery import DiscoveryBundle
+from .discovery import DiscoveryBundle, resolve_source_resource
 from .form_intent import validate_form_plan
 from .planned_acceptance import PlannedEnterpriseVerification
 from .state import TaskState, VerificationKind
@@ -190,8 +190,11 @@ def _acceptance_grounding_material(
     for snippet in discovery.snippets:
         if snippet.snippet_id not in cited or snippet.snippet_id not in visible:
             continue
-        if snippet.source_path is not None and snippet.source_path.value in excluded_source_paths:
-            continue
+        if snippet.source_path is not None:
+            if snippet.source_path.value in excluded_source_paths:
+                continue
+            if _source_path_overlaps_targets(snippet.source_path, excluded_targets):
+                continue
         if snippet.target is not None and any(
             _metadata_references_overlap(snippet.target.reference, reference)
             for reference in excluded_targets
@@ -208,6 +211,13 @@ def _acceptance_grounding_material(
             _normalized_grounding_text(reference) for reference in follow_up_evidence[evidence_id]
         )
     return tuple(item for item in material if item)
+
+
+def _source_path_overlaps_targets(path: SourcePath, references: frozenset[str]) -> bool:
+    _, target = resolve_source_resource(path)
+    return target is not None and any(
+        _metadata_references_overlap(target.reference, reference) for reference in references
+    )
 
 
 def _metadata_references_overlap(left: str, right: str) -> bool:
