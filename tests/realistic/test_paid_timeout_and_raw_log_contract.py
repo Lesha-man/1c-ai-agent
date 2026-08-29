@@ -23,12 +23,13 @@ def test_candidate_process_has_trusted_watchdog_heartbeat_and_hard_live_log_cap(
 
     assert "$CandidateTimeoutSeconds = 6300" in runner
     assert "$CandidateHeartbeatSeconds = 60" in runner
+    assert "$CandidateLogPollMilliseconds = 100" in runner
     assert "$MaxCandidateLiveLogBytes = 64 * 1024 * 1024" in runner
     assert "public sealed class OnecAiBoundedOutputQuota" in runner
     assert "Interlocked.CompareExchange(ref _totalBytes" in runner
     assert "int allowed = quota.Claim(read);" in runner
     assert "destination.Write(buffer, 0, allowed);" in runner
-    assert "if (allowed < read)" in runner
+    assert "destination.Write(buffer, 0, read);" not in runner
     assert "$candidateStartInfo.RedirectStandardOutput = $true" in candidate
     assert "$candidateStartInfo.RedirectStandardError = $true" in candidate
     assert "[OnecAiBoundedStreamCapture]::Start(" in candidate
@@ -37,6 +38,8 @@ def test_candidate_process_has_trusted_watchdog_heartbeat_and_hard_live_log_cap(
     assert "Complete-CandidateCaptures $captureTasks" in candidate
     assert "Stop-OwnedProcessTree $candidateProcess" in candidate
     assert '@("/PID", [string]$Process.Id, "/T", "/F")' in runner
+    assert "$killer.ExitCode -ne 0" in runner
+    assert 'throw "Trusted candidate process-tree termination was not confirmed."' in runner
     assert "Paid benchmark heartbeat: phase=candidate-execution" in candidate
     assert 'throw "Candidate realistic benchmark exceeded trusted wall-time limit."' in candidate
     assert 'throw "Candidate realistic benchmark log exceeded trusted byte limit."' in candidate

@@ -169,6 +169,9 @@ def test_trusted_failure_messages_map_only_to_allowlisted_codes() -> None:
             "candidate-log-limit"
         ),
         "Candidate output capture failed.": "candidate-output-capture-failed",
+        "Trusted candidate process-tree termination was not confirmed.": (
+            "candidate-tree-termination-unconfirmed"
+        ),
         "Trusted paid-budget broker budget read failed.": "broker-budget-read-failed",
         "Candidate benchmark exit code disagrees with harness_passed.": (
             "candidate-exit-report-mismatch"

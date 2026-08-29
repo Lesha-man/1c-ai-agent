@@ -25,7 +25,7 @@ $ReparsePoint = [IO.FileAttributes]::ReparsePoint
 $FingerprintHeartbeatSeconds = 30
 $CandidateTimeoutSeconds = 6300
 $CandidateHeartbeatSeconds = 60
-$CandidateLogPollMilliseconds = 1000
+$CandidateLogPollMilliseconds = 100
 $MaxCandidateLiveLogBytes = 64 * 1024 * 1024
 $MaxRetainedCandidateLogBytes = 4 * 1024 * 1024
 $BrokerRequestTimeoutSeconds = 10
@@ -128,10 +128,6 @@ public static class OnecAiBoundedStreamCapture
                         {
                             destination.Write(buffer, 0, allowed);
                         }
-                        if (allowed < read)
-                        {
-                            break;
-                        }
                     }
                 }
             },
@@ -179,6 +175,7 @@ $FailureDiagnosticCodes = @{
     "Candidate realistic benchmark exceeded trusted wall-time limit." = "candidate-wall-timeout"
     "Candidate realistic benchmark log exceeded trusted byte limit." = "candidate-log-limit"
     "Candidate output capture failed." = "candidate-output-capture-failed"
+    "Trusted candidate process-tree termination was not confirmed." = "candidate-tree-termination-unconfirmed"
     "Trusted paid-budget broker budget read failed." = "broker-budget-read-failed"
     "Candidate benchmark exit code disagrees with harness_passed." = "candidate-exit-report-mismatch"
     "Trusted paid-budget broker limits differ from requested limits." = "broker-limit-mismatch"
@@ -438,12 +435,15 @@ function Stop-OwnedProcessTree {
         -ArgumentList @("/PID", [string]$Process.Id, "/T", "/F") `
         -PassThru `
         -NoNewWindow
-    $treeKillTimedOut = $false
+    $treeKillFailed = $false
     try {
         if (-not $killer.WaitForExit(5000)) {
-            $treeKillTimedOut = $true
+            $treeKillFailed = $true
             $killer.Kill()
             [void]$killer.WaitForExit(5000)
+        }
+        elseif ($killer.ExitCode -ne 0) {
+            $treeKillFailed = $true
         }
         $Process.Refresh()
         if (-not $Process.HasExited) {
@@ -452,8 +452,8 @@ function Stop-OwnedProcessTree {
                 throw "Trusted candidate process did not terminate."
             }
         }
-        if ($treeKillTimedOut) {
-            throw "Trusted candidate process-tree termination timed out."
+        if ($treeKillFailed) {
+            throw "Trusted candidate process-tree termination was not confirmed."
         }
     }
     finally {
