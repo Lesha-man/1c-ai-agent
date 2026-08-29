@@ -15,21 +15,61 @@ def test_paid_runtime_uses_measured_owner_cf_operation_timeout_only() -> None:
     assert "operation_timeout_seconds = 180" not in workflow
 
 
-def test_candidate_raw_log_is_copied_before_runner_local_cleanup() -> None:
+def test_candidate_process_has_trusted_watchdog_heartbeat_and_live_log_cap() -> None:
     runner = RUNNER.read_text(encoding="utf-8")
 
+    assert "$CandidateTimeoutSeconds = 6300" in runner
+    assert "$CandidateHeartbeatSeconds = 60" in runner
+    assert "$MaxCandidateLiveLogBytes = 64 * 1024 * 1024" in runner
+    assert "Start-Process `" in runner
+    assert '-RedirectStandardOutput $localStdout' in runner
+    assert '-RedirectStandardError $localStderr' in runner
+    assert "$candidateProcess.WaitForExit($CandidateLogPollMilliseconds)" in runner
+    assert "Stop-OwnedProcessTree $candidateProcess" in runner
+    assert '@("/PID", [string]$Process.Id, "/T", "/F")' in runner
+    assert "Paid benchmark heartbeat: phase=candidate-execution" in runner
+    assert 'throw "Candidate realistic benchmark exceeded trusted wall-time limit."' in runner
+    assert 'throw "Candidate realistic benchmark log exceeded trusted byte limit."' in runner
+    assert "& python .\\scripts\\run-realistic-benchmark.py" not in runner
+
+
+def test_candidate_raw_log_is_bounded_and_copied_before_runner_local_cleanup() -> None:
+    runner = RUNNER.read_text(encoding="utf-8")
+
+    bounded = runner.index("Write-BoundedCandidateLog")
     copy = runner.index(
         "Copy-Item -LiteralPath $trustedLocalLog -Destination $retainedLog -ErrorAction Stop"
     )
-    cleanup = runner.index("foreach ($localPath in @($output, $localLog, $readyFile))")
+    cleanup = runner.index(
+        "foreach ($localPath in @($output, $localLog, $localStdout, $localStderr, $readyFile))"
+    )
 
-    assert copy < cleanup
+    assert bounded < copy < cleanup
+    assert "$MaxRetainedCandidateLogBytes = 4 * 1024 * 1024" in runner
     assert 'Join-Path $evidence "candidate-raw.log"' in runner
-    assert 'Assert-ContainedPath $localLog $runnerTemp "private realistic candidate log"' in runner
+    assert 'Assert-ContainedPath `' in runner
+    assert '$localLog $runnerTemp "private realistic candidate log"' in runner
     assert "$logItem.PSIsContainer -or ($logItem.Attributes -band $ReparsePoint)" in runner
     assert 'throw "Refusing to overwrite retained private candidate log."' in runner
     assert "Get-Content -LiteralPath $trustedLocalLog" not in runner
-    assert "$localLog" in runner[cleanup:]
+    assert "Remove-RunOwnedLocalState $localPath $runnerTemp" in runner[cleanup:]
+
+
+def test_broker_budget_read_has_explicit_request_timeout() -> None:
+    runner = RUNNER.read_text(encoding="utf-8")
+
+    start = runner.index('$phase = "broker-budget-read"')
+    end = runner.index('$phase = "candidate-report-validation"')
+    block = runner[start:end]
+
+    assert "$BrokerRequestTimeoutSeconds = 10" in runner
+    assert "-TimeoutSec $BrokerRequestTimeoutSeconds" in block
+    assert 'throw "Trusted paid-budget broker budget read failed."' in block
+
+    assert "$paidInput = [int64]$BrokerUsage.charged_input_tokens" in runner
+    assert "$paidOutput = [int64]$BrokerUsage.charged_output_tokens" in runner
+    assert "$BrokerUsage.charged.input_tokens" not in runner
+    assert "$BrokerUsage.charged.output_tokens" not in runner
 
 
 def test_workflow_uploads_raw_failure_log_separately_before_evidence_cleanup() -> None:
