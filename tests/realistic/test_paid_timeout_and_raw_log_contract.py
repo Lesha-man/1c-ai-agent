@@ -15,24 +15,34 @@ def test_paid_runtime_uses_measured_owner_cf_operation_timeout_only() -> None:
     assert "operation_timeout_seconds = 180" not in workflow
 
 
-def test_candidate_process_has_trusted_watchdog_heartbeat_and_live_log_cap() -> None:
+def test_candidate_process_has_trusted_watchdog_heartbeat_and_hard_live_log_cap() -> None:
     runner = RUNNER.read_text(encoding="utf-8")
+    candidate_start = runner.index('$phase = "candidate-execution"')
+    candidate_end = runner.index('$phase = "broker-budget-read"')
+    candidate = runner[candidate_start:candidate_end]
 
     assert "$CandidateTimeoutSeconds = 6300" in runner
     assert "$CandidateHeartbeatSeconds = 60" in runner
     assert "$MaxCandidateLiveLogBytes = 64 * 1024 * 1024" in runner
-    assert "Start-Process `" in runner
-    assert "-RedirectStandardOutput $localStdout" in runner
-    assert "-RedirectStandardError $localStderr" in runner
-    assert "$candidateHandle = $candidateProcess.Handle" in runner
-    assert "$candidateHandle -eq [IntPtr]::Zero" in runner
-    assert "$candidateProcess.WaitForExit($CandidateLogPollMilliseconds)" in runner
-    assert "Stop-OwnedProcessTree $candidateProcess" in runner
+    assert "public sealed class OnecAiBoundedOutputQuota" in runner
+    assert "Interlocked.CompareExchange(ref _totalBytes" in runner
+    assert "int allowed = quota.Claim(read);" in runner
+    assert "destination.Write(buffer, 0, allowed);" in runner
+    assert "if (allowed < read)" in runner
+    assert "$candidateStartInfo.RedirectStandardOutput = $true" in candidate
+    assert "$candidateStartInfo.RedirectStandardError = $true" in candidate
+    assert "[OnecAiBoundedStreamCapture]::Start(" in candidate
+    assert "$captureQuota.Exceeded" in candidate
+    assert "$candidateProcess.WaitForExit($CandidateLogPollMilliseconds)" in candidate
+    assert "Complete-CandidateCaptures $captureTasks" in candidate
+    assert "Stop-OwnedProcessTree $candidateProcess" in candidate
     assert '@("/PID", [string]$Process.Id, "/T", "/F")' in runner
-    assert "Paid benchmark heartbeat: phase=candidate-execution" in runner
-    assert 'throw "Candidate realistic benchmark exceeded trusted wall-time limit."' in runner
-    assert 'throw "Candidate realistic benchmark log exceeded trusted byte limit."' in runner
-    assert "& python .\\scripts\\run-realistic-benchmark.py" not in runner
+    assert "Paid benchmark heartbeat: phase=candidate-execution" in candidate
+    assert 'throw "Candidate realistic benchmark exceeded trusted wall-time limit."' in candidate
+    assert 'throw "Candidate realistic benchmark log exceeded trusted byte limit."' in candidate
+    assert "-RedirectStandardOutput $localStdout" not in candidate
+    assert "-RedirectStandardError $localStderr" not in candidate
+    assert "& python .\\scripts\\run-realistic-benchmark.py" not in candidate
 
 
 def test_candidate_raw_log_is_bounded_and_copied_before_runner_local_cleanup() -> None:

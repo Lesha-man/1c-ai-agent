@@ -29,6 +29,119 @@ $CandidateLogPollMilliseconds = 1000
 $MaxCandidateLiveLogBytes = 64 * 1024 * 1024
 $MaxRetainedCandidateLogBytes = 4 * 1024 * 1024
 $BrokerRequestTimeoutSeconds = 10
+
+Add-Type -TypeDefinition @'
+using System;
+using System.IO;
+using System.Threading;
+using System.Threading.Tasks;
+
+public sealed class OnecAiBoundedOutputQuota
+{
+    private readonly long _maxBytes;
+    private long _totalBytes;
+    private int _exceeded;
+
+    public OnecAiBoundedOutputQuota(long maxBytes)
+    {
+        if (maxBytes <= 0)
+        {
+            throw new ArgumentOutOfRangeException("maxBytes");
+        }
+        _maxBytes = maxBytes;
+    }
+
+    public bool Exceeded
+    {
+        get { return Thread.VolatileRead(ref _exceeded) != 0; }
+    }
+
+    public long TotalBytes
+    {
+        get { return Interlocked.Read(ref _totalBytes); }
+    }
+
+    public int Claim(int requested)
+    {
+        if (requested <= 0)
+        {
+            return 0;
+        }
+        while (true)
+        {
+            long current = Interlocked.Read(ref _totalBytes);
+            long remaining = _maxBytes - current;
+            if (remaining <= 0)
+            {
+                Interlocked.Exchange(ref _exceeded, 1);
+                return 0;
+            }
+            int allowed = (int)Math.Min((long)requested, remaining);
+            if (Interlocked.CompareExchange(ref _totalBytes, current + allowed, current) == current)
+            {
+                if (allowed < requested)
+                {
+                    Interlocked.Exchange(ref _exceeded, 1);
+                }
+                return allowed;
+            }
+        }
+    }
+}
+
+public static class OnecAiBoundedStreamCapture
+{
+    public static Task Start(Stream source, string destinationPath, OnecAiBoundedOutputQuota quota)
+    {
+        if (source == null)
+        {
+            throw new ArgumentNullException("source");
+        }
+        if (String.IsNullOrWhiteSpace(destinationPath))
+        {
+            throw new ArgumentException("destination path is required", "destinationPath");
+        }
+        if (quota == null)
+        {
+            throw new ArgumentNullException("quota");
+        }
+        return Task.Factory.StartNew(
+            delegate
+            {
+                using (source)
+                using (FileStream destination = new FileStream(
+                    destinationPath,
+                    FileMode.CreateNew,
+                    FileAccess.Write,
+                    FileShare.Read))
+                {
+                    byte[] buffer = new byte[65536];
+                    while (true)
+                    {
+                        int read = source.Read(buffer, 0, buffer.Length);
+                        if (read <= 0)
+                        {
+                            break;
+                        }
+                        int allowed = quota.Claim(read);
+                        if (allowed > 0)
+                        {
+                            destination.Write(buffer, 0, allowed);
+                        }
+                        if (allowed < read)
+                        {
+                            break;
+                        }
+                    }
+                }
+            },
+            CancellationToken.None,
+            TaskCreationOptions.LongRunning,
+            TaskScheduler.Default);
+    }
+}
+'@
+
 $AllowedCategories = @(
     "product-bug",
     "unsupported-breadth",
@@ -65,6 +178,7 @@ $FailureDiagnosticCodes = @{
     "Candidate realistic benchmark terminated unexpectedly." = "candidate-unexpected-exit"
     "Candidate realistic benchmark exceeded trusted wall-time limit." = "candidate-wall-timeout"
     "Candidate realistic benchmark log exceeded trusted byte limit." = "candidate-log-limit"
+    "Candidate output capture failed." = "candidate-output-capture-failed"
     "Trusted paid-budget broker budget read failed." = "broker-budget-read-failed"
     "Candidate benchmark exit code disagrees with harness_passed." = "candidate-exit-report-mismatch"
     "Trusted paid-budget broker limits differ from requested limits." = "broker-limit-mismatch"
@@ -344,6 +458,21 @@ function Stop-OwnedProcessTree {
     }
     finally {
         $killer.Dispose()
+    }
+}
+
+function Complete-CandidateCaptures {
+    param([Threading.Tasks.Task[]]$Tasks)
+    if ($null -eq $Tasks -or $Tasks.Count -eq 0) {
+        return
+    }
+    try {
+        if (-not [Threading.Tasks.Task]::WaitAll($Tasks, 10000)) {
+            throw "Candidate output capture failed."
+        }
+    }
+    catch {
+        throw "Candidate output capture failed."
     }
 }
 
@@ -714,6 +843,8 @@ try {
     $phase = "candidate-execution"
     $candidateProcess = $null
     $candidateError = $null
+    $captureQuota = $null
+    $captureTasks = [Threading.Tasks.Task[]]@()
     try {
         $candidateArgs = @(
             (ConvertTo-NativeArgument ".\scripts\run-realistic-benchmark.py"),
@@ -728,14 +859,23 @@ try {
             "--output-token-allowance-per-call", [string]$OutputTokenAllowancePerCall,
             "--confirm-paid-live-run"
         )
-        $candidateProcess = Start-Process `
-            -FilePath "python" `
-            -ArgumentList $candidateArgs `
-            -WorkingDirectory $candidate `
-            -RedirectStandardOutput $localStdout `
-            -RedirectStandardError $localStderr `
-            -PassThru `
-            -NoNewWindow
+        $trustedStdout = Assert-ContainedPath `
+            $localStdout $runnerTemp "private realistic candidate stdout"
+        $trustedStderr = Assert-ContainedPath `
+            $localStderr $runnerTemp "private realistic candidate stderr"
+        $candidateStartInfo = [Diagnostics.ProcessStartInfo]::new()
+        $candidateStartInfo.FileName = "python"
+        $candidateStartInfo.Arguments = ($candidateArgs -join " ")
+        $candidateStartInfo.WorkingDirectory = $candidate
+        $candidateStartInfo.UseShellExecute = $false
+        $candidateStartInfo.RedirectStandardOutput = $true
+        $candidateStartInfo.RedirectStandardError = $true
+        $candidateStartInfo.CreateNoWindow = $true
+        $candidateProcess = [Diagnostics.Process]::new()
+        $candidateProcess.StartInfo = $candidateStartInfo
+        if (-not $candidateProcess.Start()) {
+            throw "Candidate realistic benchmark terminated unexpectedly."
+        }
         try {
             $candidateHandle = $candidateProcess.Handle
         }
@@ -746,6 +886,18 @@ try {
             throw "Candidate realistic benchmark returned an invalid native process handle."
         }
         $candidateStarted = $true
+        $captureQuota = [OnecAiBoundedOutputQuota]::new([int64]$MaxCandidateLiveLogBytes)
+        $stdoutCapture = [OnecAiBoundedStreamCapture]::Start(
+            $candidateProcess.StandardOutput.BaseStream,
+            $trustedStdout,
+            $captureQuota
+        )
+        $stderrCapture = [OnecAiBoundedStreamCapture]::Start(
+            $candidateProcess.StandardError.BaseStream,
+            $trustedStderr,
+            $captureQuota
+        )
+        $captureTasks = [Threading.Tasks.Task[]]@($stdoutCapture, $stderrCapture)
 
         $candidateDeadline = [DateTime]::UtcNow.AddSeconds($CandidateTimeoutSeconds)
         $candidateStartedAt = [DateTime]::UtcNow
@@ -754,11 +906,7 @@ try {
 
         while (-not $candidateProcess.WaitForExit($CandidateLogPollMilliseconds)) {
             $now = [DateTime]::UtcNow
-            $stdoutBytes = Get-RunOwnedFileLength `
-                $localStdout $runnerTemp "private realistic candidate stdout"
-            $stderrBytes = Get-RunOwnedFileLength `
-                $localStderr $runnerTemp "private realistic candidate stderr"
-            if (($stdoutBytes + $stderrBytes) -gt $MaxCandidateLiveLogBytes) {
+            if ($captureQuota.Exceeded) {
                 Stop-OwnedProcessTree $candidateProcess
                 throw "Candidate realistic benchmark log exceeded trusted byte limit."
             }
@@ -778,6 +926,11 @@ try {
         $candidateProcess.WaitForExit()
         $benchmarkExit = $candidateProcess.ExitCode
         $candidateCompleted = $true
+        Complete-CandidateCaptures $captureTasks
+        $captureTasks = [Threading.Tasks.Task[]]@()
+        if ($captureQuota.Exceeded) {
+            throw "Candidate realistic benchmark log exceeded trusted byte limit."
+        }
         $stdoutBytes = Get-RunOwnedFileLength `
             $localStdout $runnerTemp "private realistic candidate stdout"
         $stderrBytes = Get-RunOwnedFileLength `
@@ -796,6 +949,15 @@ try {
                 if (-not $candidateProcess.HasExited) {
                     Stop-OwnedProcessTree $candidateProcess
                 }
+            }
+            catch {
+                if ($null -eq $candidateError) {
+                    $candidateError = $_
+                }
+            }
+            try {
+                Complete-CandidateCaptures $captureTasks
+                $captureTasks = [Threading.Tasks.Task[]]@()
             }
             catch {
                 if ($null -eq $candidateError) {
