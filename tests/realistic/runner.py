@@ -57,13 +57,14 @@ from .private_tasks import (
     BENCHMARK_ID,
     BENCHMARK_VERSION,
     PERFORMANCE_CLIFFS,
+    PrivateSourceIndex,
     RealisticTaskPackError,
     TreeComparison,
     compare_snapshot,
     derive_tasks,
     materialize_seeded_task,
+    prepare_source,
     snapshot_tree,
-    validate_source_root,
 )
 from .verification import (
     TEST_ORACLE_MISMATCH_REASON,
@@ -168,11 +169,12 @@ async def run_realistic_benchmark(
         source_profile=profile,
         source_cf_sha256=cf_sha256,
     )
-    source_root = validate_source_root(source_checkout)
+    source = prepare_source(source_checkout)
+    source_root = source.root
     baseline = _require_baseline_infobase(baseline_infobase)
-    tasks = derive_tasks(source_root)
+    tasks = derive_tasks(source)
     content_paths = tuple(str(task["target_path"]) for task in tasks)
-    pristine = snapshot_tree(source_root, content_paths=content_paths)
+    pristine = snapshot_tree(source, content_paths=content_paths)
     output = _create_output_root(output_root)
     executable = _require_product_platform(base_config, "8.3.27")
     platform_version = _platform_file_version(executable)
@@ -197,7 +199,7 @@ async def run_realistic_benchmark(
         record, cleaned = await _run_task(
             task,
             base_config,
-            source_root,
+            source,
             baseline,
             pristine,
             content_paths,
@@ -263,7 +265,7 @@ async def run_realistic_benchmark(
 async def _run_task(
     task: Mapping[str, Any],
     base_config: LocalRuntimeConfig,
-    source_root: Path,
+    source: PrivateSourceIndex,
     baseline_infobase: Path,
     pristine: Mapping[str, str],
     content_paths: Sequence[str],
@@ -275,6 +277,7 @@ async def _run_task(
     family = _required_string(task, "family")
     goal = _required_string(task, "request")
     target_path = _required_string(task, "target_path")
+    source_root = source.root
     target = configuration_target(source_root, target_path)
     task_root = output_root / "tasks" / task_id
     workspace_root = task_root / "workspace"
@@ -283,8 +286,9 @@ async def _run_task(
     task_root.mkdir(parents=True, exist_ok=False)
     verifier_root.mkdir()
     runtime_root.mkdir()
-    materialize_seeded_task(source_root, task, workspace_root)
-    seeded = snapshot_tree(workspace_root, content_paths=content_paths)
+    seeded_target = materialize_seeded_task(source, task, workspace_root)
+    seeded = dict(pristine)
+    seeded[target_path] = seeded_target
 
     budget = _required_mapping(task, "budget")
     max_attempts = _required_int(budget, "max_attempts")
