@@ -25,12 +25,32 @@ def test_paid_source_shape_fingerprint_uses_path_and_size_only() -> None:
     assert "Private realistic source is empty." in fingerprint
 
 
+def test_post_candidate_source_fingerprint_is_bounded_by_baseline_shape() -> None:
+    text = RUNNER.read_text(encoding="utf-8")
+    start = text.index("function Get-TreeFingerprint")
+    end = text.index("function Clear-ReadOnlyAttribute")
+    fingerprint = text[start:end]
+
+    assert "[int64]$MaxEntries = 0" in fingerprint
+    assert "[int64]$MaxTotalBytes = 0" in fingerprint
+    assert "$entryCount++" in fingerprint
+    assert "$entryCount -gt $MaxEntries" in fingerprint
+    assert "$totalBytes -gt $MaxTotalBytes" in fingerprint
+    assert 'throw "Private realistic source exceeded trusted shape bounds."' in fingerprint
+    assert "entry_count = $entryCount" in fingerprint
+
+    after = text.index("$sourceAfter = Get-TreeFingerprint")
+    after_block = text[after : text.index("$finalCfHash", after)]
+    assert "-MaxEntries ([int64]$sourceBefore.entry_count)" in after_block
+    assert "-MaxTotalBytes ([int64]$sourceBefore.total_bytes)" in after_block
+
+
 def test_paid_source_shape_is_compared_before_and_after_candidate() -> None:
     text = RUNNER.read_text(encoding="utf-8")
 
     before = text.index("$sourceBefore = Get-TreeFingerprint $sourceRoot")
     candidate = text.index("run-realistic-benchmark.py")
-    after = text.index("$sourceAfter = Get-TreeFingerprint $sourceRoot")
+    after = text.index("$sourceAfter = Get-TreeFingerprint")
     assert before < candidate < after
     assert "-not (Test-Path -LiteralPath $sourceRoot -PathType Container)" in text
     assert 'throw "Candidate changed the trusted prepared source."' in text

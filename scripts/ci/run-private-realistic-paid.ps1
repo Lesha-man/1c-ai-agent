@@ -217,11 +217,20 @@ function Assert-RealDirectory {
 }
 
 function Get-TreeFingerprint {
-    param([string]$Root, [string]$PhaseLabel = "tree-fingerprint")
+    param(
+        [string]$Root,
+        [string]$PhaseLabel = "tree-fingerprint",
+        [int64]$MaxEntries = 0,
+        [int64]$MaxTotalBytes = 0
+    )
+    if ($MaxEntries -lt 0 -or $MaxTotalBytes -lt 0) {
+        throw "Private realistic source shape bounds are invalid."
+    }
     $rootFull = Assert-RealDirectory $Root "private realistic source"
     $pending = New-Object System.Collections.Generic.Stack[string]
     $pending.Push($rootFull)
     $records = New-Object System.Collections.Generic.List[string]
+    $entryCount = [int64]0
     $totalBytes = [int64]0
     $phaseTimer = [Diagnostics.Stopwatch]::StartNew()
     $heartbeat = [Diagnostics.Stopwatch]::StartNew()
@@ -230,6 +239,10 @@ function Get-TreeFingerprint {
     while ($pending.Count -gt 0) {
         $directory = $pending.Pop()
         foreach ($entryPath in [IO.Directory]::EnumerateFileSystemEntries($directory)) {
+            $entryCount++
+            if ($MaxEntries -gt 0 -and $entryCount -gt $MaxEntries) {
+                throw "Private realistic source exceeded trusted shape bounds."
+            }
             $attributes = [IO.File]::GetAttributes($entryPath)
             if ($attributes -band $ReparsePoint) {
                 throw "Private realistic source contains a reparse point."
@@ -241,6 +254,9 @@ function Get-TreeFingerprint {
                 $length = [int64]([IO.FileInfo]::new($entryPath).Length)
                 $relative = $entryPath.Substring($rootFull.Length).TrimStart('\', '/').Replace('\', '/')
                 $totalBytes += $length
+                if ($MaxTotalBytes -gt 0 -and $totalBytes -gt $MaxTotalBytes) {
+                    throw "Private realistic source exceeded trusted shape bounds."
+                }
                 $records.Add("$relative|$length")
             }
             if ($heartbeat.Elapsed.TotalSeconds -ge $FingerprintHeartbeatSeconds) {
@@ -286,6 +302,7 @@ function Get-TreeFingerprint {
     return [pscustomobject]@{
         sha256 = ([BitConverter]::ToString($digest)).Replace("-", "").ToLowerInvariant()
         file_count = $records.Count
+        entry_count = $entryCount
         total_bytes = $totalBytes
     }
 }
@@ -1163,7 +1180,11 @@ finally {
         if (-not (Test-Path -LiteralPath $sourceRoot -PathType Container)) {
             throw "Candidate changed the trusted prepared source."
         }
-        $sourceAfter = Get-TreeFingerprint $sourceRoot "source-fingerprint-after"
+        $sourceAfter = Get-TreeFingerprint `
+            -Root $sourceRoot `
+            -PhaseLabel "source-fingerprint-after" `
+            -MaxEntries ([int64]$sourceBefore.entry_count) `
+            -MaxTotalBytes ([int64]$sourceBefore.total_bytes)
         if (
             $sourceAfter.sha256 -ne $sourceBefore.sha256 -or
             $sourceAfter.file_count -ne $sourceBefore.file_count -or
