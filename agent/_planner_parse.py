@@ -246,9 +246,7 @@ def _follow_up_overlaps_mutation(
     for reference in references:
         if reference in excluded_source_paths:
             return True
-        if any(
-            _metadata_references_overlap(reference, target) for target in excluded_targets
-        ):
+        if any(_metadata_references_overlap(reference, target) for target in excluded_targets):
             return True
         try:
             path = SourcePath(reference)

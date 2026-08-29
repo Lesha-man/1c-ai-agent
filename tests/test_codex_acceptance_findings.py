@@ -120,9 +120,7 @@ async def test_empty_expected_value_is_grounded_by_explicit_blank_goal() -> None
 
 @pytest.mark.asyncio
 async def test_follow_up_content_can_ground_independent_expected_value() -> None:
-    state = _state(
-        "The field Итог must equal the value in the independent specification."
-    )
+    state = _state("The field Итог must equal the value in the independent specification.")
     payload = _plan(state)
     raw_plan = cast(dict[str, object], payload["plan"])
     raw_plan["provenance_ids"] = ["evidence-1", "followup-spec"]
@@ -136,9 +134,7 @@ async def test_follow_up_content_can_ground_independent_expected_value() -> None
             ScriptedStep(
                 response=RawModelResponse(
                     ModelFinishReason.TOOL_CALLS,
-                    tool_calls=(
-                        RawToolCall("spec", "read_text", '{"path":"docs/spec.txt"}'),
-                    ),
+                    tool_calls=(RawToolCall("spec", "read_text", '{"path":"docs/spec.txt"}'),),
                 )
             ),
             ScriptedStep(response=_response(payload)),
@@ -157,12 +153,8 @@ async def test_follow_up_content_can_ground_independent_expected_value() -> None
 
 
 @pytest.mark.asyncio
-async def test_follow_up_content_from_mutating_source_cannot_be_expected_oracle() -> (
-    None
-):
-    state = _state(
-        "The field Итог must match an independently established specification value."
-    )
+async def test_follow_up_content_from_mutating_source_cannot_be_expected_oracle() -> None:
+    state = _state("The field Итог must match an independently established specification value.")
     payload = _plan(state)
     raw_plan = cast(dict[str, object], payload["plan"])
     raw_plan["provenance_ids"] = ["evidence-1", "followup-spec"]
@@ -233,9 +225,7 @@ def _reordered_partial_failure() -> OperationResult[TestObservation]:
 
 
 @pytest.mark.asyncio
-async def test_failed_partial_observation_must_match_planned_order_before_publication() -> (
-    None
-):
+async def test_failed_partial_observation_must_match_planned_order_before_publication() -> None:
     workspace = FakeWorkspace()
     tools = SequencedStructuredAcceptanceTools(
         workspace,
