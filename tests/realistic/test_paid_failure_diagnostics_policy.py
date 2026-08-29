@@ -165,9 +165,7 @@ def test_trusted_failure_messages_map_only_to_allowlisted_codes() -> None:
         "Candidate realistic benchmark exceeded trusted wall-time limit.": (
             "candidate-wall-timeout"
         ),
-        "Candidate realistic benchmark log exceeded trusted byte limit.": (
-            "candidate-log-limit"
-        ),
+        "Candidate realistic benchmark log exceeded trusted byte limit.": ("candidate-log-limit"),
         "Candidate output capture failed.": "candidate-output-capture-failed",
         "Trusted candidate process-tree termination was not confirmed.": (
             "candidate-tree-termination-unconfirmed"

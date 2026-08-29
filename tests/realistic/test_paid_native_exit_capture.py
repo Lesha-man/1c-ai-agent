@@ -53,7 +53,7 @@ def test_paid_runner_uses_owned_process_streams_for_native_exit_capture() -> Non
     assert start_info < stdout < stderr < process < invocation < handle < capture
     assert capture < waited < captured < completed
     assert "$previousErrorActionPreference = $ErrorActionPreference" not in block
-    assert '& python .\\scripts\\run-realistic-benchmark.py' not in block
+    assert "& python .\\scripts\\run-realistic-benchmark.py" not in block
     assert "-RedirectStandardOutput $localStdout" not in block
     assert "-RedirectStandardError $localStderr" not in block
 
