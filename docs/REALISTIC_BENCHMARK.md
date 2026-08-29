@@ -32,12 +32,11 @@ and extension count to the publishable summary.
 
 No configuration object names, source manifest, or task pack are committed for the
 private source. Scored mutations are derived from the base layer while immutable
-pre-existing extensions remain part of discovery and of every task's effective TEST state. `tests/realistic/private_tasks.py` derives six deterministic repairs
+pre-existing extensions remain part of discovery and of every task's effective TEST state. `tests/realistic/private_tasks.py` derives five deterministic repairs
 from the prepared hierarchical tree at run time:
 
 - localized user-facing BSL text corruption;
 - inverted boundary/business-rule comparison;
-- premature return in a shared common module;
 - premature return in a managed-form module;
 - metadata synonym corruption;
 - ambiguous duplicate-procedure target.
