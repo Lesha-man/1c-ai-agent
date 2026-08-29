@@ -736,6 +736,15 @@ try {
             -RedirectStandardError $localStderr `
             -PassThru `
             -NoNewWindow
+        try {
+            $candidateHandle = $candidateProcess.Handle
+        }
+        catch {
+            throw "Candidate realistic benchmark could not cache its native process handle."
+        }
+        if ($candidateHandle -eq [IntPtr]::Zero) {
+            throw "Candidate realistic benchmark returned an invalid native process handle."
+        }
         $candidateStarted = $true
 
         $candidateDeadline = [DateTime]::UtcNow.AddSeconds($CandidateTimeoutSeconds)
@@ -972,15 +981,16 @@ finally {
         $broker.Dispose()
     }
     try {
-        if (Test-Path -LiteralPath $sourceRoot) {
-            $sourceAfter = Get-TreeFingerprint $sourceRoot "source-fingerprint-after"
-            if (
-                $sourceAfter.sha256 -ne $sourceBefore.sha256 -or
-                $sourceAfter.file_count -ne $sourceBefore.file_count -or
-                $sourceAfter.total_bytes -ne $sourceBefore.total_bytes
-            ) {
-                throw "Candidate changed the trusted prepared source."
-            }
+        if (-not (Test-Path -LiteralPath $sourceRoot -PathType Container)) {
+            throw "Candidate changed the trusted prepared source."
+        }
+        $sourceAfter = Get-TreeFingerprint $sourceRoot "source-fingerprint-after"
+        if (
+            $sourceAfter.sha256 -ne $sourceBefore.sha256 -or
+            $sourceAfter.file_count -ne $sourceBefore.file_count -or
+            $sourceAfter.total_bytes -ne $sourceBefore.total_bytes
+        ) {
+            throw "Candidate changed the trusted prepared source."
         }
         $finalCfHash = (Get-FileHash -LiteralPath $ExpectedCfPath -Algorithm SHA256).Hash.ToLowerInvariant()
         if ($finalCfHash -ne $cfHash) {

@@ -24,6 +24,8 @@ def test_candidate_process_has_trusted_watchdog_heartbeat_and_live_log_cap() -> 
     assert "Start-Process `" in runner
     assert '-RedirectStandardOutput $localStdout' in runner
     assert '-RedirectStandardError $localStderr' in runner
+    assert "$candidateHandle = $candidateProcess.Handle" in runner
+    assert "$candidateHandle -eq [IntPtr]::Zero" in runner
     assert "$candidateProcess.WaitForExit($CandidateLogPollMilliseconds)" in runner
     assert "Stop-OwnedProcessTree $candidateProcess" in runner
     assert '@("/PID", [string]$Process.Id, "/T", "/F")' in runner
