@@ -109,7 +109,7 @@ def _capture_scoped(workspace: object, probe: _StopProbe) -> WorkspaceSnapshot:
             WorkspaceErrorKind.SNAPSHOT_CORRUPT,
             "scoped workspace returned an invalid combined baseline",
         )
-    setattr(workspace, "_task_baseline", combined)
+    vars(workspace)["_task_baseline"] = combined
     return combined
 
 
