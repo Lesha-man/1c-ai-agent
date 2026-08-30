@@ -7,6 +7,7 @@ from pathlib import Path
 
 from tools.workspace import (
     SnapshotId,
+    WorkspaceDiff,
     WorkspaceError,
     WorkspaceErrorKind,
     WorkspacePath,
@@ -15,6 +16,7 @@ from tools.workspace import (
 
 from . import _workspace_impl as _impl
 from ._workspace_atomic import AnchoredPathError, capture_root_identity
+from ._workspace_bounded_diff import bounded_snapshot_diff
 from ._workspace_safe_io import read_source_anchored
 from ._workspace_state_init import StateInitializationIdentity
 from .workspace import FilesystemWorkspace
@@ -58,11 +60,38 @@ class ResumableFilesystemWorkspace(FilesystemWorkspace):
         return self
 
     def _create_snapshot(self) -> WorkspaceSnapshot:
-        """Create the exact SHA snapshot, then remember a cheap observation of that state."""
+        """Create exact SHA state and cache metadata only when it stayed stable throughout."""
 
+        before = self._scan_metadata_shape()
         snapshot = super()._create_snapshot()
-        self._metadata_cache()[snapshot.snapshot_id] = self._scan_metadata_shape()
+        after = self._scan_metadata_shape()
+        cache = self._metadata_cache()
+        if before == after:
+            cache[snapshot.snapshot_id] = after
+        else:
+            cache.pop(snapshot.snapshot_id, None)
         return snapshot
+
+    def diff_with_current_snapshot(
+        self,
+        snapshot: WorkspaceSnapshot,
+        *,
+        context_lines: int = 3,
+        max_patch_chars: int = 200_000,
+    ) -> tuple[WorkspaceDiff, WorkspaceSnapshot]:
+        """Capture current exact state once, then diff immutable owned snapshots."""
+
+        current = self.create_attempt_snapshot()
+        return (
+            bounded_snapshot_diff(
+                self,
+                snapshot,
+                current,
+                context_lines=context_lines,
+                max_patch_chars=max_patch_chars,
+            ),
+            current,
+        )
 
     def quick_snapshot_matches(self, snapshot: WorkspaceSnapshot) -> bool | None:
         """Cheap unchanged hint for read-only transitions.
