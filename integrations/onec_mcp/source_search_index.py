@@ -178,7 +178,9 @@ class PersistentSourceSearchIndex:
                         (item.relative, *metadata, text),
                     )
                     if cursor.lastrowid is None:
-                        raise SourceSearchIndexError("source search index did not allocate a row id")
+                        raise SourceSearchIndexError(
+                            "source search index did not allocate a row id"
+                        )
                     rowid = int(cursor.lastrowid)
                     added += 1
                 else:

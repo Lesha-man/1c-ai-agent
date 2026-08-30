@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import asyncio
-import tempfile
+import tempfile as tempfile
 from collections.abc import Mapping
 from datetime import datetime
 from pathlib import Path
@@ -35,6 +35,7 @@ from tools.onec import (
 
 from .adapter import OneCMcpSettings
 from .hardened_adapter import OneCMcpTools as _HardenedOneCMcpTools
+from .hardening_paths import runtime_materialization_reason
 from .indexed_transport import IndexedSourceMcpTransport
 from .transport import McpTransport, SdkStdioTransport
 
@@ -55,6 +56,7 @@ class OneCMcpTools(_HardenedOneCMcpTools):
             raise ValueError("metadata inspection source revision must not be empty")
         if len(revision) > MAX_SOURCE_REVISION_CHARS:
             raise ValueError("metadata inspection source revision exceeds the contract bound")
+        owns_transport = transport is None
         effective_transport = transport
         if effective_transport is None:
             effective_transport = IndexedSourceMcpTransport(
@@ -64,6 +66,16 @@ class OneCMcpTools(_HardenedOneCMcpTools):
                 source_revision=revision,
             )
         super().__init__(settings, transport=effective_transport, environ=environ)
+        if owns_transport:
+            # The indexed transport is still repository-owned production transport.
+            # Preserve the hardened adapter's exact executable-materialization and
+            # disposable-database trust boundaries instead of treating it like an
+            # externally supplied test transport.
+            self._require_database_for_mutation = True
+            self._validate_runtime = True
+            reason = runtime_materialization_reason(settings.upstream_root)
+            if reason is not None:
+                self._materialization_reason = reason
         self._metadata_source_revision = revision
 
     def capabilities(self) -> CapabilityManifest:

@@ -57,7 +57,7 @@ async def test_read_only_runtime_transitions_reuse_exact_checkpoint_observation(
         cast(InitialAuthoringPort, object()),
         cast(OrchestrationPort, object()),
         workspace,
-        RuntimeIdentity("config", "local", "revision"),
+        RuntimeIdentity("0" * 64, "local", "revision"),
     )
     try:
         runner.initialize_task(
