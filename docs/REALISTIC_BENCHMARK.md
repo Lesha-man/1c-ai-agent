@@ -46,19 +46,21 @@ runner-local task state/raw reports and are never copied to the GitHub artifact.
 
 Each task starts from a fresh copy of the pristine prepared source. The harness applies
 one deterministic, syntactically loadable seed mutation, runs Product Alpha in
-`ChangeMode.DIRECT`, and grades the result against the byte-hash oracle of the complete
-pristine source tree. The task bootstrap itself must create and update a fresh TEST
-infobase before Product Alpha can act. A successful edit/load exit code is not
-sufficient.
+`ChangeMode.DIRECT`, and grades the result against a whole-tree path+size oracle with
+SHA-256 content checks for every scored target path. The task bootstrap itself must
+create and update a fresh TEST infobase before Product Alpha can act. A successful
+edit/load exit code is not sufficient.
 
 ## Verification
 
 Every scored task requires all of the following:
 
 - Product Alpha reaches `completed` without a runtime blocker;
-- the complete workspace tree exactly matches the pristine private-source oracle;
+- the complete workspace path+size shape matches the pristine private-source oracle,
+  with SHA-256 content equality required for every scored target path;
 - an independent targeted dump from the task TEST infobase exactly matches the
-  corresponding pristine metadata object;
+  corresponding pristine metadata object under the same path+size plus target-content
+  SHA-256 oracle;
 - an independent Designer configuration check succeeds against that same task TEST
   infobase;
 - protected repository paths remain unchanged;
@@ -67,6 +69,14 @@ Every scored task requires all of the following:
 The harness also runs a fresh effective-source preflight before scoring any task,
 including restoration of every trusted pre-existing extension. All task
 workspaces/infobases and effective-extension snapshots are disposable.
+
+## Production runtime dependency
+
+The benchmark intentionally runs the same Product Alpha runtime classes used by normal
+local execution. Performance or scalability defects discovered here are fixed in
+production follow-up work such as #190, then consumed by this benchmark after those
+changes merge to `main`. Benchmark-only workspace, discovery, planner, or MCP
+accelerations are not part of the scored runtime contract.
 
 ## Metrics and failure categories
 
