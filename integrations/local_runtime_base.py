@@ -40,6 +40,7 @@ from agent.state import (
 from tools.onec import OperationControls
 from tools.workspace import Workspace
 
+from ._initial_baseline import InitialBaselineCancelled, capture_initial_baseline
 from .cc_1c_skills import PINNED_REVISION as SKILLS_REVISION
 from .cc_1c_skills import UPSTREAM_REPOSITORY as SKILLS_REPOSITORY
 from .cc_1c_skills import SkillCatalog
@@ -486,6 +487,11 @@ def _build_effective_session(
     executable, reason = resolve_onec_executable(config.onec_executable)
     if executable is None:
         raise LocalRuntimeError(reason or "1C executable is not configured")
+    if not initialized:
+        try:
+            capture_initial_baseline(workspace, config.runtime_controls.operation)
+        except InitialBaselineCancelled as exc:
+            raise LocalRuntimeError(f"initial workspace baseline {exc}") from exc
     catalog = SkillCatalog(config.skills_root)
     skill_context = _selected_skill_context(catalog, goal)
     metadata = PinnedMetadataEditor(
