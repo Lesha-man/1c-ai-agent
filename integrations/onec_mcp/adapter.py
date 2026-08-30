@@ -9,7 +9,6 @@ from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
-from tools.metadata import metadata_root_source_path
 from tools.onec import (
     DEFAULT_CONTROLS,
     Capability,
@@ -38,6 +37,7 @@ from tools.onec import (
     TextSnapshot,
 )
 
+from .source_layout import metadata_root_source_path
 from .transport import (
     MAX_STDERR_CHARS,
     McpServerSpec,
