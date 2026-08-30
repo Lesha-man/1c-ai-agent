@@ -6,7 +6,7 @@ import json
 import os
 import tempfile
 from collections.abc import Coroutine, Mapping
-from contextlib import AsyncExitStack, suppress
+from contextlib import suppress
 from dataclasses import dataclass
 from datetime import datetime
 from enum import StrEnum
@@ -119,25 +119,14 @@ class McpTransport(Protocol):
     async def close(self) -> None: ...
 
 
-@dataclass(slots=True)
-class _PersistentSession:
-    stack: AsyncExitStack
-    errlog: Any
-    session: Any
-    names: frozenset[str]
-    lock: asyncio.Lock
-
-
 class SdkStdioTransport:
-    """Managed MCP v1 stdio transport with one reusable session per native server."""
+    """Managed MCP v1 stdio transport; each request owns and cleans its child process."""
 
     def __init__(self, *, max_response_chars: int = MAX_NATIVE_RESPONSE_CHARS) -> None:
         if max_response_chars <= 0:
             raise ValueError("max_response_chars must be positive")
         self._max_response_chars = max_response_chars
         self._closed = False
-        self._sessions: dict[McpServerSpec, _PersistentSession] = {}
-        self._session_guard = asyncio.Lock()
 
     async def list_tools(
         self,
@@ -148,24 +137,15 @@ class SdkStdioTransport:
         started = [False]
 
         async def operation() -> frozenset[NativeTool]:
-            live = await self._get_session(server)
+            names, _ = await self._session_operation(server, None, None, started)
+            mapped: set[NativeTool] = set()
             allowed = _SERVER_TOOLS[server.server]
-            return frozenset(tool for tool in allowed if tool.value in live.names)
+            for tool in allowed:
+                if tool.value in names:
+                    mapped.add(tool)
+            return frozenset(mapped)
 
-        try:
-            return await _run_controlled(operation(), controls, started)
-        except asyncio.CancelledError:
-            await self._drop_session(server)
-            raise
-        except McpTransportError as exc:
-            if exc.kind in {
-                TransportFailureKind.STARTUP,
-                TransportFailureKind.TIMEOUT,
-                TransportFailureKind.CANCELLED,
-                TransportFailureKind.CRASH,
-            }:
-                await self._drop_session(server)
-            raise
+        return await _run_controlled(operation(), controls, started)
 
     async def call(
         self,
@@ -184,95 +164,33 @@ class SdkStdioTransport:
         started_at = monotonic()
 
         async def operation() -> NativeReply:
-            live = await self._get_session(server)
-            if tool.value not in live.names:
+            _, raw = await self._session_operation(server, tool, dict(arguments), started)
+            if raw is None:
                 raise McpTransportError(
-                    TransportFailureKind.MISSING_TOOL,
-                    f"pinned MCP server does not expose required tool {tool.value}",
+                    TransportFailureKind.PROTOCOL,
+                    "MCP tool returned no payload",
+                    request_started=started[0],
                 )
-            async with live.lock:
-                started[0] = True
-                try:
-                    result = await live.session.call_tool(tool.value, arguments=dict(arguments))
-                except Exception as exc:
-                    raise McpTransportError(
-                        TransportFailureKind.CRASH,
-                        f"MCP session failed: {type(exc).__name__}",
-                        request_started=True,
-                        stderr_excerpt=_read_stderr(live.errlog),
-                    ) from exc
-                raw = _extract_text_result(result, self._max_response_chars)
-                if bool(getattr(result, "isError", False)):
-                    raise McpTransportError(
-                        TransportFailureKind.PROTOCOL,
-                        "MCP server returned a tool-level protocol error",
-                        request_started=True,
-                        stderr_excerpt=raw,
-                    )
-                payload = _parse_native_payload(raw, self._max_response_chars)
-                return NativeReply(payload=payload, duration_seconds=monotonic() - started_at)
+            payload = _parse_native_payload(raw, self._max_response_chars)
+            return NativeReply(payload=payload, duration_seconds=monotonic() - started_at)
 
-        try:
-            return await _run_controlled(operation(), controls, started)
-        except asyncio.CancelledError:
-            await self._drop_session(server)
-            raise
-        except McpTransportError as exc:
-            if exc.kind in {
-                TransportFailureKind.STARTUP,
-                TransportFailureKind.TIMEOUT,
-                TransportFailureKind.CANCELLED,
-                TransportFailureKind.CRASH,
-            }:
-                await self._drop_session(server)
-            raise
+        return await _run_controlled(operation(), controls, started)
 
     async def close(self) -> None:
-        if self._closed:
-            return
         self._closed = True
-        async with self._session_guard:
-            sessions = tuple(self._sessions.values())
-            self._sessions.clear()
-        errors: list[Exception] = []
-        for live in sessions:
-            try:
-                async with live.lock:
-                    await live.stack.aclose()
-            except Exception as exc:  # noqa: BLE001
-                errors.append(exc)
-        if errors:
-            primary = errors[0]
-            for extra in errors[1:]:
-                primary.add_note(f"additional MCP session close failure: {type(extra).__name__}")
-            raise primary
+        await asyncio.sleep(0)
 
     def _ensure_open(self) -> None:
         if self._closed:
             raise McpTransportError(TransportFailureKind.CLOSED, "MCP transport is closed")
 
-    async def _get_session(self, server: McpServerSpec) -> _PersistentSession:
-        async with self._session_guard:
-            self._ensure_open()
-            current = self._sessions.get(server)
-            if current is not None:
-                return current
-            created = await self._open_session(server)
-            self._sessions[server] = created
-            return created
-
-    async def _drop_session(self, server: McpServerSpec) -> None:
-        async with self._session_guard:
-            live = self._sessions.pop(server, None)
-        if live is None:
-            return
-        try:
-            async with live.lock:
-                await live.stack.aclose()
-        except Exception:  # noqa: BLE001, S110
-            pass
-
-    async def _open_session(self, server: McpServerSpec) -> _PersistentSession:
+    async def _session_operation(
+        self,
+        server: McpServerSpec,
+        tool: NativeTool | None,
+        arguments: dict[str, object] | None,
+        request_started: list[bool],
+    ) -> tuple[frozenset[str], str | None]:
         try:
             mcp = importlib.import_module("mcp")
             stdio = importlib.import_module("mcp.client.stdio")
@@ -285,54 +203,66 @@ class SdkStdioTransport:
         params_type: Any = stdio.StdioServerParameters
         stdio_client: Any = stdio.stdio_client
         session_type: Any = mcp.ClientSession
-        stack = AsyncExitStack()
-        errlog = stack.enter_context(
-            tempfile.TemporaryFile(  # noqa: SIM115
-                mode="w+",
-                encoding="utf-8",
-                errors="replace",
-            )
-        )
-        try:
-            params = params_type(
-                command=str(server.python_executable),
-                args=[str(server.script)],
-                env=server.env_dict(),
-                cwd=str(server.cwd),
-            )
-            read_stream, write_stream = await stack.enter_async_context(
-                stdio_client(params, errlog=errlog)
-            )
-            session = await stack.enter_async_context(session_type(read_stream, write_stream))
-            await session.initialize()
-            listed = await session.list_tools()
-            names = frozenset(
-                name
-                for item in listed.tools
-                if isinstance((name := getattr(item, "name", None)), str)
-            )
-            return _PersistentSession(stack, errlog, session, names, asyncio.Lock())
-        except McpTransportError:
-            await stack.aclose()
-            raise
-        except (FileNotFoundError, PermissionError, OSError) as exc:
-            stderr_excerpt = _read_stderr(errlog)
-            await stack.aclose()
-            raise McpTransportError(
-                TransportFailureKind.STARTUP,
-                f"failed to start pinned MCP server: {type(exc).__name__}",
-                stderr_excerpt=stderr_excerpt,
-            ) from exc
-        except BaseException as exc:
-            stderr_excerpt = _read_stderr(errlog)
-            await stack.aclose()
-            if isinstance(exc, asyncio.CancelledError):
+        with tempfile.TemporaryFile(mode="w+", encoding="utf-8", errors="replace") as errlog:
+            try:
+                params = params_type(
+                    command=str(server.python_executable),
+                    args=[str(server.script)],
+                    env=server.env_dict(),
+                    cwd=str(server.cwd),
+                )
+                async with (
+                    stdio_client(params, errlog=errlog) as (read_stream, write_stream),
+                    session_type(read_stream, write_stream) as session,
+                ):
+                    await session.initialize()
+                    listed = await session.list_tools()
+                    names = frozenset(
+                        name
+                        for item in listed.tools
+                        if isinstance((name := getattr(item, "name", None)), str)
+                    )
+                    if tool is None:
+                        return names, None
+                    if tool.value not in names:
+                        raise McpTransportError(
+                            TransportFailureKind.MISSING_TOOL,
+                            f"pinned MCP server does not expose required tool {tool.value}",
+                        )
+                    request_started[0] = True
+                    result = await session.call_tool(tool.value, arguments=arguments)
+                    raw = _extract_text_result(result, self._max_response_chars)
+                    if bool(getattr(result, "isError", False)):
+                        raise McpTransportError(
+                            TransportFailureKind.PROTOCOL,
+                            "MCP server returned a tool-level protocol error",
+                            request_started=True,
+                            stderr_excerpt=raw,
+                        )
+                    return names, raw
+            except McpTransportError:
                 raise
-            raise McpTransportError(
-                TransportFailureKind.PROTOCOL,
-                f"MCP session failed: {type(exc).__name__}",
-                stderr_excerpt=stderr_excerpt,
-            ) from exc
+            except (FileNotFoundError, PermissionError, OSError) as exc:
+                stderr_excerpt = _read_stderr(errlog)
+                raise McpTransportError(
+                    TransportFailureKind.STARTUP,
+                    f"failed to start pinned MCP server: {type(exc).__name__}",
+                    request_started=request_started[0],
+                    stderr_excerpt=stderr_excerpt,
+                ) from exc
+            except Exception as exc:
+                stderr_excerpt = _read_stderr(errlog)
+                kind = (
+                    TransportFailureKind.CRASH
+                    if request_started[0]
+                    else TransportFailureKind.PROTOCOL
+                )
+                raise McpTransportError(
+                    kind,
+                    f"MCP session failed: {type(exc).__name__}",
+                    request_started=request_started[0],
+                    stderr_excerpt=stderr_excerpt,
+                ) from exc
 
 
 def _extract_text_result(result: object, max_chars: int) -> str:
