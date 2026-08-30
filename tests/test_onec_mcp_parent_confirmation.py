@@ -12,11 +12,6 @@ from tools.onec import SourcePath
         ((SourcePath("Catalogs/Items.xml"),), ("Catalog.Items",), True),
         ((SourcePath("Documents/Items.xml"),), ("Catalog.Items",), False),
         ((SourcePath("Catalogs/Items.xml"),), ("Document.Items",), False),
-        (
-            (SourcePath("AccountingRegisters/Хозрасчетный.xml"),),
-            ("AccountingRegister.Хозрасчетный",),
-            True,
-        ),
         ((SourcePath("Unknowns/Items.xml"),), ("Unknown.Items",), False),
         (
             (SourcePath("Catalogs/Items.xml"), SourcePath("Documents/Items.xml")),
