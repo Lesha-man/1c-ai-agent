@@ -85,6 +85,30 @@ class ResumableFilesystemWorkspace(FilesystemWorkspace):
             self._snapshot_metadata_shapes = cache
         return cache
 
+    def _validated_blob_cache(self) -> set[str]:
+        """Digests already exact-validated against this owned blob store in-process."""
+
+        cache = getattr(self, "_validated_snapshot_blobs", None)
+        if cache is None:
+            cache = set()
+            self._validated_snapshot_blobs = cache
+        return cache
+
+    def _store_blob(self, digest: str, content: bytes) -> None:
+        cache = self._validated_blob_cache()
+        if digest in cache:
+            return
+        super()._store_blob(digest, content)
+        cache.add(digest)
+
+    def _read_blob(self, digest: str, path: WorkspacePath) -> bytes:
+        # Reopen/restore remain exact trust boundaries. A successful exact read also
+        # establishes that later snapshots in this process need not reread the same
+        # immutable content-addressed blob merely to discover that it still exists.
+        content = super()._read_blob(digest, path)
+        self._validated_blob_cache().add(digest)
+        return content
+
     def _scan_metadata_shape(self) -> _MetadataShape:
         self._ensure_active()
         found: _MetadataShape = {}
@@ -165,6 +189,7 @@ class ResumableFilesystemWorkspace(FilesystemWorkspace):
     def _finish_cleanup_state(self) -> None:
         super()._finish_cleanup_state()
         self._metadata_cache().clear()
+        self._validated_blob_cache().clear()
 
     def _reopen_source_root(
         self,
