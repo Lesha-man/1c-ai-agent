@@ -145,6 +145,7 @@ class TaskRunner:
         self._workspace = workspace
         self._identity = identity
         self._interrupted_recovery = interrupted_recovery
+        self._validated_checkpoint: WorkspaceSnapshot | None = None
 
     def initialize_task(
         self,
@@ -176,6 +177,9 @@ class TaskRunner:
             updated_at=now,
         )
         store.initialize(state, manifest)
+        # The exact baseline was captured by this process. Until a mutation boundary,
+        # cheap filesystem metadata is sufficient to detect ordinary external changes.
+        self._validated_checkpoint = baseline
         return state
 
     async def preflight_resume(self, store: TaskRunStore) -> RuntimeRunResult | None:
@@ -192,7 +196,6 @@ class TaskRunner:
                 source_origin=self._identity.source_origin,
                 source_revision=self._identity.source_revision,
             )
-            await asyncio.to_thread(self._workspace.diff, manifest.baseline, max_patch_chars=1)
             if state.plan_revisions:
                 plan = store.load_plan()
                 if plan is None:
@@ -208,12 +211,17 @@ class TaskRunner:
                     runtime_blocked=True,
                 )
             marker_status = store.mutation_window_status()
-            if marker_status is not MutationWindowStatus.AMBIGUOUS:
-                current = await asyncio.to_thread(self._workspace.create_attempt_snapshot)
+            if marker_status is MutationWindowStatus.AMBIGUOUS:
+                self._validated_checkpoint = None
+            else:
+                current = await self._read_only_checkpoint(manifest.checkpoint)
                 mismatch = _snapshot_mismatch(current, manifest.checkpoint)
                 if mismatch is not None:
+                    self._validated_checkpoint = None
                     return RuntimeRunResult(state, mismatch, runtime_blocked=True)
+                self._validated_checkpoint = current
         except (RuntimeStoreError, WorkspaceError) as exc:
+            self._validated_checkpoint = None
             return RuntimeRunResult(
                 state,
                 _component_failure_reason(
@@ -328,9 +336,12 @@ class TaskRunner:
                 controls=controls,
             )
 
-        current = await asyncio.to_thread(self._workspace.create_attempt_snapshot)
+        current = self._validated_checkpoint
+        if current is None:
+            current = await asyncio.to_thread(self._workspace.create_attempt_snapshot)
         mismatch = _snapshot_mismatch(current, manifest.checkpoint)
         if mismatch is not None:
+            self._validated_checkpoint = None
             return RuntimeRunResult(state, mismatch, runtime_blocked=True)
         if marker_status is MutationWindowStatus.RECORDED:
             store.close_mutation_window()
@@ -376,6 +387,7 @@ class TaskRunner:
                 ambiguous_mutation=True,
                 runtime_blocked=True,
             )
+        self._validated_checkpoint = None
         try:
             await asyncio.to_thread(self._workspace.rollback_attempt, manifest.checkpoint)
             await self._interrupted_recovery.recover_disposable_environment(
@@ -443,6 +455,7 @@ class TaskRunner:
                 _component_failure_reason("TEST recovery marker cleanup failed", exc),
                 runtime_blocked=True,
             )
+        self._validated_checkpoint = current
         return recovered_state
 
     async def _discover_and_plan(
@@ -515,6 +528,7 @@ class TaskRunner:
         mismatch = await self._checkpoint_mismatch(store)
         if mismatch is not None:
             return RuntimeRunResult(state, mismatch, runtime_blocked=True)
+        self._validated_checkpoint = None
         store.open_mutation_window(state, opened_at=now())
         try:
             result = await self._orchestrator.run(
@@ -547,7 +561,9 @@ class TaskRunner:
             store.save_state(result.state)
             checkpoint = await asyncio.to_thread(self._workspace.create_attempt_snapshot)
             store.save_checkpoint(result.state, checkpoint, updated_at=now())
+            self._validated_checkpoint = checkpoint
         except (RuntimeStoreError, WorkspaceError) as exc:
+            self._validated_checkpoint = None
             reason = _component_failure_reason(
                 "post-mutation persistence failed; mutation remains ambiguous",
                 exc,
@@ -570,6 +586,7 @@ class TaskRunner:
 
     async def _checkpoint_mismatch(self, store: TaskRunStore) -> str | None:
         manifest = store.load_manifest()
+        self._validated_checkpoint = None
         current = await asyncio.to_thread(self._workspace.create_attempt_snapshot)
         return _snapshot_mismatch(current, manifest.checkpoint)
 
@@ -581,13 +598,25 @@ class TaskRunner:
         now: str,
     ) -> RuntimeRunResult | None:
         manifest = store.load_manifest()
-        current = await asyncio.to_thread(self._workspace.create_attempt_snapshot)
+        current = await self._read_only_checkpoint(manifest.checkpoint)
         mismatch = _snapshot_mismatch(current, manifest.checkpoint)
         if mismatch is not None:
+            self._validated_checkpoint = None
             return RuntimeRunResult(store.load_state(), mismatch, runtime_blocked=True)
         store.save_state(state)
         store.save_checkpoint(state, current, updated_at=now)
+        self._validated_checkpoint = current
         return None
+
+    async def _read_only_checkpoint(self, expected: WorkspaceSnapshot) -> WorkspaceSnapshot:
+        current = self._validated_checkpoint
+        if current is not None and current.snapshot_id == expected.snapshot_id:
+            method = getattr(self._workspace, "quick_snapshot_matches", None)
+            if callable(method):
+                observed = await asyncio.to_thread(method, expected)
+                if observed is True:
+                    return expected
+        return await asyncio.to_thread(self._workspace.create_attempt_snapshot)
 
 
 def _component_failure_reason(label: str, exc: Exception) -> str:
