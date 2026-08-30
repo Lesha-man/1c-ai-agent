@@ -1,0 +1,394 @@
+from __future__ import annotations
+
+import hashlib
+import os
+import re
+import sqlite3
+import stat
+from collections.abc import Callable
+from dataclasses import dataclass
+from pathlib import Path
+
+from tools.onec import SearchMatch, SourcePath
+
+_SCHEMA_VERSION = 1
+_REPARSE_POINT = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
+_SEARCH_SUFFIXES = frozenset({".bsl", ".xml", ".mdo"})
+
+
+class SourceSearchIndexError(RuntimeError):
+    def __init__(self, message: str, *, invalid_pattern: bool = False) -> None:
+        super().__init__(message)
+        self.invalid_pattern = invalid_pattern
+
+
+class SourceSearchIndexCancelled(RuntimeError):
+    pass
+
+
+@dataclass(frozen=True, slots=True)
+class SourceIndexRefresh:
+    files: int
+    added: int
+    changed: int
+    removed: int
+    unchanged: int
+    bytes_read: int
+
+
+@dataclass(frozen=True, slots=True)
+class SourceIndexSearch:
+    matches: tuple[SearchMatch, ...]
+    refresh: SourceIndexRefresh
+    used_trigram: bool
+
+
+@dataclass(frozen=True, slots=True)
+class _ShapeFile:
+    path: Path
+    relative: str
+    size: int
+    mtime_ns: int
+    ctime_ns: int
+
+
+class PersistentSourceSearchIndex:
+    """Persistent exact-result source search with cheap metadata invalidation.
+
+    File contents are copied into a SQLite cache once and only files whose cheap
+    filesystem identity changes are reread. Search results are still verified by
+    the requested Python regular expression before they cross the product boundary.
+    The metadata tuple is intentionally a discovery-cache freshness hint, not a
+    durable workspace-integrity proof.
+    """
+
+    def __init__(self, source_root: Path, cache_root: Path, source_revision: str) -> None:
+        root = Path(os.path.abspath(source_root))
+        cache = Path(os.path.abspath(cache_root))
+        revision = source_revision.strip()
+        if not revision:
+            raise ValueError("source search index requires a source revision")
+        if not root.is_dir() or root.is_symlink():
+            raise ValueError("source search index root must be a real directory")
+        if cache == root or cache.is_relative_to(root):
+            raise ValueError("source search index cache must be outside the source root")
+        identity = hashlib.sha256(
+            (str(root) + "\0" + revision).encode("utf-8", errors="strict")
+        ).hexdigest()
+        self.source_root = root
+        self.cache_root = cache
+        self.source_revision = revision
+        self.path = cache / f"source-{identity}.sqlite3"
+
+    def search(
+        self,
+        pattern: str,
+        *,
+        max_results: int,
+        case_insensitive: bool,
+        cancelled: Callable[[], bool] | None = None,
+    ) -> SourceIndexSearch:
+        if max_results < 1:
+            raise ValueError("source search result limit must be positive")
+        flags = re.IGNORECASE if case_insensitive else 0
+        try:
+            expression = re.compile(pattern, flags)
+        except re.error as exc:
+            raise SourceSearchIndexError(
+                f"invalid source search regex: {exc}", invalid_pattern=True
+            ) from exc
+
+        stop = cancelled or (lambda: False)
+        refresh = self.refresh(cancelled=stop)
+        if stop():
+            raise SourceSearchIndexCancelled
+
+        connection = self._open()
+        try:
+            connection.set_progress_handler(lambda: 1 if stop() else 0, 1000)
+            trigram = self._trigram_available(connection) and _literal_pattern(pattern)
+            rows = self._candidate_rows(connection, pattern, trigram=trigram)
+            matches: list[SearchMatch] = []
+            try:
+                for relative, content in rows:
+                    if stop():
+                        raise SourceSearchIndexCancelled
+                    for line_number, line in enumerate(str(content).splitlines(), start=1):
+                        if expression.search(line):
+                            matches.append(
+                                SearchMatch(SourcePath(str(relative)), line[:400], line_number)
+                            )
+                            if len(matches) >= max_results:
+                                return SourceIndexSearch(tuple(matches), refresh, trigram)
+            except sqlite3.OperationalError as exc:
+                if stop() or "interrupted" in str(exc).casefold():
+                    raise SourceSearchIndexCancelled from None
+                raise
+            return SourceIndexSearch(tuple(matches), refresh, trigram)
+        except SourceSearchIndexCancelled:
+            raise
+        except sqlite3.Error as exc:
+            raise SourceSearchIndexError("persistent source search query failed") from exc
+        finally:
+            connection.close()
+
+    def refresh(self, *, cancelled: Callable[[], bool] | None = None) -> SourceIndexRefresh:
+        stop = cancelled or (lambda: False)
+        shape = self._scan_shape(stop)
+        connection = self._open()
+        bytes_read = 0
+        added = changed = removed = unchanged = 0
+        try:
+            existing = {
+                str(relative): (int(rowid), int(size), int(mtime), int(ctime))
+                for rowid, relative, size, mtime, ctime in connection.execute(
+                    "SELECT id, rel, size, mtime_ns, ctime_ns FROM files"
+                )
+            }
+            current = {item.relative: item for item in shape}
+            removed_names = sorted(set(existing) - set(current), key=str.casefold)
+            connection.execute("BEGIN IMMEDIATE")
+            for relative in removed_names:
+                if stop():
+                    raise SourceSearchIndexCancelled
+                rowid = existing[relative][0]
+                old = connection.execute(
+                    "SELECT content FROM files WHERE id=?", (rowid,)
+                ).fetchone()
+                if old is not None and self._trigram_available(connection):
+                    connection.execute(
+                        "INSERT INTO source_fts(source_fts,rowid,content) VALUES('delete',?,?)",
+                        (rowid, str(old[0])),
+                    )
+                connection.execute("DELETE FROM files WHERE id=?", (rowid,))
+                removed += 1
+
+            for item in shape:
+                if stop():
+                    raise SourceSearchIndexCancelled
+                prior = existing.get(item.relative)
+                metadata = (item.size, item.mtime_ns, item.ctime_ns)
+                if prior is not None and prior[1:] == metadata:
+                    unchanged += 1
+                    continue
+                text = self._read_text(item.path)
+                bytes_read += item.size
+                if prior is None:
+                    cursor = connection.execute(
+                        "INSERT INTO files(rel,size,mtime_ns,ctime_ns,content) VALUES(?,?,?,?,?)",
+                        (item.relative, *metadata, text),
+                    )
+                    rowid = int(cursor.lastrowid)
+                    added += 1
+                else:
+                    rowid = prior[0]
+                    old = connection.execute(
+                        "SELECT content FROM files WHERE id=?", (rowid,)
+                    ).fetchone()
+                    if old is None:
+                        raise SourceSearchIndexError("source search index row disappeared")
+                    if self._trigram_available(connection):
+                        connection.execute(
+                            "INSERT INTO source_fts(source_fts,rowid,content) VALUES('delete',?,?)",
+                            (rowid, str(old[0])),
+                        )
+                    connection.execute(
+                        "UPDATE files SET size=?,mtime_ns=?,ctime_ns=?,content=? WHERE id=?",
+                        (*metadata, text, rowid),
+                    )
+                    changed += 1
+                if self._trigram_available(connection):
+                    connection.execute(
+                        "INSERT INTO source_fts(rowid,content) VALUES(?,?)", (rowid, text)
+                    )
+            connection.commit()
+        except SourceSearchIndexCancelled:
+            connection.rollback()
+            raise
+        except (OSError, UnicodeError, sqlite3.Error, SourceSearchIndexError) as exc:
+            connection.rollback()
+            if isinstance(exc, SourceSearchIndexError):
+                raise
+            raise SourceSearchIndexError("persistent source search refresh failed") from exc
+        finally:
+            connection.close()
+        return SourceIndexRefresh(
+            files=len(shape),
+            added=added,
+            changed=changed,
+            removed=removed,
+            unchanged=unchanged,
+            bytes_read=bytes_read,
+        )
+
+    def _open(self) -> sqlite3.Connection:
+        self.cache_root.mkdir(parents=True, exist_ok=True)
+        try:
+            connection = sqlite3.connect(self.path, timeout=60.0)
+            connection.execute("PRAGMA journal_mode=WAL")
+            connection.execute("PRAGMA synchronous=NORMAL")
+            connection.execute(
+                "CREATE TABLE IF NOT EXISTS metadata(key TEXT PRIMARY KEY, value TEXT NOT NULL)"
+            )
+            connection.execute(
+                """
+                CREATE TABLE IF NOT EXISTS files(
+                    id INTEGER PRIMARY KEY,
+                    rel TEXT NOT NULL UNIQUE,
+                    size INTEGER NOT NULL,
+                    mtime_ns INTEGER NOT NULL,
+                    ctime_ns INTEGER NOT NULL,
+                    content TEXT NOT NULL
+                )
+                """
+            )
+            metadata = dict(connection.execute("SELECT key,value FROM metadata"))
+            if metadata:
+                if metadata.get("schema_version") != str(_SCHEMA_VERSION):
+                    raise SourceSearchIndexError("source search index schema version mismatch")
+                if metadata.get("source_revision") != self.source_revision:
+                    raise SourceSearchIndexError("source search index revision mismatch")
+            else:
+                connection.executemany(
+                    "INSERT INTO metadata(key,value) VALUES(?,?)",
+                    (
+                        ("schema_version", str(_SCHEMA_VERSION)),
+                        ("source_revision", self.source_revision),
+                    ),
+                )
+            self._ensure_fts(connection)
+            connection.commit()
+            return connection
+        except (sqlite3.Error, OSError) as exc:
+            try:
+                connection.close()
+            except UnboundLocalError:
+                pass
+            raise SourceSearchIndexError("source search index cannot be opened") from exc
+
+    @staticmethod
+    def _ensure_fts(connection: sqlite3.Connection) -> None:
+        metadata = dict(connection.execute("SELECT key,value FROM metadata"))
+        mode = metadata.get("fts_mode")
+        if mode in {"trigram", "scan"}:
+            return
+        try:
+            connection.execute(
+                """
+                CREATE VIRTUAL TABLE source_fts USING fts5(
+                    content,
+                    content='files',
+                    content_rowid='id',
+                    tokenize='trigram'
+                )
+                """
+            )
+        except sqlite3.OperationalError:
+            connection.execute(
+                "INSERT OR REPLACE INTO metadata(key,value) VALUES('fts_mode','scan')"
+            )
+        else:
+            connection.execute(
+                "INSERT OR REPLACE INTO metadata(key,value) VALUES('fts_mode','trigram')"
+            )
+
+    @staticmethod
+    def _trigram_available(connection: sqlite3.Connection) -> bool:
+        row = connection.execute(
+            "SELECT value FROM metadata WHERE key='fts_mode'"
+        ).fetchone()
+        return row is not None and row[0] == "trigram"
+
+    @staticmethod
+    def _candidate_rows(
+        connection: sqlite3.Connection,
+        pattern: str,
+        *,
+        trigram: bool,
+    ):
+        if trigram:
+            phrase = '"' + pattern.replace('"', '""') + '"'
+            return connection.execute(
+                """
+                SELECT files.rel, files.content
+                FROM source_fts
+                JOIN files ON files.id=source_fts.rowid
+                WHERE source_fts MATCH ?
+                ORDER BY files.rel COLLATE NOCASE, files.rel
+                """,
+                (phrase,),
+            )
+        return connection.execute(
+            "SELECT rel,content FROM files ORDER BY rel COLLATE NOCASE, rel"
+        )
+
+    def _scan_shape(self, cancelled: Callable[[], bool]) -> tuple[_ShapeFile, ...]:
+        result: list[_ShapeFile] = []
+        stack = [self.source_root]
+        while stack:
+            if cancelled():
+                raise SourceSearchIndexCancelled
+            directory = stack.pop()
+            try:
+                directory_info = directory.lstat()
+                entries = sorted(os.scandir(directory), key=lambda item: item.name.casefold())
+            except OSError as exc:
+                raise SourceSearchIndexError("source search index traversal failed") from exc
+            if _link_like(directory_info) or not stat.S_ISDIR(directory_info.st_mode):
+                raise SourceSearchIndexError("source search index contains unsafe directory")
+            child_directories: list[Path] = []
+            for entry in entries:
+                if cancelled():
+                    raise SourceSearchIndexCancelled
+                try:
+                    info = entry.stat(follow_symlinks=False)
+                except OSError as exc:
+                    raise SourceSearchIndexError("source search index entry cannot be inspected") from exc
+                if _link_like(info):
+                    raise SourceSearchIndexError("source search index contains link/reparse entry")
+                path = Path(entry.path)
+                if stat.S_ISDIR(info.st_mode):
+                    child_directories.append(path)
+                    continue
+                if not stat.S_ISREG(info.st_mode):
+                    raise SourceSearchIndexError("source search index contains non-file entry")
+                if path.suffix.casefold() not in _SEARCH_SUFFIXES:
+                    continue
+                result.append(
+                    _ShapeFile(
+                        path=path,
+                        relative=path.relative_to(self.source_root).as_posix(),
+                        size=int(info.st_size),
+                        mtime_ns=int(info.st_mtime_ns),
+                        ctime_ns=int(info.st_ctime_ns),
+                    )
+                )
+            stack.extend(reversed(child_directories))
+        result.sort(key=lambda item: (item.relative.casefold(), item.relative))
+        return tuple(result)
+
+    @staticmethod
+    def _read_text(path: Path) -> str:
+        try:
+            return path.read_text(encoding="utf-8", errors="replace")
+        except OSError as exc:
+            raise SourceSearchIndexError("source search index file cannot be read") from exc
+
+
+def _literal_pattern(pattern: str) -> bool:
+    return len(pattern) >= 3 and re.escape(pattern) == pattern
+
+
+def _link_like(info: os.stat_result) -> bool:
+    return stat.S_ISLNK(info.st_mode) or bool(
+        getattr(info, "st_file_attributes", 0) & _REPARSE_POINT
+    )
+
+
+__all__ = [
+    "PersistentSourceSearchIndex",
+    "SourceIndexRefresh",
+    "SourceIndexSearch",
+    "SourceSearchIndexCancelled",
+    "SourceSearchIndexError",
+]

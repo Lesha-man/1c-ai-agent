@@ -1,8 +1,12 @@
 from __future__ import annotations
 
 import asyncio
+import os
 from collections.abc import Mapping
+from contextlib import suppress
 from datetime import datetime
+from pathlib import Path
+from threading import Event
 from time import perf_counter
 
 from integrations.metadata_inspection import inspect_metadata_source
@@ -29,15 +33,21 @@ from tools.onec import (
     OperationStatus,
     ResourceRef,
     Retryability,
+    SearchMatch,
 )
 
-from .adapter import OneCMcpSettings
+from .adapter import MAX_SEARCH_RESULTS, OneCMcpSettings
 from .hardened_adapter import OneCMcpTools as _HardenedOneCMcpTools
+from .source_search_index import (
+    PersistentSourceSearchIndex,
+    SourceSearchIndexCancelled,
+    SourceSearchIndexError,
+)
 from .transport import McpTransport
 
 
 class OneCMcpTools(_HardenedOneCMcpTools):
-    """Hardened 1C_mcp adapter plus repository-owned read-only metadata inspection."""
+    """Hardened 1C adapter with repository-owned indexed read-only source access."""
 
     def __init__(
         self,
@@ -54,6 +64,11 @@ class OneCMcpTools(_HardenedOneCMcpTools):
             raise ValueError("metadata inspection source revision exceeds the contract bound")
         super().__init__(settings, transport=transport, environ=environ)
         self._metadata_source_revision = revision
+        self._source_search_index = PersistentSourceSearchIndex(
+            settings.source_root,
+            _source_index_root(settings),
+            revision,
+        )
 
     def capabilities(self) -> CapabilityManifest:
         base = super().capabilities()
@@ -93,6 +108,100 @@ class OneCMcpTools(_HardenedOneCMcpTools):
         )
         items.insert(insert_at, inspection)
         return CapabilityManifest(tuple(items))
+
+    async def search_code(
+        self,
+        query: str,
+        controls: OperationControls = DEFAULT_CONTROLS,
+    ) -> OperationResult[tuple[SearchMatch, ...]]:
+        scope = OperationScope.full()
+        if not query.strip():
+            return OperationResult(
+                CapabilityName.SEARCH_CODE,
+                OperationStatus.FAILED,
+                0.0,
+                scope,
+                failure=OperationFailure(
+                    FailureKind.INVALID_INPUT,
+                    "query is empty",
+                    Retryability.NEVER,
+                    MutationState.NOT_MUTATED,
+                ),
+            )
+        unavailable = self._require_available(CapabilityName.SEARCH_CODE, scope)
+        if unavailable is not None:
+            return unavailable
+        if controls.cancellation is not None and controls.cancellation.is_cancelled:
+            return _search_cancelled(0.0)
+        timeout = _remaining_timeout(controls)
+        if timeout <= 0:
+            return _search_timed_out(0.0)
+
+        started = perf_counter()
+        stop = Event()
+
+        def cancelled() -> bool:
+            return stop.is_set() or (
+                controls.cancellation is not None and controls.cancellation.is_cancelled
+            )
+
+        worker = asyncio.create_task(
+            asyncio.to_thread(
+                self._source_search_index.search,
+                query,
+                max_results=MAX_SEARCH_RESULTS,
+                case_insensitive=True,
+                cancelled=cancelled,
+            )
+        )
+        try:
+            indexed = await asyncio.wait_for(asyncio.shield(worker), timeout=timeout)
+        except TimeoutError:
+            stop.set()
+            with suppress(BaseException):
+                await worker
+            return _search_timed_out(perf_counter() - started)
+        except asyncio.CancelledError:
+            stop.set()
+            with suppress(BaseException):
+                await worker
+            raise
+        except SourceSearchIndexCancelled:
+            return _search_cancelled(perf_counter() - started)
+        except SourceSearchIndexError as exc:
+            kind = FailureKind.INVALID_INPUT if exc.invalid_pattern else FailureKind.SOURCE_VALIDATION
+            return OperationResult(
+                CapabilityName.SEARCH_CODE,
+                OperationStatus.FAILED,
+                perf_counter() - started,
+                scope,
+                diagnostics=(Diagnostic.bounded("source_index.search", str(exc)),),
+                failure=OperationFailure(
+                    kind,
+                    str(exc),
+                    Retryability.NEVER,
+                    MutationState.NOT_MUTATED,
+                ),
+            )
+        if controls.cancellation is not None and controls.cancellation.is_cancelled:
+            return _search_cancelled(perf_counter() - started)
+        refresh = indexed.refresh
+        return OperationResult(
+            CapabilityName.SEARCH_CODE,
+            OperationStatus.SUCCEEDED,
+            perf_counter() - started,
+            scope,
+            value=indexed.matches,
+            diagnostics=(
+                Diagnostic.bounded(
+                    "source_index.refresh",
+                    "persistent source index refreshed "
+                    f"files={refresh.files} added={refresh.added} changed={refresh.changed} "
+                    f"removed={refresh.removed} reread_bytes={refresh.bytes_read} "
+                    f"trigram={indexed.used_trigram}",
+                ),
+            ),
+        )
 
     async def inspect_metadata(
         self,
@@ -135,6 +244,16 @@ class OneCMcpTools(_HardenedOneCMcpTools):
         )
 
 
+def _source_index_root(settings: OneCMcpSettings) -> Path:
+    # Local runtime passes <task_root>/<task_id>/evidence/mcp. The third parent is
+    # therefore the persistent task_root shared by future tasks for this source.
+    shared = Path(os.path.abspath(settings.evidence_root.parent.parent.parent))
+    source = settings.source_root
+    if shared == source or shared.is_relative_to(source):
+        return settings.evidence_root / ".source-search-index"
+    return shared / ".source-search-index"
+
+
 def _inspection_failure(
     scope: OperationScope,
     exc: MetadataInspectionError,
@@ -162,6 +281,36 @@ def _remaining_timeout(controls: OperationControls) -> float:
     if controls.deadline is not None:
         values.append((controls.deadline - datetime.now(controls.deadline.tzinfo)).total_seconds())
     return min(values) if values else 0.0
+
+
+def _search_cancelled(duration: float) -> OperationResult[tuple[SearchMatch, ...]]:
+    return OperationResult(
+        CapabilityName.SEARCH_CODE,
+        OperationStatus.CANCELLED,
+        duration,
+        OperationScope.full(),
+        failure=OperationFailure(
+            FailureKind.CANCELLED,
+            "source search was cancelled",
+            Retryability.NEVER,
+            MutationState.NOT_MUTATED,
+        ),
+    )
+
+
+def _search_timed_out(duration: float) -> OperationResult[tuple[SearchMatch, ...]]:
+    return OperationResult(
+        CapabilityName.SEARCH_CODE,
+        OperationStatus.FAILED,
+        duration,
+        OperationScope.full(),
+        failure=OperationFailure(
+            FailureKind.TIMEOUT,
+            "source search exceeded its timeout/deadline",
+            Retryability.SAFE,
+            MutationState.NOT_MUTATED,
+        ),
+    )
 
 
 def _cancelled(scope: OperationScope, duration: float) -> OperationResult[MetadataInspection]:
