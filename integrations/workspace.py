@@ -7,6 +7,8 @@ import shutil
 import stat
 import tempfile
 from collections.abc import Sequence
+from concurrent.futures import ThreadPoolExecutor
+from itertools import repeat
 from pathlib import Path
 
 from tools.workspace import (
@@ -37,6 +39,7 @@ from ._workspace_safe_remove import remove_empty_tree_anchored, remove_file_anch
 __all__ = ["FilesystemWorkspace", "hashlib", "os", "shutil", "stat", "tempfile"]
 
 _CASE_INSENSITIVE_PATHS = os.name == "nt"
+_EXACT_SCAN_WORKERS = 16
 
 
 class FilesystemWorkspace(_impl.FilesystemWorkspace):
@@ -169,6 +172,88 @@ class FilesystemWorkspace(_impl.FilesystemWorkspace):
                 f"failed to read {path}: {exc}",
                 path=path,
             ) from exc
+
+    def _scan_current(self, *, include_bytes: bool) -> dict[WorkspacePath, tuple[str, int, bytes]]:
+        """Traverse once, then hash regular files concurrently with the anchored reader."""
+
+        self._ensure_active()
+        candidates: list[Path] = []
+        for base in self._scan_bases():
+            if not base.exists():
+                continue
+            if self._is_link_like(base):
+                relative = self._relative_path(base)
+                raise WorkspaceError(
+                    WorkspaceErrorKind.LINK_ESCAPE,
+                    f"link/reparse point is not allowed in workspace scan: {relative}",
+                    path=relative,
+                )
+            if base.is_file():
+                candidates.append(base)
+                continue
+            for directory, dir_names, file_names in os.walk(
+                base,
+                topdown=True,
+                onerror=self._raise_walk_error,
+                followlinks=False,
+            ):
+                directory_path = Path(directory)
+                safe_dirs: list[str] = []
+                for name in sorted(dir_names):
+                    child = directory_path / name
+                    relative = self._relative_path(child)
+                    if self._is_excluded(relative):
+                        continue
+                    if self._is_link_like(child):
+                        raise WorkspaceError(
+                            WorkspaceErrorKind.LINK_ESCAPE,
+                            f"link/reparse directory is not allowed: {relative}",
+                            path=relative,
+                        )
+                    safe_dirs.append(name)
+                dir_names[:] = safe_dirs
+                for name in sorted(file_names):
+                    child = directory_path / name
+                    relative = self._relative_path(child)
+                    if self._is_excluded(relative):
+                        continue
+                    if self._is_link_like(child):
+                        raise WorkspaceError(
+                            WorkspaceErrorKind.LINK_ESCAPE,
+                            f"link/reparse file is not allowed: {relative}",
+                            path=relative,
+                        )
+                    candidates.append(child)
+
+        found: dict[WorkspacePath, tuple[str, int, bytes]] = {}
+        if not candidates:
+            return found
+        worker_count = min(_EXACT_SCAN_WORKERS, len(candidates))
+        with ThreadPoolExecutor(
+            max_workers=worker_count,
+            thread_name_prefix="onec-workspace-scan",
+        ) as pool:
+            for item in pool.map(self._scan_candidate, candidates, repeat(include_bytes)):
+                if item is not None:
+                    path, value = item
+                    found[path] = value
+        return found
+
+    def _scan_candidate(
+        self,
+        candidate: Path,
+        include_bytes: bool,
+    ) -> tuple[WorkspacePath, tuple[str, int, bytes]] | None:
+        local: dict[WorkspacePath, tuple[str, int, bytes]] = {}
+        self._add_scanned_file(candidate, local, include_bytes)
+        if not local:
+            return None
+        if len(local) != 1:
+            raise WorkspaceError(
+                WorkspaceErrorKind.READ_FAILED,
+                "workspace scan worker returned an invalid file result",
+            )
+        return next(iter(local.items()))
 
     def _add_scanned_file(
         self,
