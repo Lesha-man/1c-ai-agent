@@ -89,6 +89,7 @@ class LocalRuntimeError(RuntimeError):
 class _EnvironmentBindings:
     mcp: EffectiveSourceTools
     cli: OneCCliAdapter
+    invalidate_source_search: Callable[[], None]
 
 
 class _LocalRecovery(InterruptedRunRecovery):
@@ -113,6 +114,9 @@ class _LocalRecovery(InterruptedRunRecovery):
     @property
     def mcp(self) -> EffectiveSourceTools:
         return self._bindings.mcp
+
+    def invalidate_source_search(self) -> None:
+        self._bindings.invalidate_source_search()
 
     async def recover_disposable_environment(
         self,
@@ -551,6 +555,7 @@ def _build_effective_session(
             metadata_tools=metadata,
             form_tools=forms,
             disposable_fixture_reconciler=recovery,
+            source_search_invalidator=recovery.invalidate_source_search,
         ),
         workspace,
         _effective_runtime_identity(config, executable),
@@ -684,7 +689,7 @@ def _build_onec_bindings(
             ),
         )
     )
-    return _EnvironmentBindings(mcp, cli)
+    return _EnvironmentBindings(mcp, cli, base_mcp.invalidate_source_search)
 
 
 def _cleanup_created_environment(environment: DisposableOneCEnvironment) -> str | None:

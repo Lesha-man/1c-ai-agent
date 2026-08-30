@@ -65,6 +65,11 @@ class OneCMcpTools(_HardenedOneCMcpTools):
                 cache_root=_source_index_root(),
                 source_revision=revision,
             )
+        self._source_search_transport = (
+            effective_transport
+            if isinstance(effective_transport, IndexedSourceMcpTransport)
+            else None
+        )
         super().__init__(settings, transport=effective_transport, environ=environ)
         if owns_transport:
             # The indexed transport is still repository-owned production transport.
@@ -77,6 +82,10 @@ class OneCMcpTools(_HardenedOneCMcpTools):
             if reason is not None:
                 self._materialization_reason = reason
         self._metadata_source_revision = revision
+
+    def invalidate_source_search(self) -> None:
+        if self._source_search_transport is not None:
+            self._source_search_transport.invalidate_source_search()
 
     def capabilities(self) -> CapabilityManifest:
         base = super().capabilities()

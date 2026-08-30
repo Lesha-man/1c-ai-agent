@@ -3,14 +3,19 @@ from __future__ import annotations
 import os
 import shutil
 from collections.abc import Mapping
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from threading import Event
 
 import pytest
 
 from integrations.onec_mcp import OneCMcpSettings, OneCMcpTools
 from integrations.onec_mcp import metadata_adapter as metadata_adapter_module
 from integrations.onec_mcp import safe_adapter as safe_adapter_module
-from integrations.onec_mcp.source_search_index import PersistentSourceSearchIndex
+from integrations.onec_mcp.source_search_index import (
+    PersistentSourceSearchIndex,
+    SourceSearchIndexCancelled,
+)
 from integrations.onec_mcp.transport import McpServerSpec, NativeReply, NativeTool
 from tools.onec import OperationControls, OperationStatus
 
@@ -57,28 +62,61 @@ def test_persistent_source_index_reuses_and_incrementally_refreshes(tmp_path: Pa
     index = PersistentSourceSearchIndex(source, cache, "rev-1")
     cold = index.search("Needle", max_results=50, case_insensitive=True)
     assert [item.path.value for item in cold.matches] == ["CommonModules/Sales/Ext/Module.bsl"]
+    assert cold.refresh.performed
     assert cold.refresh.added == 2
     assert cold.refresh.bytes_read == first.stat().st_size + second.stat().st_size
 
     warm = index.search("Needle", max_results=50, case_insensitive=True)
-    assert warm.refresh.unchanged == 2
+    assert not warm.refresh.performed
     assert warm.refresh.bytes_read == 0
 
     first.write_text("Procedure CalculateUpdatedNeedle()\nEndProcedure\n", encoding="utf-8")
     _touch_changed(first)
+    stale = index.search("UpdatedNeedle", max_results=50, case_insensitive=True)
+    assert stale.matches == ()
+    assert not stale.refresh.performed
+
+    index.invalidate()
     updated = index.search("UpdatedNeedle", max_results=50, case_insensitive=True)
     assert len(updated.matches) == 1
+    assert updated.refresh.performed
     assert updated.refresh.changed == 1
     assert updated.refresh.bytes_read == first.stat().st_size
 
     reopened = PersistentSourceSearchIndex(source, cache, "rev-1")
     reopened_result = reopened.search("UpdatedNeedle", max_results=50, case_insensitive=True)
+    assert reopened_result.refresh.performed
     assert reopened_result.refresh.unchanged == 2
     assert reopened_result.refresh.bytes_read == 0
 
     regex = reopened.search("Updated.*Needle", max_results=50, case_insensitive=True)
     assert len(regex.matches) == 1
+    assert not regex.refresh.performed
     assert regex.used_trigram is False
+
+
+def test_cancelled_search_does_not_wait_for_busy_generation_lock(tmp_path: Path) -> None:
+    source = tmp_path / "source"
+    source.mkdir()
+    (source / "Module.bsl").write_text("// Needle\n", encoding="utf-8")
+    index = PersistentSourceSearchIndex(source, tmp_path / "cache", "rev-lock")
+    search_lock = vars(index)["_search_lock"]
+    cancelled = Event()
+    search_lock.acquire()
+    try:
+        cancelled.set()
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            future = executor.submit(
+                index.search,
+                "Needle",
+                max_results=50,
+                case_insensitive=True,
+                cancelled=cancelled.is_set,
+            )
+            with pytest.raises(SourceSearchIndexCancelled):
+                future.result(timeout=0.5)
+    finally:
+        search_lock.release()
 
 
 def test_content_revision_reuses_index_across_fresh_source_copy(tmp_path: Path) -> None:
@@ -141,6 +179,18 @@ async def test_default_product_transport_indexes_search_and_reuses_across_tasks(
     assert result.status is OperationStatus.SUCCEEDED
     assert result.value is not None
     assert [item.path.value for item in result.value] == ["CommonModules/Pricing/Ext/Module.bsl"]
+
+    module.write_text("Procedure UpdatedProductNeedle()\nEndProcedure\n", encoding="utf-8")
+    _touch_changed(module)
+    stale = await tools.search_code("UpdatedProductNeedle")
+    assert stale.status is OperationStatus.SUCCEEDED
+    assert stale.value == ()
+
+    tools.invalidate_source_search()
+    updated = await tools.search_code("UpdatedProductNeedle")
+    assert updated.status is OperationStatus.SUCCEEDED
+    assert updated.value is not None
+    assert [item.path.value for item in updated.value] == ["CommonModules/Pricing/Ext/Module.bsl"]
     await tools.close()
 
     second_evidence = task_root / "task-0002" / "evidence" / "mcp"
@@ -156,7 +206,7 @@ async def test_default_product_transport_indexes_search_and_reuses_across_tasks(
         source_revision=revision,
     )
     vars(second)["_materialization_reason"] = None
-    warm = await second.search_code("ProductNeedle")
+    warm = await second.search_code("UpdatedProductNeedle")
     assert warm.status is OperationStatus.SUCCEEDED
     assert warm.value is not None
     assert len(warm.value) == 1

@@ -42,6 +42,9 @@ class IndexedSourceMcpTransport:
         self._index = PersistentSourceSearchIndex(source_root, cache_root, source_revision)
         self._source_root = self._index.source_root
 
+    def invalidate_source_search(self) -> None:
+        self._index.invalidate()
+
     async def list_tools(
         self,
         server: McpServerSpec,

@@ -348,11 +348,13 @@ def _upgrade_session(
         allow_direct_fallback=session.config.allow_direct_fallback,
     )
     base_orchestrator = cast(RepairOrchestrator, runner._orchestrator)
+    base_orchestrator._source_search_invalidator = recovery.invalidate_source_search
     extension_orchestrator = RepairOrchestrator(
         cast(OneCTools, tools),
         workspace,
         base_orchestrator._retry,
         disposable_fixture_reconciler=recovery,
+        source_search_invalidator=recovery.invalidate_source_search,
     )
     runner._orchestrator = _RoutingOrchestrator(
         base_orchestrator,

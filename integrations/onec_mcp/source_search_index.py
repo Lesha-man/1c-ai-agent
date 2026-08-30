@@ -8,6 +8,7 @@ import stat
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
+from threading import Lock
 
 from tools.onec import SearchMatch, SourcePath
 
@@ -15,6 +16,7 @@ _SCHEMA_VERSION = 2
 _REPARSE_POINT = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
 _SEARCH_SUFFIXES = frozenset({".bsl", ".xml", ".mdo"})
 _HEX = frozenset("0123456789abcdef")
+_SEARCH_LOCK_POLL_SECONDS = 0.05
 
 
 class SourceSearchIndexError(RuntimeError):
@@ -35,6 +37,7 @@ class SourceIndexRefresh:
     removed: int
     unchanged: int
     bytes_read: int
+    performed: bool = True
 
 
 @dataclass(frozen=True, slots=True)
@@ -53,13 +56,18 @@ class _ShapeFile:
 
 
 class PersistentSourceSearchIndex:
-    """Persistent exact-result source search with cheap metadata invalidation.
+    """Persistent exact-result source search with generation-scoped refresh.
 
     File contents are copied into a SQLite cache once and only files whose cheap
-    path/size/mtime identity changes are reread. Search results are still verified
-    by the requested Python regular expression before they cross the product
-    boundary. This metadata identity is intentionally a discovery-cache freshness
-    hint, not a durable workspace-integrity proof.
+    path/size/mtime identity changes are reread. One full metadata refresh is done
+    for each in-process source generation; repeated queries in the same generation
+    reuse SQLite directly. Product mutation owners must call ``invalidate`` after an
+    execution boundary. Search results are still verified by the requested Python
+    regular expression before they cross the product boundary.
+
+    This metadata identity is intentionally a discovery-cache freshness hint, not a
+    durable workspace-integrity proof. Reopen/restore/checkpoint trust boundaries stay
+    owned by the exact SHA-backed workspace contract.
     """
 
     def __init__(self, source_root: Path, cache_root: Path, source_revision: str) -> None:
@@ -77,6 +85,16 @@ class PersistentSourceSearchIndex:
         self.cache_root = cache
         self.source_revision = revision
         self.path = cache / f"source-{identity}.sqlite3"
+        self._generation_lock = Lock()
+        self._search_lock = Lock()
+        self._generation = 0
+        self._refreshed_generation: int | None = None
+
+    def invalidate(self) -> None:
+        """Mark cached discovery contents stale after a product source-mutation boundary."""
+
+        with self._generation_lock:
+            self._generation += 1
 
     def search(
         self,
@@ -97,38 +115,40 @@ class PersistentSourceSearchIndex:
             ) from exc
 
         stop = cancelled or (lambda: False)
-        refresh = self.refresh(cancelled=stop)
-        if stop():
-            raise SourceSearchIndexCancelled
-
-        connection = self._open()
+        while not self._search_lock.acquire(timeout=_SEARCH_LOCK_POLL_SECONDS):
+            if stop():
+                raise SourceSearchIndexCancelled
         try:
-            connection.set_progress_handler(lambda: 1 if stop() else 0, 1000)
-            trigram = self._trigram_available(connection) and _literal_pattern(pattern)
-            rows = self._candidate_rows(connection, pattern, trigram=trigram)
-            matches: list[SearchMatch] = []
-            try:
-                for relative, content in rows:
-                    if stop():
-                        raise SourceSearchIndexCancelled
-                    for line_number, line in enumerate(str(content).splitlines(), start=1):
-                        if expression.search(line):
-                            matches.append(
-                                SearchMatch(SourcePath(str(relative)), line[:400], line_number)
-                            )
-                            if len(matches) >= max_results:
-                                return SourceIndexSearch(tuple(matches), refresh, trigram)
-            except sqlite3.OperationalError as exc:
-                if stop() or "interrupted" in str(exc).casefold():
-                    raise SourceSearchIndexCancelled from None
-                raise
-            return SourceIndexSearch(tuple(matches), refresh, trigram)
-        except SourceSearchIndexCancelled:
-            raise
-        except sqlite3.Error as exc:
-            raise SourceSearchIndexError("persistent source search query failed") from exc
+            while True:
+                if stop():
+                    raise SourceSearchIndexCancelled
+                with self._generation_lock:
+                    generation = self._generation
+                    refresh_needed = self._refreshed_generation != generation
+
+                refresh = (
+                    self.refresh(cancelled=stop)
+                    if refresh_needed
+                    else SourceIndexRefresh(0, 0, 0, 0, 0, 0, performed=False)
+                )
+                if stop():
+                    raise SourceSearchIndexCancelled
+                matches, trigram = self._query(
+                    expression,
+                    pattern,
+                    max_results=max_results,
+                    cancelled=stop,
+                )
+
+                with self._generation_lock:
+                    if self._generation == generation:
+                        self._refreshed_generation = generation
+                        return SourceIndexSearch(matches, refresh, trigram)
+                    # A product mutation completed while this query was in flight.
+                    # Retry after an incremental refresh instead of returning stale data.
+                    self._refreshed_generation = None
         finally:
-            connection.close()
+            self._search_lock.release()
 
     def refresh(self, *, cancelled: Callable[[], bool] | None = None) -> SourceIndexRefresh:
         stop = cancelled or (lambda: False)
@@ -223,6 +243,43 @@ class PersistentSourceSearchIndex:
             unchanged=unchanged,
             bytes_read=bytes_read,
         )
+
+    def _query(
+        self,
+        expression: re.Pattern[str],
+        pattern: str,
+        *,
+        max_results: int,
+        cancelled: Callable[[], bool],
+    ) -> tuple[tuple[SearchMatch, ...], bool]:
+        connection = self._open()
+        try:
+            connection.set_progress_handler(lambda: 1 if cancelled() else 0, 1000)
+            trigram = self._trigram_available(connection) and _literal_pattern(pattern)
+            rows = self._candidate_rows(connection, pattern, trigram=trigram)
+            matches: list[SearchMatch] = []
+            try:
+                for relative, content in rows:
+                    if cancelled():
+                        raise SourceSearchIndexCancelled
+                    for line_number, line in enumerate(str(content).splitlines(), start=1):
+                        if expression.search(line):
+                            matches.append(
+                                SearchMatch(SourcePath(str(relative)), line[:400], line_number)
+                            )
+                            if len(matches) >= max_results:
+                                return tuple(matches), trigram
+            except sqlite3.OperationalError as exc:
+                if cancelled() or "interrupted" in str(exc).casefold():
+                    raise SourceSearchIndexCancelled from None
+                raise
+            return tuple(matches), trigram
+        except SourceSearchIndexCancelled:
+            raise
+        except sqlite3.Error as exc:
+            raise SourceSearchIndexError("persistent source search query failed") from exc
+        finally:
+            connection.close()
 
     def _open(self) -> sqlite3.Connection:
         self.cache_root.mkdir(parents=True, exist_ok=True)
