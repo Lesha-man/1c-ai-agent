@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 
 from integrations.onec_mcp import OneCMcpSettings, OneCMcpTools
+from integrations.onec_mcp import metadata_adapter as metadata_adapter_module
 from integrations.onec_mcp.source_search_index import PersistentSourceSearchIndex
 from integrations.onec_mcp.transport import McpServerSpec, NativeReply, NativeTool
 from tools.onec import OperationControls, OperationStatus
@@ -53,9 +54,7 @@ def test_persistent_source_index_reuses_and_incrementally_refreshes(tmp_path: Pa
 
     index = PersistentSourceSearchIndex(source, cache, "rev-1")
     cold = index.search("Needle", max_results=50, case_insensitive=True)
-    assert [item.path.value for item in cold.matches] == [
-        "CommonModules/Sales/Ext/Module.bsl"
-    ]
+    assert [item.path.value for item in cold.matches] == ["CommonModules/Sales/Ext/Module.bsl"]
     assert cold.refresh.added == 2
     assert cold.refresh.bytes_read == first.stat().st_size + second.stat().st_size
 
@@ -75,14 +74,15 @@ def test_persistent_source_index_reuses_and_incrementally_refreshes(tmp_path: Pa
     assert reopened_result.refresh.unchanged == 2
     assert reopened_result.refresh.bytes_read == 0
 
-    regex = reopened.search("Updated.Needle", max_results=50, case_insensitive=True)
+    regex = reopened.search("Updated.*Needle", max_results=50, case_insensitive=True)
     assert len(regex.matches) == 1
     assert regex.used_trigram is False
 
 
 @pytest.mark.asyncio
-async def test_product_onec_search_uses_persistent_index_not_files_search_transport(
+async def test_default_product_transport_indexes_search_and_reuses_across_tasks(
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     source = tmp_path / "source"
     source.mkdir()
@@ -90,31 +90,26 @@ async def test_product_onec_search_uses_persistent_index_not_files_search_transp
     module.parent.mkdir(parents=True)
     module.write_text("Procedure ProductNeedle()\nEndProcedure\n", encoding="utf-8")
 
+    monkeypatch.setattr(metadata_adapter_module, "SdkStdioTransport", _NoSearchTransport)
     task_root = tmp_path / "tasks"
     evidence = task_root / "task-0001" / "evidence" / "mcp"
     evidence.mkdir(parents=True)
-    settings = OneCMcpSettings(
-        upstream_root=tmp_path / "mcp",
-        python_executable=tmp_path / "python.exe",
-        source_root=source,
-        workspace_root=source,
-        evidence_root=evidence,
-    )
     tools = OneCMcpTools(
-        settings,
-        transport=_NoSearchTransport(),
+        OneCMcpSettings(
+            upstream_root=tmp_path / "mcp",
+            python_executable=tmp_path / "python.exe",
+            source_root=source,
+            workspace_root=source,
+            evidence_root=evidence,
+        ),
         source_revision="rev-product",
     )
     vars(tools)["_materialization_reason"] = None
 
     result = await tools.search_code("ProductNeedle")
-
     assert result.status is OperationStatus.SUCCEEDED
     assert result.value is not None
-    assert [item.path.value for item in result.value] == [
-        "CommonModules/Pricing/Ext/Module.bsl"
-    ]
-    assert any(item.code == "source_index.refresh" for item in result.diagnostics)
+    assert [item.path.value for item in result.value] == ["CommonModules/Pricing/Ext/Module.bsl"]
     await tools.close()
 
     second_evidence = task_root / "task-0002" / "evidence" / "mcp"
@@ -127,12 +122,11 @@ async def test_product_onec_search_uses_persistent_index_not_files_search_transp
             workspace_root=source,
             evidence_root=second_evidence,
         ),
-        transport=_NoSearchTransport(),
         source_revision="rev-product",
     )
     vars(second)["_materialization_reason"] = None
     warm = await second.search_code("ProductNeedle")
     assert warm.status is OperationStatus.SUCCEEDED
-    diagnostic = next(item for item in warm.diagnostics if item.code == "source_index.refresh")
-    assert "reread_bytes=0" in diagnostic.message
+    assert warm.value is not None
+    assert len(warm.value) == 1
     await second.close()

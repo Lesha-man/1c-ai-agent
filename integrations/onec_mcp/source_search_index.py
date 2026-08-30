@@ -139,6 +139,7 @@ class PersistentSourceSearchIndex:
         bytes_read = 0
         added = changed = removed = unchanged = 0
         try:
+            connection.execute("BEGIN IMMEDIATE")
             existing = {
                 str(relative): (int(rowid), int(size), int(mtime), int(ctime))
                 for rowid, relative, size, mtime, ctime in connection.execute(
@@ -147,7 +148,7 @@ class PersistentSourceSearchIndex:
             }
             current = {item.relative: item for item in shape}
             removed_names = sorted(set(existing) - set(current), key=str.casefold)
-            connection.execute("BEGIN IMMEDIATE")
+            trigram = self._trigram_available(connection)
             for relative in removed_names:
                 if stop():
                     raise SourceSearchIndexCancelled
@@ -155,7 +156,7 @@ class PersistentSourceSearchIndex:
                 old = connection.execute(
                     "SELECT content FROM files WHERE id=?", (rowid,)
                 ).fetchone()
-                if old is not None and self._trigram_available(connection):
+                if old is not None and trigram:
                     connection.execute(
                         "INSERT INTO source_fts(source_fts,rowid,content) VALUES('delete',?,?)",
                         (rowid, str(old[0])),
@@ -178,6 +179,8 @@ class PersistentSourceSearchIndex:
                         "INSERT INTO files(rel,size,mtime_ns,ctime_ns,content) VALUES(?,?,?,?,?)",
                         (item.relative, *metadata, text),
                     )
+                    if cursor.lastrowid is None:
+                        raise SourceSearchIndexError("source search index did not allocate a row id")
                     rowid = int(cursor.lastrowid)
                     added += 1
                 else:
@@ -187,7 +190,7 @@ class PersistentSourceSearchIndex:
                     ).fetchone()
                     if old is None:
                         raise SourceSearchIndexError("source search index row disappeared")
-                    if self._trigram_available(connection):
+                    if trigram:
                         connection.execute(
                             "INSERT INTO source_fts(source_fts,rowid,content) VALUES('delete',?,?)",
                             (rowid, str(old[0])),
@@ -197,7 +200,7 @@ class PersistentSourceSearchIndex:
                         (*metadata, text, rowid),
                     )
                     changed += 1
-                if self._trigram_available(connection):
+                if trigram:
                     connection.execute(
                         "INSERT INTO source_fts(rowid,content) VALUES(?,?)", (rowid, text)
                     )
@@ -294,9 +297,7 @@ class PersistentSourceSearchIndex:
 
     @staticmethod
     def _trigram_available(connection: sqlite3.Connection) -> bool:
-        row = connection.execute(
-            "SELECT value FROM metadata WHERE key='fts_mode'"
-        ).fetchone()
+        row = connection.execute("SELECT value FROM metadata WHERE key='fts_mode'").fetchone()
         return row is not None and row[0] == "trigram"
 
     @staticmethod
@@ -305,7 +306,7 @@ class PersistentSourceSearchIndex:
         pattern: str,
         *,
         trigram: bool,
-    ):
+    ) -> sqlite3.Cursor:
         if trigram:
             phrase = '"' + pattern.replace('"', '""') + '"'
             return connection.execute(
@@ -318,9 +319,7 @@ class PersistentSourceSearchIndex:
                 """,
                 (phrase,),
             )
-        return connection.execute(
-            "SELECT rel,content FROM files ORDER BY rel COLLATE NOCASE, rel"
-        )
+        return connection.execute("SELECT rel,content FROM files ORDER BY rel COLLATE NOCASE, rel")
 
     def _scan_shape(self, cancelled: Callable[[], bool]) -> tuple[_ShapeFile, ...]:
         result: list[_ShapeFile] = []
@@ -343,7 +342,9 @@ class PersistentSourceSearchIndex:
                 try:
                     info = entry.stat(follow_symlinks=False)
                 except OSError as exc:
-                    raise SourceSearchIndexError("source search index entry cannot be inspected") from exc
+                    raise SourceSearchIndexError(
+                        "source search index entry cannot be inspected"
+                    ) from exc
                 if _link_like(info):
                     raise SourceSearchIndexError("source search index contains link/reparse entry")
                 path = Path(entry.path)

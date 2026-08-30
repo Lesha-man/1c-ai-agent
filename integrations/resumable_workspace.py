@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import stat
 from collections.abc import Sequence
 from pathlib import Path
@@ -17,6 +18,9 @@ from ._workspace_atomic import AnchoredPathError, capture_root_identity
 from ._workspace_safe_io import read_source_anchored
 from ._workspace_state_init import StateInitializationIdentity
 from .workspace import FilesystemWorkspace
+
+_MetadataIdentity = tuple[int, int, int, int, int]
+_MetadataShape = dict[WorkspacePath, _MetadataIdentity]
 
 
 class ResumableFilesystemWorkspace(FilesystemWorkspace):
@@ -49,8 +53,118 @@ class ResumableFilesystemWorkspace(FilesystemWorkspace):
         self._reopen_state_root(state_root)
         self._known_snapshots = {}
         self._task_baseline = None
+        self._snapshot_metadata_shapes = {}
         self._validate_reopened_snapshots(snapshots, task_baseline)
         return self
+
+    def _create_snapshot(self) -> WorkspaceSnapshot:
+        """Create the exact SHA snapshot, then remember a cheap observation of that state."""
+
+        snapshot = super()._create_snapshot()
+        self._metadata_cache()[snapshot.snapshot_id] = self._scan_metadata_shape()
+        return snapshot
+
+    def quick_snapshot_matches(self, snapshot: WorkspaceSnapshot) -> bool | None:
+        """Cheap unchanged hint for read-only transitions.
+
+        This deliberately is not a durable integrity proof. It may be used to avoid
+        redundant exact scans between known read-only product stages. Reopen/restore,
+        mutation boundaries and final evidence still use exact SHA-backed operations.
+        """
+
+        expected = self._metadata_cache().get(snapshot.snapshot_id)
+        if expected is None:
+            return None
+        self._require_snapshot(snapshot)
+        return self._scan_metadata_shape() == expected
+
+    def _metadata_cache(self) -> dict[SnapshotId, _MetadataShape]:
+        cache = getattr(self, "_snapshot_metadata_shapes", None)
+        if cache is None:
+            cache = {}
+            self._snapshot_metadata_shapes = cache
+        return cache
+
+    def _scan_metadata_shape(self) -> _MetadataShape:
+        self._ensure_active()
+        found: _MetadataShape = {}
+        for base in self._scan_bases():
+            if not base.exists():
+                continue
+            if self._is_link_like(base):
+                relative = self._relative_path(base)
+                raise WorkspaceError(
+                    WorkspaceErrorKind.LINK_ESCAPE,
+                    f"link/reparse point is not allowed in workspace observation: {relative}",
+                    path=relative,
+                )
+            if base.is_file():
+                self._add_metadata_file(base, found)
+                continue
+            for directory, dir_names, file_names in os.walk(
+                base,
+                topdown=True,
+                onerror=self._raise_walk_error,
+                followlinks=False,
+            ):
+                directory_path = Path(directory)
+                safe_dirs: list[str] = []
+                for name in sorted(dir_names):
+                    child = directory_path / name
+                    relative = self._relative_path(child)
+                    if self._is_excluded(relative):
+                        continue
+                    if self._is_link_like(child):
+                        raise WorkspaceError(
+                            WorkspaceErrorKind.LINK_ESCAPE,
+                            f"link/reparse directory is not allowed: {relative}",
+                            path=relative,
+                        )
+                    safe_dirs.append(name)
+                dir_names[:] = safe_dirs
+                for name in sorted(file_names):
+                    child = directory_path / name
+                    relative = self._relative_path(child)
+                    if self._is_excluded(relative):
+                        continue
+                    if self._is_link_like(child):
+                        raise WorkspaceError(
+                            WorkspaceErrorKind.LINK_ESCAPE,
+                            f"link/reparse file is not allowed: {relative}",
+                            path=relative,
+                        )
+                    self._add_metadata_file(child, found)
+        return found
+
+    def _add_metadata_file(self, candidate: Path, found: _MetadataShape) -> None:
+        path = self._relative_path(candidate)
+        if not self._is_approved(path) or self._is_excluded(path):
+            return
+        try:
+            info = candidate.lstat()
+        except OSError as exc:
+            raise WorkspaceError(
+                WorkspaceErrorKind.READ_FAILED,
+                f"failed to inspect {path}: {exc}",
+                path=path,
+            ) from exc
+        if self._stat_is_link_like(info) or not stat.S_ISREG(info.st_mode):
+            raise WorkspaceError(
+                WorkspaceErrorKind.INVALID_PATH,
+                f"workspace observation entry is non-regular: {path}",
+                path=path,
+            )
+        found[path] = (
+            int(info.st_size),
+            int(info.st_mtime_ns),
+            int(info.st_ctime_ns),
+            int(info.st_dev),
+            int(info.st_ino),
+        )
+
+    def _finish_cleanup_state(self) -> None:
+        super()._finish_cleanup_state()
+        self._metadata_cache().clear()
 
     def _reopen_source_root(
         self,
