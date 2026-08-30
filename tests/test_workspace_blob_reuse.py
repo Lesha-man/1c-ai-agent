@@ -21,7 +21,7 @@ def test_unchanged_exact_snapshots_do_not_reread_validated_blob_store(
     workspace = ResumableFilesystemWorkspace(source, state_root=tmp_path / "state")
 
     calls: list[str] = []
-    original_store = workspace_module.store_blob_anchored
+    original_store = getattr(workspace_module, "store_blob_anchored")
 
     def counting_store(
         blob_root: Path,

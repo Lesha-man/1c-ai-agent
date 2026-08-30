@@ -9,6 +9,7 @@ import pytest
 
 from integrations.onec_mcp import OneCMcpSettings, OneCMcpTools
 from integrations.onec_mcp import metadata_adapter as metadata_adapter_module
+from integrations.onec_mcp import safe_adapter as safe_adapter_module
 from integrations.onec_mcp.source_search_index import PersistentSourceSearchIndex
 from integrations.onec_mcp.transport import McpServerSpec, NativeReply, NativeTool
 from tools.onec import OperationControls, OperationStatus
@@ -112,10 +113,14 @@ async def test_default_product_transport_indexes_search_and_reuses_across_tasks(
 
     monkeypatch.setattr(metadata_adapter_module, "SdkStdioTransport", _NoSearchTransport)
     monkeypatch.setattr(
-        metadata_adapter_module.tempfile,
-        "gettempdir",
-        lambda: str(tmp_path / "index-temp"),
+        metadata_adapter_module,
+        "_source_index_root",
+        lambda: tmp_path / "index-temp",
     )
+    # Exact pinned-runtime validation is covered independently. This integration
+    # test replaces only the external MCP/SDK boundary so it can prove that normal
+    # OneCMcpTools construction routes source search through the production index.
+    monkeypatch.setattr(safe_adapter_module, "_runtime_materialization_reason", lambda _root: None)
     task_root = tmp_path / "tasks"
     evidence = task_root / "task-0001" / "evidence" / "mcp"
     evidence.mkdir(parents=True)

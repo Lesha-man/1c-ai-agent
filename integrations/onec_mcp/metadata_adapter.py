@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import asyncio
-import tempfile as tempfile
+import tempfile
 from collections.abc import Mapping
 from datetime import datetime
 from pathlib import Path
