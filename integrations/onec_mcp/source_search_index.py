@@ -11,9 +11,10 @@ from pathlib import Path
 
 from tools.onec import SearchMatch, SourcePath
 
-_SCHEMA_VERSION = 1
+_SCHEMA_VERSION = 2
 _REPARSE_POINT = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
 _SEARCH_SUFFIXES = frozenset({".bsl", ".xml", ".mdo"})
+_HEX = frozenset("0123456789abcdef")
 
 
 class SourceSearchIndexError(RuntimeError):
@@ -49,17 +50,16 @@ class _ShapeFile:
     relative: str
     size: int
     mtime_ns: int
-    ctime_ns: int
 
 
 class PersistentSourceSearchIndex:
     """Persistent exact-result source search with cheap metadata invalidation.
 
     File contents are copied into a SQLite cache once and only files whose cheap
-    filesystem identity changes are reread. Search results are still verified by
-    the requested Python regular expression before they cross the product boundary.
-    The metadata tuple is intentionally a discovery-cache freshness hint, not a
-    durable workspace-integrity proof.
+    path/size/mtime identity changes are reread. Search results are still verified
+    by the requested Python regular expression before they cross the product
+    boundary. This metadata identity is intentionally a discovery-cache freshness
+    hint, not a durable workspace-integrity proof.
     """
 
     def __init__(self, source_root: Path, cache_root: Path, source_revision: str) -> None:
@@ -72,9 +72,7 @@ class PersistentSourceSearchIndex:
             raise ValueError("source search index root must be a real directory")
         if cache == root or cache.is_relative_to(root):
             raise ValueError("source search index cache must be outside the source root")
-        identity = hashlib.sha256(
-            (str(root) + "\0" + revision).encode("utf-8", errors="strict")
-        ).hexdigest()
+        identity = hashlib.sha256(_cache_identity(root, revision)).hexdigest()
         self.source_root = root
         self.cache_root = cache
         self.source_revision = revision
@@ -141,9 +139,9 @@ class PersistentSourceSearchIndex:
         try:
             connection.execute("BEGIN IMMEDIATE")
             existing = {
-                str(relative): (int(rowid), int(size), int(mtime), int(ctime))
-                for rowid, relative, size, mtime, ctime in connection.execute(
-                    "SELECT id, rel, size, mtime_ns, ctime_ns FROM files"
+                str(relative): (int(rowid), int(size), int(mtime))
+                for rowid, relative, size, mtime in connection.execute(
+                    "SELECT id, rel, size, mtime_ns FROM files"
                 )
             }
             current = {item.relative: item for item in shape}
@@ -168,7 +166,7 @@ class PersistentSourceSearchIndex:
                 if stop():
                     raise SourceSearchIndexCancelled
                 prior = existing.get(item.relative)
-                metadata = (item.size, item.mtime_ns, item.ctime_ns)
+                metadata = (item.size, item.mtime_ns)
                 if prior is not None and prior[1:] == metadata:
                     unchanged += 1
                     continue
@@ -176,7 +174,7 @@ class PersistentSourceSearchIndex:
                 bytes_read += item.size
                 if prior is None:
                     cursor = connection.execute(
-                        "INSERT INTO files(rel,size,mtime_ns,ctime_ns,content) VALUES(?,?,?,?,?)",
+                        "INSERT INTO files(rel,size,mtime_ns,content) VALUES(?,?,?,?)",
                         (item.relative, *metadata, text),
                     )
                     if cursor.lastrowid is None:
@@ -196,7 +194,7 @@ class PersistentSourceSearchIndex:
                             (rowid, str(old[0])),
                         )
                     connection.execute(
-                        "UPDATE files SET size=?,mtime_ns=?,ctime_ns=?,content=? WHERE id=?",
+                        "UPDATE files SET size=?,mtime_ns=?,content=? WHERE id=?",
                         (*metadata, text, rowid),
                     )
                     changed += 1
@@ -226,8 +224,13 @@ class PersistentSourceSearchIndex:
 
     def _open(self) -> sqlite3.Connection:
         self.cache_root.mkdir(parents=True, exist_ok=True)
+        if os.name != "nt":
+            self.cache_root.chmod(0o700)
+        existed = self.path.exists()
         try:
             connection = sqlite3.connect(self.path, timeout=60.0)
+            if not existed and os.name != "nt":
+                self.path.chmod(0o600)
             connection.execute("PRAGMA journal_mode=WAL")
             connection.execute("PRAGMA synchronous=NORMAL")
             connection.execute(
@@ -240,7 +243,6 @@ class PersistentSourceSearchIndex:
                     rel TEXT NOT NULL UNIQUE,
                     size INTEGER NOT NULL,
                     mtime_ns INTEGER NOT NULL,
-                    ctime_ns INTEGER NOT NULL,
                     content TEXT NOT NULL
                 )
                 """
@@ -361,7 +363,6 @@ class PersistentSourceSearchIndex:
                         relative=path.relative_to(self.source_root).as_posix(),
                         size=int(info.st_size),
                         mtime_ns=int(info.st_mtime_ns),
-                        ctime_ns=int(info.st_ctime_ns),
                     )
                 )
             stack.extend(reversed(child_directories))
@@ -374,6 +375,13 @@ class PersistentSourceSearchIndex:
             return path.read_text(encoding="utf-8", errors="replace")
         except OSError as exc:
             raise SourceSearchIndexError("source search index file cannot be read") from exc
+
+
+def _cache_identity(root: Path, revision: str) -> bytes:
+    normalized = revision.casefold()
+    content_revision = len(normalized) in {40, 64} and all(char in _HEX for char in normalized)
+    scope = normalized if content_revision else str(root) + "\0" + revision
+    return scope.encode("utf-8", errors="strict")
 
 
 def _literal_pattern(pattern: str) -> bool:

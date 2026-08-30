@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import shutil
 from collections.abc import Mapping
 from pathlib import Path
 
@@ -79,6 +80,25 @@ def test_persistent_source_index_reuses_and_incrementally_refreshes(tmp_path: Pa
     assert regex.used_trigram is False
 
 
+def test_content_revision_reuses_index_across_fresh_source_copy(tmp_path: Path) -> None:
+    first_root = tmp_path / "first"
+    second_root = tmp_path / "second"
+    cache = tmp_path / "cache"
+    module = first_root / "CommonModules" / "Shared" / "Ext" / "Module.bsl"
+    module.parent.mkdir(parents=True)
+    module.write_text("Procedure CopyNeedle()\nEndProcedure\n", encoding="utf-8")
+    shutil.copytree(first_root, second_root, copy_function=shutil.copy2)
+    revision = "a" * 64
+
+    first = PersistentSourceSearchIndex(first_root, cache, revision)
+    assert first.search("CopyNeedle", max_results=50, case_insensitive=True).refresh.added == 1
+
+    copied = PersistentSourceSearchIndex(second_root, cache, revision)
+    warm = copied.search("CopyNeedle", max_results=50, case_insensitive=True)
+    assert warm.refresh.unchanged == 1
+    assert warm.refresh.bytes_read == 0
+
+
 @pytest.mark.asyncio
 async def test_default_product_transport_indexes_search_and_reuses_across_tasks(
     tmp_path: Path,
@@ -91,9 +111,15 @@ async def test_default_product_transport_indexes_search_and_reuses_across_tasks(
     module.write_text("Procedure ProductNeedle()\nEndProcedure\n", encoding="utf-8")
 
     monkeypatch.setattr(metadata_adapter_module, "SdkStdioTransport", _NoSearchTransport)
+    monkeypatch.setattr(
+        metadata_adapter_module.tempfile,
+        "gettempdir",
+        lambda: str(tmp_path / "index-temp"),
+    )
     task_root = tmp_path / "tasks"
     evidence = task_root / "task-0001" / "evidence" / "mcp"
     evidence.mkdir(parents=True)
+    revision = "b" * 64
     tools = OneCMcpTools(
         OneCMcpSettings(
             upstream_root=tmp_path / "mcp",
@@ -102,7 +128,7 @@ async def test_default_product_transport_indexes_search_and_reuses_across_tasks(
             workspace_root=source,
             evidence_root=evidence,
         ),
-        source_revision="rev-product",
+        source_revision=revision,
     )
     vars(tools)["_materialization_reason"] = None
 
@@ -122,7 +148,7 @@ async def test_default_product_transport_indexes_search_and_reuses_across_tasks(
             workspace_root=source,
             evidence_root=second_evidence,
         ),
-        source_revision="rev-product",
+        source_revision=revision,
     )
     vars(second)["_materialization_reason"] = None
     warm = await second.search_code("ProductNeedle")

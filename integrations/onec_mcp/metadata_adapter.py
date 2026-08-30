@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import asyncio
-import os
+import tempfile
 from collections.abc import Mapping
 from datetime import datetime
 from pathlib import Path
@@ -60,7 +60,7 @@ class OneCMcpTools(_HardenedOneCMcpTools):
             effective_transport = IndexedSourceMcpTransport(
                 SdkStdioTransport(),
                 source_root=settings.source_root,
-                cache_root=_source_index_root(settings),
+                cache_root=_source_index_root(),
                 source_revision=revision,
             )
         super().__init__(settings, transport=effective_transport, environ=environ)
@@ -146,14 +146,11 @@ class OneCMcpTools(_HardenedOneCMcpTools):
         )
 
 
-def _source_index_root(settings: OneCMcpSettings) -> Path:
-    # Local runtime evidence is <task_root>/<task_id>/evidence/mcp. Keep the
-    # immutable-source cache at task_root so future tasks reuse the cold build.
-    shared = Path(os.path.abspath(settings.evidence_root.parent.parent.parent))
-    source = settings.source_root
-    if shared == source or shared.is_relative_to(source):
-        return settings.evidence_root / ".source-search-index"
-    return shared / ".source-search-index"
+def _source_index_root() -> Path:
+    # Search contents are a local performance cache and must never become part of
+    # runtime evidence or benchmark artifacts. The user-private temp directory is
+    # outside those trees; a cache miss merely rebuilds the index.
+    return Path(tempfile.gettempdir()) / "onec-ai-source-index"
 
 
 def _inspection_failure(
