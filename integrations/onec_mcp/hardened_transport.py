@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import importlib
 import os
 from collections.abc import Mapping
 from contextvars import ContextVar
@@ -16,7 +15,6 @@ from .transport import (
     NativeTool,
     SdkStdioTransport,
     TransportFailureKind,
-    _extract_text_result,
 )
 
 _DIAGNOSTIC_FIELDS = ("step", "objectsToGet", "objectsToCapture", "missingForms", "missingExt")
@@ -32,80 +30,12 @@ _UNTRUSTED_TEXT_FIELDS = (
 class DevNullStdioTransport(SdkStdioTransport):
     """Run pinned MCP children without retaining provider-controlled stderr."""
 
-    async def _session_operation(
-        self,
-        server: McpServerSpec,
-        tool: NativeTool | None,
-        arguments: dict[str, object] | None,
-        request_started: list[bool],
-    ) -> tuple[frozenset[str], str | None]:
-        try:
-            mcp = importlib.import_module("mcp")
-            stdio = importlib.import_module("mcp.client.stdio")
-        except (ImportError, ModuleNotFoundError) as exc:
-            raise McpTransportError(
-                TransportFailureKind.STARTUP,
-                "pinned MCP runtime is not installed",
-            ) from exc
+    def _open_stderr_log(self) -> Any:
+        return open(os.devnull, mode="w", encoding="utf-8", errors="replace")
 
-        params_type: Any = stdio.StdioServerParameters
-        stdio_client: Any = stdio.stdio_client
-        session_type: Any = mcp.ClientSession
-        with open(os.devnull, mode="w", encoding="utf-8", errors="replace") as errlog:  # noqa: ASYNC230
-            try:
-                params = params_type(
-                    command=str(server.python_executable),
-                    args=[str(server.script)],
-                    env=server.env_dict(),
-                    cwd=str(server.cwd),
-                )
-                async with (
-                    stdio_client(params, errlog=errlog) as (read_stream, write_stream),
-                    session_type(read_stream, write_stream) as session,
-                ):
-                    await session.initialize()
-                    listed = await session.list_tools()
-                    names = frozenset(
-                        name
-                        for item in listed.tools
-                        if isinstance((name := getattr(item, "name", None)), str)
-                    )
-                    if tool is None:
-                        return names, None
-                    if tool.value not in names:
-                        raise McpTransportError(
-                            TransportFailureKind.MISSING_TOOL,
-                            f"pinned MCP server does not expose required tool {tool.value}",
-                        )
-                    request_started[0] = True
-                    result = await session.call_tool(tool.value, arguments=arguments)
-                    raw = _extract_text_result(result, self._max_response_chars)
-                    if bool(getattr(result, "isError", False)):
-                        raise McpTransportError(
-                            TransportFailureKind.PROTOCOL,
-                            "MCP server returned a tool-level protocol error",
-                            request_started=True,
-                        )
-                    return names, raw
-            except McpTransportError:
-                raise
-            except (FileNotFoundError, PermissionError, OSError) as exc:
-                raise McpTransportError(
-                    TransportFailureKind.STARTUP,
-                    f"failed to start pinned MCP server: {type(exc).__name__}",
-                    request_started=request_started[0],
-                ) from exc
-            except Exception as exc:
-                kind = (
-                    TransportFailureKind.CRASH
-                    if request_started[0]
-                    else TransportFailureKind.PROTOCOL
-                )
-                raise McpTransportError(
-                    kind,
-                    f"MCP session failed: {type(exc).__name__}",
-                    request_started=request_started[0],
-                ) from exc
+    def _protocol_error_excerpt(self, raw: str) -> str:
+        del raw
+        return ""
 
 
 class HardeningTransport:
