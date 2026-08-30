@@ -449,7 +449,7 @@ class SdkStdioTransport:
                                     active.response.set_result(_OwnerResult(error=exc))
                             except asyncio.CancelledError:
                                 raise
-                            except Exception as exc:
+                            except Exception as exc:  # noqa: BLE001
                                 terminal = McpTransportError(
                                     TransportFailureKind.CRASH,
                                     f"MCP session failed: {type(exc).__name__}",
@@ -479,7 +479,7 @@ class SdkStdioTransport:
                     if not owner.ready.is_set():
                         owner.startup_error = terminal
                         owner.ready.set()
-                except Exception as exc:
+                except Exception as exc:  # noqa: BLE001
                     failure_kind = (
                         TransportFailureKind.CRASH
                         if owner.ready.is_set()

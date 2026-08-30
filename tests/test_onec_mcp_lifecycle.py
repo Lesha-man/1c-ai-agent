@@ -5,6 +5,7 @@ import json
 import sys
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Self
 
 import pytest
 
@@ -50,7 +51,7 @@ class _FakeSession:
         self._runtime = runtime
         self._generation = generation
 
-    async def __aenter__(self) -> _FakeSession:
+    async def __aenter__(self) -> Self:
         self._runtime.session_enter_tasks[self._generation] = id(asyncio.current_task())
         return self
 
