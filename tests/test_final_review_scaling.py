@@ -8,7 +8,7 @@ from typing import cast
 import pytest
 
 from agent.final_review import FinalReviewDecision
-from agent.final_review_runtime import FinalReviewGate, FinalReviewer
+from agent.final_review_runtime import FinalReviewer, FinalReviewGate
 from integrations.resumable_workspace import ResumableFilesystemWorkspace
 from tests.executor_test_support import NOW, ORIGINAL, PATH, UPDATED
 from tests.test_final_review_gate import _verified_candidate

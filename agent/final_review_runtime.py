@@ -272,8 +272,7 @@ class FinalReviewGate:
                 still_current = self._workspace.quick_snapshot_matches(observed_snapshot)
             except (WorkspaceError, ValueError) as exc:
                 reason = (
-                    "final review candidate changed while review was running: "
-                    f"{str(exc)[:1000]}"
+                    f"final review candidate changed while review was running: {str(exc)[:1000]}"
                 )
                 return _stale_review_gate_result(
                     state,
@@ -328,7 +327,9 @@ class FinalReviewGate:
                     mutation_target=self._mutation_target,
                 )
             except (FinalReviewError, WorkspaceError, ValueError) as exc:
-                reason = f"final review candidate changed while review was running: {str(exc)[:1000]}"
+                reason = (
+                    f"final review candidate changed while review was running: {str(exc)[:1000]}"
+                )
                 return _stale_review_gate_result(
                     state,
                     candidate,
