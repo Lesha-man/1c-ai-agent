@@ -1,10 +1,5 @@
-"""Separate post-Alpha realistic 1C benchmark assets."""
+"""Separate post-Alpha realistic 1C benchmark assets.
 
-from __future__ import annotations
-
-import os
-
-if os.environ.get("ONEC_REALISTIC_SOURCE_PROFILE") == "owner-real-cf":
-    from .runtime_performance import install_realistic_runtime_performance
-
-    install_realistic_runtime_performance()
+The benchmark intentionally uses the same production runtime classes as normal execution.
+Benchmark-only monkeypatches are not installed from this package.
+"""

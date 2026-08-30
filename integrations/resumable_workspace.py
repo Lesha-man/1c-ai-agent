@@ -1,6 +1,9 @@
 from __future__ import annotations
 
+import hashlib
+import os
 import stat
+from concurrent.futures import ThreadPoolExecutor
 from collections.abc import Sequence
 from pathlib import Path
 
@@ -17,6 +20,8 @@ from ._workspace_atomic import AnchoredPathError, capture_root_identity
 from ._workspace_safe_io import read_source_anchored
 from ._workspace_state_init import StateInitializationIdentity
 from .workspace import FilesystemWorkspace
+
+_SNAPSHOT_READ_WORKERS = 16
 
 
 class ResumableFilesystemWorkspace(FilesystemWorkspace):
@@ -51,6 +56,181 @@ class ResumableFilesystemWorkspace(FilesystemWorkspace):
         self._task_baseline = None
         self._validate_reopened_snapshots(snapshots, task_baseline)
         return self
+
+    def _scan_current(self, *, include_bytes: bool) -> dict[WorkspacePath, tuple[str, int, bytes]]:
+        """Hash the complete workspace with bounded parallel anchored reads.
+
+        Snapshot scope stays identical to the durable workspace contract. Parallelism only removes
+        the serial per-file anchored-I/O cliff seen on large hierarchical 1C configurations.
+        """
+
+        self._ensure_active()
+        candidates: dict[WorkspacePath, Path] = {}
+        for base in self._scan_bases():
+            if not base.exists():
+                continue
+            if self._is_link_like(base):
+                relative = self._relative_path(base)
+                raise WorkspaceError(
+                    WorkspaceErrorKind.LINK_ESCAPE,
+                    f"link/reparse point is not allowed in workspace scan: {relative}",
+                    path=relative,
+                )
+            if base.is_file():
+                self._queue_scan_candidate(base, candidates)
+                continue
+            for directory, dir_names, file_names in os.walk(
+                base,
+                topdown=True,
+                onerror=self._raise_walk_error,
+                followlinks=False,
+            ):
+                directory_path = Path(directory)
+                safe_dirs: list[str] = []
+                for name in sorted(dir_names):
+                    child = directory_path / name
+                    relative = self._relative_path(child)
+                    if self._is_excluded(relative):
+                        continue
+                    if self._is_link_like(child):
+                        raise WorkspaceError(
+                            WorkspaceErrorKind.LINK_ESCAPE,
+                            f"link/reparse directory is not allowed: {relative}",
+                            path=relative,
+                        )
+                    safe_dirs.append(name)
+                dir_names[:] = safe_dirs
+                for name in sorted(file_names):
+                    child = directory_path / name
+                    relative = self._relative_path(child)
+                    if self._is_excluded(relative):
+                        continue
+                    if self._is_link_like(child):
+                        raise WorkspaceError(
+                            WorkspaceErrorKind.LINK_ESCAPE,
+                            f"link/reparse file is not allowed: {relative}",
+                            path=relative,
+                        )
+                    self._queue_scan_candidate(child, candidates)
+
+        ordered = sorted(candidates.items(), key=lambda item: item[0].value)
+        if not ordered:
+            self._ensure_active()
+            return {}
+
+        workers = min(_SNAPSHOT_READ_WORKERS, len(ordered))
+        if workers == 1:
+            snapshots = [
+                self._snapshot_scan_candidate(path, candidate, include_bytes)
+                for path, candidate in ordered
+            ]
+        else:
+            with ThreadPoolExecutor(
+                max_workers=workers,
+                thread_name_prefix="onec-workspace-snapshot",
+            ) as executor:
+                futures = [
+                    executor.submit(
+                        self._snapshot_scan_candidate,
+                        path,
+                        candidate,
+                        include_bytes,
+                    )
+                    for path, candidate in ordered
+                ]
+                snapshots = [future.result() for future in futures]
+
+        self._ensure_active()
+        return dict(snapshots)
+
+    def _queue_scan_candidate(
+        self,
+        candidate: Path,
+        candidates: dict[WorkspacePath, Path],
+    ) -> None:
+        path = self._relative_path(candidate)
+        if not self._is_approved(path) or self._is_excluded(path):
+            return
+        try:
+            info = candidate.lstat()
+        except OSError as exc:
+            raise WorkspaceError(
+                WorkspaceErrorKind.READ_FAILED,
+                f"failed to inspect {path}: {exc}",
+                path=path,
+            ) from exc
+        if self._stat_is_link_like(info):
+            raise WorkspaceError(
+                WorkspaceErrorKind.LINK_ESCAPE,
+                f"link/reparse file is not allowed: {path}",
+                path=path,
+            )
+        if not stat.S_ISREG(info.st_mode):
+            raise WorkspaceError(
+                WorkspaceErrorKind.INVALID_PATH,
+                f"workspace scan entry is non-regular: {path}",
+                path=path,
+            )
+        candidates.setdefault(path, candidate)
+
+    def _snapshot_scan_candidate(
+        self,
+        path: WorkspacePath,
+        candidate: Path,
+        include_bytes: bool,
+    ) -> tuple[WorkspacePath, tuple[str, int, bytes]]:
+        try:
+            before = candidate.lstat()
+            if self._stat_is_link_like(before) or not stat.S_ISREG(before.st_mode):
+                raise WorkspaceError(
+                    WorkspaceErrorKind.LINK_ESCAPE,
+                    f"workspace scan entry became unsafe: {path}",
+                    path=path,
+                )
+            content = read_source_anchored(
+                self._root,
+                self._anchored_root_identity,
+                path.parts,
+            )
+            after = candidate.lstat()
+        except WorkspaceError:
+            raise
+        except AnchoredPathError as exc:
+            raise WorkspaceError(
+                WorkspaceErrorKind.INVALID_PATH,
+                f"unsafe workspace scan entry {path}: {exc}",
+                path=path,
+            ) from exc
+        except OSError as exc:
+            raise WorkspaceError(
+                WorkspaceErrorKind.READ_FAILED,
+                f"failed to snapshot {path}: {exc}",
+                path=path,
+            ) from exc
+
+        if self._stat_is_link_like(after) or not stat.S_ISREG(after.st_mode):
+            raise WorkspaceError(
+                WorkspaceErrorKind.LINK_ESCAPE,
+                f"workspace scan entry became unsafe: {path}",
+                path=path,
+            )
+        if self._scan_identity(before) != self._scan_identity(after):
+            raise WorkspaceError(
+                WorkspaceErrorKind.READ_FAILED,
+                f"workspace scan entry changed while reading: {path}",
+                path=path,
+            )
+        digest = hashlib.sha256(content).hexdigest()
+        return path, (digest, len(content), content if include_bytes else b"")
+
+    @staticmethod
+    def _scan_identity(info: os.stat_result) -> tuple[int, int, int, int]:
+        return (
+            int(info.st_dev),
+            int(info.st_ino),
+            int(info.st_size),
+            int(info.st_mtime_ns),
+        )
 
     def _reopen_source_root(
         self,
