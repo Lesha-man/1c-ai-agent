@@ -6,13 +6,14 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from typing import cast
+from typing import Any, cast
 
 import pytest
 
 from agent.change_policy import ChangeMode
-from integrations import local_runtime_base
+from integrations import _initial_baseline, local_runtime_base
 from integrations._initial_baseline import InitialBaselineCancelled, capture_initial_baseline
+from integrations._workspace_atomic import RootIdentity
 from integrations.local_runtime_base import LocalRuntimeError
 from integrations.local_runtime_config import LocalRuntimeConfig
 from integrations.resumable_workspace import ResumableFilesystemWorkspace
@@ -125,6 +126,58 @@ def test_controlled_initial_baseline_collects_metadata_generation_in_parallel(
         assert len(baseline.files) == 64
         assert len(workspace.metadata_threads) > 1
         assert workspace.create_task_baseline() == baseline
+    finally:
+        workspace.cleanup()
+
+
+def test_exact_scan_batches_are_bounded_and_parent_local(tmp_path: Path) -> None:
+    parent = tmp_path / "CommonModules" / "Shared" / "Ext"
+    other = tmp_path / "Catalogs" / "Other" / "Ext"
+    candidates = tuple(parent / f"File{index:02d}.bsl" for index in range(65)) + (
+        other / "ObjectModule.bsl",
+    )
+
+    batches = _initial_baseline._exact_candidate_batches(list(candidates))
+
+    assert tuple(len(batch) for batch in batches) == (64, 1, 1)
+    assert all(len({item.parent for item in batch}) == 1 for batch in batches)
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows anchored sibling batching")
+def test_controlled_initial_baseline_reuses_windows_parent_handle_for_siblings(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    source = tmp_path / "source"
+    parent = source / "CommonModules" / "Shared" / "Ext"
+    parent.mkdir(parents=True)
+    for index in range(48):
+        (parent / f"File{index:02d}.bsl").write_text(
+            f"Procedure Test{index}()\nEndProcedure\n",
+            encoding="utf-8",
+        )
+
+    workspace = ResumableFilesystemWorkspace(source, state_root=tmp_path / "state")
+    original = _initial_baseline._win_open_read_parent
+    calls: list[tuple[str, ...]] = []
+
+    def counted_parent_open(
+        root: Path,
+        expected_identity: RootIdentity,
+        parts: tuple[str, ...],
+    ) -> Any:
+        calls.append(parts)
+        return original(root, expected_identity, parts)
+
+    monkeypatch.setattr(_initial_baseline, "_win_open_read_parent", counted_parent_open)
+    try:
+        baseline = capture_initial_baseline(
+            workspace,
+            OperationControls(timeout_seconds=30.0),
+        )
+
+        assert len(baseline.files) == 48
+        assert calls == [("CommonModules", "Shared", "Ext")]
     finally:
         workspace.cleanup()
 

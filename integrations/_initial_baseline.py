@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import hashlib
 import os
+import stat
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import datetime
@@ -18,9 +20,18 @@ from tools.workspace import (
     WorkspaceSnapshot,
 )
 
+from ._workspace_atomic import AnchoredPathError
+from ._workspace_safe_io import (
+    _read_all,
+    _win_open_read_handle,
+    _win_open_read_parent,
+    _win_validated_fd,
+)
 from .resumable_workspace import ResumableFilesystemWorkspace
+from .workspace import FilesystemWorkspace
 
 _EXACT_SCAN_WORKERS = 16
+_EXACT_BATCH_FILES = 64
 _METADATA_SCAN_WORKERS = 16
 
 
@@ -57,7 +68,9 @@ class _StopProbe:
 
 _MetadataIdentity = tuple[int, int, int, int, int]
 _MetadataShape = dict[WorkspacePath, _MetadataIdentity]
-_ExactShape = dict[WorkspacePath, tuple[str, int, bytes]]
+_ExactValue = tuple[str, int, bytes]
+_ExactShape = dict[WorkspacePath, _ExactValue]
+_ExactItem = tuple[WorkspacePath, _ExactValue]
 
 
 def capture_initial_baseline(
@@ -69,7 +82,7 @@ def capture_initial_baseline(
     This is intentionally an initialization-only seam. Normal snapshot, checkpoint,
     rollback, reopen, and diff contracts remain owned by the workspace classes.
     Pending parallel file-hash/metadata work is cancelled once the operation controls
-    stop; already-running workers finish at most their current regular-file read or
+    stop; already-running workers finish at most their current bounded sibling batch or
     metadata probe before observing the shared stop probe.
     """
 
@@ -209,22 +222,28 @@ def _exact_shape(
     found: _ExactShape = {}
     if not candidates:
         return found
-    worker_count = min(_EXACT_SCAN_WORKERS, len(candidates))
+    batches = _exact_candidate_batches(candidates)
+    worker_count = min(_EXACT_SCAN_WORKERS, len(batches))
     pool = ThreadPoolExecutor(
         max_workers=worker_count,
         thread_name_prefix="onec-initial-baseline",
     )
     try:
         iterator = pool.map(
-            _scan_candidate,
+            _scan_candidate_batch,
             repeat(workspace),
-            candidates,
+            batches,
             repeat(probe),
         )
-        for item in iterator:
+        for items in iterator:
             probe.check()
-            if item is not None:
-                path, value = item
+            for path, value in items:
+                if path in found:
+                    raise WorkspaceError(
+                        WorkspaceErrorKind.READ_FAILED,
+                        f"workspace scan produced a duplicate file: {path}",
+                        path=path,
+                    )
                 found[path] = value
     except BaseException:
         pool.shutdown(wait=True, cancel_futures=True)
@@ -234,11 +253,142 @@ def _exact_shape(
     return found
 
 
+def _exact_candidate_batches(candidates: list[Path]) -> tuple[tuple[Path, ...], ...]:
+    """Create bounded same-parent batches so Windows can reuse one anchored parent handle."""
+
+    batches: list[tuple[Path, ...]] = []
+    current: list[Path] = []
+    current_parent: Path | None = None
+    for candidate in candidates:
+        parent = candidate.parent
+        if current and (parent != current_parent or len(current) >= _EXACT_BATCH_FILES):
+            batches.append(tuple(current))
+            current = []
+        if not current:
+            current_parent = parent
+        current.append(candidate)
+    if current:
+        batches.append(tuple(current))
+    return tuple(batches)
+
+
+def _scan_candidate_batch(
+    workspace: ResumableFilesystemWorkspace,
+    candidates: tuple[Path, ...],
+    probe: _StopProbe,
+) -> tuple[_ExactItem, ...]:
+    probe.check()
+    scanner = workspace._add_scanned_file
+    standard_scanner = getattr(scanner, "__func__", None) is FilesystemWorkspace._add_scanned_file
+    if os.name != "nt" or not standard_scanner:
+        result: list[_ExactItem] = []
+        for candidate in candidates:
+            item = _scan_candidate(workspace, candidate, probe)
+            if item is not None:
+                result.append(item)
+        return tuple(result)
+    return _scan_windows_sibling_batch(workspace, candidates, probe)
+
+
+def _scan_windows_sibling_batch(
+    workspace: ResumableFilesystemWorkspace,
+    candidates: tuple[Path, ...],
+    probe: _StopProbe,
+) -> tuple[_ExactItem, ...]:
+    if not candidates:
+        return ()
+    paths = tuple(workspace._relative_path(candidate) for candidate in candidates)
+    parent_parts = paths[0].parts[:-1]
+    if any(path.parts[:-1] != parent_parts for path in paths):
+        raise WorkspaceError(
+            WorkspaceErrorKind.READ_FAILED,
+            "workspace exact-scan batch spans multiple parent directories",
+            path=paths[0],
+        )
+
+    try:
+        parent_context = _win_open_read_parent(
+            workspace._root,
+            workspace._anchored_root_identity,
+            parent_parts,
+        )
+        with parent_context as (api, parent):
+            result: list[_ExactItem] = []
+            for candidate, path in zip(candidates, paths, strict=True):
+                probe.check()
+                if not workspace._is_approved(path) or workspace._is_excluded(path):
+                    continue
+                try:
+                    info = candidate.lstat()
+                except OSError as exc:
+                    raise WorkspaceError(
+                        WorkspaceErrorKind.READ_FAILED,
+                        f"failed to inspect {path}: {exc}",
+                        path=path,
+                    ) from exc
+                if not stat.S_ISREG(info.st_mode):
+                    raise WorkspaceError(
+                        WorkspaceErrorKind.INVALID_PATH,
+                        f"workspace scan entry is non-regular: {path}",
+                        path=path,
+                    )
+                try:
+                    handle = _win_open_read_handle(api, parent, path.parts[-1])
+                    fd = _win_validated_fd(
+                        api,
+                        handle,
+                        "workspace read target",
+                        os.O_RDONLY,
+                    )
+                    try:
+                        content = _read_all(fd)
+                    finally:
+                        os.close(fd)
+                except AnchoredPathError as exc:
+                    raise WorkspaceError(
+                        WorkspaceErrorKind.INVALID_PATH,
+                        f"unsafe workspace scan entry {path}: {exc}",
+                        path=path,
+                    ) from exc
+                except OSError as exc:
+                    raise WorkspaceError(
+                        WorkspaceErrorKind.READ_FAILED,
+                        f"failed to snapshot {path}: {exc}",
+                        path=path,
+                    ) from exc
+                result.append(
+                    (
+                        path,
+                        (hashlib.sha256(content).hexdigest(), len(content), content),
+                    )
+                )
+                probe.check()
+            return tuple(result)
+    except WorkspaceError:
+        raise
+    except AnchoredPathError as exc:
+        path = paths[0]
+        parent = "/".join(parent_parts) or "."
+        raise WorkspaceError(
+            WorkspaceErrorKind.INVALID_PATH,
+            f"unsafe workspace scan parent {parent}: {exc}",
+            path=path,
+        ) from exc
+    except OSError as exc:
+        path = paths[0]
+        parent = "/".join(parent_parts) or "."
+        raise WorkspaceError(
+            WorkspaceErrorKind.READ_FAILED,
+            f"failed to open workspace scan parent {parent}: {exc}",
+            path=path,
+        ) from exc
+
+
 def _scan_candidate(
     workspace: ResumableFilesystemWorkspace,
     candidate: Path,
     probe: _StopProbe,
-) -> tuple[WorkspacePath, tuple[str, int, bytes]] | None:
+) -> _ExactItem | None:
     probe.check()
     local: _ExactShape = {}
     workspace._add_scanned_file(candidate, local, True)
