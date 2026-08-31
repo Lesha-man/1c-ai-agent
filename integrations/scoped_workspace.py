@@ -262,7 +262,7 @@ class ScopedRuntimeWorkspace:
         diff = WorkspaceDiff(snapshot.snapshot_id, stats, patch, truncated)
         base_paths = [item.path.value for item in base.stats]
         extension_paths = [f"{_EXTENSION_PREFIX}/{item.path.value}" for item in extension.stats]
-        scopes = {
+        scopes: dict[str, object] = {
             MutationTarget.BASE_CONFIGURATION.value: {
                 "changed_files": len(base_paths),
                 "paths": base_paths,
