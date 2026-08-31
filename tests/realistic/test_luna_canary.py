@@ -58,8 +58,8 @@ def test_luna_canary_workflow_is_branch_auto_run_and_bounded() -> None:
     assert "ONEC_PAID_MODEL_BROKER_URL: ''" in text
     assert "gpt-5.6-luna" in text
     assert 'reasoning_effort = "low"' in text
-    assert 'max_attempts = 1' in text
-    assert 'max_cycles = 1' in text
+    assert "max_attempts = 1" in text
+    assert "max_cycles = 1" in text
     assert "run_realistic_luna_canary.py" in text
     assert "smoke-private-cf-source.ps1" in text
     assert "-PreservePreparedRun" in text
