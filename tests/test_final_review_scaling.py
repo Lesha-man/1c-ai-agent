@@ -1,8 +1,8 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import os
-import time
 from pathlib import Path
 from typing import cast
 
@@ -102,7 +102,7 @@ class _SameSizeExternalMutationPassReviewModel:
         original = target.read_bytes()
         changed = original.replace(b"Result", b"ResulX", 1)
         assert changed != original and len(changed) == len(original)
-        time.sleep(0.02)
+        await asyncio.sleep(0.02)
         with target.open("r+b") as stream:
             stream.write(changed)
             stream.flush()
