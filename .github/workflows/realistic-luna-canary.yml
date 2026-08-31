@@ -1,20 +1,15 @@
 name: Realistic Luna Canary
 
 on:
-  push:
-    branches:
-      - chatgpt-code-agent-1/issue-34-realistic-benchmark
-  workflow_dispatch:
+  workflow_call:
+    inputs:
+      product_sha:
+        description: Exact same-repository PR head to diagnose
+        required: true
+        type: string
 
 permissions:
   contents: read
-
-concurrency:
-  # Share the sole 1C runner slot with 1C Smoke and preempt it while PR #68 is
-  # in the diagnostic loop. The smoke workflow is configured not to preempt
-  # this canary, so every new head reaches the short diagnostic first.
-  group: onec-integration-${{ github.repository }}
-  cancel-in-progress: true
 
 jobs:
   canary:
@@ -24,12 +19,22 @@ jobs:
       ONEC_BIN: 'C:\Program Files\1cv8\8.3.27.1644\bin'
       PRIVATE_CF_PROFILE: owner-real-cf
       PRIVATE_CF_PATH: 'C:\1c-ai-sources\1Cv8.cf'
+      PRODUCT_SHA: ${{ inputs.product_sha }}
     steps:
       - name: Checkout exact branch head
         uses: actions/checkout@v4
         with:
-          ref: ${{ github.sha }}
+          ref: ${{ inputs.product_sha }}
           persist-credentials: false
+
+      - name: Attest exact diagnostic head
+        shell: powershell
+        run: |
+          $ErrorActionPreference = "Stop"
+          $head = (& git rev-parse HEAD).Trim().ToLowerInvariant()
+          if ($head -ne $env:PRODUCT_SHA.ToLowerInvariant()) {
+              throw "Luna canary checkout is not the requested exact PR head."
+          }
 
       - name: Install candidate dependencies
         shell: powershell
@@ -160,7 +165,7 @@ jobs:
                   --source-checkout ([string]$prepared.source_root) `
                   --baseline-infobase ([string]$prepared.infobase_path) `
                   --output (Join-Path $env:LUNA_CANARY_ROOT "candidate-output") `
-                  --product-commit $env:GITHUB_SHA
+                  --product-commit $env:PRODUCT_SHA
               if ($LASTEXITCODE -ne 0) {
                   throw "Luna metadata canary failed."
               }
