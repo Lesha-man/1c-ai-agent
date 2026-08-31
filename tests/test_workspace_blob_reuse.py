@@ -27,7 +27,7 @@ def test_unchanged_exact_snapshots_do_not_reread_validated_blob_store(
     calls: list[str] = []
     original_store = cast(
         Callable[[Path, RootIdentity, str, bytes], None],
-        getattr(workspace_module, "store_blob_anchored"),
+        vars(workspace_module)["store_blob_anchored"],
     )
 
     def counting_store(
@@ -75,7 +75,7 @@ def test_incremental_snapshot_rereads_only_changed_source_bytes(
         source_reads: list[tuple[str, ...]] = []
         original_read = cast(
             Callable[[Path, RootIdentity, tuple[str, ...]], bytes],
-            getattr(workspace_module, "read_source_anchored"),
+            vars(workspace_module)["read_source_anchored"],
         )
 
         def counting_read(root: Path, identity: RootIdentity, parts: tuple[str, ...]) -> bytes:
