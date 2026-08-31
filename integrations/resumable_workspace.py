@@ -1,11 +1,13 @@
 from __future__ import annotations
 
+import hashlib
 import os
 import stat
 from collections.abc import Sequence
 from pathlib import Path
 
 from tools.workspace import (
+    SnapshotFile,
     SnapshotId,
     WorkspaceDiff,
     WorkspaceError,
@@ -61,8 +63,43 @@ class ResumableFilesystemWorkspace(FilesystemWorkspace):
         return self
 
     def _create_snapshot(self) -> WorkspaceSnapshot:
-        """Create exact SHA state and cache metadata only when it stayed stable throughout."""
+        """Create exact content state while rereading only files whose generation changed."""
 
+        base = self._latest_stable_snapshot()
+        if base is None:
+            return self._create_full_snapshot()
+        expected_shape = self._metadata_cache().get(base.snapshot_id)
+        if expected_shape is None:
+            return self._create_full_snapshot()
+
+        before = self._scan_metadata_shape()
+        previous = base.by_path()
+        files: list[SnapshotFile] = []
+        for path in sorted(before, key=lambda item: item.value):
+            identity = before[path]
+            prior = previous.get(path)
+            if prior is not None and expected_shape.get(path) == identity:
+                files.append(prior)
+                continue
+            content = self.read_bytes(path)
+            if len(content) != identity[0]:
+                return self._create_full_snapshot()
+            digest = hashlib.sha256(content).hexdigest()
+            self._store_blob(digest, content)
+            files.append(SnapshotFile(path=path, sha256=digest, size=len(content)))
+
+        after = self._scan_metadata_shape()
+        if before != after:
+            return self._create_full_snapshot()
+
+        file_tuple = tuple(files)
+        snapshot_id = SnapshotId(self._manifest_digest(file_tuple))
+        snapshot = WorkspaceSnapshot(snapshot_id, self._workspace_id, file_tuple)
+        self._known_snapshots[snapshot_id] = snapshot
+        self._metadata_cache()[snapshot_id] = after
+        return snapshot
+
+    def _create_full_snapshot(self) -> WorkspaceSnapshot:
         before = self._scan_metadata_shape()
         snapshot = super()._create_snapshot()
         after = self._scan_metadata_shape()
@@ -72,6 +109,29 @@ class ResumableFilesystemWorkspace(FilesystemWorkspace):
         else:
             cache.pop(snapshot.snapshot_id, None)
         return snapshot
+
+    def _latest_stable_snapshot(self) -> WorkspaceSnapshot | None:
+        cache = self._metadata_cache()
+        for snapshot_id in reversed(tuple(self._known_snapshots)):
+            if snapshot_id in cache:
+                return self._known_snapshots[snapshot_id]
+        return None
+
+    def diff(
+        self,
+        snapshot: WorkspaceSnapshot,
+        *,
+        context_lines: int = 3,
+        max_patch_chars: int = 200_000,
+    ) -> WorkspaceDiff:
+        current = self.create_attempt_snapshot()
+        return bounded_snapshot_diff(
+            self,
+            snapshot,
+            current,
+            context_lines=context_lines,
+            max_patch_chars=max_patch_chars,
+        )
 
     def diff_with_current_snapshot(
         self,

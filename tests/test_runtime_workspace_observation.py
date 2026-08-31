@@ -76,12 +76,15 @@ async def test_read_only_runtime_transitions_reuse_exact_checkpoint_observation(
         )
         assert cancelled.state.is_terminal
 
-        # Baseline is the only content-hash scan across these read-only transitions.
+        # Baseline is the only whole-tree content-hash scan across unchanged state.
         assert workspace.exact_scans == 1
         assert workspace.metadata_scans >= 4
 
-        # The actual mutation boundary remains exact, not metadata-only.
+        metadata_before = workspace.metadata_scans
+        # A mutation boundary still creates an exact content snapshot, but unchanged
+        # files inherit their already-attested SHA/blob through the generation contract.
         assert await runner._checkpoint_mismatch(store) is None
-        assert workspace.exact_scans == 2
+        assert workspace.exact_scans == 1
+        assert workspace.metadata_scans >= metadata_before + 2
     finally:
         workspace.cleanup()

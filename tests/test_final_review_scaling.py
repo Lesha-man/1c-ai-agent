@@ -141,7 +141,7 @@ def _candidate_workspace(tmp_path: Path) -> _CountingWorkspace:
 
 
 @pytest.mark.asyncio
-async def test_resumable_final_review_uses_one_exact_candidate_scan(tmp_path: Path) -> None:
+async def test_resumable_final_review_reuses_unchanged_exact_file_hashes(tmp_path: Path) -> None:
     _, plan, report = await _verified_candidate()
     workspace = _candidate_workspace(tmp_path)
     exact_before = workspace.exact_scans
@@ -154,7 +154,7 @@ async def test_resumable_final_review_uses_one_exact_candidate_scan(tmp_path: Pa
         ).run(report.state, plan, report, now=NOW)
 
         assert result.report.completed
-        assert workspace.exact_scans == exact_before + 1
+        assert workspace.exact_scans == exact_before
         assert workspace.metadata_scans == metadata_before + 4
     finally:
         workspace.cleanup()
@@ -177,7 +177,7 @@ async def test_resumable_final_review_metadata_change_invalidates_stale_pass(
         assert not result.report.completed
         assert result.review.decision is FinalReviewDecision.BLOCKED
         assert "changed while review was running" in result.review.reason
-        assert workspace.exact_scans == exact_before + 1
+        assert workspace.exact_scans == exact_before
     finally:
         workspace.cleanup()
 
@@ -199,7 +199,7 @@ async def test_resumable_final_review_detects_same_size_drift_with_restored_mtim
         assert not result.report.completed
         assert result.review.decision is FinalReviewDecision.BLOCKED
         assert "changed while review was running" in result.review.reason
-        assert workspace.exact_scans == exact_before + 1
+        assert workspace.exact_scans == exact_before
     finally:
         workspace.cleanup()
 
@@ -227,7 +227,7 @@ def test_snapshot_diff_matches_exact_source_diff(tmp_path: Path) -> None:
         workspace.cleanup()
 
 
-def test_unstable_exact_capture_does_not_publish_quick_observation(tmp_path: Path) -> None:
+def test_unstable_incremental_capture_does_not_publish_quick_observation(tmp_path: Path) -> None:
     source = tmp_path / "source"
     source.mkdir()
     module = source / "module.bsl"
@@ -236,12 +236,10 @@ def test_unstable_exact_capture_does_not_publish_quick_observation(tmp_path: Pat
     class _UnstableWorkspace(ResumableFilesystemWorkspace):
         mutate_after_scan = False
 
-        def _scan_current(
+        def _scan_metadata_shape(
             self,
-            *,
-            include_bytes: bool,
-        ) -> dict[WorkspacePath, tuple[str, int, bytes]]:
-            observed = super()._scan_current(include_bytes=include_bytes)
+        ) -> dict[WorkspacePath, tuple[int, int, int, int, int]]:
+            observed = super()._scan_metadata_shape()
             if self.mutate_after_scan:
                 info = module.stat()
                 os.utime(module, ns=(info.st_atime_ns, info.st_mtime_ns + 1_000_000))

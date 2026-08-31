@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import os
+import time
 from pathlib import Path
 
 import pytest
@@ -49,3 +51,66 @@ def test_unchanged_exact_snapshots_do_not_reread_validated_blob_store(
         workspace.rollback_task()
     assert raised.value.kind is WorkspaceErrorKind.SNAPSHOT_CORRUPT
     assert (source / "a.bsl").read_bytes() == b"changed\n"
+
+
+def test_incremental_snapshot_rereads_only_changed_source_bytes(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    source = tmp_path / "source"
+    source.mkdir()
+    for index in range(256):
+        path = source / "CommonModules" / f"Module{index:03d}" / "Ext" / "Module.bsl"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(f"Procedure Test{index}()\nEndProcedure\n", encoding="utf-8")
+    target = source / "CommonModules" / "Module127" / "Ext" / "Module.bsl"
+
+    workspace = ResumableFilesystemWorkspace(source, state_root=tmp_path / "state")
+    try:
+        baseline = workspace.create_task_baseline()
+        source_reads: list[tuple[str, ...]] = []
+        original_read = vars(workspace_module)["read_source_anchored"]
+
+        def counting_read(root: Path, identity: RootIdentity, parts: tuple[str, ...]) -> bytes:
+            source_reads.append(parts)
+            return original_read(root, identity, parts)
+
+        monkeypatch.setattr(workspace_module, "read_source_anchored", counting_read)
+        target_path = WorkspacePath("CommonModules/Module127/Ext/Module.bsl")
+        workspace.write_bytes(target_path, b"Procedure Updated127()\nEndProcedure\n")
+
+        current = workspace.create_attempt_snapshot()
+        diff = workspace.diff(baseline)
+
+        assert current.snapshot_id != baseline.snapshot_id
+        assert tuple(item.path for item in diff.stats) == (target_path,)
+        # The first incremental snapshot reads the one changed source. The subsequent
+        # diff inherits that exact snapshot without rereading the other 255 files.
+        assert source_reads == [("CommonModules", "Module127", "Ext", "Module.bsl")]
+    finally:
+        workspace.cleanup()
+
+
+def test_incremental_snapshot_detects_same_size_rewrite_with_restored_mtime(
+    tmp_path: Path,
+) -> None:
+    source = tmp_path / "source"
+    source.mkdir()
+    module = source / "Module.bsl"
+    module.write_bytes(b"// OldNeedle\n")
+    workspace = ResumableFilesystemWorkspace(source, state_root=tmp_path / "state")
+    try:
+        baseline = workspace.create_task_baseline()
+        before = module.stat()
+        time.sleep(0.01)
+        module.write_bytes(b"// NewNeedle\n")
+        os.utime(module, ns=(before.st_atime_ns, before.st_mtime_ns))
+
+        current = workspace.create_attempt_snapshot()
+
+        assert current.snapshot_id != baseline.snapshot_id
+        assert current.by_path()[WorkspacePath("Module.bsl")].sha256 != baseline.by_path()[
+            WorkspacePath("Module.bsl")
+        ].sha256
+    finally:
+        workspace.cleanup()
