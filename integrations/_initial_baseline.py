@@ -270,9 +270,7 @@ def _scan_candidate_batch(
 ) -> tuple[_ExactItem, ...]:
     probe.check()
     scanner = workspace._add_scanned_file
-    standard_scanner = (
-        getattr(scanner, "__func__", None) is FilesystemWorkspace._add_scanned_file
-    )
+    standard_scanner = getattr(scanner, "__func__", None) is FilesystemWorkspace._add_scanned_file
     if os.name == "nt" and standard_scanner:
         return _scan_windows_candidate_batch(workspace, candidates, probe)
 
@@ -353,10 +351,7 @@ def _scan_windows_candidate_batch(
     root_handle = _win_open_read_root(api, workspace._root)
     top_handles: dict[str, Any] = {}
     try:
-        if (
-            atomic._win_identity(api, root_handle)
-            != workspace._anchored_root_identity
-        ):
+        if atomic._win_identity(api, root_handle) != workspace._anchored_root_identity:
             raise AnchoredPathError("workspace root identity changed before exact scan")
 
         result: list[_ExactItem] = []

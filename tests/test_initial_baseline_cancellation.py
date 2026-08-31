@@ -130,10 +130,7 @@ def test_controlled_initial_baseline_collects_metadata_generation_in_parallel(
 
 
 def test_exact_scan_batches_are_bounded_and_preserve_order(tmp_path: Path) -> None:
-    candidates = [
-        tmp_path / f"Group{index // 10}" / f"File{index:03d}.xml"
-        for index in range(130)
-    ]
+    candidates = [tmp_path / f"Group{index // 10}" / f"File{index:03d}.xml" for index in range(130)]
 
     batches = _initial_baseline._exact_candidate_batches(candidates)
 
@@ -166,11 +163,7 @@ def test_controlled_initial_baseline_reuses_windows_root_and_top_level_handles(
         return original_directory_open(api, parent, name)
 
     monkeypatch.setattr(_initial_baseline, "_win_open_read_root", counted_root_open)
-    monkeypatch.setattr(
-        _initial_baseline,
-        "_open_windows_directory",
-        counted_directory_open,
-    )
+    monkeypatch.setattr(_initial_baseline, "_open_windows_directory", counted_directory_open)
     try:
         baseline = capture_initial_baseline(
             workspace,
