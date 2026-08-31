@@ -158,7 +158,7 @@ def test_controlled_initial_baseline_reuses_windows_parent_handle_for_siblings(
         )
 
     workspace = ResumableFilesystemWorkspace(source, state_root=tmp_path / "state")
-    original = _initial_baseline._win_open_read_parent
+    original = getattr(_initial_baseline, "_win_open_read_parent")
     calls: list[tuple[str, ...]] = []
 
     def counted_parent_open(
