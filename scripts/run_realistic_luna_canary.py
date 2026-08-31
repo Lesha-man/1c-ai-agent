@@ -4,7 +4,6 @@ import argparse
 import asyncio
 import os
 import re
-import subprocess
 import sys
 from dataclasses import replace
 from datetime import UTC, datetime
@@ -28,6 +27,7 @@ ROOT = Path(__file__).resolve().parents[1]
 _SOURCE_PROFILE_ENV = "ONEC_REALISTIC_SOURCE_PROFILE"
 _SOURCE_CF_SHA256_ENV = "ONEC_REALISTIC_CF_SHA256"
 _CATALOG_ROOT = re.compile(r"^Catalogs/(?P<name>[^/]+)\.xml$")
+_GIT_SHA = re.compile(r"^[0-9a-f]{40}$")
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -49,23 +49,38 @@ def _utc_now() -> str:
     return datetime.now(UTC).isoformat().replace("+00:00", "Z")
 
 
-def _attest_product_commit(expected_commit: str) -> str:
+def _attest_product_commit(
+    expected_commit: str,
+    *,
+    repository_root: Path = ROOT,
+) -> str:
     expected = expected_commit.strip().casefold()
-    if len(expected) != 40 or any(char not in "0123456789abcdef" for char in expected):
+    if _GIT_SHA.fullmatch(expected) is None:
         raise SystemExit("product commit must be a full lowercase Git SHA")
+
+    root = repository_root.resolve()
+    git_marker = root / ".git"
     try:
-        observed = (
-            subprocess.check_output(
-                ("git", "rev-parse", "HEAD"),
-                cwd=ROOT,
-                text=True,
-                stderr=subprocess.DEVNULL,
-            )
-            .strip()
-            .casefold()
-        )
-    except (OSError, subprocess.CalledProcessError) as exc:
+        if git_marker.is_dir():
+            git_dir = git_marker
+        elif git_marker.is_file():
+            marker = git_marker.read_text(encoding="utf-8").strip()
+            prefix = "gitdir:"
+            if not marker.casefold().startswith(prefix):
+                raise SystemExit("cannot attest Luna canary checkout SHA")
+            target = marker[len(prefix) :].strip()
+            if not target:
+                raise SystemExit("cannot attest Luna canary checkout SHA")
+            git_dir = (root / target).resolve()
+        else:
+            raise SystemExit("cannot attest Luna canary checkout SHA")
+
+        observed = (git_dir / "HEAD").read_text(encoding="ascii").strip().casefold()
+    except (OSError, UnicodeError) as exc:
         raise SystemExit("cannot attest Luna canary checkout SHA") from exc
+
+    if _GIT_SHA.fullmatch(observed) is None:
+        raise SystemExit("Luna canary checkout is not detached at an exact commit")
     if observed != expected:
         raise SystemExit("Luna canary checkout differs from requested product commit")
     return expected

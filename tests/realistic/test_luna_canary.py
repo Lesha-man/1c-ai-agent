@@ -10,6 +10,7 @@ from scripts.run_realistic_luna_canary import (
     CANARY_REASONING_EFFORT,
     CANARY_STRING_LENGTH,
     CANARY_TASK_SECONDS,
+    _attest_product_commit,
     _goal,
     _select_catalog,
 )
@@ -58,6 +59,15 @@ def test_luna_canary_indexes_a_real_hierarchical_catalog_shape(tmp_path: Path) -
 
     assert _select_catalog(source) == ("Target", "Catalogs/Target.xml")
     assert callable(_copy_tree_fast)
+
+
+def test_luna_canary_attests_detached_head_without_git_executable(tmp_path: Path) -> None:
+    commit = "a" * 40
+    git_dir = tmp_path / ".git"
+    git_dir.mkdir()
+    (git_dir / "HEAD").write_text(commit + "\n", encoding="ascii")
+
+    assert _attest_product_commit(commit, repository_root=tmp_path) == commit
 
 
 def test_luna_canary_runs_before_pr68_smoke_and_is_bounded() -> None:
