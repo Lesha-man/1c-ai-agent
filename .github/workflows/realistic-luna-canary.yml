@@ -1,0 +1,199 @@
+name: Realistic Luna Canary
+
+on:
+  push:
+    branches:
+      - chatgpt-code-agent-1/issue-34-realistic-benchmark
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: realistic-luna-canary-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  canary:
+    runs-on: [self-hosted, Windows, X64, onec, integration]
+    timeout-minutes: 30
+    env:
+      ONEC_BIN: 'C:\Program Files\1cv8\8.3.27.1644\bin'
+      PRIVATE_CF_PROFILE: owner-real-cf
+      PRIVATE_CF_PATH: 'C:\1c-ai-sources\1Cv8.cf'
+    steps:
+      - name: Checkout exact branch head
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Install candidate dependencies
+        shell: powershell
+        run: |
+          $ErrorActionPreference = "Stop"
+          python -m pip install -e ".[dev]" -r .\integrations\onec_mcp\requirements.txt
+          if ($LASTEXITCODE -ne 0) {
+              throw "Luna canary dependency install failed."
+          }
+
+      - name: Run focused static and unit checks before model use
+        shell: powershell
+        run: |
+          $ErrorActionPreference = "Stop"
+          python -m ruff check .\scripts\run_realistic_luna_canary.py .\tests\realistic\test_luna_canary.py
+          if ($LASTEXITCODE -ne 0) { throw "Luna canary ruff check failed." }
+          python -m ruff format --check .\scripts\run_realistic_luna_canary.py .\tests\realistic\test_luna_canary.py
+          if ($LASTEXITCODE -ne 0) { throw "Luna canary formatting check failed." }
+          python -m mypy .\scripts\run_realistic_luna_canary.py .\tests\realistic\test_luna_canary.py
+          if ($LASTEXITCODE -ne 0) { throw "Luna canary mypy check failed." }
+          python -m pytest .\tests\realistic\test_luna_canary.py -q
+          if ($LASTEXITCODE -ne 0) { throw "Luna canary unit test failed." }
+
+      - name: Prepare cached owner CF and candidate runtime
+        id: prepare
+        shell: powershell
+        run: |
+          $ErrorActionPreference = "Stop"
+          $root = Join-Path $env:RUNNER_TEMP (
+              "realistic-luna-canary-{0}-{1}" -f $env:GITHUB_RUN_ID, $env:GITHUB_RUN_ATTEMPT
+          )
+          if (Test-Path -LiteralPath $root) {
+              throw "Refusing to reuse Luna canary run state."
+          }
+          New-Item -ItemType Directory -Path $root | Out-Null
+          $runtime = Join-Path $root "runtime"
+          $prep = Join-Path $root "prep"
+          $workspace = Join-Path $runtime "workspace"
+          $tasks = Join-Path $runtime "tasks"
+          $deps = Join-Path $runtime "deps"
+          foreach ($path in @($runtime, $prep, $workspace, $tasks, $deps)) {
+              New-Item -ItemType Directory -Path $path | Out-Null
+          }
+
+          $mcp = Join-Path $deps "1C_mcp"
+          $skills = Join-Path $deps "cc-1c-skills"
+          $env:CANARY_MCP_ROOT = $mcp
+          $env:CANARY_SKILLS_ROOT = $skills
+          $bootstrap = @'
+          import os
+          from pathlib import Path
+          from integrations.cc_1c_skills.bootstrap import materialize as materialize_skills
+          from integrations.onec_mcp.bootstrap import materialize as materialize_mcp
+          materialize_mcp(Path(os.environ["CANARY_MCP_ROOT"]))
+          materialize_skills(Path(os.environ["CANARY_SKILLS_ROOT"]))
+          '@
+          $bootstrap | python -
+          if ($LASTEXITCODE -ne 0) {
+              throw "Luna canary dependency materialization failed."
+          }
+          $env:CANARY_MCP_ROOT = $null
+          $env:CANARY_SKILLS_ROOT = $null
+
+          $config = [ordered]@{
+              schema_version = 3
+              workspace_root = $workspace
+              task_root = $tasks
+              mcp_root = $mcp
+              skills_root = $skills
+              provider = "openai"
+              model = "gpt-5.6-luna"
+              api_key_env = "OPENAI_API_KEY"
+              reasoning_effort = "low"
+              source_origin = "owner-real-cf"
+              source_revision = "owner-real-cf-canary"
+              max_attempts = 1
+              model_timeout_seconds = 90
+              operation_timeout_seconds = 120
+              max_cycles = 1
+              change_mode = "direct"
+              allow_direct_fallback = $false
+          }
+          $configPath = Join-Path $runtime "runtime.luna-canary.json"
+          $json = ($config | ConvertTo-Json -Depth 8) + [Environment]::NewLine
+          $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+          [IO.File]::WriteAllText($configPath, $json, $utf8NoBom)
+
+          $runnerTemp = $env:RUNNER_TEMP
+          try {
+              $env:RUNNER_TEMP = $prep
+              & .\scripts\ci\smoke-private-cf-source.ps1 `
+                  -DiagnosticsDir $prep `
+                  -PreservePreparedRun
+          }
+          finally {
+              $env:RUNNER_TEMP = $runnerTemp
+          }
+          $manifest = Join-Path $prep "private-cf-prepared-local.json"
+          if (-not (Test-Path -LiteralPath $manifest -PathType Leaf)) {
+              throw "Luna canary source preparation did not produce a manifest."
+          }
+          "LUNA_CANARY_ROOT=$root" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "LUNA_CANARY_PREP=$prep" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "LUNA_CANARY_MANIFEST=$manifest" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "LUNA_CANARY_CONFIG=$configPath" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - name: Run one real metadata task with Luna
+        shell: powershell
+        env:
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          OPENAI_PROXY_URL: ${{ secrets.OPENAI_PROXY_URL }}
+          ONEC_PAID_MODEL_BROKER_URL: ''
+        run: |
+          $ErrorActionPreference = "Stop"
+          $prepared = Get-Content -LiteralPath $env:LUNA_CANARY_MANIFEST -Raw | ConvertFrom-Json
+          if ([string]$prepared.profile -ne "owner-real-cf") {
+              throw "Luna canary prepared source profile is invalid."
+          }
+          $cfHash = ([string]$prepared.cf_sha256).ToLowerInvariant()
+          if ($cfHash -notmatch '^[0-9a-f]{64}$') {
+              throw "Luna canary prepared CF hash is invalid."
+          }
+          $env:ONEC_REALISTIC_SOURCE_PROFILE = [string]$prepared.profile
+          $env:ONEC_REALISTIC_CF_SHA256 = $cfHash
+          try {
+              & python .\scripts\run_realistic_luna_canary.py `
+                  --config $env:LUNA_CANARY_CONFIG `
+                  --source-checkout ([string]$prepared.source_root) `
+                  --baseline-infobase ([string]$prepared.infobase_path) `
+                  --output (Join-Path $env:LUNA_CANARY_ROOT "candidate-output") `
+                  --product-commit $env:GITHUB_SHA
+              if ($LASTEXITCODE -ne 0) {
+                  throw "Luna metadata canary failed."
+              }
+          }
+          finally {
+              $env:ONEC_REALISTIC_SOURCE_PROFILE = $null
+              $env:ONEC_REALISTIC_CF_SHA256 = $null
+          }
+
+      - name: Cleanup Luna canary state
+        if: always()
+        shell: powershell
+        run: |
+          $ErrorActionPreference = "Stop"
+          if (
+              -not [string]::IsNullOrWhiteSpace($env:LUNA_CANARY_MANIFEST) -and
+              (Test-Path -LiteralPath $env:LUNA_CANARY_MANIFEST -PathType Leaf)
+          ) {
+              $runnerTemp = $env:RUNNER_TEMP
+              try {
+                  $env:RUNNER_TEMP = $env:LUNA_CANARY_PREP
+                  & .\scripts\ci\validate-private-realistic-preflight.ps1 `
+                      -PreparedManifest $env:LUNA_CANARY_MANIFEST `
+                      -CleanupOnly
+              }
+              finally {
+                  $env:RUNNER_TEMP = $runnerTemp
+              }
+          }
+          if (-not [string]::IsNullOrWhiteSpace($env:LUNA_CANARY_ROOT)) {
+              $root = [IO.Path]::GetFullPath($env:LUNA_CANARY_ROOT)
+              $temp = [IO.Path]::GetFullPath($env:RUNNER_TEMP).TrimEnd('\') + '\'
+              if (-not $root.StartsWith($temp, [StringComparison]::OrdinalIgnoreCase)) {
+                  throw "Refusing to clean Luna canary state outside RUNNER_TEMP."
+              }
+              if (Test-Path -LiteralPath $root) {
+                  Remove-Item -LiteralPath $root -Recurse -Force
+              }
+          }
