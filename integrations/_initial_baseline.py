@@ -341,7 +341,7 @@ def _open_windows_file_beneath(
     )
     if handle == api.ctypes.c_void_p(-1).value:
         raise api.ctypes.WinError(api.ctypes.get_last_error())
-    return handle
+    return api.wintypes.HANDLE(handle)
 
 
 def _windows_parent_for_path(
