@@ -40,7 +40,10 @@ permissions:
 
 concurrency:
   group: onec-integration-${{ github.repository }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  # PR #68 is in an intensive realistic-canary diagnostic loop. Its Luna
+  # canary owns the shared 1C slot while debugging; the final exact-head smoke
+  # still runs after the canary rather than cancelling it.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' && github.event.pull_request.number != 68 }}
 
 jobs:
   platform-smoke:
