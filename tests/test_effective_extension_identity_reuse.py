@@ -22,6 +22,7 @@ from integrations.effective_configuration import (
 )
 from integrations.effective_source import EffectiveSourceTools
 from integrations.local_runtime_base import LocalRuntimeError, LocalRuntimeSession
+from integrations.onec_mcp.source_search_index import PersistentSourceSearchIndex
 from integrations.resumable_workspace import ResumableFilesystemWorkspace
 from tools.onec import (
     CapabilityName,
@@ -133,6 +134,11 @@ async def test_trusted_effective_source_reuses_validated_identity_without_rehash
         raise AssertionError("trusted search/read must not fingerprint the whole extension tree")
 
     monkeypatch.setattr(effective_source_module, "source_tree_fingerprint", unexpected_fingerprint)
+    monkeypatch.setattr(
+        effective_source_module,
+        "_source_index_root",
+        lambda: tmp_path / "source-index",
+    )
     tools = EffectiveSourceTools(
         cast(OneCTools, _BaseSource()),
         extensions=(extension,),
@@ -149,6 +155,63 @@ async def test_trusted_effective_source_reuses_validated_identity_without_rehash
     assert first.succeeded and second.succeeded
     assert read.succeeded and read.value is not None
     assert calls == 0
+
+
+@pytest.mark.asyncio
+async def test_trusted_extension_search_reuses_index_across_queries_and_tasks(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    extension = _extension(tmp_path / "extension")
+    cache = tmp_path / "source-index"
+    monkeypatch.setattr(effective_source_module, "_source_index_root", lambda: cache)
+    first = EffectiveSourceTools(
+        cast(OneCTools, _BaseSource()),
+        extensions=(extension,),
+        base_origin="fixture:base",
+        base_revision="revision:base",
+        validated_extension_identity=True,
+    )
+
+    cold = await first.search_code("SharedSymbol")
+    assert cold.succeeded and cold.value is not None
+    assert [item.path.value for item in cold.value] == [
+        "Extensions/Existing/CommonModules/Shared/Ext/Module.bsl"
+    ]
+
+    index = vars(first)["_extension_indexes"]["existing"]
+
+    def unexpected_refresh(*, cancelled: object = None) -> object:
+        del cancelled
+        raise AssertionError("warm extension search must not refresh the source tree")
+
+    monkeypatch.setattr(index, "refresh", unexpected_refresh)
+    warm_same_task = await first.search_code("SharedSymbol")
+    assert warm_same_task.succeeded and warm_same_task.value is not None
+    assert len(warm_same_task.value) == 1
+
+    def unexpected_read(_path: Path) -> str:
+        raise AssertionError("same-fingerprint extension cache must not reread unchanged bytes")
+
+    monkeypatch.setattr(
+        PersistentSourceSearchIndex,
+        "_read_text",
+        staticmethod(unexpected_read),
+    )
+    second = EffectiveSourceTools(
+        cast(OneCTools, _BaseSource()),
+        extensions=(extension,),
+        base_origin="fixture:base",
+        base_revision="revision:base",
+        validated_extension_identity=True,
+    )
+    warm_next_task = await second.search_code("SharedSymbol")
+    assert warm_next_task.succeeded and warm_next_task.value is not None
+    assert len(warm_next_task.value) == 1
+
+    literal = await second.search_code("Shared.*Symbol")
+    assert literal.succeeded
+    assert literal.value == ()
 
 
 @pytest.mark.asyncio

@@ -3,7 +3,9 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import os
+import re
 import stat
+import tempfile
 from collections.abc import Sequence
 from contextlib import suppress
 from datetime import datetime
@@ -47,12 +49,14 @@ from .effective_configuration import (
     normalize_existing_extensions,
     source_tree_fingerprint,
 )
+from .onec_mcp.source_search_index import (
+    PersistentSourceSearchIndex,
+    SourceSearchIndexCancelled,
+    SourceSearchIndexError,
+)
 
 _MAX_SEARCH_RESULTS = 50
-_MAX_SEARCH_FILES = 4_000
-_MAX_SEARCH_BYTES = 32 * 1024 * 1024
 _MAX_SOURCE_FILE_BYTES = 1 * 1024 * 1024
-_SEARCH_SUFFIXES = frozenset({".bsl", ".xml", ".mdo"})
 _REPARSE_POINT = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
 
 
@@ -93,6 +97,24 @@ class EffectiveSourceTools:
         self._reuse_validated_extension_identity = (
             validated_extension_identity or not normalized_extensions
         )
+        self._extension_indexes: dict[str, PersistentSourceSearchIndex] = {}
+        for extension in normalized_extensions:
+            fingerprint = extension.source_fingerprint
+            if fingerprint is None:
+                raise EffectiveConfigurationError(
+                    f"pre-existing extension '{extension.name}' has no source fingerprint"
+                )
+            try:
+                index = PersistentSourceSearchIndex(
+                    extension.source_root,
+                    _source_index_root(),
+                    fingerprint,
+                )
+            except ValueError as exc:
+                raise EffectiveConfigurationError(
+                    f"pre-existing extension '{extension.name}' search index is unavailable"
+                ) from exc
+            self._extension_indexes[extension.name.casefold()] = index
 
     def capabilities(self) -> CapabilityManifest:
         return self._base.capabilities()
@@ -469,62 +491,35 @@ class EffectiveSourceTools:
         controls: OperationControls,
         stop: Event,
     ) -> tuple[SearchMatch, ...]:
-        needle = query.casefold()
-        if not needle:
+        if not query:
             return ()
         self._verify_extensions(controls, stop)
         matches: list[SearchMatch] = []
-        files_seen = 0
-        bytes_seen = 0
+        pattern = re.escape(query)
         for extension in self._extensions:
-            root = extension.source_root
-            layer_matches = 0
-            for current, directories, filenames in os.walk(root, followlinks=False):
-                if _worker_cancelled(controls, stop):
-                    raise _EffectiveSourceCancelled
-                current_path = Path(current)
-                _assert_real_directory(current_path)
-                directories.sort(key=str.casefold)
-                filenames.sort(key=str.casefold)
-                for name in list(directories):
-                    _assert_real_directory(current_path / name)
-                for name in filenames:
-                    if _worker_cancelled(controls, stop):
-                        raise _EffectiveSourceCancelled
-                    path = current_path / name
-                    if path.suffix.casefold() not in _SEARCH_SUFFIXES:
-                        continue
-                    info = path.lstat()
-                    if _link_like(info) or not stat.S_ISREG(info.st_mode):
-                        raise EffectiveConfigurationError(
-                            "immutable extension source contains an unsafe file"
-                        )
-                    files_seen += 1
-                    bytes_seen += info.st_size
-                    if (
-                        files_seen > _MAX_SEARCH_FILES
-                        or bytes_seen > _MAX_SEARCH_BYTES
-                        or info.st_size > _MAX_SOURCE_FILE_BYTES
-                    ):
-                        raise EffectiveConfigurationError(
-                            "immutable extension source exceeds bounded discovery limits"
-                        )
-                    try:
-                        text = path.read_text(encoding="utf-8-sig")
-                    except (OSError, UnicodeError) as exc:
-                        raise EffectiveConfigurationError(
-                            "immutable extension source file cannot be read as UTF-8"
-                        ) from exc
-                    relative = path.relative_to(root).as_posix()
-                    logical = SourcePath(f"Extensions/{extension.name}/{relative}")
-                    if layer_matches >= _MAX_SEARCH_RESULTS:
-                        continue
-                    for line_number, line in enumerate(text.splitlines(), start=1):
-                        if needle in line.casefold():
-                            matches.append(SearchMatch(logical, line[:400], line_number))
-                            layer_matches += 1
-                            if layer_matches >= _MAX_SEARCH_RESULTS:
-                                break
+            if _worker_cancelled(controls, stop):
+                raise _EffectiveSourceCancelled
+            index = self._extension_indexes.get(extension.name.casefold())
+            if index is None:
+                raise EffectiveConfigurationError(
+                    f"pre-existing extension '{extension.name}' search index is unavailable"
+                )
+            try:
+                indexed = index.search(
+                    pattern,
+                    max_results=_MAX_SEARCH_RESULTS,
+                    case_insensitive=True,
+                    cancelled=lambda: _worker_cancelled(controls, stop),
+                )
+            except SourceSearchIndexCancelled:
+                raise _EffectiveSourceCancelled from None
+            except SourceSearchIndexError as exc:
+                raise EffectiveConfigurationError(
+                    f"pre-existing extension '{extension.name}' search index failed"
+                ) from exc
+            for match in indexed.matches:
+                logical = SourcePath(f"Extensions/{extension.name}/{match.path.value}")
+                matches.append(SearchMatch(logical, match.excerpt, match.line))
         self._verify_extensions(controls, stop)
         return tuple(matches)
 
@@ -689,15 +684,8 @@ def _remaining_timeout(controls: OperationControls, elapsed: float) -> float:
     return min(values) if values else 0.0
 
 
-def _assert_real_directory(path: Path) -> None:
-    try:
-        info = path.lstat()
-    except OSError as exc:
-        raise EffectiveConfigurationError(
-            "immutable extension source directory is unavailable"
-        ) from exc
-    if _link_like(info) or not stat.S_ISDIR(info.st_mode):
-        raise EffectiveConfigurationError("immutable extension source contains an unsafe directory")
+def _source_index_root() -> Path:
+    return Path(tempfile.gettempdir()) / "onec-ai-source-index"
 
 
 def _link_like(info: os.stat_result) -> bool:
