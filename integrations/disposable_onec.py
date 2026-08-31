@@ -108,7 +108,7 @@ class DisposableOneCEnvironment:
         validated_extension_identity: bool = False,
     ) -> None:
         if not isinstance(validated_extension_identity, bool):
-            raise ValueError("validated extension identity flag must be a boolean")
+            raise TypeError("validated extension identity flag must be a boolean")
         self.settings = settings
         self._runner = runner or AsyncOwnedProcessRunner()
         self._cli_factory = cli_factory

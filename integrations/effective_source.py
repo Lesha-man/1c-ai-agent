@@ -78,7 +78,7 @@ class EffectiveSourceTools:
         if not origin or not revision:
             raise ValueError("effective source base provenance must be explicit")
         if not isinstance(validated_extension_identity, bool):
-            raise ValueError("validated extension identity flag must be a boolean")
+            raise TypeError("validated extension identity flag must be a boolean")
         normalized_extensions = normalize_existing_extensions(extensions)
         if normalized_extensions:
             manifest = EffectiveConfigurationManifest(origin, revision, normalized_extensions)

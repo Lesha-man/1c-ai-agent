@@ -10,14 +10,16 @@ import pytest
 from agent.runtime import RuntimeRunResult
 from agent.runtime_store import TaskRunStore
 from agent.state import TaskState
-from integrations import disposable_onec as disposable_onec_module
 from integrations import effective_source as effective_source_module
 from integrations.disposable_onec import (
     DisposableOneCEnvironment,
     DisposableOneCError,
     DisposableOneCSettings,
 )
-from integrations.effective_configuration import ExistingExtensionInput
+from integrations.effective_configuration import (
+    ExistingExtensionInput,
+    source_tree_fingerprint,
+)
 from integrations.effective_source import EffectiveSourceTools
 from integrations.local_runtime_base import LocalRuntimeError, LocalRuntimeSession
 from integrations.resumable_workspace import ResumableFilesystemWorkspace
@@ -160,7 +162,6 @@ async def test_trusted_ready_test_reuses_identity_but_explicit_boundary_revalida
         validated_extension_identity=True,
     )
     _write_ready_test(environment)
-    original = disposable_onec_module.source_tree_fingerprint
     calls = 0
 
     def unexpected_fingerprint(*_args: object, **_kwargs: object) -> str:
@@ -168,13 +169,19 @@ async def test_trusted_ready_test_reuses_identity_but_explicit_boundary_revalida
         calls += 1
         raise AssertionError("trusted TEST readiness must not fingerprint the whole extension tree")
 
-    monkeypatch.setattr(disposable_onec_module, "source_tree_fingerprint", unexpected_fingerprint)
+    monkeypatch.setattr(
+        "integrations.disposable_onec.source_tree_fingerprint",
+        unexpected_fingerprint,
+    )
     created = await environment.ensure(OperationControls(timeout_seconds=1))
 
     assert not created
     assert calls == 0
 
-    monkeypatch.setattr(disposable_onec_module, "source_tree_fingerprint", original)
+    monkeypatch.setattr(
+        "integrations.disposable_onec.source_tree_fingerprint",
+        source_tree_fingerprint,
+    )
     module = extension.source_root / "CommonModules" / "Shared" / "Ext" / "Module.bsl"
     module.write_text("tampered", encoding="utf-8")
     with pytest.raises(DisposableOneCError, match="source changed after capture"):

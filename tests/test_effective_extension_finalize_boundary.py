@@ -22,12 +22,16 @@ class _FailingValidationEnvironment:
 
 class _TrapStore:
     def load_manifest(self) -> NoReturn:
-        raise AssertionError("scoped finalize must validate immutable sources before manifest access")
+        raise AssertionError(
+            "scoped finalize must validate immutable sources before manifest access"
+        )
 
 
 class _TrapScopedWorkspace:
     def diff_with_scope_summary(self, *_args: object, **_kwargs: object) -> NoReturn:
-        raise AssertionError("scoped finalize must validate immutable sources before workspace diff")
+        raise AssertionError(
+            "scoped finalize must validate immutable sources before workspace diff"
+        )
 
 
 def test_scoped_finalize_revalidates_extensions_before_diff(

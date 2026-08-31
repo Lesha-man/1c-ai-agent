@@ -110,6 +110,10 @@ def test_extension_finalize_reuses_one_structural_scoped_diff(
     session.paths = cast(LocalTaskPaths, SimpleNamespace(task_dir=tmp_path))
     session.config = cast(LocalRuntimeConfig, SimpleNamespace(change_mode=ChangeMode.DIRECT))
     session.model = cast(RuntimeModel, _Model())
+    session.environment = cast(
+        Any,
+        SimpleNamespace(validate_immutable_sources=lambda: None),
+    )
     state = TaskState.create(task_id="extension-finalize", goal="test", created_at=NOW)
 
     finalized = session.finalize(RuntimeRunResult(state, "complete"))
