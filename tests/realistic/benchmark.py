@@ -11,6 +11,12 @@ from tests.golden.benchmark import TaskBenchmarkRecord
 REALISTIC_SCHEMA_VERSION = 2
 REPORT_FILE = "realistic-benchmark.json"
 REPORT_TEXT_FILE = "realistic-benchmark.txt"
+_MAX_REPORTED_CHANGED_RESOURCES = 100
+_FALSE_SNAPSHOT_DIFF_PREFIXES = (
+    "source differs from private oracle:",
+    "source files missing:",
+    "unexpected source files:",
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -64,8 +70,33 @@ class RealisticTaskRecord:
 
     def to_dict(self) -> dict[str, object]:
         result = dict(self.base.to_dict())
+        snapshot_reason = _workspace_snapshot_failure(self.base.failure_reasons)
+        if snapshot_reason is None:
+            reported_changes = self.base.changed_resources[:_MAX_REPORTED_CHANGED_RESOURCES]
+            reported_change_count = self.change_surface_count
+            changes_truncated = self.change_surface_count > len(reported_changes)
+            snapshot_status = "available"
+            snapshot_reason_code: str | None = None
+            failure_reasons = self.base.failure_reasons
+            unrelated_change_count = self.base.unrelated_change_count
+        else:
+            reported_changes = ()
+            reported_change_count = 0
+            changes_truncated = False
+            snapshot_status = "not_available"
+            snapshot_reason_code = _workspace_snapshot_reason_code(snapshot_reason)
+            failure_reasons = _without_false_snapshot_diffs(self.base.failure_reasons)
+            unrelated_change_count = 0
+        result["changed_resources"] = list(reported_changes)
+        result["unrelated_change_count"] = unrelated_change_count
+        result["failure_reasons"] = list(failure_reasons)
         result["discovery"] = self.discovery.to_dict()
-        result["change_surface_count"] = self.change_surface_count
+        result["change_surface_count"] = reported_change_count
+        result["changed_resources_truncated"] = changes_truncated
+        result["workspace_snapshot"] = {
+            "status": snapshot_status,
+            "reason": snapshot_reason_code,
+        }
         result["performance_cliffs"] = list(self.performance_cliffs)
         result["multi_attempt_success"] = self.multi_attempt_success
         return result
@@ -151,12 +182,14 @@ class RealisticBenchmarkReport:
         for item in self.tasks:
             base = item.base
             cliffs = ",".join(item.performance_cliffs) or "none"
+            snapshot_reason = _workspace_snapshot_failure(base.failure_reasons)
+            changes = 0 if snapshot_reason is not None else item.change_surface_count
             lines.append(
                 f"- {base.task_id}: {base.outcome}; category={base.failure_category}; "
                 f"attempts={base.attempts}; multi_attempt_success={item.multi_attempt_success}; "
                 f"candidates={item.discovery.candidate_count}; "
                 f"context_bytes={item.discovery.context_bytes}; "
-                f"changes={item.change_surface_count}; cliffs={cliffs}"
+                f"changes={changes}; cliffs={cliffs}"
             )
         if self.follow_up_candidates:
             lines.extend(("", "Focused follow-up candidates:"))
@@ -224,7 +257,7 @@ def follow_up_candidates(
                 "task_id": base.task_id,
                 "category": base.failure_category,
                 "title": f"Investigate realistic benchmark failure: {base.task_id}",
-                "reasons": list(base.failure_reasons),
+                "reasons": list(_without_false_snapshot_diffs(base.failure_reasons)),
                 "product_commit_required": True,
             }
         )
@@ -242,6 +275,30 @@ def persist_report(
     json_path.write_text(payload, encoding="utf-8")
     text_path.write_text(report.render_text(), encoding="utf-8")
     return json_path, text_path
+
+
+def _workspace_snapshot_failure(reasons: Sequence[str]) -> str | None:
+    for reason in reasons:
+        lowered = reason.casefold()
+        if "workspace snapshot" in lowered and ("failed" in lowered or "before" in lowered):
+            return reason
+    return None
+
+
+def _workspace_snapshot_reason_code(reason: str) -> str:
+    if "wall-time budget exhausted" in reason.casefold():
+        return "deadline_exhausted"
+    return "snapshot_failed"
+
+
+def _without_false_snapshot_diffs(reasons: Sequence[str]) -> tuple[str, ...]:
+    if _workspace_snapshot_failure(reasons) is None:
+        return tuple(reasons)
+    return tuple(
+        reason
+        for reason in reasons
+        if not reason.casefold().startswith(_FALSE_SNAPSHOT_DIFF_PREFIXES)
+    )
 
 
 def _private_source_identity(source: Mapping[str, object]) -> tuple[str, str]:
