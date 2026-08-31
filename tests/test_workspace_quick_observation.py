@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import time
 from pathlib import Path
 
 from integrations.resumable_workspace import ResumableFilesystemWorkspace
@@ -33,6 +34,38 @@ def test_quick_snapshot_observation_detects_unrelated_metadata_change(tmp_path: 
         assert workspace.quick_snapshot_matches(baseline) is False
         exact = workspace.create_attempt_snapshot()
         assert exact.snapshot_id != baseline.snapshot_id
+    finally:
+        workspace.cleanup()
+
+
+def test_quick_snapshot_observation_detects_same_size_write_with_restored_mtime(
+    tmp_path: Path,
+) -> None:
+    source = tmp_path / "source"
+    source.mkdir()
+    module = source / "CommonModules" / "Shared" / "Ext" / "Module.bsl"
+    module.parent.mkdir(parents=True)
+    original = b"Procedure Shared()\nEndProcedure\n"
+    changed = b"Procedure DriftX()\nEndProcedure\n"
+    assert len(changed) == len(original)
+    module.write_bytes(original)
+
+    workspace = ResumableFilesystemWorkspace(source, state_root=tmp_path / "state")
+    try:
+        baseline = workspace.create_task_baseline()
+        assert workspace.quick_snapshot_matches(baseline) is True
+        before = module.stat()
+        time.sleep(0.02)
+        with module.open("r+b") as stream:
+            stream.write(changed)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.utime(module, ns=(before.st_atime_ns, before.st_mtime_ns))
+        after = module.stat()
+        assert after.st_size == before.st_size
+        assert after.st_mtime_ns == before.st_mtime_ns
+
+        assert workspace.quick_snapshot_matches(baseline) is False
     finally:
         workspace.cleanup()
 

@@ -17,6 +17,7 @@ from tools.workspace import (
 from . import _workspace_impl as _impl
 from ._workspace_atomic import AnchoredPathError, capture_root_identity
 from ._workspace_bounded_diff import bounded_snapshot_diff
+from ._workspace_change_token import file_change_token
 from ._workspace_safe_io import read_source_anchored
 from ._workspace_state_init import StateInitializationIdentity
 from .workspace import FilesystemWorkspace
@@ -94,11 +95,12 @@ class ResumableFilesystemWorkspace(FilesystemWorkspace):
         )
 
     def quick_snapshot_matches(self, snapshot: WorkspaceSnapshot) -> bool | None:
-        """Cheap unchanged hint for read-only transitions.
+        """Cheap filesystem-generation guard for known exact snapshots.
 
-        This deliberately is not a durable integrity proof. It may be used to avoid
-        redundant exact scans between known read-only product stages. Reopen/restore,
-        mutation boundaries and final evidence still use exact SHA-backed operations.
+        The cached shape is published only around a stable exact SHA capture. POSIX
+        inode change time and Windows native ChangeTime then detect ordinary external
+        content/metadata mutation without rereading every file byte. Reopen/restore,
+        mutation boundaries and final evidence remain exact SHA-backed operations.
         """
 
         expected = self._metadata_cache().get(snapshot.snapshot_id)
@@ -207,10 +209,18 @@ class ResumableFilesystemWorkspace(FilesystemWorkspace):
                 f"workspace observation entry is non-regular: {path}",
                 path=path,
             )
+        try:
+            change_token = file_change_token(candidate, info)
+        except OSError as exc:
+            raise WorkspaceError(
+                WorkspaceErrorKind.READ_FAILED,
+                f"failed to inspect change generation for {path}: {exc}",
+                path=path,
+            ) from exc
         found[path] = (
             int(info.st_size),
             int(info.st_mtime_ns),
-            int(info.st_ctime_ns),
+            change_token,
             int(info.st_dev),
             int(info.st_ino),
         )

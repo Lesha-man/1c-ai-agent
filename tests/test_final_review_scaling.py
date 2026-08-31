@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import time
 from pathlib import Path
 from typing import cast
 
@@ -82,6 +83,51 @@ class _PassReviewModel:
         )
 
 
+class _SameSizeExternalMutationPassReviewModel:
+    def __init__(self, workspace: ResumableFilesystemWorkspace) -> None:
+        self._workspace = workspace
+
+    async def invoke(
+        self,
+        request: ModelRequest,
+        controls: ModelControls = DEFAULT_MODEL_CONTROLS,
+    ) -> ModelTurnResult:
+        del controls
+        state = next(
+            item for item in request.segments if item.kind is ContextSegmentKind.TASK_STATE
+        )
+        fingerprint = json.loads(state.content)["candidate_fingerprint"]
+        target = self._workspace.root.joinpath(*WorkspacePath(PATH.value).parts)
+        before = target.stat()
+        original = target.read_bytes()
+        changed = original.replace(b"Result", b"ResulX", 1)
+        assert changed != original and len(changed) == len(original)
+        time.sleep(0.02)
+        with target.open("r+b") as stream:
+            stream.write(changed)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.utime(target, ns=(before.st_atime_ns, before.st_mtime_ns))
+        after = target.stat()
+        assert after.st_size == before.st_size
+        assert after.st_mtime_ns == before.st_mtime_ns
+        return normalize_response(
+            request,
+            RawModelResponse(
+                ModelFinishReason.STOP,
+                structured_output_json=json.dumps(
+                    {
+                        "decision": "pass",
+                        "candidate_fingerprint": fingerprint,
+                        "reason": "scripted final review",
+                        "findings": [],
+                    }
+                ),
+            ),
+            duration_seconds=0.0,
+        )
+
+
 def _candidate_workspace(tmp_path: Path) -> _CountingWorkspace:
     source = tmp_path / "source"
     source.mkdir()
@@ -125,6 +171,28 @@ async def test_resumable_final_review_metadata_change_invalidates_stale_pass(
         result = await FinalReviewGate(
             cast(Workspace, workspace),
             FinalReviewer(_PassReviewModel(mutate=cast(Workspace, workspace))),
+            mutation_target="base_configuration",
+        ).run(report.state, plan, report, now=NOW)
+
+        assert not result.report.completed
+        assert result.review.decision is FinalReviewDecision.BLOCKED
+        assert "changed while review was running" in result.review.reason
+        assert workspace.exact_scans == exact_before + 1
+    finally:
+        workspace.cleanup()
+
+
+@pytest.mark.asyncio
+async def test_resumable_final_review_detects_same_size_drift_with_restored_mtime(
+    tmp_path: Path,
+) -> None:
+    _, plan, report = await _verified_candidate()
+    workspace = _candidate_workspace(tmp_path)
+    exact_before = workspace.exact_scans
+    try:
+        result = await FinalReviewGate(
+            cast(Workspace, workspace),
+            FinalReviewer(_SameSizeExternalMutationPassReviewModel(workspace)),
             mutation_target="base_configuration",
         ).run(report.state, plan, report, now=NOW)
 
