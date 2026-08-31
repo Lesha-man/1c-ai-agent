@@ -137,7 +137,6 @@ jobs:
               throw "Luna canary source preparation did not produce a manifest."
           }
           "LUNA_CANARY_ROOT=$root" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
-          "LUNA_CANARY_PREP=$prep" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           "LUNA_CANARY_MANIFEST=$manifest" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           "LUNA_CANARY_CONFIG=$configPath" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
@@ -180,28 +179,18 @@ jobs:
         shell: powershell
         run: |
           $ErrorActionPreference = "Stop"
-          if (
-              -not [string]::IsNullOrWhiteSpace($env:LUNA_CANARY_MANIFEST) -and
-              (Test-Path -LiteralPath $env:LUNA_CANARY_MANIFEST -PathType Leaf)
-          ) {
-              $runnerTemp = $env:RUNNER_TEMP
-              try {
-                  $env:RUNNER_TEMP = $env:LUNA_CANARY_PREP
-                  & .\scripts\ci\validate-private-realistic-preflight.ps1 `
-                      -PreparedManifest $env:LUNA_CANARY_MANIFEST `
-                      -CleanupOnly
-              }
-              finally {
-                  $env:RUNNER_TEMP = $runnerTemp
-              }
+          if ([string]::IsNullOrWhiteSpace($env:LUNA_CANARY_ROOT)) {
+              return
           }
-          if (-not [string]::IsNullOrWhiteSpace($env:LUNA_CANARY_ROOT)) {
-              $root = [IO.Path]::GetFullPath($env:LUNA_CANARY_ROOT)
-              $temp = [IO.Path]::GetFullPath($env:RUNNER_TEMP).TrimEnd('\') + '\'
-              if (-not $root.StartsWith($temp, [StringComparison]::OrdinalIgnoreCase)) {
-                  throw "Refusing to clean Luna canary state outside RUNNER_TEMP."
-              }
-              if (Test-Path -LiteralPath $root) {
-                  Remove-Item -LiteralPath $root -Recurse -Force
-              }
+          $root = [IO.Path]::GetFullPath($env:LUNA_CANARY_ROOT)
+          $temp = [IO.Path]::GetFullPath($env:RUNNER_TEMP).TrimEnd('\') + '\'
+          if (-not $root.StartsWith($temp, [StringComparison]::OrdinalIgnoreCase)) {
+              throw "Refusing to clean Luna canary state outside RUNNER_TEMP."
+          }
+          if (-not (Test-Path -LiteralPath $root)) {
+              return
+          }
+          & cmd.exe /d /c "rmdir /s /q `"$root`""
+          if ($LASTEXITCODE -ne 0 -or (Test-Path -LiteralPath $root)) {
+              throw "Fast Luna canary cleanup failed."
           }
