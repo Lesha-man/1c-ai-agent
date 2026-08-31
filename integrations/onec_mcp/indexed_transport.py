@@ -25,6 +25,7 @@ from .transport import (
 )
 
 _INDEXED_GLOB = "*.{bsl,xml,mdo}"
+_MAX_TOP_LEVEL_UNBOUNDED_REPEATS = 8
 
 
 class IndexedSourceMcpTransport:
@@ -69,6 +70,13 @@ class IndexedSourceMcpTransport:
         assert isinstance(max_results, int) and not isinstance(max_results, bool)
         assert isinstance(case_insensitive, bool)
 
+        started = monotonic()
+        if _unsafe_top_level_repeat_chain(pattern):
+            return NativeReply(
+                payload={"ok": False, "error": "unsafe source search regex is not allowed"},
+                duration_seconds=monotonic() - started,
+            )
+
         timeout = _effective_timeout(controls)
         if timeout <= 0:
             raise McpTransportError(
@@ -88,7 +96,6 @@ class IndexedSourceMcpTransport:
                 controls.cancellation is not None and controls.cancellation.is_cancelled
             )
 
-        started = monotonic()
         worker = asyncio.create_task(
             asyncio.to_thread(
                 self._index.search,
@@ -172,6 +179,45 @@ class IndexedSourceMcpTransport:
             and max_results > 0
             and isinstance(case_insensitive, bool)
         )
+
+
+def _unsafe_top_level_repeat_chain(pattern: str) -> bool:
+    """Reject long top-level unbounded-repeat chains before Python's regex engine."""
+
+    repeats = 0
+    depth = 0
+    escaped = False
+    in_class = False
+    for char in pattern:
+        if escaped:
+            escaped = False
+            continue
+        if char == "\\":
+            escaped = True
+            continue
+        if in_class:
+            if char == "]":
+                in_class = False
+            continue
+        if char == "[":
+            in_class = True
+            continue
+        if char == "(":
+            depth += 1
+            continue
+        if char == ")" and depth:
+            depth -= 1
+            continue
+        if depth:
+            continue
+        if char == "|":
+            repeats = 0
+            continue
+        if char in {"*", "+"}:
+            repeats += 1
+            if repeats >= _MAX_TOP_LEVEL_UNBOUNDED_REPEATS:
+                return True
+    return False
 
 
 def _effective_timeout(controls: OperationControls) -> float:
