@@ -16,7 +16,7 @@ from scripts.run_realistic_luna_canary import (
 
 ROOT = Path(__file__).resolve().parents[2]
 WORKFLOW = ROOT / ".github" / "workflows" / "realistic-luna-canary.yml"
-BRANCH = "chatgpt-code-agent-1/issue-34-realistic-benchmark"
+SMOKE_WORKFLOW = ROOT / ".github" / "workflows" / "onec-smoke.yml"
 
 
 def test_luna_canary_is_one_small_real_metadata_task(tmp_path: Path) -> None:
@@ -47,13 +47,13 @@ def test_luna_canary_is_one_small_real_metadata_task(tmp_path: Path) -> None:
     assert "Других изменений не вносите" in goal
 
 
-def test_luna_canary_workflow_is_branch_auto_run_and_bounded() -> None:
+def test_luna_canary_runs_before_pr68_smoke_and_is_bounded() -> None:
     text = WORKFLOW.read_text(encoding="utf-8")
+    smoke = SMOKE_WORKFLOW.read_text(encoding="utf-8")
 
-    assert "push:" in text
-    assert BRANCH in text
-    assert "cancel-in-progress: true" in text
-    assert "workflow_dispatch:" in text
+    assert "workflow_call:" in text
+    assert "product_sha:" in text
+    assert "ref: ${{ inputs.product_sha }}" in text
     assert "OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}" in text
     assert "ONEC_PAID_MODEL_BROKER_URL: ''" in text
     assert "gpt-5.6-luna" in text
@@ -64,3 +64,9 @@ def test_luna_canary_workflow_is_branch_auto_run_and_bounded() -> None:
     assert "smoke-private-cf-source.ps1" in text
     assert "-PreservePreparedRun" in text
     assert "Run focused static and unit checks before model use" in text
+
+    assert "github.event.pull_request.number == 68" in smoke
+    assert "uses: ./.github/workflows/realistic-luna-canary.yml" in smoke
+    assert "product_sha: ${{ github.event.pull_request.head.sha }}" in smoke
+    assert "needs: realistic-luna-canary" in smoke
+    assert "needs.realistic-luna-canary.result == 'success'" in smoke
