@@ -24,6 +24,7 @@ from . import _workspace_atomic as atomic
 from ._workspace_atomic import AnchoredPathError
 from ._workspace_safe_io import (
     _read_all,
+    _win_open_read_handle,
     _win_open_read_root,
     _win_validated_fd,
 )
@@ -33,8 +34,6 @@ from .workspace import FilesystemWorkspace
 _EXACT_SCAN_WORKERS = 32
 _EXACT_BATCH_FILES = 64
 _METADATA_SCAN_WORKERS = 16
-_OBJ_CASE_INSENSITIVE = 0x40
-_OBJ_DONT_REPARSE = 0x1000
 
 
 class InitialBaselineCancelled(RuntimeError):
@@ -322,50 +321,11 @@ def _open_windows_file_beneath(
     anchor: Any,
     parts: tuple[str, ...],
 ) -> Any:
-    """Open one file below an attested anchor without following any reparse point."""
+    """Open one leaf below an already attested parent directory handle."""
 
-    if not parts:
-        raise AnchoredPathError("anchored Windows baseline read requires a relative file path")
-    relative = "\\".join(parts)
-    name_buffer = api.ctypes.create_unicode_buffer(relative)
-    byte_length = len(relative.encode("utf-16-le"))
-    unicode_name = api.UNICODE_STRING(
-        Length=byte_length,
-        MaximumLength=byte_length + 2,
-        Buffer=api.ctypes.cast(name_buffer, api.wintypes.LPWSTR),
-    )
-    attributes = api.OBJECT_ATTRIBUTES(
-        Length=api.ctypes.sizeof(api.OBJECT_ATTRIBUTES),
-        RootDirectory=anchor,
-        ObjectName=api.ctypes.pointer(unicode_name),
-        Attributes=_OBJ_CASE_INSENSITIVE | _OBJ_DONT_REPARSE,
-        SecurityDescriptor=None,
-        SecurityQualityOfService=None,
-    )
-    io_status = api.IO_STATUS_BLOCK()
-    handle = api.wintypes.HANDLE()
-    status = int(
-        api.NtCreateFile(
-            api.ctypes.byref(handle),
-            0x0001 | atomic._FILE_READ_ATTRIBUTES | atomic._SYNCHRONIZE,
-            api.ctypes.byref(attributes),
-            api.ctypes.byref(io_status),
-            None,
-            0,
-            0x0001 | 0x0002,
-            atomic._FILE_OPEN,
-            (
-                atomic._FILE_NON_DIRECTORY_FILE
-                | atomic._FILE_SYNCHRONOUS_IO_NONALERT
-                | atomic._FILE_OPEN_REPARSE_POINT
-            ),
-            None,
-            0,
-        )
-    )
-    if status < 0:
-        raise atomic._win_error(api, status)
-    return handle
+    if len(parts) != 1:
+        raise AnchoredPathError("anchored Windows baseline read requires a single leaf name")
+    return _win_open_read_handle(api, anchor, parts[0])
 
 
 def _windows_parent_for_path(
