@@ -13,6 +13,7 @@ from scripts.run_realistic_luna_canary import (
     _goal,
     _select_catalog,
 )
+from tests.realistic.private_tasks import _copy_tree_fast, prepare_source
 
 ROOT = Path(__file__).resolve().parents[2]
 WORKFLOW = ROOT / ".github" / "workflows" / "realistic-luna-canary.yml"
@@ -45,6 +46,18 @@ def test_luna_canary_is_one_small_real_metadata_task(tmp_path: Path) -> None:
     assert f"`{CANARY_ATTRIBUTE}`" in goal
     assert "Строка(20)" in goal
     assert "Других изменений не вносите" in goal
+
+
+def test_luna_canary_indexes_a_real_hierarchical_catalog_shape(tmp_path: Path) -> None:
+    (tmp_path / "Configuration.xml").write_text("<Configuration />", encoding="utf-8")
+    catalog = tmp_path / "Catalogs" / "Target.xml"
+    catalog.parent.mkdir()
+    catalog.write_text("<Catalog><Name>Target</Name></Catalog>", encoding="utf-8")
+
+    source = prepare_source(tmp_path)
+
+    assert _select_catalog(source) == ("Target", "Catalogs/Target.xml")
+    assert callable(_copy_tree_fast)
 
 
 def test_luna_canary_runs_before_pr68_smoke_and_is_bounded() -> None:
