@@ -71,11 +71,14 @@ class EffectiveSourceTools:
         extensions: tuple[ExistingExtensionInput, ...],
         base_origin: str,
         base_revision: str,
+        validated_extension_identity: bool = False,
     ) -> None:
         origin = base_origin.strip()
         revision = base_revision.strip()
         if not origin or not revision:
             raise ValueError("effective source base provenance must be explicit")
+        if not isinstance(validated_extension_identity, bool):
+            raise ValueError("validated extension identity flag must be a boolean")
         normalized_extensions = normalize_existing_extensions(extensions)
         if normalized_extensions:
             manifest = EffectiveConfigurationManifest(origin, revision, normalized_extensions)
@@ -87,6 +90,9 @@ class EffectiveSourceTools:
         self._by_name = {item.name.casefold(): item for item in self._extensions}
         self._base_origin = origin
         self._base_revision = revision
+        self._reuse_validated_extension_identity = (
+            validated_extension_identity or not normalized_extensions
+        )
 
     def capabilities(self) -> CapabilityManifest:
         return self._base.capabilities()
@@ -556,6 +562,10 @@ class EffectiveSourceTools:
         return TextSnapshot(logical, content, hashlib.sha256(data).hexdigest())
 
     def _verify_extensions(self, controls: OperationControls, stop: Event) -> None:
+        if self._reuse_validated_extension_identity:
+            if _worker_cancelled(controls, stop):
+                raise _EffectiveSourceCancelled
+            return
         for extension in self._extensions:
             expected = extension.source_fingerprint
             if expected is None:

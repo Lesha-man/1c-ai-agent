@@ -20,7 +20,7 @@ from tools.workspace import Workspace
 from . import local_runtime_base as _base
 from .change_mode import ChangeModeError, ChangeTargetStore, PolicyAwareInitialAuthor
 from .change_mode_tools import ChangeModeOneCTools
-from .disposable_onec import DisposableOneCEnvironment
+from .disposable_onec import DisposableOneCEnvironment, DisposableOneCError
 from .local_runtime_config import LocalRuntimeConfig, LocalTaskPaths
 from .onec_cli import resolve_onec_executable
 from .onec_extension import OneCExtensionAdapter, OneCExtensionSettings
@@ -155,6 +155,12 @@ class LocalRuntimeSession(_base.LocalRuntimeSession):
 
     def finalize(self, result: RuntimeRunResult) -> _base.LocalSessionFinalization:
         if isinstance(self.workspace, ScopedRuntimeWorkspace):
+            try:
+                self.environment.validate_immutable_sources()
+            except DisposableOneCError as exc:
+                raise _base.LocalRuntimeError(
+                    "effective extension source validation failed before final report"
+                ) from exc
             manifest = self.store.load_manifest()
             diff, diff_scopes = self.workspace.diff_with_scope_summary(manifest.baseline)
             payload = build_final_report(

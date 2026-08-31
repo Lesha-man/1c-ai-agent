@@ -46,7 +46,11 @@ from .cc_1c_skills import UPSTREAM_REPOSITORY as SKILLS_REPOSITORY
 from .cc_1c_skills import SkillCatalog
 from .cc_1c_skills.forms import PinnedFormEditor
 from .cc_1c_skills.metadata import PinnedMetadataEditor
-from .disposable_onec import DisposableOneCEnvironment, DisposableOneCSettings
+from .disposable_onec import (
+    DisposableOneCEnvironment,
+    DisposableOneCError,
+    DisposableOneCSettings,
+)
 from .effective_configuration import (
     EffectiveConfigurationError,
     ExistingExtensionInput,
@@ -315,6 +319,12 @@ class LocalRuntimeSession:
         return result
 
     def finalize(self, result: RuntimeRunResult) -> LocalSessionFinalization:
+        try:
+            self.environment.validate_immutable_sources()
+        except DisposableOneCError as exc:
+            raise LocalRuntimeError(
+                "effective extension source validation failed before final report"
+            ) from exc
         manifest = self.store.load_manifest()
         diff = self.workspace.diff(manifest.baseline)
         report = build_final_report(
@@ -511,7 +521,8 @@ def _build_effective_session(
             paths.onec_run_root,
             paths.evidence_root / "bootstrap",
             effective_extensions,
-        )
+        ),
+        validated_extension_identity=True,
     )
     bindings = _build_onec_bindings(config, paths, workspace, environment)
     enterprise_evidence = paths.evidence_root / "enterprise"
@@ -683,6 +694,7 @@ def _build_onec_bindings(
         extensions=environment.settings.preexisting_extensions,
         base_origin=config.source_origin,
         base_revision=config.source_revision,
+        validated_extension_identity=True,
     )
     cli = OneCCliAdapter(
         OneCCliSettings(
