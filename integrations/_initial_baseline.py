@@ -31,9 +31,9 @@ from ._workspace_safe_io import (
 from .resumable_workspace import ResumableFilesystemWorkspace
 from .workspace import FilesystemWorkspace
 
-_EXACT_SCAN_WORKERS = 64
+_EXACT_SCAN_WORKERS = 32
 _EXACT_BATCH_FILES = 64
-_METADATA_SCAN_WORKERS = 32
+_METADATA_SCAN_WORKERS = 16
 
 
 class InitialBaselineCancelled(RuntimeError):
@@ -320,12 +320,28 @@ def _open_windows_file_beneath(
     api: Any,
     anchor: Any,
     parts: tuple[str, ...],
+    *,
+    absolute_path: Path | None = None,
 ) -> Any:
-    """Open one leaf below an already attested parent directory handle."""
+    """Open one leaf while verified parent handles keep its directory chain stable."""
 
     if len(parts) != 1:
         raise AnchoredPathError("anchored Windows baseline read requires a single leaf name")
-    return _win_open_read_handle(api, anchor, parts[0])
+    if absolute_path is None:
+        return _win_open_read_handle(api, anchor, parts[0])
+
+    handle = api.CreateFileW(
+        str(absolute_path),
+        0x80000000,
+        0x0001 | 0x0002 | 0x0004,
+        None,
+        3,
+        atomic._FILE_OPEN_REPARSE_POINT,
+        None,
+    )
+    if handle == api.ctypes.c_void_p(-1).value:
+        raise api.ctypes.WinError(api.ctypes.get_last_error())
+    return handle
 
 
 def _windows_parent_for_path(
@@ -384,7 +400,12 @@ def _scan_windows_candidate_batch(
                     parent_handles,
                     path,
                 )
-                handle = _open_windows_file_beneath(api, parent, (path.parts[-1],))
+                handle = _open_windows_file_beneath(
+                    api,
+                    parent,
+                    (path.parts[-1],),
+                    absolute_path=candidate,
+                )
                 fd = _win_validated_fd(
                     api,
                     handle,
