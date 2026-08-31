@@ -10,7 +10,10 @@ permissions:
   contents: read
 
 concurrency:
-  group: realistic-luna-canary-${{ github.ref }}
+  # Share the sole 1C runner slot with 1C Smoke and preempt it while PR #68 is
+  # in the diagnostic loop. The smoke workflow is configured not to preempt
+  # this canary, so every new head reaches the short diagnostic first.
+  group: onec-integration-${{ github.repository }}
   cancel-in-progress: true
 
 jobs:
