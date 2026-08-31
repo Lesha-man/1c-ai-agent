@@ -87,6 +87,8 @@ def test_luna_canary_runs_before_pr68_smoke_and_is_bounded() -> None:
     assert "smoke-private-cf-source.ps1" in text
     assert "-PreservePreparedRun" in text
     assert "Run focused static and unit checks before model use" in text
+    assert ".git\\HEAD" in text
+    assert "git rev-parse HEAD" not in text
 
     assert "github.event.pull_request.number == 68" in smoke
     assert "uses: ./.github/workflows/realistic-luna-canary.yml" in smoke

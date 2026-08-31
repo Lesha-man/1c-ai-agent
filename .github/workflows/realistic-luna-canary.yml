@@ -31,7 +31,14 @@ jobs:
         shell: powershell
         run: |
           $ErrorActionPreference = "Stop"
-          $head = (& git rev-parse HEAD).Trim().ToLowerInvariant()
+          $headPath = Join-Path $env:GITHUB_WORKSPACE ".git\HEAD"
+          if (-not (Test-Path -LiteralPath $headPath -PathType Leaf)) {
+              throw "Luna canary checkout HEAD is unavailable."
+          }
+          $head = (Get-Content -LiteralPath $headPath -Raw).Trim().ToLowerInvariant()
+          if ($head -notmatch '^[0-9a-f]{40}$') {
+              throw "Luna canary checkout is not detached at an exact commit."
+          }
           if ($head -ne $env:PRODUCT_SHA.ToLowerInvariant()) {
               throw "Luna canary checkout is not the requested exact PR head."
           }
