@@ -31,9 +31,9 @@ from ._workspace_safe_io import (
 from .resumable_workspace import ResumableFilesystemWorkspace
 from .workspace import FilesystemWorkspace
 
-_EXACT_SCAN_WORKERS = 32
+_EXACT_SCAN_WORKERS = 64
 _EXACT_BATCH_FILES = 64
-_METADATA_SCAN_WORKERS = 16
+_METADATA_SCAN_WORKERS = 32
 
 
 class InitialBaselineCancelled(RuntimeError):
