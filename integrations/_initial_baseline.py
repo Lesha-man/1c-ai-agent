@@ -2,13 +2,13 @@ from __future__ import annotations
 
 import hashlib
 import os
-import stat
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import datetime
 from itertools import repeat
 from pathlib import Path
 from time import monotonic
+from typing import Any
 
 from tools.onec import OperationControls
 from tools.workspace import (
@@ -20,17 +20,18 @@ from tools.workspace import (
     WorkspaceSnapshot,
 )
 
+from . import _workspace_atomic as atomic
 from ._workspace_atomic import AnchoredPathError
 from ._workspace_safe_io import (
     _read_all,
     _win_open_read_handle,
-    _win_open_read_parent,
+    _win_open_read_root,
     _win_validated_fd,
 )
 from .resumable_workspace import ResumableFilesystemWorkspace
 from .workspace import FilesystemWorkspace
 
-_EXACT_SCAN_WORKERS = 16
+_EXACT_SCAN_WORKERS = 32
 _EXACT_BATCH_FILES = 64
 _METADATA_SCAN_WORKERS = 16
 
@@ -82,7 +83,7 @@ def capture_initial_baseline(
     This is intentionally an initialization-only seam. Normal snapshot, checkpoint,
     rollback, reopen, and diff contracts remain owned by the workspace classes.
     Pending parallel file-hash/metadata work is cancelled once the operation controls
-    stop; already-running workers finish at most their current bounded sibling batch or
+    stop; already-running workers finish at most their current bounded file batch or
     metadata probe before observing the shared stop probe.
     """
 
@@ -254,22 +255,12 @@ def _exact_shape(
 
 
 def _exact_candidate_batches(candidates: list[Path]) -> tuple[tuple[Path, ...], ...]:
-    """Create bounded same-parent batches so Windows can reuse one anchored parent handle."""
+    """Create bounded ordered batches for cooperative exact-scan cancellation."""
 
-    batches: list[tuple[Path, ...]] = []
-    current: list[Path] = []
-    current_parent: Path | None = None
-    for candidate in candidates:
-        parent = candidate.parent
-        if current and (parent != current_parent or len(current) >= _EXACT_BATCH_FILES):
-            batches.append(tuple(current))
-            current = []
-        if not current:
-            current_parent = parent
-        current.append(candidate)
-    if current:
-        batches.append(tuple(current))
-    return tuple(batches)
+    return tuple(
+        tuple(candidates[start : start + _EXACT_BATCH_FILES])
+        for start in range(0, len(candidates), _EXACT_BATCH_FILES)
+    )
 
 
 def _scan_candidate_batch(
@@ -280,108 +271,170 @@ def _scan_candidate_batch(
     probe.check()
     scanner = workspace._add_scanned_file
     standard_scanner = getattr(scanner, "__func__", None) is FilesystemWorkspace._add_scanned_file
-    if os.name != "nt" or not standard_scanner:
-        result: list[_ExactItem] = []
-        for candidate in candidates:
-            item = _scan_candidate(workspace, candidate, probe)
-            if item is not None:
-                result.append(item)
-        return tuple(result)
-    return _scan_windows_sibling_batch(workspace, candidates, probe)
+    if os.name == "nt" and standard_scanner:
+        return _scan_windows_candidate_batch(workspace, candidates, probe)
+
+    result: list[_ExactItem] = []
+    for candidate in candidates:
+        item = _scan_candidate(workspace, candidate, probe)
+        if item is not None:
+            result.append(item)
+    return tuple(result)
 
 
-def _scan_windows_sibling_batch(
+def _open_windows_directory(api: Any, parent: Any, name: str) -> Any:
+    desired = (
+        atomic._FILE_LIST_DIRECTORY
+        | atomic._FILE_TRAVERSE
+        | atomic._FILE_READ_ATTRIBUTES
+        | atomic._SYNCHRONIZE
+    )
+    options = (
+        atomic._FILE_DIRECTORY_FILE
+        | atomic._FILE_SYNCHRONOUS_IO_NONALERT
+        | atomic._FILE_OPEN_REPARSE_POINT
+    )
+    handle = atomic._win_open_relative(
+        api,
+        parent,
+        name,
+        desired=desired,
+        disposition=atomic._FILE_OPEN,
+        options=options,
+    )
+    try:
+        attributes = int(atomic._win_info(api, handle).dwFileAttributes)
+    except Exception:
+        api.CloseHandle(handle)
+        raise
+    if (
+        not attributes & atomic._FILE_ATTRIBUTE_DIRECTORY
+        or attributes & atomic._FILE_ATTRIBUTE_REPARSE_POINT
+    ):
+        api.CloseHandle(handle)
+        raise AnchoredPathError(f"unsafe workspace parent component: {name}")
+    return handle
+
+
+def _windows_parent_for_batch(
+    api: Any,
+    root_handle: Any,
+    top_handles: dict[str, Any],
+    parent_parts: tuple[str, ...],
+) -> tuple[Any, list[Any]]:
+    if not parent_parts:
+        return root_handle, []
+
+    top_name = parent_parts[0]
+    parent = top_handles.get(top_name)
+    if parent is None:
+        parent = _open_windows_directory(api, root_handle, top_name)
+        top_handles[top_name] = parent
+
+    opened: list[Any] = []
+    for part in parent_parts[1:]:
+        child = _open_windows_directory(api, parent, part)
+        opened.append(child)
+        parent = child
+    return parent, opened
+
+
+def _scan_windows_candidate_batch(
     workspace: ResumableFilesystemWorkspace,
     candidates: tuple[Path, ...],
     probe: _StopProbe,
 ) -> tuple[_ExactItem, ...]:
     if not candidates:
         return ()
-    paths = tuple(workspace._relative_path(candidate) for candidate in candidates)
-    parent_parts = paths[0].parts[:-1]
-    if any(path.parts[:-1] != parent_parts for path in paths):
-        raise WorkspaceError(
-            WorkspaceErrorKind.READ_FAILED,
-            "workspace exact-scan batch spans multiple parent directories",
-            path=paths[0],
-        )
 
+    api = atomic._win_api()
+    root_handle = _win_open_read_root(api, workspace._root)
+    top_handles: dict[str, Any] = {}
     try:
-        parent_context = _win_open_read_parent(
-            workspace._root,
-            workspace._anchored_root_identity,
-            parent_parts,
-        )
-        with parent_context as (api, parent):
-            result: list[_ExactItem] = []
-            for candidate, path in zip(candidates, paths, strict=True):
-                probe.check()
-                if not workspace._is_approved(path) or workspace._is_excluded(path):
-                    continue
-                try:
-                    info = candidate.lstat()
-                except OSError as exc:
-                    raise WorkspaceError(
-                        WorkspaceErrorKind.READ_FAILED,
-                        f"failed to inspect {path}: {exc}",
-                        path=path,
-                    ) from exc
-                if not stat.S_ISREG(info.st_mode):
-                    raise WorkspaceError(
-                        WorkspaceErrorKind.INVALID_PATH,
-                        f"workspace scan entry is non-regular: {path}",
-                        path=path,
-                    )
-                try:
-                    handle = _win_open_read_handle(api, parent, path.parts[-1])
-                    fd = _win_validated_fd(
-                        api,
-                        handle,
-                        "workspace read target",
-                        os.O_RDONLY,
-                    )
+        if atomic._win_identity(api, root_handle) != workspace._anchored_root_identity:
+            raise AnchoredPathError("workspace root identity changed before exact scan")
+
+        result: list[_ExactItem] = []
+        index = 0
+        while index < len(candidates):
+            probe.check()
+            first_path = workspace._relative_path(candidates[index])
+            parent_parts = first_path.parts[:-1]
+            end = index + 1
+            while end < len(candidates):
+                candidate_path = workspace._relative_path(candidates[end])
+                if candidate_path.parts[:-1] != parent_parts:
+                    break
+                end += 1
+
+            parent, opened = _windows_parent_for_batch(
+                api,
+                root_handle,
+                top_handles,
+                parent_parts,
+            )
+            try:
+                for candidate in candidates[index:end]:
+                    probe.check()
+                    path = workspace._relative_path(candidate)
+                    if not workspace._is_approved(path) or workspace._is_excluded(path):
+                        continue
                     try:
-                        content = _read_all(fd)
-                    finally:
-                        os.close(fd)
-                except AnchoredPathError as exc:
-                    raise WorkspaceError(
-                        WorkspaceErrorKind.INVALID_PATH,
-                        f"unsafe workspace scan entry {path}: {exc}",
-                        path=path,
-                    ) from exc
-                except OSError as exc:
-                    raise WorkspaceError(
-                        WorkspaceErrorKind.READ_FAILED,
-                        f"failed to snapshot {path}: {exc}",
-                        path=path,
-                    ) from exc
-                result.append(
-                    (
-                        path,
-                        (hashlib.sha256(content).hexdigest(), len(content), content),
+                        handle = _win_open_read_handle(api, parent, path.parts[-1])
+                        fd = _win_validated_fd(
+                            api,
+                            handle,
+                            "workspace read target",
+                            os.O_RDONLY,
+                        )
+                        try:
+                            content = _read_all(fd)
+                        finally:
+                            os.close(fd)
+                    except AnchoredPathError as exc:
+                        raise WorkspaceError(
+                            WorkspaceErrorKind.INVALID_PATH,
+                            f"unsafe workspace scan entry {path}: {exc}",
+                            path=path,
+                        ) from exc
+                    except OSError as exc:
+                        raise WorkspaceError(
+                            WorkspaceErrorKind.READ_FAILED,
+                            f"failed to snapshot {path}: {exc}",
+                            path=path,
+                        ) from exc
+                    result.append(
+                        (
+                            path,
+                            (hashlib.sha256(content).hexdigest(), len(content), content),
+                        )
                     )
-                )
-                probe.check()
-            return tuple(result)
+                    probe.check()
+            finally:
+                for handle in reversed(opened):
+                    api.CloseHandle(handle)
+            index = end
+        return tuple(result)
     except WorkspaceError:
         raise
     except AnchoredPathError as exc:
-        path = paths[0]
-        parent = "/".join(parent_parts) or "."
+        path = workspace._relative_path(candidates[0])
         raise WorkspaceError(
             WorkspaceErrorKind.INVALID_PATH,
-            f"unsafe workspace scan parent {parent}: {exc}",
+            f"unsafe workspace scan anchor: {exc}",
             path=path,
         ) from exc
     except OSError as exc:
-        path = paths[0]
-        parent = "/".join(parent_parts) or "."
+        path = workspace._relative_path(candidates[0])
         raise WorkspaceError(
             WorkspaceErrorKind.READ_FAILED,
-            f"failed to open workspace scan parent {parent}: {exc}",
+            f"failed to open workspace scan anchor: {exc}",
             path=path,
         ) from exc
+    finally:
+        for handle in reversed(tuple(top_handles.values())):
+            api.CloseHandle(handle)
+        api.CloseHandle(root_handle)
 
 
 def _scan_candidate(

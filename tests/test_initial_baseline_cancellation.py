@@ -13,7 +13,6 @@ import pytest
 from agent.change_policy import ChangeMode
 from integrations import _initial_baseline, local_runtime_base
 from integrations._initial_baseline import InitialBaselineCancelled, capture_initial_baseline
-from integrations._workspace_atomic import RootIdentity
 from integrations.local_runtime_base import LocalRuntimeError
 from integrations.local_runtime_config import LocalRuntimeConfig
 from integrations.resumable_workspace import ResumableFilesystemWorkspace
@@ -130,46 +129,41 @@ def test_controlled_initial_baseline_collects_metadata_generation_in_parallel(
         workspace.cleanup()
 
 
-def test_exact_scan_batches_are_bounded_and_parent_local(tmp_path: Path) -> None:
-    parent = tmp_path / "CommonModules" / "Shared" / "Ext"
-    other = tmp_path / "Catalogs" / "Other" / "Ext"
-    candidates = tuple(parent / f"File{index:02d}.bsl" for index in range(65)) + (
-        other / "ObjectModule.bsl",
-    )
+def test_exact_scan_batches_are_bounded_and_preserve_order(tmp_path: Path) -> None:
+    candidates = [tmp_path / f"Group{index // 10}" / f"File{index:03d}.xml" for index in range(130)]
 
-    batches = _initial_baseline._exact_candidate_batches(list(candidates))
+    batches = _initial_baseline._exact_candidate_batches(candidates)
 
-    assert tuple(len(batch) for batch in batches) == (64, 1, 1)
-    assert all(len({item.parent for item in batch}) == 1 for batch in batches)
+    assert tuple(len(batch) for batch in batches) == (64, 64, 2)
+    assert tuple(item for batch in batches for item in batch) == tuple(candidates)
 
 
-@pytest.mark.skipif(os.name != "nt", reason="Windows anchored sibling batching")
-def test_controlled_initial_baseline_reuses_windows_parent_handle_for_siblings(
+@pytest.mark.skipif(os.name != "nt", reason="Windows anchored batch reuse")
+def test_controlled_initial_baseline_reuses_windows_root_and_top_level_handles(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     source = tmp_path / "source"
-    parent = source / "CommonModules" / "Shared" / "Ext"
-    parent.mkdir(parents=True)
-    for index in range(48):
-        (parent / f"File{index:02d}.bsl").write_text(
-            f"Procedure Test{index}()\nEndProcedure\n",
-            encoding="utf-8",
-        )
-
+    _write_configuration_tree(source, count=48)
     workspace = ResumableFilesystemWorkspace(source, state_root=tmp_path / "state")
-    original = vars(_initial_baseline)["_win_open_read_parent"]
-    calls: list[tuple[str, ...]] = []
+    original_root_open = vars(_initial_baseline)["_win_open_read_root"]
+    original_directory_open = vars(_initial_baseline)["_open_windows_directory"]
+    root_opens = 0
+    common_modules_opens = 0
 
-    def counted_parent_open(
-        root: Path,
-        expected_identity: RootIdentity,
-        parts: tuple[str, ...],
-    ) -> Any:
-        calls.append(parts)
-        return original(root, expected_identity, parts)
+    def counted_root_open(api: Any, root: Path) -> Any:
+        nonlocal root_opens
+        root_opens += 1
+        return original_root_open(api, root)
 
-    monkeypatch.setattr(_initial_baseline, "_win_open_read_parent", counted_parent_open)
+    def counted_directory_open(api: Any, parent: Any, name: str) -> Any:
+        nonlocal common_modules_opens
+        if name == "CommonModules":
+            common_modules_opens += 1
+        return original_directory_open(api, parent, name)
+
+    monkeypatch.setattr(_initial_baseline, "_win_open_read_root", counted_root_open)
+    monkeypatch.setattr(_initial_baseline, "_open_windows_directory", counted_directory_open)
     try:
         baseline = capture_initial_baseline(
             workspace,
@@ -177,7 +171,8 @@ def test_controlled_initial_baseline_reuses_windows_parent_handle_for_siblings(
         )
 
         assert len(baseline.files) == 48
-        assert calls == [("CommonModules", "Shared", "Ext")]
+        assert root_opens == 1
+        assert common_modules_opens == 1
     finally:
         workspace.cleanup()
 
