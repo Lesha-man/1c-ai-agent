@@ -40,12 +40,17 @@ from agent.state import (
 from tools.onec import OperationControls
 from tools.workspace import Workspace
 
+from ._initial_baseline import InitialBaselineCancelled, capture_initial_baseline
 from .cc_1c_skills import PINNED_REVISION as SKILLS_REVISION
 from .cc_1c_skills import UPSTREAM_REPOSITORY as SKILLS_REPOSITORY
 from .cc_1c_skills import SkillCatalog
 from .cc_1c_skills.forms import PinnedFormEditor
 from .cc_1c_skills.metadata import PinnedMetadataEditor
-from .disposable_onec import DisposableOneCEnvironment, DisposableOneCSettings
+from .disposable_onec import (
+    DisposableOneCEnvironment,
+    DisposableOneCError,
+    DisposableOneCSettings,
+)
 from .effective_configuration import (
     EffectiveConfigurationError,
     ExistingExtensionInput,
@@ -89,6 +94,7 @@ class LocalRuntimeError(RuntimeError):
 class _EnvironmentBindings:
     mcp: EffectiveSourceTools
     cli: OneCCliAdapter
+    invalidate_source_search: Callable[[], None]
 
 
 class _LocalRecovery(InterruptedRunRecovery):
@@ -113,6 +119,9 @@ class _LocalRecovery(InterruptedRunRecovery):
     @property
     def mcp(self) -> EffectiveSourceTools:
         return self._bindings.mcp
+
+    def invalidate_source_search(self) -> None:
+        self._bindings.invalidate_source_search()
 
     async def recover_disposable_environment(
         self,
@@ -310,6 +319,12 @@ class LocalRuntimeSession:
         return result
 
     def finalize(self, result: RuntimeRunResult) -> LocalSessionFinalization:
+        try:
+            self.environment.validate_immutable_sources()
+        except DisposableOneCError as exc:
+            raise LocalRuntimeError(
+                "effective extension source validation failed before final report"
+            ) from exc
         manifest = self.store.load_manifest()
         diff = self.workspace.diff(manifest.baseline)
         report = build_final_report(
@@ -482,6 +497,11 @@ def _build_effective_session(
     executable, reason = resolve_onec_executable(config.onec_executable)
     if executable is None:
         raise LocalRuntimeError(reason or "1C executable is not configured")
+    if not initialized:
+        try:
+            capture_initial_baseline(workspace, config.runtime_controls.operation)
+        except InitialBaselineCancelled as exc:
+            raise LocalRuntimeError(f"initial workspace baseline {exc}") from exc
     catalog = SkillCatalog(config.skills_root)
     skill_context = _selected_skill_context(catalog, goal)
     metadata = PinnedMetadataEditor(
@@ -501,7 +521,8 @@ def _build_effective_session(
             paths.onec_run_root,
             paths.evidence_root / "bootstrap",
             effective_extensions,
-        )
+        ),
+        validated_extension_identity=True,
     )
     bindings = _build_onec_bindings(config, paths, workspace, environment)
     enterprise_evidence = paths.evidence_root / "enterprise"
@@ -551,6 +572,7 @@ def _build_effective_session(
             metadata_tools=metadata,
             form_tools=forms,
             disposable_fixture_reconciler=recovery,
+            source_search_invalidator=recovery.invalidate_source_search,
         ),
         workspace,
         _effective_runtime_identity(config, executable),
@@ -672,6 +694,7 @@ def _build_onec_bindings(
         extensions=environment.settings.preexisting_extensions,
         base_origin=config.source_origin,
         base_revision=config.source_revision,
+        validated_extension_identity=True,
     )
     cli = OneCCliAdapter(
         OneCCliSettings(
@@ -684,7 +707,7 @@ def _build_onec_bindings(
             ),
         )
     )
-    return _EnvironmentBindings(mcp, cli)
+    return _EnvironmentBindings(mcp, cli, base_mcp.invalidate_source_search)
 
 
 def _cleanup_created_environment(environment: DisposableOneCEnvironment) -> str | None:

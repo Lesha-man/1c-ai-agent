@@ -106,11 +106,17 @@ class DisposableOneCEnvironment:
         extension_factory: Callable[
             [OneCExtensionSettings], _ExtensionRestorer
         ] = OneCExtensionAdapter,
+        validated_extension_identity: bool = False,
     ) -> None:
+        if not isinstance(validated_extension_identity, bool):
+            raise TypeError("validated extension identity flag must be a boolean")
         self.settings = settings
         self._runner = runner or AsyncOwnedProcessRunner()
         self._cli_factory = cli_factory
         self._extension_factory = extension_factory
+        self._reuse_validated_extension_identity = (
+            validated_extension_identity or not settings.preexisting_extensions
+        )
 
     @property
     def infobase_path(self) -> Path:
@@ -221,6 +227,11 @@ class DisposableOneCEnvironment:
                     )
             raise
 
+    def validate_immutable_sources(self) -> None:
+        """Revalidate immutable extension bytes at an explicit trust boundary."""
+
+        self._validate_extension_sources(force=True)
+
     async def _create(self, controls: OperationControls) -> None:
         run = self.settings.run_root
         parent = run.parent
@@ -265,7 +276,6 @@ class DisposableOneCEnvironment:
                     "fresh disposable 1C infobase failed authoritative initial UpdateDBCfg"
                 )
             await self._restore_preexisting_extensions(controls)
-            self._validate_extension_sources()
             self._write_ready_marker()
         except BaseException as exc:
             if run.exists() and self._is_owned_existing():
@@ -318,7 +328,9 @@ class DisposableOneCEnvironment:
             f"pre-existing extension '{extension.name}' failed authoritative {phase}"
         )
 
-    def _validate_extension_sources(self) -> None:
+    def _validate_extension_sources(self, *, force: bool = False) -> None:
+        if self._reuse_validated_extension_identity and not force:
+            return
         for extension in self.settings.preexisting_extensions:
             self._validate_extension_source(extension)
 

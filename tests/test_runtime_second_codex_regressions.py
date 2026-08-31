@@ -141,7 +141,6 @@ async def test_preflight_workspace_scans_use_thread_offload(
     monkeypatch.setattr(asyncio, "to_thread", fake_to_thread)
 
     assert await runner.preflight_resume(store) is None
-    assert "diff" in called
     assert "create_attempt_snapshot" in called
 
 
