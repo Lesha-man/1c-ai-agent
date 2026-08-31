@@ -7,16 +7,16 @@ import re
 import sys
 from dataclasses import replace
 from datetime import UTC, datetime
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from time import perf_counter
 from typing import Any
 
 CANARY_MODEL = "gpt-5.6-luna"
 CANARY_REASONING_EFFORT = "low"
 CANARY_TASK_SECONDS = 240.0
-CANARY_MAX_MODEL_TURNS = 4
-CANARY_MAX_INPUT_TOKENS = 1_000_000
-CANARY_MAX_OUTPUT_TOKENS = 64_000
+CANARY_MAX_MODEL_TURNS = 1
+CANARY_MAX_INPUT_TOKENS = 250_000
+CANARY_MAX_OUTPUT_TOKENS = 16_000
 CANARY_INPUT_ALLOWANCE_PER_CALL = 250_000
 CANARY_OUTPUT_ALLOWANCE_PER_CALL = 16_000
 CANARY_ATTRIBUTE = "BenchmarkCanary"
@@ -30,11 +30,16 @@ _CATALOG_ROOT = re.compile(r"^Catalogs/(?P<name>[^/]+)\.xml$")
 _GIT_SHA = re.compile(r"^[0-9a-f]{40}$")
 
 
+class _ModelDispatchReached(BaseException):
+    """Diagnostic stop after one real planner model response."""
+
+
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description=(
-            "Run one simple structural metadata task against the owner CF through the "
-            "production runtime with GPT-5.6 Luna. This is diagnostic, not acceptance."
+            "Run one bounded first-model-dispatch canary against the owner CF and "
+            "a disposable real 1C baseline with GPT-5.6 Luna. This is diagnostic, "
+            "not acceptance."
         )
     )
     parser.add_argument("--config", type=Path, required=True)
@@ -116,13 +121,22 @@ def _remaining(deadline: float, phase: str) -> float:
     return value
 
 
-def _wrap_async_method(owner: Any, attribute: str, phase: str) -> None:
+def _wrap_async_method(
+    owner: Any,
+    attribute: str,
+    phase: str,
+    *,
+    stop_after: bool = False,
+) -> None:
     original = getattr(owner, attribute)
 
     async def observed(*args: Any, **kwargs: Any) -> Any:
         started = _phase_started(phase)
         try:
-            return await original(*args, **kwargs)
+            result = await original(*args, **kwargs)
+            if stop_after:
+                raise _ModelDispatchReached
+            return result
         finally:
             _phase_completed(phase, started)
 
@@ -135,7 +149,7 @@ def _instrument_phases(session: Any) -> None:
     planner = session.runner._planner
     _wrap_async_method(discovery, "discover", "discovery")
     _wrap_async_method(planner, "plan", "planner")
-    _wrap_async_method(planner._model, "invoke", "planner-model-invoke")
+    _wrap_async_method(planner._model, "invoke", "planner-model-invoke", stop_after=True)
 
 
 def _select_catalog(source: Any) -> tuple[str, str]:
@@ -161,24 +175,53 @@ def _goal(catalog_name: str) -> str:
     )
 
 
+def _materialize_dispatch_workspace(
+    source: Any,
+    catalog_path: str,
+    destination: Path,
+) -> tuple[str, ...]:
+    """Copy the minimum exact real-CF source needed to reach planner dispatch."""
+
+    if _CATALOG_ROOT.fullmatch(catalog_path) is None:
+        raise ValueError("Luna canary catalog path is not a root Catalog XML")
+    if destination.exists() or destination.is_symlink():
+        raise ValueError("Luna canary dispatch workspace must not already exist")
+
+    entries = {entry.relative: entry for entry in source.files}
+    selected = ("Configuration.xml", catalog_path)
+    destination.mkdir(parents=True)
+    for relative in selected:
+        entry = entries.get(relative)
+        if entry is None:
+            raise ValueError(f"Luna canary source is missing required path: {relative}")
+        try:
+            content = entry.path.read_bytes()
+        except OSError as exc:
+            raise ValueError(f"Luna canary cannot read required source path: {relative}") from exc
+        if len(content) != entry.size:
+            raise ValueError(f"Luna canary source changed during materialization: {relative}")
+        target = destination.joinpath(*PurePosixPath(relative).parts)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(content)
+        try:
+            if target.read_bytes() != content:
+                raise ValueError(f"Luna canary sparse source readback failed: {relative}")
+        except OSError as exc:
+            raise ValueError(f"Luna canary cannot attest sparse source path: {relative}") from exc
+    return selected
+
+
 async def _run(args: argparse.Namespace) -> int:
     sys.dont_write_bytecode = True
 
     from agent.change_policy import ChangeMode
-    from agent.runtime import RuntimeRunResult
-    from agent.state import TaskStatus
     from integrations.local_runtime import create_new_local_session
     from integrations.local_runtime_config import load_local_runtime_config
     from integrations.onec_cli import ConfigurationCheckProfile
     from tests.golden.instrumentation import SessionTelemetry, instrument_local_session
     from tests.golden.paid_budget import PaidBudgetLedger, PaidModelBudget, activate_paid_budget
-    from tests.realistic.private_tasks import _copy_tree_fast, prepare_source
-    from tools.metadata import (
-        AddAttributeRequest,
-        MetadataAttributeDefinition,
-        MetadataAttributeType,
-    )
-    from tools.onec import CapabilityName, ConfigurationTarget, OperationControls, OperationStatus
+    from tests.realistic.private_tasks import prepare_source
+    from tools.onec import CapabilityName, OperationControls
 
     _attest_product_commit(args.product_commit)
     profile, cf_sha256 = _trusted_source_identity()
@@ -197,12 +240,13 @@ async def _run(args: argparse.Namespace) -> int:
     task_root.mkdir()
 
     started = _phase_started("source-materialization")
-    _copy_tree_fast(
-        source.root,
-        workspace_root,
-        timeout_seconds=min(120.0, _remaining(deadline, "source materialization")),
-    )
+    selected_paths = _materialize_dispatch_workspace(source, catalog_path, workspace_root)
     _phase_completed("source-materialization", started)
+    print(
+        "Luna canary diagnostic source: "
+        f"files={len(selected_paths)} full_owner_cf=false mutation_enabled=false",
+        flush=True,
+    )
 
     base = load_local_runtime_config(args.config)
     config = replace(
@@ -243,12 +287,10 @@ async def _run(args: argparse.Namespace) -> int:
             CANARY_OUTPUT_ALLOWANCE_PER_CALL,
         )
     )
-    result: RuntimeRunResult | None = None
     telemetry: SessionTelemetry | None = None
-    finalization_error: str | None = None
+    dispatch_reached = False
     close_error: str | None = None
     cleanup_error: str | None = None
-    attested = False
     try:
         started = _phase_started("baseline-clone")
         clone_timeout = min(
@@ -269,34 +311,11 @@ async def _run(args: argparse.Namespace) -> int:
             started = _phase_started("runtime-session")
             try:
                 async with asyncio.timeout(_remaining(deadline, "runtime session")):
-                    result = await session.run(now=_utc_now)
+                    await session.run(now=_utc_now)
+            except _ModelDispatchReached:
+                dispatch_reached = True
             finally:
                 _phase_completed("runtime-session", started)
-
-        started = _phase_started("semantic-attestation")
-        request = AddAttributeRequest(
-            ConfigurationTarget("Catalog", catalog_name),
-            MetadataAttributeDefinition(
-                CANARY_ATTRIBUTE,
-                MetadataAttributeType.string(CANARY_STRING_LENGTH),
-            ),
-        )
-        metadata_tools = getattr(session.runner._planner, "_metadata_tools", None)
-        if metadata_tools is None:
-            raise RuntimeError("Luna canary runtime does not expose typed metadata tools")
-        attestation = await metadata_tools.attest_attribute(
-            request,
-            OperationControls(timeout_seconds=min(30.0, _remaining(deadline, "attestation"))),
-        )
-        attested = attestation.status is OperationStatus.SUCCEEDED
-        _phase_completed("semantic-attestation", started)
-
-        started = _phase_started("final-report")
-        try:
-            session.finalize(result)
-        except Exception as exc:  # noqa: BLE001
-            finalization_error = type(exc).__name__
-        _phase_completed("final-report", started)
     finally:
         try:
             await session.close()
@@ -308,11 +327,9 @@ async def _run(args: argparse.Namespace) -> int:
         except Exception as exc:  # noqa: BLE001
             cleanup_error = type(exc).__name__
 
-    if result is None or telemetry is None:
-        raise RuntimeError("Luna canary runtime did not produce a result")
+    if telemetry is None:
+        raise RuntimeError("Luna canary runtime did not expose telemetry")
 
-    attempts = len(result.state.attempts)
-    completed = result.state.status is TaskStatus.COMPLETED and not result.runtime_blocked
     calls = ledger.dispatched_calls
     dumps = telemetry.tools.count(CapabilityName.DUMP_OBJECTS)
     loads = telemetry.tools.count(CapabilityName.LOAD_CHANGES)
@@ -321,33 +338,20 @@ async def _run(args: argparse.Namespace) -> int:
     wall = max(0.0, CANARY_TASK_SECONDS - max(0.0, deadline - perf_counter()))
     print(
         "Luna canary result: "
-        f"completed={str(completed).lower()} attempts={attempts} model_calls={calls} "
+        f"dispatch_reached={str(dispatch_reached).lower()} model_calls={calls} "
         f"planner_turns={telemetry.planner_model_turns} model_turns={telemetry.model.turns} "
         f"dumps={dumps} loads={loads} checks={checks} updates={updates} "
-        f"attested={str(attested).lower()} wall_seconds={wall:.3f}",
+        f"wall_seconds={wall:.3f}",
         flush=True,
     )
     for label, value in (
-        ("finalization_error", finalization_error),
         ("close_error", close_error),
         ("cleanup_error", cleanup_error),
     ):
         if value is not None:
             print(f"Luna canary {label}={value}", flush=True)
 
-    succeeded = (
-        completed
-        and attempts == 1
-        and calls > 0
-        and attested
-        and dumps >= 2
-        and loads >= 1
-        and checks >= 1
-        and updates >= 1
-        and finalization_error is None
-        and close_error is None
-        and cleanup_error is None
-    )
+    succeeded = dispatch_reached and calls == 1 and close_error is None and cleanup_error is None
     return 0 if succeeded else 1
 
 

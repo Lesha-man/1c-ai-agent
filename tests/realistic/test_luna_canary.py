@@ -3,6 +3,8 @@ from __future__ import annotations
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
+
 from scripts.run_realistic_luna_canary import (
     CANARY_ATTRIBUTE,
     CANARY_MAX_MODEL_TURNS,
@@ -12,9 +14,12 @@ from scripts.run_realistic_luna_canary import (
     CANARY_TASK_SECONDS,
     _attest_product_commit,
     _goal,
+    _materialize_dispatch_workspace,
+    _ModelDispatchReached,
     _select_catalog,
+    _wrap_async_method,
 )
-from tests.realistic.private_tasks import _copy_tree_fast, prepare_source
+from tests.realistic.private_tasks import prepare_source
 
 ROOT = Path(__file__).resolve().parents[2]
 WORKFLOW = ROOT / ".github" / "workflows" / "realistic-luna-canary.yml"
@@ -39,7 +44,7 @@ def test_luna_canary_is_one_small_real_metadata_task(tmp_path: Path) -> None:
 
     assert CANARY_MODEL == "gpt-5.6-luna"
     assert CANARY_REASONING_EFFORT == "low"
-    assert CANARY_MAX_MODEL_TURNS == 4
+    assert CANARY_MAX_MODEL_TURNS == 1
     assert CANARY_TASK_SECONDS == 240.0
     assert CANARY_STRING_LENGTH == 20
     assert (name, path) == ("Target", "Catalogs/Target.xml")
@@ -58,7 +63,28 @@ def test_luna_canary_indexes_a_real_hierarchical_catalog_shape(tmp_path: Path) -
     source = prepare_source(tmp_path)
 
     assert _select_catalog(source) == ("Target", "Catalogs/Target.xml")
-    assert callable(_copy_tree_fast)
+
+
+def test_luna_canary_materializes_only_real_dispatch_source_slice(tmp_path: Path) -> None:
+    (tmp_path / "Configuration.xml").write_bytes(b"<Configuration />")
+    target = tmp_path / "Catalogs" / "Target.xml"
+    target.parent.mkdir()
+    target.write_bytes(b"<Catalog><Name>Target</Name></Catalog>")
+    unrelated = tmp_path / "CommonModules" / "Huge" / "Ext" / "Module.bsl"
+    unrelated.parent.mkdir(parents=True)
+    unrelated.write_bytes(b"Procedure Huge()\nEndProcedure\n")
+
+    source = prepare_source(tmp_path)
+    destination = tmp_path / "dispatch-source"
+
+    selected = _materialize_dispatch_workspace(source, "Catalogs/Target.xml", destination)
+
+    assert selected == ("Configuration.xml", "Catalogs/Target.xml")
+    assert (destination / "Configuration.xml").read_bytes() == b"<Configuration />"
+    assert (destination / "Catalogs" / "Target.xml").read_bytes() == (
+        b"<Catalog><Name>Target</Name></Catalog>"
+    )
+    assert not (destination / "CommonModules").exists()
 
 
 def test_luna_canary_attests_detached_head_without_git_executable(tmp_path: Path) -> None:
@@ -68,6 +94,24 @@ def test_luna_canary_attests_detached_head_without_git_executable(tmp_path: Path
     (git_dir / "HEAD").write_text(commit + "\n", encoding="ascii")
 
     assert _attest_product_commit(commit, repository_root=tmp_path) == commit
+
+
+@pytest.mark.asyncio
+async def test_luna_canary_stops_only_after_real_model_invoke_returns() -> None:
+    class Model:
+        calls: int = 0
+
+        async def invoke(self) -> object:
+            self.calls += 1
+            return object()
+
+    model = Model()
+    _wrap_async_method(model, "invoke", "planner-model-invoke", stop_after=True)
+
+    with pytest.raises(_ModelDispatchReached):
+        await model.invoke()
+
+    assert model.calls == 1
 
 
 def test_luna_canary_runs_before_pr68_smoke_and_is_bounded() -> None:
