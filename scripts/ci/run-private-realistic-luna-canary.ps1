@@ -1,5 +1,6 @@
 param(
     [Parameter(Mandatory = $true)][string]$CandidateRoot,
+    [Parameter(Mandatory = $true)][string]$TrustedPolicyRoot,
     [Parameter(Mandatory = $true)][string]$ConfigPath,
     [Parameter(Mandatory = $true)][string]$ProductCommit,
     [Parameter(Mandatory = $true)][string]$PreparedManifest,
@@ -59,10 +60,11 @@ if (($EffectiveProfile -eq "base-only") -ne ($ExtensionCount -eq 0)) {
 }
 
 $candidate = Get-FullPath $CandidateRoot "candidate root"
+$trustedPolicy = Get-FullPath $TrustedPolicyRoot "trusted policy root"
 $config = Get-FullPath $ConfigPath "runtime config"
 $manifestPath = Get-FullPath $PreparedManifest "prepared manifest"
 $evidence = Get-FullPath $EvidenceRoot "evidence root"
-foreach ($path in @($candidate, $evidence)) {
+foreach ($path in @($candidate, $trustedPolicy, $evidence)) {
     if (-not (Test-Path -LiteralPath $path -PathType Container)) {
         throw "Luna canary required directory is unavailable."
     }
@@ -71,6 +73,10 @@ foreach ($path in @($config, $manifestPath)) {
     if (-not (Test-Path -LiteralPath $path -PathType Leaf)) {
         throw "Luna canary required file is unavailable."
     }
+}
+$brokerScript = Join-Path $trustedPolicy "scripts\ci\paid_model_budget_proxy.py"
+if (-not (Test-Path -LiteralPath $brokerScript -PathType Leaf)) {
+    throw "Trusted Luna canary broker script is unavailable."
 }
 
 $prepared = Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json
@@ -120,10 +126,8 @@ try {
     $env:PAID_PROXY_OPENAI_MODEL = $CanaryModel
     $env:PAID_PROXY_OPENAI_REASONING_EFFORT = $CanaryReasoning
 
-    $brokerScript = Join-Path $candidate "scripts\ci\paid_model_budget_proxy.py"
+    # The provider credential is consumed only by the trusted-main broker process.
     $broker = Start-Process -FilePath "python" -ArgumentList @($brokerScript) -PassThru
-
-    # The real provider credential/proxy are inherited by the broker only.
     $env:PAID_PROXY_OPENAI_API_KEY = $null
     $env:PAID_PROXY_DEEPSEEK_API_KEY = $null
     $env:OPENAI_PROXY_URL = $null
@@ -152,7 +156,11 @@ try {
     $env:NO_PROXY = "127.0.0.1,localhost"
     $env:no_proxy = "127.0.0.1,localhost"
 
-    Write-Host "Luna canary: model=$CanaryModel reasoning=$CanaryReasoning task_count=1 max_attempts=1"
+    Write-Host (
+        "Luna canary: model={0} reasoning={1} task=add-catalog-attribute max_attempts=1" -f
+        $CanaryModel,
+        $CanaryReasoning
+    )
     Push-Location $candidate
     try {
         & python .\scripts\run_realistic_luna_canary.py `
@@ -187,6 +195,9 @@ try {
     )
     if ($canaryExit -ne 0) {
         throw "Luna canary task did not verify successfully."
+    }
+    if ([int64]$usage.dispatched_calls -lt 1) {
+        throw "Luna canary completed without a provider dispatch."
     }
 }
 catch {
@@ -228,7 +239,7 @@ finally {
             multi_attempt_successes = 0
             performance_cliffs = 0
         }
-        harness_passed = ($canaryExit -eq 0)
+        harness_passed = ($canaryExit -eq 0 -and $calls -gt 0)
         follow_up_candidates = @()
         paid_budget = [ordered]@{
             dispatched_calls = $calls
@@ -236,9 +247,10 @@ finally {
             charged_output_tokens = $chargedOutput
         }
         diagnostic = [ordered]@{
-            kind = "luna-single-task-canary"
+            kind = "luna-single-task-metadata-canary"
             model = $CanaryModel
             reasoning_effort = $CanaryReasoning
+            task = "add BenchmarkCanary String(20) to one existing Catalog"
             max_attempts = 1
             task_wall_seconds = 240
         }
@@ -257,4 +269,4 @@ finally {
 if ($null -ne $failure) {
     throw $failure
 }
-Write-Host "Luna canary completed successfully."
+Write-Host "Luna metadata canary completed successfully."
