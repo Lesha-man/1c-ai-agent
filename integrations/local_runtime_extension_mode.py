@@ -10,7 +10,7 @@ from agent._orchestrator_types import OrchestrationResult
 from agent._planner_types import Plan
 from agent.change_policy import ChangeMode, MutationTarget
 from agent.orchestrator import RepairOrchestrator
-from agent.report import FinalReport, ToolReportProvenance, persist_final_report
+from agent.report import FinalReport, ToolReportProvenance, build_final_report, persist_final_report
 from agent.runtime import RuntimeRunResult
 from agent.runtime_store import TaskRunStore
 from agent.state import TaskState
@@ -154,8 +154,25 @@ class LocalRuntimeSession(_base.LocalRuntimeSession):
         return await super().run(now=now)
 
     def finalize(self, result: RuntimeRunResult) -> _base.LocalSessionFinalization:
-        finalized = super().finalize(result)
-        payload = finalized.report.to_dict()
+        if isinstance(self.workspace, ScopedRuntimeWorkspace):
+            manifest = self.store.load_manifest()
+            diff, diff_scopes = self.workspace.diff_with_scope_summary(manifest.baseline)
+            payload = build_final_report(
+                result.state,
+                diff,
+                self.model_provenance,
+                tool_provenance=self.tool_provenance,
+                runtime_blocked=result.runtime_blocked,
+                ambiguous_mutation=result.ambiguous_mutation,
+                runtime_reason=result.reason,
+            ).to_dict()
+        else:
+            finalized = super().finalize(result)
+            payload = finalized.report.to_dict()
+            diff_scopes = {
+                MutationTarget.BASE_CONFIGURATION.value: {"changed_files": 0, "paths": []},
+                MutationTarget.EXTENSION.value: {"changed_files": 0, "paths": []},
+            }
         target = ChangeTargetStore(self.paths.task_dir).load()
         mode = getattr(self.config, "change_mode", ChangeMode.DIRECT)
         mutation_target = (
@@ -168,13 +185,6 @@ class LocalRuntimeSession(_base.LocalRuntimeSession):
             for attempt in attempts:
                 if isinstance(attempt, dict):
                     attempt["mutation_target"] = mutation_target
-        if isinstance(self.workspace, ScopedRuntimeWorkspace):
-            diff_scopes = self.workspace.diff_scope_summary(self.store.load_manifest().baseline)
-        else:
-            diff_scopes = {
-                MutationTarget.BASE_CONFIGURATION.value: {"changed_files": 0, "paths": []},
-                MutationTarget.EXTENSION.value: {"changed_files": 0, "paths": []},
-            }
         payload.update(
             {
                 "change_mode": mode.value,
