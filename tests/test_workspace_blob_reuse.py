@@ -23,7 +23,7 @@ def test_unchanged_exact_snapshots_do_not_reread_validated_blob_store(
     workspace = ResumableFilesystemWorkspace(source, state_root=tmp_path / "state")
 
     calls: list[str] = []
-    original_store = vars(workspace_module)["store_blob_anchored"]
+    original_store = workspace_module.store_blob_anchored
 
     def counting_store(
         blob_root: Path,
@@ -63,13 +63,12 @@ def test_incremental_snapshot_rereads_only_changed_source_bytes(
         path = source / "CommonModules" / f"Module{index:03d}" / "Ext" / "Module.bsl"
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(f"Procedure Test{index}()\nEndProcedure\n", encoding="utf-8")
-    target = source / "CommonModules" / "Module127" / "Ext" / "Module.bsl"
 
     workspace = ResumableFilesystemWorkspace(source, state_root=tmp_path / "state")
     try:
         baseline = workspace.create_task_baseline()
         source_reads: list[tuple[str, ...]] = []
-        original_read = vars(workspace_module)["read_source_anchored"]
+        original_read = workspace_module.read_source_anchored
 
         def counting_read(root: Path, identity: RootIdentity, parts: tuple[str, ...]) -> bytes:
             source_reads.append(parts)
@@ -109,8 +108,9 @@ def test_incremental_snapshot_detects_same_size_rewrite_with_restored_mtime(
         current = workspace.create_attempt_snapshot()
 
         assert current.snapshot_id != baseline.snapshot_id
-        assert current.by_path()[WorkspacePath("Module.bsl")].sha256 != baseline.by_path()[
-            WorkspacePath("Module.bsl")
-        ].sha256
+        assert (
+            current.by_path()[WorkspacePath("Module.bsl")].sha256
+            != baseline.by_path()[WorkspacePath("Module.bsl")].sha256
+        )
     finally:
         workspace.cleanup()

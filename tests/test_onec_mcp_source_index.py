@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 import shutil
+import time
 from collections.abc import Mapping
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -15,6 +16,7 @@ from integrations.onec_mcp import safe_adapter as safe_adapter_module
 from integrations.onec_mcp.source_search_index import (
     PersistentSourceSearchIndex,
     SourceSearchIndexCancelled,
+    SourceSearchIndexError,
 )
 from integrations.onec_mcp.transport import McpServerSpec, NativeReply, NativeTool
 from tools.onec import OperationControls, OperationStatus
@@ -93,6 +95,56 @@ def test_persistent_source_index_reuses_and_incrementally_refreshes(tmp_path: Pa
     assert len(regex.matches) == 1
     assert not regex.refresh.performed
     assert regex.used_trigram is False
+
+
+def test_invalidated_index_detects_same_size_rewrite_with_restored_mtime(
+    tmp_path: Path,
+) -> None:
+    source = tmp_path / "source"
+    source.mkdir()
+    module = source / "Module.bsl"
+    module.write_text("// OldNeedle\n", encoding="utf-8")
+    index = PersistentSourceSearchIndex(source, tmp_path / "cache", "rev-generation")
+
+    assert len(index.search("OldNeedle", max_results=50, case_insensitive=True).matches) == 1
+    before = module.stat()
+    time.sleep(0.02)
+    module.write_text("// NewNeedle\n", encoding="utf-8")
+    os.utime(module, ns=(before.st_atime_ns, before.st_mtime_ns))
+    after = module.stat()
+    assert after.st_size == before.st_size
+    assert after.st_mtime_ns == before.st_mtime_ns
+
+    index.invalidate()
+    updated = index.search("NewNeedle", max_results=50, case_insensitive=True)
+
+    assert len(updated.matches) == 1
+    assert updated.refresh.changed == 1
+    assert updated.refresh.bytes_read == module.stat().st_size
+
+
+def test_source_index_rejects_nested_repeat_regex_before_matching(tmp_path: Path) -> None:
+    source = tmp_path / "source"
+    source.mkdir()
+    (source / "Module.bsl").write_text("a" * 100_000 + "!\n", encoding="utf-8")
+    index = PersistentSourceSearchIndex(source, tmp_path / "cache", "rev-regex")
+
+    with pytest.raises(SourceSearchIndexError, match="unsafe") as raised:
+        index.search("(a+)+$", max_results=50, case_insensitive=False)
+
+    assert raised.value.invalid_pattern
+
+
+def test_source_index_normalizes_cache_setup_oserror(tmp_path: Path) -> None:
+    source = tmp_path / "source"
+    source.mkdir()
+    (source / "Module.bsl").write_text("// Needle\n", encoding="utf-8")
+    cache = tmp_path / "cache"
+    cache.write_text("not a directory", encoding="utf-8")
+    index = PersistentSourceSearchIndex(source, cache, "rev-cache-error")
+
+    with pytest.raises(SourceSearchIndexError, match="cannot be opened"):
+        index.search("Needle", max_results=50, case_insensitive=True)
 
 
 def test_cancelled_search_does_not_wait_for_busy_generation_lock(tmp_path: Path) -> None:

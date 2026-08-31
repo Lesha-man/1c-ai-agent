@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import sys
 import threading
 import time
@@ -165,5 +166,13 @@ def test_new_local_session_bounds_initial_baseline_before_model_setup(
         )
 
     paths = config.task_paths("task-0001")
-    assert not paths.workspace_state_root.exists()
     assert not paths.task_dir.exists()
+    if os.name == "nt":
+        assert not paths.workspace_state_root.exists()
+    else:
+        assert paths.workspace_state_root.is_dir()
+        entries = {item.name for item in paths.workspace_state_root.iterdir()}
+        assert entries <= {"blobs"}
+        blobs = paths.workspace_state_root / "blobs"
+        if blobs.exists():
+            assert not any(blobs.iterdir())

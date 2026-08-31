@@ -12,11 +12,14 @@ from threading import Lock
 
 from tools.onec import SearchMatch, SourcePath
 
+from .._workspace_change_token import file_change_token
+
 _SCHEMA_VERSION = 2
 _REPARSE_POINT = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
 _SEARCH_SUFFIXES = frozenset({".bsl", ".xml", ".mdo"})
 _HEX = frozenset("0123456789abcdef")
 _SEARCH_LOCK_POLL_SECONDS = 0.05
+_MAX_REGEX_PATTERN_CHARS = 2048
 
 
 class SourceSearchIndexError(RuntimeError):
@@ -53,21 +56,20 @@ class _ShapeFile:
     relative: str
     size: int
     mtime_ns: int
+    change_token: int
 
 
 class PersistentSourceSearchIndex:
     """Persistent exact-result source search with generation-scoped refresh.
 
-    File contents are copied into a SQLite cache once and only files whose cheap
-    path/size/mtime identity changes are reread. One full metadata refresh is done
-    for each in-process source generation; repeated queries in the same generation
-    reuse SQLite directly. Product mutation owners must call ``invalidate`` after an
-    execution boundary. Search results are still verified by the requested Python
-    regular expression before they cross the product boundary.
+    File contents are copied into a SQLite cache once. Persistent size/mtime identity
+    preserves reuse across fresh trusted copies of the same source revision, while an
+    in-process host change token detects same-size writes whose mtime was restored after
+    a product mutation boundary. Repeated queries in one generation reuse SQLite
+    directly. Product mutation owners must call ``invalidate`` after execution.
 
-    This metadata identity is intentionally a discovery-cache freshness hint, not a
-    durable workspace-integrity proof. Reopen/restore/checkpoint trust boundaries stay
-    owned by the exact SHA-backed workspace contract.
+    This discovery cache is not a durable workspace-integrity proof. Reopen/restore/
+    checkpoint trust boundaries stay owned by the exact workspace contract.
     """
 
     def __init__(self, source_root: Path, cache_root: Path, source_revision: str) -> None:
@@ -89,6 +91,7 @@ class PersistentSourceSearchIndex:
         self._search_lock = Lock()
         self._generation = 0
         self._refreshed_generation: int | None = None
+        self._observed_tokens: dict[str, int] = {}
 
     def invalidate(self) -> None:
         """Mark cached discovery contents stale after a product source-mutation boundary."""
@@ -106,6 +109,11 @@ class PersistentSourceSearchIndex:
     ) -> SourceIndexSearch:
         if max_results < 1:
             raise ValueError("source search result limit must be positive")
+        if len(pattern) > _MAX_REGEX_PATTERN_CHARS or _unsafe_regex_pattern(pattern):
+            raise SourceSearchIndexError(
+                "unsafe source search regex is not allowed",
+                invalid_pattern=True,
+            )
         flags = re.IGNORECASE if case_insensitive else 0
         try:
             expression = re.compile(pattern, flags)
@@ -187,7 +195,12 @@ class PersistentSourceSearchIndex:
                     raise SourceSearchIndexCancelled
                 prior = existing.get(item.relative)
                 metadata = (item.size, item.mtime_ns)
-                if prior is not None and prior[1:] == metadata:
+                observed_token = self._observed_tokens.get(item.relative)
+                if (
+                    prior is not None
+                    and prior[1:] == metadata
+                    and (observed_token is None or observed_token == item.change_token)
+                ):
                     unchanged += 1
                     continue
                 text = self._read_text(item.path)
@@ -233,6 +246,8 @@ class PersistentSourceSearchIndex:
             if isinstance(exc, SourceSearchIndexError):
                 raise
             raise SourceSearchIndexError("persistent source search refresh failed") from exc
+        else:
+            self._observed_tokens = {item.relative: item.change_token for item in shape}
         finally:
             connection.close()
         return SourceIndexRefresh(
@@ -282,11 +297,12 @@ class PersistentSourceSearchIndex:
             connection.close()
 
     def _open(self) -> sqlite3.Connection:
-        self.cache_root.mkdir(parents=True, exist_ok=True)
-        if os.name != "nt":
-            self.cache_root.chmod(0o700)
-        existed = self.path.exists()
+        connection: sqlite3.Connection | None = None
         try:
+            self.cache_root.mkdir(parents=True, exist_ok=True)
+            if os.name != "nt":
+                self.cache_root.chmod(0o700)
+            existed = self.path.exists()
             connection = sqlite3.connect(self.path, timeout=60.0)
             if not existed and os.name != "nt":
                 self.path.chmod(0o600)
@@ -323,11 +339,13 @@ class PersistentSourceSearchIndex:
             self._ensure_fts(connection)
             connection.commit()
             return connection
-        except (sqlite3.Error, OSError) as exc:
-            try:
+        except SourceSearchIndexError:
+            if connection is not None:
                 connection.close()
-            except UnboundLocalError:
-                pass
+            raise
+        except (sqlite3.Error, OSError) as exc:
+            if connection is not None:
+                connection.close()
             raise SourceSearchIndexError("source search index cannot be opened") from exc
 
     @staticmethod
@@ -416,12 +434,19 @@ class PersistentSourceSearchIndex:
                     raise SourceSearchIndexError("source search index contains non-file entry")
                 if path.suffix.casefold() not in _SEARCH_SUFFIXES:
                     continue
+                try:
+                    change_token = file_change_token(path, info)
+                except OSError as exc:
+                    raise SourceSearchIndexError(
+                        "source search index entry change generation cannot be inspected"
+                    ) from exc
                 result.append(
                     _ShapeFile(
                         path=path,
                         relative=path.relative_to(self.source_root).as_posix(),
                         size=int(info.st_size),
                         mtime_ns=int(info.st_mtime_ns),
+                        change_token=change_token,
                     )
                 )
             stack.extend(reversed(child_directories))
@@ -445,6 +470,61 @@ def _cache_identity(root: Path, revision: str) -> bytes:
 
 def _literal_pattern(pattern: str) -> bool:
     return len(pattern) >= 3 and re.escape(pattern) == pattern
+
+
+def _unsafe_regex_pattern(pattern: str) -> bool:
+    """Reject repeated groups that themselves contain repetition/alternation.
+
+    Python's stdlib regex engine has no per-match timeout. This linear scan excludes
+    the common catastrophic-backtracking shape before the expression reaches the
+    engine, while leaving literals and ordinary bounded searches on the zero-overhead
+    in-process path.
+    """
+
+    stack: list[bool] = []
+    escaped = False
+    in_class = False
+    index = 0
+    while index < len(pattern):
+        char = pattern[index]
+        if escaped:
+            escaped = False
+            index += 1
+            continue
+        if char == "\\":
+            escaped = True
+            index += 1
+            continue
+        if in_class:
+            if char == "]":
+                in_class = False
+            index += 1
+            continue
+        if char == "[":
+            in_class = True
+            index += 1
+            continue
+        if char == "(":
+            stack.append(False)
+            index += 1
+            continue
+        if char == ")" and stack:
+            complex_group = stack.pop()
+            next_char = pattern[index + 1] if index + 1 < len(pattern) else ""
+            repeated = next_char in {"*", "+", "?", "{"}
+            if repeated and complex_group:
+                return True
+            if stack and (complex_group or repeated):
+                stack[-1] = True
+            index += 1
+            continue
+        if stack and (
+            char in {"*", "+", "{", "|"}
+            or (char == "?" and (index == 0 or pattern[index - 1] != "("))
+        ):
+            stack[-1] = True
+        index += 1
+    return False
 
 
 def _link_like(info: os.stat_result) -> bool:
