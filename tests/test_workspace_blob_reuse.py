@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import os
 import time
+from collections.abc import Callable
 from pathlib import Path
+from typing import cast
 
 import pytest
 
@@ -23,7 +25,10 @@ def test_unchanged_exact_snapshots_do_not_reread_validated_blob_store(
     workspace = ResumableFilesystemWorkspace(source, state_root=tmp_path / "state")
 
     calls: list[str] = []
-    original_store = workspace_module.store_blob_anchored
+    original_store = cast(
+        Callable[[Path, RootIdentity, str, bytes], None],
+        getattr(workspace_module, "store_blob_anchored"),
+    )
 
     def counting_store(
         blob_root: Path,
@@ -68,7 +73,10 @@ def test_incremental_snapshot_rereads_only_changed_source_bytes(
     try:
         baseline = workspace.create_task_baseline()
         source_reads: list[tuple[str, ...]] = []
-        original_read = workspace_module.read_source_anchored
+        original_read = cast(
+            Callable[[Path, RootIdentity, tuple[str, ...]], bytes],
+            getattr(workspace_module, "read_source_anchored"),
+        )
 
         def counting_read(root: Path, identity: RootIdentity, parts: tuple[str, ...]) -> bytes:
             source_reads.append(parts)
