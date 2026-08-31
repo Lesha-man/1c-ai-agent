@@ -1,39 +1,42 @@
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 from scripts.run_realistic_luna_canary import (
+    CANARY_ATTRIBUTE,
     CANARY_MAX_MODEL_TURNS,
     CANARY_MODEL,
     CANARY_REASONING_EFFORT,
+    CANARY_STRING_LENGTH,
     CANARY_TASK_SECONDS,
-    _simplify_task,
+    _goal,
+    _select_catalog,
 )
 
 
-def test_luna_canary_is_deliberately_small_and_exactly_targeted() -> None:
-    task = {
-        "task_id": "rt-01-localized",
-        "family": "localized-bug",
-        "request": "original scored request",
-        "target_path": "CommonModules/Test/Ext/Module.bsl",
-        "allowed_paths": ["CommonModules/Test/Ext/Module.bsl"],
-        "mutation": {
-            "before": '"Исходный текст"',
-            "after": '"Исходный текст [BenchmarkBroken]"',
-        },
-        "budget": {"max_attempts": 3, "max_seconds": 600.0},
-    }
+def test_luna_canary_is_one_small_real_metadata_task(tmp_path) -> None:
+    skipped = tmp_path / "Catalogs" / "Already.xml"
+    target = tmp_path / "Catalogs" / "Target.xml"
+    skipped.parent.mkdir()
+    skipped.write_text(f"<Name>{CANARY_ATTRIBUTE}</Name>", encoding="utf-8")
+    target.write_text("<Catalog><Name>Target</Name></Catalog>", encoding="utf-8")
+    source = SimpleNamespace(
+        metadata=(
+            SimpleNamespace(relative="Catalogs/Already.xml", path=skipped),
+            SimpleNamespace(relative="Catalogs/Target.xml", path=target),
+        )
+    )
 
-    canary = _simplify_task(task)
+    name, path = _select_catalog(source)
+    goal = _goal(name)
 
     assert CANARY_MODEL == "gpt-5.6-luna"
     assert CANARY_REASONING_EFFORT == "low"
     assert CANARY_MAX_MODEL_TURNS == 4
     assert CANARY_TASK_SECONDS == 240.0
-    assert canary["task_id"] == "rt-canary-luna"
-    assert canary["family"] == "luna-canary"
-    assert canary["target_path"] == task["target_path"]
-    assert canary["allowed_paths"] == [task["target_path"]]
-    assert canary["mutation"] == task["mutation"]
-    assert canary["budget"] == {"max_attempts": 1, "max_seconds": 240.0}
-    assert task["target_path"] in str(canary["request"])
-    assert "[BenchmarkBroken]" in str(canary["request"])
+    assert CANARY_STRING_LENGTH == 20
+    assert (name, path) == ("Target", "Catalogs/Target.xml")
+    assert "справочник `Target`" in goal
+    assert f"`{CANARY_ATTRIBUTE}`" in goal
+    assert "Строка(20)" in goal
+    assert "Других изменений не вносите" in goal
