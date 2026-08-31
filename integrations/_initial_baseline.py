@@ -368,21 +368,30 @@ def _open_windows_file_beneath(
     return handle
 
 
-def _windows_anchor_for_path(
+def _windows_parent_for_path(
     api: Any,
     root_handle: Any,
-    top_handles: dict[str, Any],
+    current_parts: tuple[str, ...],
+    current_handles: list[Any],
     path: WorkspacePath,
 ) -> tuple[Any, tuple[str, ...]]:
-    if len(path.parts) == 1:
-        return root_handle, path.parts
+    """Reuse the verified directory prefix while moving to the next scan parent."""
 
-    top_name = path.parts[0]
-    anchor = top_handles.get(top_name)
-    if anchor is None:
-        anchor = _open_windows_directory(api, root_handle, top_name)
-        top_handles[top_name] = anchor
-    return anchor, path.parts[1:]
+    target_parts = path.parts[:-1]
+    common = 0
+    common_limit = min(len(current_parts), len(target_parts))
+    while common < common_limit and current_parts[common] == target_parts[common]:
+        common += 1
+
+    for handle in reversed(current_handles[common:]):
+        api.CloseHandle(handle)
+    del current_handles[common:]
+
+    parent = current_handles[-1] if current_handles else root_handle
+    for part in target_parts[common:]:
+        parent = _open_windows_directory(api, parent, part)
+        current_handles.append(parent)
+    return parent, target_parts
 
 
 def _scan_windows_candidate_batch(
@@ -395,7 +404,8 @@ def _scan_windows_candidate_batch(
 
     api = atomic._win_api()
     root_handle = _win_open_read_root(api, workspace._root)
-    top_handles: dict[str, Any] = {}
+    parent_handles: list[Any] = []
+    current_parent_parts: tuple[str, ...] = ()
     try:
         if atomic._win_identity(api, root_handle) != workspace._anchored_root_identity:
             raise AnchoredPathError("workspace root identity changed before exact scan")
@@ -407,13 +417,14 @@ def _scan_windows_candidate_batch(
             if not workspace._is_approved(path) or workspace._is_excluded(path):
                 continue
             try:
-                anchor, relative_parts = _windows_anchor_for_path(
+                parent, current_parent_parts = _windows_parent_for_path(
                     api,
                     root_handle,
-                    top_handles,
+                    current_parent_parts,
+                    parent_handles,
                     path,
                 )
-                handle = _open_windows_file_beneath(api, anchor, relative_parts)
+                handle = _open_windows_file_beneath(api, parent, (path.parts[-1],))
                 fd = _win_validated_fd(
                     api,
                     handle,
@@ -461,7 +472,7 @@ def _scan_windows_candidate_batch(
             path=path,
         ) from exc
     finally:
-        for handle in reversed(tuple(top_handles.values())):
+        for handle in reversed(parent_handles):
             api.CloseHandle(handle)
         api.CloseHandle(root_handle)
 
