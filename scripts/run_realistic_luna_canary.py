@@ -54,12 +54,16 @@ def _attest_product_commit(expected_commit: str) -> str:
     if len(expected) != 40 or any(char not in "0123456789abcdef" for char in expected):
         raise SystemExit("product commit must be a full lowercase Git SHA")
     try:
-        observed = subprocess.check_output(
-            ("git", "rev-parse", "HEAD"),
-            cwd=ROOT,
-            text=True,
-            stderr=subprocess.DEVNULL,
-        ).strip().casefold()
+        observed = (
+            subprocess.check_output(
+                ("git", "rev-parse", "HEAD"),
+                cwd=ROOT,
+                text=True,
+                stderr=subprocess.DEVNULL,
+            )
+            .strip()
+            .casefold()
+        )
     except (OSError, subprocess.CalledProcessError) as exc:
         raise SystemExit("cannot attest Luna canary checkout SHA") from exc
     if observed != expected:
@@ -112,13 +116,11 @@ def _wrap_async_method(owner: Any, attribute: str, phase: str) -> None:
 
 def _instrument_phases(session: Any) -> None:
     _wrap_async_method(session.runner, "preflight_resume", "runtime-preflight")
-    discovery = getattr(session.runner, "_discovery")
-    planner = getattr(session.runner, "_planner")
+    discovery = session.runner._discovery
+    planner = session.runner._planner
     _wrap_async_method(discovery, "discover", "discovery")
     _wrap_async_method(planner, "plan", "planner")
-    model = getattr(planner, "_model", None)
-    if model is not None and hasattr(model, "invoke"):
-        _wrap_async_method(model, "invoke", "planner-model-invoke")
+    _wrap_async_method(planner._model, "invoke", "planner-model-invoke")
 
 
 def _select_catalog(source: Any) -> tuple[str, str]:
@@ -234,7 +236,10 @@ async def _run(args: argparse.Namespace) -> int:
     attested = False
     try:
         started = _phase_started("baseline-clone")
-        clone_timeout = min(config.operation_timeout_seconds, _remaining(deadline, "baseline clone"))
+        clone_timeout = min(
+            config.operation_timeout_seconds,
+            _remaining(deadline, "baseline clone"),
+        )
         created = await session.environment.clone_from_baseline(
             args.baseline_infobase,
             OperationControls(timeout_seconds=clone_timeout),
@@ -261,7 +266,9 @@ async def _run(args: argparse.Namespace) -> int:
                 MetadataAttributeType.string(CANARY_STRING_LENGTH),
             ),
         )
-        metadata_tools = getattr(session.runner._planner, "_metadata_tools")
+        metadata_tools = session.runner._planner._metadata_tools
+        if metadata_tools is None:
+            raise RuntimeError("Luna canary runtime does not expose typed metadata tools")
         attestation = await metadata_tools.attest_attribute(
             request,
             OperationControls(timeout_seconds=min(30.0, _remaining(deadline, "attestation"))),
