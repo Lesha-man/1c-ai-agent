@@ -40,13 +40,22 @@ permissions:
 
 concurrency:
   group: onec-integration-${{ github.repository }}
-  # PR #68 is in an intensive realistic-canary diagnostic loop. Its Luna
-  # canary owns the shared 1C slot while debugging; the final exact-head smoke
-  # still runs after the canary rather than cancelling it.
-  cancel-in-progress: ${{ github.event_name == 'pull_request' && github.event.pull_request.number != 68 }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  realistic-luna-canary:
+    if: github.event_name == 'pull_request' && github.event.pull_request.number == 68
+    uses: ./.github/workflows/realistic-luna-canary.yml
+    with:
+      product_sha: ${{ github.event.pull_request.head.sha }}
+    secrets: inherit
+
   platform-smoke:
+    needs: realistic-luna-canary
+    if: >-
+      always() &&
+      (needs.realistic-luna-canary.result == 'success' ||
+       needs.realistic-luna-canary.result == 'skipped')
     runs-on: [self-hosted, Windows, X64, onec, integration]
     timeout-minutes: 20
     env:
