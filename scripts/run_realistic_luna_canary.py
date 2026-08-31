@@ -266,7 +266,7 @@ async def _run(args: argparse.Namespace) -> int:
                 MetadataAttributeType.string(CANARY_STRING_LENGTH),
             ),
         )
-        metadata_tools = session.runner._planner._metadata_tools
+        metadata_tools = getattr(session.runner._planner, "_metadata_tools", None)
         if metadata_tools is None:
             raise RuntimeError("Luna canary runtime does not expose typed metadata tools")
         attestation = await metadata_tools.attest_attribute(
