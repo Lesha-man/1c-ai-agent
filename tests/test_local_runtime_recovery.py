@@ -153,9 +153,11 @@ async def test_local_reconciler_recreates_test_and_records_unknown_resolution(
     old_mcp = _FakeMcp()
     new_mcp = _FakeMcp()
     new_cli = _FakeCli()
+    invalidations: list[str] = []
     replacement = _EnvironmentBindings(
         cast(EffectiveSourceTools, new_mcp),
         cast(OneCCliAdapter, new_cli),
+        lambda: invalidations.append("new"),
     )
     monkeypatch.setattr(local_runtime, "_build_onec_bindings", lambda *_args: replacement)
     recovery = _LocalRecovery(
@@ -172,15 +174,18 @@ async def test_local_reconciler_recreates_test_and_records_unknown_resolution(
         _EnvironmentBindings(
             cast(EffectiveSourceTools, old_mcp),
             cast(OneCCliAdapter, _FakeCli()),
+            lambda: invalidations.append("old"),
         ),
     )
 
     reconciled = await recovery.reconcile(state, plan, now=RECOVERED)
+    recovery.invalidate_source_search()
 
     assert old_mcp.close_calls == 1
     assert environment.recreate_calls == 1
     assert tools.replacements == [(new_mcp, new_cli)]
     assert cast(object, recovery.mcp) is new_mcp
+    assert invalidations == ["new"]
     assert reconciled.status is expected_status
     assert reconciled.blocker is None
     assert not has_unresolved_unknown_mutation(reconciled)
