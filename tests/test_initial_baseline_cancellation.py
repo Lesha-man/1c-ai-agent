@@ -46,6 +46,23 @@ class _SlowResumableWorkspace(ResumableFilesystemWorkspace):
         super()._add_scanned_file(candidate, found, include_bytes)
 
 
+class _InstrumentedMetadataWorkspace(ResumableFilesystemWorkspace):
+    def __init__(self, workspace_root: Path, *, state_root: Path) -> None:
+        self.metadata_threads: set[int] = set()
+        self._metadata_threads_lock = threading.Lock()
+        super().__init__(workspace_root, state_root=state_root)
+
+    def _add_metadata_file(
+        self,
+        candidate: Path,
+        found: dict[WorkspacePath, tuple[int, int, int, int, int]],
+    ) -> None:
+        with self._metadata_threads_lock:
+            self.metadata_threads.add(threading.get_ident())
+        time.sleep(0.01)
+        super()._add_metadata_file(candidate, found)
+
+
 def _write_configuration_tree(root: Path, *, count: int = 64) -> None:
     root.mkdir()
     for index in range(count):
@@ -88,6 +105,25 @@ def test_controlled_initial_baseline_cancels_inflight_parallel_scan_and_retries(
             OperationControls(timeout_seconds=30.0),
         )
         assert len(baseline.files) == 64
+        assert workspace.create_task_baseline() == baseline
+    finally:
+        workspace.cleanup()
+
+
+def test_controlled_initial_baseline_collects_metadata_generation_in_parallel(
+    tmp_path: Path,
+) -> None:
+    source = tmp_path / "source"
+    _write_configuration_tree(source)
+    workspace = _InstrumentedMetadataWorkspace(source, state_root=tmp_path / "state")
+    try:
+        baseline = capture_initial_baseline(
+            workspace,
+            OperationControls(timeout_seconds=30.0),
+        )
+
+        assert len(baseline.files) == 64
+        assert len(workspace.metadata_threads) > 1
         assert workspace.create_task_baseline() == baseline
     finally:
         workspace.cleanup()

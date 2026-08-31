@@ -21,6 +21,7 @@ from tools.workspace import (
 from .resumable_workspace import ResumableFilesystemWorkspace
 
 _EXACT_SCAN_WORKERS = 16
+_METADATA_SCAN_WORKERS = 16
 
 
 class InitialBaselineCancelled(RuntimeError):
@@ -67,9 +68,9 @@ def capture_initial_baseline(
 
     This is intentionally an initialization-only seam. Normal snapshot, checkpoint,
     rollback, reopen, and diff contracts remain owned by the workspace classes.
-    Pending parallel file-hash work is cancelled once the operation controls stop;
-    already-running workers finish at most their current regular-file read before
-    observing the shared stop probe.
+    Pending parallel file-hash/metadata work is cancelled once the operation controls
+    stop; already-running workers finish at most their current regular-file read or
+    metadata probe before observing the shared stop probe.
     """
 
     probe = _StopProbe.start(controls)
@@ -257,7 +258,7 @@ def _metadata_shape(
     probe: _StopProbe,
 ) -> _MetadataShape:
     workspace._ensure_active()
-    found: _MetadataShape = {}
+    candidates: list[Path] = []
     for base in workspace._scan_bases():
         probe.check()
         if not base.exists():
@@ -270,7 +271,7 @@ def _metadata_shape(
                 path=relative,
             )
         if base.is_file():
-            workspace._add_metadata_file(base, found)
+            candidates.append(base)
             continue
         for directory, dir_names, file_names in os.walk(
             base,
@@ -307,8 +308,53 @@ def _metadata_shape(
                         f"link/reparse file is not allowed: {relative}",
                         path=relative,
                     )
-                workspace._add_metadata_file(child, found)
+                candidates.append(child)
+
+    found: _MetadataShape = {}
+    if not candidates:
+        return found
+    worker_count = min(_METADATA_SCAN_WORKERS, len(candidates))
+    pool = ThreadPoolExecutor(
+        max_workers=worker_count,
+        thread_name_prefix="onec-initial-metadata",
+    )
+    try:
+        iterator = pool.map(
+            _scan_metadata_candidate,
+            repeat(workspace),
+            candidates,
+            repeat(probe),
+        )
+        for item in iterator:
+            probe.check()
+            if item is not None:
+                path, identity = item
+                found[path] = identity
+    except BaseException:
+        pool.shutdown(wait=True, cancel_futures=True)
+        raise
+    else:
+        pool.shutdown(wait=True)
     return found
+
+
+def _scan_metadata_candidate(
+    workspace: ResumableFilesystemWorkspace,
+    candidate: Path,
+    probe: _StopProbe,
+) -> tuple[WorkspacePath, _MetadataIdentity] | None:
+    probe.check()
+    local: _MetadataShape = {}
+    workspace._add_metadata_file(candidate, local)
+    probe.check()
+    if not local:
+        return None
+    if len(local) != 1:
+        raise WorkspaceError(
+            WorkspaceErrorKind.READ_FAILED,
+            "workspace metadata worker returned an invalid file result",
+        )
+    return next(iter(local.items()))
 
 
 __all__ = ["InitialBaselineCancelled", "capture_initial_baseline"]
