@@ -83,6 +83,89 @@ jobs:
               .\tests\realistic\test_luna_canary.py -q
           if ($LASTEXITCODE -ne 0) { throw "Luna canary unit test failed." }
 
+      - name: Probe OpenAI proxy without provider credential
+        shell: powershell
+        env:
+          OPENAI_PROXY_URL: ${{ secrets.OPENAI_PROXY_URL }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $probe = @'
+          import os
+          import ssl
+
+          from openai import DefaultHttpxClient
+
+          proxy_url = os.environ.get("OPENAI_PROXY_URL", "").strip()
+          if not proxy_url:
+              raise SystemExit("Luna proxy preflight: proxy_missing=true")
+
+          options = {
+              "proxy": proxy_url,
+              "trust_env": False,
+              "follow_redirects": False,
+              "timeout": 15.0,
+          }
+          cert_file = os.environ.get("SSL_CERT_FILE", "").strip() or None
+          cert_dir = os.environ.get("SSL_CERT_DIR", "").strip() or None
+          if cert_file is not None or cert_dir is not None:
+              options["verify"] = ssl.create_default_context(
+                  cafile=cert_file,
+                  capath=cert_dir,
+              )
+
+          def safe_chain(exc):
+              names = []
+              seen = set()
+              current = exc
+              for _ in range(6):
+                  if current is None or id(current) in seen:
+                      break
+                  seen.add(id(current))
+                  names.append(type(current).__name__)
+                  current = current.__cause__ or current.__context__
+              return ">".join(names) or "unknown"
+
+          client = None
+          try:
+              client = DefaultHttpxClient(**options)
+              with client.stream(
+                  "GET",
+                  "https://api.openai.com/v1/models",
+                  headers={"User-Agent": "1c-ai-agent-luna-proxy-preflight/1"},
+              ) as response:
+                  status = int(response.status_code)
+                  request_id_present = any(
+                      bool(response.headers.get(name))
+                      for name in ("x-request-id", "request-id", "openai-request-id")
+                  )
+                  print(
+                      "Luna proxy preflight: "
+                      f"status={status} "
+                      f"request_id_present={str(request_id_present).lower()}",
+                      flush=True,
+                  )
+                  if status != 401:
+                      raise SystemExit(
+                          f"Luna proxy preflight unexpected HTTP status: {status}"
+                      )
+          except SystemExit:
+              raise
+          except BaseException as exc:
+              print(
+                  "Luna proxy preflight: "
+                  f"transport_error={safe_chain(exc)}",
+                  flush=True,
+              )
+              raise SystemExit("Luna proxy preflight transport failed") from None
+          finally:
+              if client is not None:
+                  client.close()
+          '@
+          $probe | python -
+          if ($LASTEXITCODE -ne 0) {
+              throw "Luna OpenAI proxy preflight failed before provider credential use."
+          }
+
       - name: Prepare cached owner CF and candidate runtime
         id: prepare
         shell: powershell
