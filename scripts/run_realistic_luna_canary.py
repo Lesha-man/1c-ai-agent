@@ -318,13 +318,9 @@ def _catalog_complexity(source: Any, name: str) -> tuple[bool, int, int]:
     root = f"Catalogs/{name}.xml"
     folder = f"Catalogs/{name}/"
     selected = tuple(
-        entry
-        for entry in files
-        if entry.relative == root or entry.relative.startswith(folder)
+        entry for entry in files if entry.relative == root or entry.relative.startswith(folder)
     )
-    has_managed_forms = any(
-        entry.relative.startswith(f"{folder}Forms/") for entry in selected
-    )
+    has_managed_forms = any(entry.relative.startswith(f"{folder}Forms/") for entry in selected)
     return (
         has_managed_forms,
         len(selected),
@@ -352,7 +348,9 @@ def _select_catalog(source: Any) -> tuple[str, str]:
     if candidates:
         _, _, _, name, path = min(candidates)
         return name, path
-    raise ValueError("owner CF does not expose a simple form-free Catalog target for the Luna canary")
+    raise ValueError(
+        "owner CF does not expose a simple form-free Catalog target for the Luna canary"
+    )
 
 
 def _goal(catalog_name: str) -> str:
