@@ -29,6 +29,9 @@ _SOURCE_PROFILE_ENV = "ONEC_REALISTIC_SOURCE_PROFILE"
 _SOURCE_CF_SHA256_ENV = "ONEC_REALISTIC_CF_SHA256"
 _CATALOG_ROOT = re.compile(r"^Catalogs/(?P<name>[^/]+)\.xml$")
 _GIT_SHA = re.compile(r"^[0-9a-f]{40}$")
+_SAFE_MCP_DIAGNOSTIC_CODE = re.compile(
+    r"\bmcp\.(?:startup|protocol|timeout|cancelled|crash|missing-tool|closed)\b"
+)
 _SAFE_PROVIDER_EXCEPTION_MODULES = frozenset(
     {"anyio", "builtins", "httpcore", "httpx", "openai", "ssl"}
 )
@@ -158,6 +161,24 @@ def _safe_proxy_scheme(value: str | None) -> str:
     except ValueError:
         return "invalid"
     return scheme if scheme in {"http", "https"} else "invalid"
+
+
+def _safe_last_mcp_diagnostic_code(state: Any) -> str:
+    attempts = getattr(state, "attempts", ())
+    if not isinstance(attempts, (list, tuple)):
+        return "none"
+    for attempt in reversed(attempts):
+        outcomes = getattr(attempt, "tool_outcomes", ())
+        if not isinstance(outcomes, (list, tuple)):
+            continue
+        for outcome in reversed(outcomes):
+            diagnostic = getattr(outcome, "diagnostic", None)
+            if not isinstance(diagnostic, str):
+                continue
+            match = _SAFE_MCP_DIAGNOSTIC_CODE.search(diagnostic)
+            if match is not None:
+                return match.group(0)
+    return "none"
 
 
 def _safe_exception_class_chain(exc: BaseException) -> str:
@@ -483,6 +504,7 @@ async def _run(args: argparse.Namespace) -> int:
     loads = telemetry.tools.count(CapabilityName.LOAD_CHANGES)
     checks = telemetry.tools.count(CapabilityName.CHECK_CONFIGURATION)
     updates = telemetry.tools.count(CapabilityName.UPDATE_DATABASE)
+    last_mcp_diagnostic = _safe_last_mcp_diagnostic_code(result.state)
     wall = max(0.0, CANARY_TASK_SECONDS - max(0.0, deadline - perf_counter()))
     print(
         "Luna canary result: "
@@ -492,7 +514,8 @@ async def _run(args: argparse.Namespace) -> int:
         f"provider_confirmed={provider_confirmed} "
         f"planner_turns={telemetry.planner_model_turns} "
         f"model_turns={telemetry.model.turns} dumps={dumps} loads={loads} "
-        f"checks={checks} updates={updates} wall_seconds={wall:.3f}",
+        f"checks={checks} updates={updates} last_mcp_diagnostic={last_mcp_diagnostic} "
+        f"wall_seconds={wall:.3f}",
         flush=True,
     )
     for label, value in (

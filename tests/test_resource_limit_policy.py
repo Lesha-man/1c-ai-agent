@@ -19,6 +19,7 @@ from agent.resource_limits import (
 from agent.runtime import RuntimeRunResult
 from agent.state import BlockerKind, TaskState, TaskStatus
 from cli import EXIT_BLOCKED, _exit_code, _normalize_graceful_limit_result
+from tools.model import ContextSegmentKind
 from tools.onec import (
     Capability,
     CapabilityManifest,
@@ -130,7 +131,11 @@ def test_planner_normal_request_keeps_read_only_followups_available() -> None:
         CapabilityName.READ_TEXT,
         CapabilityName.INSPECT_METADATA,
     }
-    assert all(item.segment_id != "planner-resource-boundary" for item in request.segments)
+    policies = tuple(
+        item for item in request.segments if item.kind is ContextSegmentKind.SYSTEM_POLICY
+    )
+    assert len(policies) == 1
+    assert "final planning turn" not in policies[0].content
 
 
 def test_planner_finalize_only_request_has_no_followups_and_explicit_boundary() -> None:
@@ -146,11 +151,12 @@ def test_planner_finalize_only_request_has_no_followups_and_explicit_boundary() 
     )
 
     assert request.tools == ()
-    boundary = next(
-        item.content for item in request.segments if item.segment_id == "planner-resource-boundary"
+    policies = tuple(
+        item for item in request.segments if item.kind is ContextSegmentKind.SYSTEM_POLICY
     )
-    assert "final planning turn" in boundary
-    assert "Never weaken validation" in boundary
+    assert len(policies) == 1
+    assert "final planning turn" in policies[0].content
+    assert "Never weaken validation" in policies[0].content
 
 
 @pytest.mark.asyncio

@@ -392,7 +392,9 @@ class RepairOrchestrator(_RepairStopMixin):
                         "all required acceptance criteria have current authoritative PASS evidence",
                         last_report,
                     )
-                if graceful and (deadline_after_verification or pending_boundary_reason is not None):
+                if graceful and (
+                    deadline_after_verification or pending_boundary_reason is not None
+                ):
                     return await self._fail(
                         working,
                         pending_boundary_reason

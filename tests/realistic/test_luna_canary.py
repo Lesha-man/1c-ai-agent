@@ -20,6 +20,7 @@ from scripts.run_realistic_luna_canary import (
     _goal,
     _provider_result_is_confirmed,
     _safe_exception_class_chain,
+    _safe_last_mcp_diagnostic_code,
     _safe_proxy_scheme,
     _select_catalog,
     _wrap_async_method,
@@ -159,6 +160,30 @@ def test_luna_canary_requires_provider_request_id_and_positive_usage() -> None:
     )
 
 
+def test_luna_canary_mcp_diagnostic_code_is_value_free() -> None:
+    secret = "private-path-and-message"
+    state = SimpleNamespace(
+        attempts=(
+            SimpleNamespace(
+                tool_outcomes=(
+                    SimpleNamespace(
+                        diagnostic=(
+                            "MCP mutation outcome is unknown; reconcile before any retry | "
+                            f"mcp.protocol: {secret}"
+                        )
+                    ),
+                )
+            ),
+        )
+    )
+
+    code = _safe_last_mcp_diagnostic_code(state)
+
+    assert code == "mcp.protocol"
+    assert secret not in code
+    assert _safe_last_mcp_diagnostic_code(SimpleNamespace(attempts=())) == "none"
+
+
 def test_luna_canary_proxy_diagnostics_are_value_free() -> None:
     assert _safe_proxy_scheme(None) == "none"
     assert _safe_proxy_scheme("http://user:secret@proxy.example:8080") == "http"
@@ -296,6 +321,7 @@ def test_luna_canary_runs_before_pr68_smoke_and_requires_full_cow_task() -> None
     assert "TaskStatus.COMPLETED" in script
     assert "provider_request_id" in script
     assert "Luna provider transport error" in script
+    assert "last_mcp_diagnostic" in script
     assert "proxy_scheme" in script
     assert "1 <= calls <= CANARY_MAX_MODEL_TURNS" in script
     assert "provider_confirmed == calls" in script

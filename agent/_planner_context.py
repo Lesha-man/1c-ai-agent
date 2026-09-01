@@ -78,11 +78,14 @@ def build_planner_request(
     finalize_only: bool = False,
 ) -> ModelRequest:
     next_revision = len(state.plan_revisions) + 1
+    policy = _SYSTEM_POLICY
+    if finalize_only:
+        policy += "\n\n" + _RESOURCE_BOUNDARY_POLICY
     segments: list[ContextSegment] = [
         ContextSegment(
             "planner-policy",
             ContextSegmentKind.SYSTEM_POLICY,
-            _SYSTEM_POLICY,
+            policy,
             "repository planner policy",
         ),
         ContextSegment(
@@ -202,16 +205,6 @@ def build_planner_request(
             "repository planner evidence allowlist",
         )
     )
-
-    if finalize_only:
-        segments.append(
-            ContextSegment(
-                "planner-resource-boundary",
-                ContextSegmentKind.SYSTEM_POLICY,
-                _RESOURCE_BOUNDARY_POLICY,
-                "graceful production resource-limit policy",
-            )
-        )
 
     schemas = (
         ()

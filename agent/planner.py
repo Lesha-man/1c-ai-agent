@@ -397,7 +397,10 @@ class Planner:
                         follow_up_calls=source_follow_up_calls + documentation_calls,
                     )
                 if finalize_only:
-                    reason = turn_limit_reason or "planner official documentation lookup budget exhausted"
+                    reason = (
+                        turn_limit_reason
+                        or "planner official documentation lookup budget exhausted"
+                    )
                     if graceful:
                         return self._resource_limit_result(
                             planning_state,
