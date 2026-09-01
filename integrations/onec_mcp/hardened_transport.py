@@ -25,6 +25,14 @@ _UNTRUSTED_TEXT_FIELDS = (
     "storageError",
     "storageAccessError",
 )
+_SAFE_FAILURE_STEPS = frozenset(
+    {
+        "fix_forms_incomplete",
+        "fix_configuration_ext_incomplete",
+        "require_storage_for_work",
+        "refuse_dev_merge",
+    }
+)
 
 
 class DevNullStdioTransport(SdkStdioTransport):
@@ -80,7 +88,12 @@ class HardeningTransport:
                 payload.pop(key, None)
             for key in _DIAGNOSTIC_FIELDS:
                 value = payload.get(key)
-                if isinstance(value, str):
+                if key == "step" and isinstance(value, str):
+                    normalized = value.strip().casefold()
+                    payload[key] = (
+                        normalized if normalized in _SAFE_FAILURE_STEPS else "<redacted>"
+                    )
+                elif isinstance(value, str):
                     payload[key] = "<redacted>"
                 elif isinstance(value, list):
                     payload[key] = f"count:{min(len(value), 16)}"

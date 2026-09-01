@@ -289,8 +289,11 @@ async def test_native_dump_failure_preserves_unknown_state_and_exposes_safe_subt
     assert result.failure.kind is FailureKind.UNKNOWN_STATE
     assert result.failure.retryability is Retryability.AFTER_RECONCILIATION
     assert result.failure.mutation_state is MutationState.UNKNOWN
-    assert tuple(item.code for item in result.diagnostics) == ("mcp.native.forms-incomplete",)
-    assert "private/path" not in result.diagnostics[0].code
+    assert tuple(item.code for item in result.diagnostics) == (
+        "mcp.native.forms-incomplete",
+        "onec_mcp.safety_signal",
+    )
+    assert "private/path" not in repr(result.diagnostics)
 
 
 @pytest.mark.asyncio
