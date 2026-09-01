@@ -76,9 +76,7 @@ async def test_resource_bound_semantic_failure_gets_one_repair_turn() -> None:
             if segment.segment_id == "planner-evidence-contract"
         )
     )
-    allowed_ids = {
-        item["evidence_id"] for item in evidence_contract["allowed_evidence"]
-    }
+    allowed_ids = {item["evidence_id"] for item in evidence_contract["allowed_evidence"]}
     assert "followup-call-1" in allowed_ids
     assert all("validation-feedback" not in evidence_id for evidence_id in allowed_ids)
 
