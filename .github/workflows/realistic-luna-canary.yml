@@ -234,7 +234,6 @@ jobs:
         shell: powershell
         env:
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
-          OPENAI_PROXY_URL: ''
           ONEC_PAID_MODEL_BROKER_URL: ''
         run: |
           $ErrorActionPreference = "Stop"
