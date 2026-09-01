@@ -45,6 +45,14 @@ _UNTRUSTED_TEXT_FIELDS = (
     "storageAccessError",
 )
 _FILE_ATTRIBUTE_REPARSE_POINT = 0x400
+_SAFE_TRANSPORT_DIAGNOSTIC_CODES = frozenset(
+    {
+        "mcp.native.forms-incomplete",
+        "mcp.native.configuration-ext-incomplete",
+        "mcp.native.storage-required",
+        "mcp.native.refuse-dev-merge",
+    }
+)
 T = TypeVar("T")
 
 
@@ -110,6 +118,11 @@ def _sanitized_transport_error(exc: McpTransportError) -> McpTransportError:
         _safe_transport_message(exc),
         request_started=exc.request_started,
         stderr_excerpt="",
+        diagnostic_code=(
+            exc.diagnostic_code
+            if exc.diagnostic_code in _SAFE_TRANSPORT_DIAGNOSTIC_CODES
+            else None
+        ),
     )
 
 

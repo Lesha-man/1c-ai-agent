@@ -17,6 +17,7 @@ from integrations.onec_mcp.transport import (
     NativeTool,
     SdkStdioTransport,
     TransportFailureKind,
+    _tool_error_diagnostic_code,
 )
 from tools.onec import (
     CapabilityName,
@@ -367,3 +368,20 @@ async def test_close_is_delegated_and_sdk_rejects_cross_server_tool_before_spawn
             OperationControls(timeout_seconds=1),
         )
     assert captured.value.kind is TransportFailureKind.MISSING_TOOL
+
+
+def test_tool_level_error_classifies_only_allowlisted_native_steps() -> None:
+    assert (
+        _tool_error_diagnostic_code(
+            'Error executing dump_objects: {"ok":false,"step":"fix_forms_incomplete",'
+            '"missingForms":["private/path"]}'
+        )
+        == "mcp.native.forms-incomplete"
+    )
+    assert (
+        _tool_error_diagnostic_code(
+            "native MCP operation reported failure; step=require_storage_for_work; count=1"
+        )
+        == "mcp.native.storage-required"
+    )
+    assert _tool_error_diagnostic_code('{"ok":false,"step":"private-secret"}') is None

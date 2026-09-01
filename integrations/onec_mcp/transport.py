@@ -4,6 +4,7 @@ import asyncio
 import importlib
 import json
 import os
+import re
 import tempfile
 from collections.abc import Coroutine, Mapping
 from contextlib import suppress
@@ -19,6 +20,17 @@ from tools.onec import OperationControls
 MAX_NATIVE_RESPONSE_CHARS = 262_144
 MAX_STDERR_CHARS = 8_192
 _CANCEL_POLL_SECONDS = 0.05
+_TOOL_ERROR_STEP = re.compile(
+    r"(?:^|[;| ])step=(fix_forms_incomplete|fix_configuration_ext_incomplete|"
+    r"require_storage_for_work|refuse_dev_merge)(?:$|[;| ])",
+    re.IGNORECASE,
+)
+_TOOL_ERROR_STEP_CODES = {
+    "fix_forms_incomplete": "mcp.native.forms-incomplete",
+    "fix_configuration_ext_incomplete": "mcp.native.configuration-ext-incomplete",
+    "require_storage_for_work": "mcp.native.storage-required",
+    "refuse_dev_merge": "mcp.native.refuse-dev-merge",
+}
 
 T = TypeVar("T")
 
@@ -441,6 +453,7 @@ class SdkStdioTransport:
                                                 "MCP server returned a tool-level protocol error",
                                                 request_started=True,
                                                 stderr_excerpt=self._protocol_error_excerpt(raw),
+                                                diagnostic_code=_tool_error_diagnostic_code(raw),
                                             )
                                         )
                                     )
@@ -519,6 +532,29 @@ class SdkStdioTransport:
                 if queued is not None and not queued.response.done():
                     queued.response.set_result(_OwnerResult(error=fallback))
             owner.stopped.set()
+
+
+def _tool_error_diagnostic_code(raw: str) -> str | None:
+    candidates = [raw]
+    start = raw.find("{")
+    end = raw.rfind("}")
+    if 0 <= start < end:
+        candidates.append(raw[start : end + 1])
+    for candidate in candidates:
+        try:
+            payload = json.loads(candidate, object_pairs_hook=_strict_object)
+        except (json.JSONDecodeError, ValueError):
+            continue
+        if isinstance(payload, dict):
+            step = payload.get("step")
+            if isinstance(step, str):
+                code = _TOOL_ERROR_STEP_CODES.get(step.strip().casefold())
+                if code is not None:
+                    return code
+    match = _TOOL_ERROR_STEP.search(raw)
+    if match is None:
+        return None
+    return _TOOL_ERROR_STEP_CODES[match.group(1).casefold()]
 
 
 def _extract_text_result(result: object, max_chars: int) -> str:
