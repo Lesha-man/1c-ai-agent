@@ -54,12 +54,8 @@ def test_luna_canary_is_one_small_real_metadata_task(tmp_path: Path) -> None:
     assert CANARY_REASONING_EFFORT == "low"
     assert CANARY_MAX_MODEL_TURNS == 3
     assert CANARY_TASK_SECONDS == 420.0
-    assert CANARY_MAX_INPUT_TOKENS >= (
-        CANARY_MAX_MODEL_TURNS * CANARY_INPUT_ALLOWANCE_PER_CALL
-    )
-    assert CANARY_MAX_OUTPUT_TOKENS >= (
-        CANARY_MAX_MODEL_TURNS * CANARY_OUTPUT_ALLOWANCE_PER_CALL
-    )
+    assert CANARY_MAX_INPUT_TOKENS >= (CANARY_MAX_MODEL_TURNS * CANARY_INPUT_ALLOWANCE_PER_CALL)
+    assert CANARY_MAX_OUTPUT_TOKENS >= (CANARY_MAX_MODEL_TURNS * CANARY_OUTPUT_ALLOWANCE_PER_CALL)
     assert CANARY_STRING_LENGTH == 20
     assert (name, path) == ("Target", "Catalogs/Target.xml")
     assert "справочник `Target`" in goal
@@ -99,13 +95,19 @@ def test_luna_canary_planner_reason_classifier_is_value_free() -> None:
 
     assert classification == "semantic-provenance"
     assert secret not in classification
-    assert _planner_reason_class(
-        "planner semantic validation failed: metadata/form plan cannot be source-edit-only"
-    ) == "semantic-scope"
-    assert _planner_reason_class(
-        "planner semantic validation failed: typed metadata request requires one exact "
-        "partial-load implementation step"
-    ) == "semantic-metadata-request"
+    assert (
+        _planner_reason_class(
+            "planner semantic validation failed: metadata/form plan cannot be source-edit-only"
+        )
+        == "semantic-scope"
+    )
+    assert (
+        _planner_reason_class(
+            "planner semantic validation failed: typed metadata request requires one exact "
+            "partial-load implementation step"
+        )
+        == "semantic-metadata-request"
+    )
 
 
 @pytest.mark.asyncio
