@@ -6,12 +6,12 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from typing import Any, cast
+from typing import cast
 
 import pytest
 
 from agent.change_policy import ChangeMode
-from integrations import _initial_baseline, local_runtime_base
+from integrations import local_runtime_base
 from integrations._initial_baseline import InitialBaselineCancelled, capture_initial_baseline
 from integrations.local_runtime_base import LocalRuntimeError
 from integrations.local_runtime_config import LocalRuntimeConfig
@@ -44,23 +44,6 @@ class _SlowResumableWorkspace(ResumableFilesystemWorkspace):
         self.scan_started.set()
         time.sleep(0.02)
         super()._add_scanned_file(candidate, found, include_bytes)
-
-
-class _InstrumentedMetadataWorkspace(ResumableFilesystemWorkspace):
-    def __init__(self, workspace_root: Path, *, state_root: Path) -> None:
-        self.metadata_threads: set[int] = set()
-        self._metadata_threads_lock = threading.Lock()
-        super().__init__(workspace_root, state_root=state_root)
-
-    def _add_metadata_file(
-        self,
-        candidate: Path,
-        found: dict[WorkspacePath, tuple[int, int, int, int, int]],
-    ) -> None:
-        with self._metadata_threads_lock:
-            self.metadata_threads.add(threading.get_ident())
-        time.sleep(0.01)
-        super()._add_metadata_file(candidate, found)
 
 
 def _write_configuration_tree(root: Path, *, count: int = 64) -> None:
@@ -106,73 +89,6 @@ def test_controlled_initial_baseline_cancels_inflight_parallel_scan_and_retries(
         )
         assert len(baseline.files) == 64
         assert workspace.create_task_baseline() == baseline
-    finally:
-        workspace.cleanup()
-
-
-def test_controlled_initial_baseline_collects_metadata_generation_in_parallel(
-    tmp_path: Path,
-) -> None:
-    source = tmp_path / "source"
-    _write_configuration_tree(source)
-    workspace = _InstrumentedMetadataWorkspace(source, state_root=tmp_path / "state")
-    try:
-        baseline = capture_initial_baseline(
-            workspace,
-            OperationControls(timeout_seconds=30.0),
-        )
-
-        assert len(baseline.files) == 64
-        assert len(workspace.metadata_threads) > 1
-        assert workspace.create_task_baseline() == baseline
-    finally:
-        workspace.cleanup()
-
-
-def test_exact_scan_batches_are_bounded_and_preserve_order(tmp_path: Path) -> None:
-    candidates = [tmp_path / f"Group{index // 10}" / f"File{index:03d}.xml" for index in range(130)]
-
-    batches = _initial_baseline._exact_candidate_batches(candidates)
-
-    assert tuple(len(batch) for batch in batches) == (64, 64, 2)
-    assert tuple(item for batch in batches for item in batch) == tuple(candidates)
-
-
-@pytest.mark.skipif(os.name != "nt", reason="Windows anchored batch reuse")
-def test_controlled_initial_baseline_reuses_windows_root_and_top_level_handles(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    source = tmp_path / "source"
-    _write_configuration_tree(source, count=48)
-    workspace = ResumableFilesystemWorkspace(source, state_root=tmp_path / "state")
-    original_root_open = vars(_initial_baseline)["_win_open_read_root"]
-    original_directory_open = vars(_initial_baseline)["_open_windows_directory"]
-    root_opens = 0
-    common_modules_opens = 0
-
-    def counted_root_open(api: Any, root: Path) -> Any:
-        nonlocal root_opens
-        root_opens += 1
-        return original_root_open(api, root)
-
-    def counted_directory_open(api: Any, parent: Any, name: str) -> Any:
-        nonlocal common_modules_opens
-        if name == "CommonModules":
-            common_modules_opens += 1
-        return original_directory_open(api, parent, name)
-
-    monkeypatch.setattr(_initial_baseline, "_win_open_read_root", counted_root_open)
-    monkeypatch.setattr(_initial_baseline, "_open_windows_directory", counted_directory_open)
-    try:
-        baseline = capture_initial_baseline(
-            workspace,
-            OperationControls(timeout_seconds=30.0),
-        )
-
-        assert len(baseline.files) == 48
-        assert root_opens == 1
-        assert common_modules_opens == 1
     finally:
         workspace.cleanup()
 

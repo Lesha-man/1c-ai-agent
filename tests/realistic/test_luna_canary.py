@@ -14,8 +14,6 @@ from scripts.run_realistic_luna_canary import (
     CANARY_TASK_SECONDS,
     _attest_product_commit,
     _goal,
-    _materialize_dispatch_workspace,
-    _ModelDispatchReached,
     _select_catalog,
     _wrap_async_method,
 )
@@ -44,7 +42,7 @@ def test_luna_canary_is_one_small_real_metadata_task(tmp_path: Path) -> None:
 
     assert CANARY_MODEL == "gpt-5.6-luna"
     assert CANARY_REASONING_EFFORT == "low"
-    assert CANARY_MAX_MODEL_TURNS == 1
+    assert CANARY_MAX_MODEL_TURNS == 2
     assert CANARY_TASK_SECONDS == 240.0
     assert CANARY_STRING_LENGTH == 20
     assert (name, path) == ("Target", "Catalogs/Target.xml")
@@ -65,28 +63,6 @@ def test_luna_canary_indexes_a_real_hierarchical_catalog_shape(tmp_path: Path) -
     assert _select_catalog(source) == ("Target", "Catalogs/Target.xml")
 
 
-def test_luna_canary_materializes_only_real_dispatch_source_slice(tmp_path: Path) -> None:
-    (tmp_path / "Configuration.xml").write_bytes(b"<Configuration />")
-    target = tmp_path / "Catalogs" / "Target.xml"
-    target.parent.mkdir()
-    target.write_bytes(b"<Catalog><Name>Target</Name></Catalog>")
-    unrelated = tmp_path / "CommonModules" / "Huge" / "Ext" / "Module.bsl"
-    unrelated.parent.mkdir(parents=True)
-    unrelated.write_bytes(b"Procedure Huge()\nEndProcedure\n")
-
-    source = prepare_source(tmp_path)
-    destination = tmp_path / "dispatch-source"
-
-    selected = _materialize_dispatch_workspace(source, "Catalogs/Target.xml", destination)
-
-    assert selected == ("Configuration.xml", "Catalogs/Target.xml")
-    assert (destination / "Configuration.xml").read_bytes() == b"<Configuration />"
-    assert (destination / "Catalogs" / "Target.xml").read_bytes() == (
-        b"<Catalog><Name>Target</Name></Catalog>"
-    )
-    assert not (destination / "CommonModules").exists()
-
-
 def test_luna_canary_attests_detached_head_without_git_executable(tmp_path: Path) -> None:
     commit = "a" * 40
     git_dir = tmp_path / ".git"
@@ -97,7 +73,7 @@ def test_luna_canary_attests_detached_head_without_git_executable(tmp_path: Path
 
 
 @pytest.mark.asyncio
-async def test_luna_canary_stops_only_after_real_model_invoke_returns() -> None:
+async def test_luna_canary_phase_wrapper_observes_without_stopping_execution() -> None:
     class Model:
         calls: int = 0
 
@@ -106,17 +82,18 @@ async def test_luna_canary_stops_only_after_real_model_invoke_returns() -> None:
             return object()
 
     model = Model()
-    _wrap_async_method(model, "invoke", "planner-model-invoke", stop_after=True)
+    _wrap_async_method(model, "invoke", "planner-model-invoke")
 
-    with pytest.raises(_ModelDispatchReached):
-        await model.invoke()
+    result = await model.invoke()
 
+    assert result is not None
     assert model.calls == 1
 
 
-def test_luna_canary_runs_before_pr68_smoke_and_is_bounded() -> None:
+def test_luna_canary_runs_before_pr68_smoke_and_requires_full_cow_task() -> None:
     text = WORKFLOW.read_text(encoding="utf-8")
     smoke = SMOKE_WORKFLOW.read_text(encoding="utf-8")
+    script = (ROOT / "scripts" / "run_realistic_luna_canary.py").read_text(encoding="utf-8")
 
     assert "workflow_call:" in text
     assert "product_sha:" in text
@@ -131,8 +108,16 @@ def test_luna_canary_runs_before_pr68_smoke_and_is_bounded() -> None:
     assert "smoke-private-cf-source.ps1" in text
     assert "-PreservePreparedRun" in text
     assert "Run focused static and unit checks before model use" in text
+    assert "Measure production COW baseline before model use" in text
     assert ".git\\HEAD" in text
     assert "git rev-parse HEAD" not in text
+
+    assert "_ModelDispatchReached" not in script
+    assert "_materialize_dispatch_workspace" not in script
+    assert "workspace_root=source.root" in script
+    assert "TaskStatus.COMPLETED" in script
+    for capability in ("dumps >= 1", "loads >= 1", "checks >= 1", "updates >= 1"):
+        assert capability in script
 
     assert "github.event.pull_request.number == 68" in smoke
     assert "uses: ./.github/workflows/realistic-luna-canary.yml" in smoke

@@ -5,7 +5,9 @@ from pathlib import Path
 
 import pytest
 
+from integrations.cow_runtime_tools import _cow_mutation_roots
 from integrations.cow_workspace import CopyOnWriteFilesystemWorkspace
+from tools.onec import ConfigurationTarget
 from tools.workspace import WorkspaceError, WorkspaceErrorKind, WorkspacePath
 
 
@@ -164,5 +166,48 @@ def test_cow_prepared_root_forces_exact_post_dump_snapshot(tmp_path: Path) -> No
         assert (
             after_prepare.by_path()[sibling_path].sha256 == baseline.by_path()[sibling_path].sha256
         )
+    finally:
+        workspace.cleanup()
+
+
+def test_cow_dump_roots_cover_metadata_xml_and_descendants() -> None:
+    assert _cow_mutation_roots(ConfigurationTarget("Catalog", "Items")) == (
+        WorkspacePath("Catalogs/Items.xml"),
+        WorkspacePath("Catalogs/Items"),
+    )
+    child_roots = _cow_mutation_roots(
+        ConfigurationTarget("Catalog", "Items", ("Forms", "ObjectForm"))
+    )
+    assert child_roots == (
+        WorkspacePath("Catalogs/Items.xml"),
+        WorkspacePath("Catalogs/Items"),
+    )
+
+
+def test_cow_dump_roots_restore_root_xml_and_descendants_after_external_dump(
+    tmp_path: Path,
+) -> None:
+    source = tmp_path / "source"
+    root_xml = source / "Catalogs" / "Items.xml"
+    descendant = source / "Catalogs" / "Items" / "Ext" / "ObjectModule.bsl"
+    descendant.parent.mkdir(parents=True)
+    root_xml.write_bytes(b"<Catalog><Name>Items</Name></Catalog>")
+    descendant.write_bytes(b"Procedure Before()\nEndProcedure\n")
+
+    workspace = CopyOnWriteFilesystemWorkspace(source, state_root=tmp_path / "state")
+    original_xml = root_xml.read_bytes()
+    original_descendant = descendant.read_bytes()
+    try:
+        workspace.create_task_baseline()
+        for root in _cow_mutation_roots(ConfigurationTarget("Catalog", "Items")):
+            workspace.prepare_mutation_root(root)
+
+        root_xml.write_bytes(b"<Catalog><Name>Changed</Name></Catalog>")
+        descendant.write_bytes(b"Procedure After()\nEndProcedure\n")
+
+        workspace.rollback_task()
+
+        assert root_xml.read_bytes() == original_xml
+        assert descendant.read_bytes() == original_descendant
     finally:
         workspace.cleanup()

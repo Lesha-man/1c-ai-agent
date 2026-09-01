@@ -19,8 +19,19 @@ from tools.onec import (
 )
 from tools.workspace import WorkspaceError, WorkspacePath
 
-from .onec_mcp.source_layout import metadata_object_folder
+from .onec_mcp.source_layout import metadata_object_folder, metadata_root_source_path
 from .runtime_tools import ProductOneCTools
+
+
+def _cow_mutation_roots(target: ConfigurationTarget) -> tuple[WorkspacePath, WorkspacePath]:
+    folder = metadata_object_folder(target.object_type)
+    if folder is None:
+        raise ValueError("workspace COW preparation cannot derive the target object root")
+    root_target = ConfigurationTarget(target.object_type, target.name)
+    return (
+        WorkspacePath(metadata_root_source_path(root_target).value),
+        WorkspacePath(f"{folder}/{target.name}"),
+    )
 
 
 class CopyOnWriteProductOneCTools(ProductOneCTools):
@@ -47,8 +58,9 @@ class CopyOnWriteProductOneCTools(ProductOneCTools):
                 )
             roots: list[WorkspacePath] = []
             for target in targets:
-                folder = metadata_object_folder(target.object_type)
-                if folder is None:
+                try:
+                    target_roots = _cow_mutation_roots(target)
+                except ValueError:
                     return _cow_prepare_failure(
                         scope,
                         started,
@@ -57,9 +69,9 @@ class CopyOnWriteProductOneCTools(ProductOneCTools):
                         Retryability.NEVER,
                         "workspace COW preparation cannot derive the target object root",
                     )
-                root = WorkspacePath(f"{folder}/{target.name}")
-                if root not in roots:
-                    roots.append(root)
+                for root in target_roots:
+                    if root not in roots:
+                        roots.append(root)
             try:
                 for root in roots:
                     if cancellation is not None and cancellation.is_cancelled:
