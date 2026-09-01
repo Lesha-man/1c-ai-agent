@@ -82,6 +82,21 @@ _METADATA_REASON_DETAILS = (
     ("unsupported metadata plan operation", "metadata-operation"),
 )
 
+_VERIFICATION_REASON_DETAILS = (
+    ("lacks matching verification", "criterion-verification-missing"),
+    ("kind does not match", "criterion-verification-kind"),
+    (
+        "metadata/form change requires a required designer acceptance criterion",
+        "designer-criterion-missing",
+    ),
+    ("form/mixed change requires a required enterprise acceptance criterion", "enterprise-criterion-missing"),
+    ("designer verification requires semantic capability", "designer-capability"),
+    ("database verification requires semantic capability", "database-capability"),
+    ("enterprise verification requires semantic capability", "enterprise-capability"),
+    ("static verification cannot use", "static-capability"),
+    ("source verification cannot use", "source-capability"),
+)
+
 _GENERAL_REASON_DETAILS = (
     ("must not contain duplicates", "duplicate-field"),
     ("within the bounded size", "plan-bounds"),
@@ -196,6 +211,9 @@ def _planner_reason_detail_class(reason: object) -> str:
     if "not linked to its cited discovery evidence" in detail:
         return "provenance-unlinked-evidence"
     for marker, label in _METADATA_REASON_DETAILS:
+        if marker in detail:
+            return label
+    for marker, label in _VERIFICATION_REASON_DETAILS:
         if marker in detail:
             return label
     for marker, label in _GENERAL_REASON_DETAILS:
