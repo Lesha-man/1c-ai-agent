@@ -10,6 +10,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from time import perf_counter
 from typing import Any
+from urllib.parse import urlsplit
 
 CANARY_MODEL = "gpt-5.6-luna"
 CANARY_REASONING_EFFORT = "low"
@@ -28,6 +29,9 @@ _SOURCE_PROFILE_ENV = "ONEC_REALISTIC_SOURCE_PROFILE"
 _SOURCE_CF_SHA256_ENV = "ONEC_REALISTIC_CF_SHA256"
 _CATALOG_ROOT = re.compile(r"^Catalogs/(?P<name>[^/]+)\.xml$")
 _GIT_SHA = re.compile(r"^[0-9a-f]{40}$")
+_SAFE_PROVIDER_EXCEPTION_MODULES = frozenset(
+    {"anyio", "builtins", "httpcore", "httpx", "openai", "ssl"}
+)
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -146,6 +150,67 @@ def _provider_result_is_confirmed(result: Any) -> bool:
     )
 
 
+def _safe_proxy_scheme(value: str | None) -> str:
+    if value is None or not value.strip():
+        return "none"
+    try:
+        scheme = urlsplit(value.strip()).scheme.casefold()
+    except ValueError:
+        return "invalid"
+    return scheme if scheme in {"http", "https"} else "invalid"
+
+
+def _safe_exception_class_chain(exc: BaseException) -> str:
+    result: list[str] = []
+    current: BaseException | None = exc
+    seen: set[int] = set()
+    while current is not None and len(result) < 4 and id(current) not in seen:
+        seen.add(id(current))
+        root_module = type(current).__module__.split(".", 1)[0]
+        result.append(
+            type(current).__name__ if root_module in _SAFE_PROVIDER_EXCEPTION_MODULES else "OtherError"
+        )
+        current = current.__cause__ or current.__context__
+    return ">".join(result) or "OtherError"
+
+
+def _wrap_provider_transport(model: Any) -> None:
+    try:
+        responses = model._client.responses
+        original = responses.create
+    except AttributeError:
+        return
+    if not callable(original):
+        return
+
+    async def observed(*args: Any, **kwargs: Any) -> Any:
+        try:
+            return await original(*args, **kwargs)
+        except Exception as exc:
+            status = getattr(exc, "status_code", None)
+            safe_status = (
+                status
+                if isinstance(status, int)
+                and not isinstance(status, bool)
+                and 100 <= status <= 599
+                else "none"
+            )
+            request_id = getattr(exc, "request_id", None)
+            print(
+                "Luna provider transport error: "
+                f"class_chain={_safe_exception_class_chain(exc)} "
+                f"status={safe_status} "
+                f"request_id_present={str(isinstance(request_id, str) and bool(request_id)).lower()}",
+                flush=True,
+            )
+            raise
+
+    try:
+        responses.create = observed
+    except (AttributeError, TypeError):
+        print("Luna provider transport instrumentation: unavailable", flush=True)
+
+
 def _wrap_provider_model(model: Any, counters: dict[str, int]) -> None:
     original = model.invoke
 
@@ -224,6 +289,7 @@ def _instrument_phases(session: Any, provider_counters: dict[str, int]) -> None:
     planner = session.runner._planner
     _wrap_async_method(discovery, "discover", "discovery")
     _wrap_async_method(planner, "plan", "planner")
+    _wrap_provider_transport(session.model)
     _wrap_provider_model(session.model, provider_counters)
     _wrap_async_method(planner._model, "invoke", "planner-model-invoke")
 
@@ -280,6 +346,12 @@ async def _run(args: argparse.Namespace) -> int:
     _attest_product_commit(args.product_commit)
     profile, cf_sha256 = _trusted_source_identity()
     deadline = perf_counter() + CANARY_TASK_SECONDS
+    proxy_scheme = _safe_proxy_scheme(os.environ.get("OPENAI_PROXY_URL"))
+    print(
+        "Luna provider route: "
+        f"explicit_proxy={str(proxy_scheme != 'none').lower()} proxy_scheme={proxy_scheme}",
+        flush=True,
+    )
 
     started = _phase_started("source-index")
     source = prepare_source(args.source_checkout)

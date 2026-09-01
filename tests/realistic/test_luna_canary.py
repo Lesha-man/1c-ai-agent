@@ -15,9 +15,12 @@ from scripts.run_realistic_luna_canary import (
     _attest_product_commit,
     _goal,
     _provider_result_is_confirmed,
+    _safe_exception_class_chain,
+    _safe_proxy_scheme,
     _select_catalog,
     _wrap_async_method,
     _wrap_provider_model,
+    _wrap_provider_transport,
 )
 from tests.realistic.private_tasks import prepare_source
 
@@ -123,6 +126,45 @@ def test_luna_canary_requires_provider_request_id_and_positive_usage() -> None:
     )
 
 
+def test_luna_canary_proxy_diagnostics_are_value_free() -> None:
+    assert _safe_proxy_scheme(None) == "none"
+    assert _safe_proxy_scheme("http://user:secret@proxy.example:8080") == "http"
+    assert _safe_proxy_scheme("https://user:secret@proxy.example:8443") == "https"
+    assert _safe_proxy_scheme("socks5://user:secret@proxy.example:1080") == "invalid"
+
+    inner = ConnectionError("proxy.example user:secret")
+    outer = RuntimeError("another secret")
+    outer.__cause__ = inner
+    signature = _safe_exception_class_chain(outer)
+    assert signature == "RuntimeError>ConnectionError"
+    assert "secret" not in signature
+    assert "proxy.example" not in signature
+
+
+@pytest.mark.asyncio
+async def test_luna_canary_transport_diagnostic_logs_only_safe_shape(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    class Responses:
+        async def create(self, **kwargs: object) -> object:
+            del kwargs
+            raise ConnectionError("http://user:secret@private-proxy.example")
+
+    responses = Responses()
+    model = SimpleNamespace(_client=SimpleNamespace(responses=responses))
+    _wrap_provider_transport(model)
+
+    with pytest.raises(ConnectionError):
+        await responses.create(model="test")
+
+    output = capsys.readouterr().out
+    assert "class_chain=ConnectionError" in output
+    assert "status=none" in output
+    assert "request_id_present=false" in output
+    assert "secret" not in output
+    assert "private-proxy.example" not in output
+
+
 @pytest.mark.asyncio
 async def test_luna_canary_counts_only_provider_confirmed_results() -> None:
     results = iter(
@@ -183,6 +225,8 @@ def test_luna_canary_runs_before_pr68_smoke_and_requires_full_cow_task() -> None
     assert "workspace_root=source.root" in script
     assert "TaskStatus.COMPLETED" in script
     assert "provider_request_id" in script
+    assert "Luna provider transport error" in script
+    assert "proxy_scheme" in script
     assert "1 <= calls <= CANARY_MAX_MODEL_TURNS" in script
     assert "provider_confirmed == calls" in script
     for capability in (

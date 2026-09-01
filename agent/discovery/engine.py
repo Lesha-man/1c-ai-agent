@@ -84,6 +84,8 @@ class DiscoveryEngine:
                     break
                 if matches:
                     exact_matches[term.casefold()] = matches
+        if len(exact_matches) != 1:
+            exact_matches.clear()
         exact_anchor = bool(exact_matches)
 
         budget_hits: set[tuple[str, int, str]] = set()

@@ -134,6 +134,35 @@ async def test_exact_metadata_anchor_preserves_catalog_document_ambiguity() -> N
 
 
 @pytest.mark.asyncio
+async def test_attribute_name_collision_falls_back_to_full_search() -> None:
+    target = SourcePath("Catalogs/Orders.xml")
+    colliding_attribute = SourcePath("Catalogs/Customers.xml")
+    tools = _ExactAnchorTools(
+        {
+            target.value: "<Catalog><Name>Orders</Name></Catalog>",
+            colliding_attribute.value: "<Catalog><Name>Customers</Name></Catalog>",
+        },
+        {
+            "Orders": (SearchMatch(target, "Orders", 1),),
+            "Customers": (SearchMatch(colliding_attribute, "Customers", 1),),
+        },
+    )
+
+    bundle = await _engine(tools).discover(
+        DiscoveryRequest(
+            "В справочник `Orders` добавьте реквизит `Customers` типа Строка(20).",
+            ("Orders", "Customers"),
+        )
+    )
+
+    assert tools.search_calls == ["Orders", "Customers"]
+    assert all(
+        not any(reason.startswith("exact-metadata-root:") for reason in candidate.reasons)
+        for candidate in bundle.candidates
+    )
+
+
+@pytest.mark.asyncio
 async def test_non_metadata_code_task_with_object_name_keeps_full_text_search() -> None:
     module = SourcePath("Catalogs/Orders/Ext/ObjectModule.bsl")
     tools = _ExactAnchorTools(
