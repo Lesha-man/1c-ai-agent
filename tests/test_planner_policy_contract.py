@@ -17,6 +17,19 @@ def test_planner_policy_surfaces_exact_plan_identity_contract() -> None:
         assert required in policy
 
 
+def test_planner_policy_surfaces_exact_provenance_contract() -> None:
+    policy = _planner_context._SYSTEM_POLICY
+
+    for required in (
+        "provenance_ids and resource evidence_ids",
+        "exact evidence_id values",
+        "exact follow-up segment IDs",
+        "Never invent, rename, summarize, or derive evidence IDs",
+        "Each mutating resource must cite at least one visible evidence item",
+    ):
+        assert required in policy
+
+
 def test_planner_policy_surfaces_structural_metadata_invariants() -> None:
     policy = _planner_context._SYSTEM_POLICY
 
