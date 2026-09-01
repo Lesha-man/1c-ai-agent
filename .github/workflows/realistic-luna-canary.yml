@@ -63,11 +63,13 @@ jobs:
               ".\integrations\cow_initial_baseline.py",
               ".\integrations\cow_runtime_tools.py",
               ".\integrations\local_runtime_base.py",
+              ".\integrations\llm\openai\adapter.py",
               ".\integrations\onec_mcp\indexed_transport.py",
               ".\scripts\run_realistic_luna_canary.py",
               ".\tests\test_cow_workspace.py",
               ".\tests\test_discovery_exact_metadata_anchor.py",
               ".\tests\test_onec_mcp_fast_initial_index.py",
+              ".\tests\test_openai_schema_projection.py",
               ".\tests\realistic\test_luna_canary.py"
           )
           python -m ruff check @files
@@ -80,6 +82,7 @@ jobs:
               .\tests\test_cow_workspace.py `
               .\tests\test_discovery_exact_metadata_anchor.py `
               .\tests\test_onec_mcp_fast_initial_index.py `
+              .\tests\test_openai_schema_projection.py `
               .\tests\realistic\test_luna_canary.py -q
           if ($LASTEXITCODE -ne 0) { throw "Luna canary unit test failed." }
 
