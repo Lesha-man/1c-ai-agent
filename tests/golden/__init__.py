@@ -82,6 +82,27 @@ _METADATA_REASON_DETAILS = (
     ("unsupported metadata plan operation", "metadata-operation"),
 )
 
+_GENERAL_REASON_DETAILS = (
+    ("must not contain duplicates", "duplicate-field"),
+    ("within the bounded size", "plan-bounds"),
+    ("exceed the plan bound", "plan-bounds"),
+    ("exceeds the plan bound", "plan-bounds"),
+    ("must be a non-empty string", "invalid-text"),
+    ("must not contain whitespace", "invalid-id"),
+    ("resource kind must be a plannedresourcekind", "resource-kind"),
+    ("resource mutating must be a boolean", "resource-shape"),
+    ("step kind must be a planstepkind", "step-kind"),
+    ("step mutates must be a boolean", "step-shape"),
+    ("discovery_step_id", "step-binding"),
+    ("executable plan requires an implementation step", "missing-implementation"),
+    ("expected_mutation must be an expectedmutationclass", "mutation-class"),
+    ("metadata_requests must contain typed metadata requests", "metadata-request-type"),
+    ("replanning must preserve existing acceptance criterion ids", "replanning-criteria"),
+    ("plan revision must be positive", "plan-identity"),
+    ("resource evidence_ids exceed", "plan-bounds"),
+    ("plan provenance_ids exceed", "plan-bounds"),
+)
+
 _SAFE_DIAGNOSTIC_ENUM_VALUES = frozenset(
     {
         "succeeded",
@@ -175,6 +196,9 @@ def _planner_reason_detail_class(reason: object) -> str:
     if "not linked to its cited discovery evidence" in detail:
         return "provenance-unlinked-evidence"
     for marker, label in _METADATA_REASON_DETAILS:
+        if marker in detail:
+            return label
+    for marker, label in _GENERAL_REASON_DETAILS:
         if marker in detail:
             return label
     return "none"
