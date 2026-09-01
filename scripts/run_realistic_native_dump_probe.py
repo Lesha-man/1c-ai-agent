@@ -1,0 +1,261 @@
+from __future__ import annotations
+
+import argparse
+import asyncio
+import os
+import re
+from dataclasses import dataclass, replace
+from pathlib import Path
+from typing import Any, cast
+
+from scripts.run_realistic_luna_canary import _attest_product_commit, _select_catalog
+
+_PROBE_API_KEY_ENV = "ONEC_NATIVE_DUMP_PROBE_API_KEY"
+_PROBE_TIMEOUT_SECONDS = 360.0
+_SAFE_NATIVE_STEPS = frozenset(
+    {
+        "fix_configuration_ext_incomplete",
+        "fix_forms_incomplete",
+        "refuse_dev_merge",
+        "require_storage_for_work",
+    }
+)
+_NATIVE_CODE_STEPS = {
+    "mcp.native.forms-incomplete": "fix_forms_incomplete",
+    "mcp.native.configuration-ext-incomplete": "fix_configuration_ext_incomplete",
+    "mcp.native.storage-required": "require_storage_for_work",
+    "mcp.native.refuse-dev-merge": "refuse_dev_merge",
+}
+_SAFE_MCP_CODES = frozenset(
+    {
+        "mcp.startup",
+        "mcp.protocol",
+        "mcp.timeout",
+        "mcp.cancelled",
+        "mcp.crash",
+        "mcp.missing-tool",
+        "mcp.closed",
+        "mcp.native.forms-incomplete",
+        "mcp.native.configuration-ext-incomplete",
+        "mcp.native.storage-required",
+        "mcp.native.refuse-dev-merge",
+        "mcp.native.storage-access-error",
+        "mcp.native.storage-error",
+        "mcp.native.storage-offline",
+        "mcp.native.operation-failed",
+    }
+)
+_STEP = re.compile(r"(?:^|[;| ])step=([A-Za-z0-9_-]{1,64})(?:$|[;| ])")
+_PROTOCOL_SIGNATURES = (
+    ("successful dump_objects returned no source files", "no_source_files"),
+    ("dump_objects response must contain dumpedPaths array", "missing_dumped_paths"),
+    ("dumped path must be a string", "invalid_dumped_path"),
+    ("dumped path escapes the configured workspace", "dumped_path_escape"),
+    ("native MCP response must contain boolean ok", "missing_ok"),
+)
+
+
+@dataclass(frozen=True, slots=True)
+class SafeDumpClassification:
+    mcp_code: str
+    native_step: str
+    adapter_protocol: str
+    missing_forms: bool
+    missing_ext: bool
+    objects_to_get: bool
+    objects_to_capture: bool
+
+
+def _parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        description="Probe the production semantic dump path before any paid model call."
+    )
+    parser.add_argument("--config", type=Path, required=True)
+    parser.add_argument("--source-checkout", type=Path, required=True)
+    parser.add_argument("--baseline-infobase", type=Path, required=True)
+    parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--product-commit", required=True)
+    return parser
+
+
+def _safe_dump_classification(result: Any) -> SafeDumpClassification:
+    texts: list[str] = []
+    mcp_code = "none"
+    for diagnostic in getattr(result, "diagnostics", ()):
+        code = getattr(diagnostic, "code", None)
+        if isinstance(code, str) and code in _SAFE_MCP_CODES and mcp_code == "none":
+            mcp_code = code
+        for value in (
+            getattr(diagnostic, "message", None),
+            getattr(diagnostic, "raw_excerpt", None),
+        ):
+            if isinstance(value, str):
+                texts.append(value)
+    failure = getattr(result, "failure", None)
+    failure_message = getattr(failure, "message", None)
+    if isinstance(failure_message, str):
+        texts.append(failure_message)
+
+    joined = " | ".join(texts)
+    native_step = _NATIVE_CODE_STEPS.get(mcp_code, "none")
+    if native_step == "none":
+        for match in _STEP.finditer(joined):
+            candidate = match.group(1)
+            native_step = candidate if candidate in _SAFE_NATIVE_STEPS else "other"
+            break
+
+    adapter_protocol = "none"
+    if mcp_code == "mcp.protocol":
+        for signature, label in _PROTOCOL_SIGNATURES:
+            if signature in joined:
+                adapter_protocol = label
+                break
+
+    return SafeDumpClassification(
+        mcp_code=mcp_code,
+        native_step=native_step,
+        adapter_protocol=adapter_protocol,
+        missing_forms="missingForms=" in joined,
+        missing_ext="missingExt=" in joined,
+        objects_to_get="objectsToGet=" in joined,
+        objects_to_capture="objectsToCapture=" in joined,
+    )
+
+
+async def _run(args: argparse.Namespace) -> int:
+    from agent.change_policy import ChangeMode
+    from integrations.local_runtime import create_new_local_session
+    from integrations.local_runtime_config import load_local_runtime_config
+    from integrations.onec_cli import ConfigurationCheckProfile
+    from tests.realistic.private_tasks import prepare_source
+    from tools.onec import (
+        ConfigurationTarget,
+        OperationControls,
+        OperationScope,
+        ResourceRef,
+    )
+
+    _attest_product_commit(args.product_commit)
+    source = prepare_source(args.source_checkout)
+    catalog_name, _ = _select_catalog(source)
+
+    output = args.output.resolve()
+    output.mkdir(parents=True, exist_ok=False)
+    task_root = output / "tasks"
+    task_root.mkdir()
+
+    base = load_local_runtime_config(args.config)
+    config = replace(
+        base,
+        workspace_root=source.root,
+        task_root=task_root,
+        provider="openai",
+        model="gpt-5.6-luna",
+        api_key_env=_PROBE_API_KEY_ENV,
+        reasoning_effort="low",
+        model_profiles=(),
+        source_origin="private-profile:owner-real-cf",
+        source_revision="owner-real-cf-native-dump-probe",
+        configuration_check_profile=ConfigurationCheckProfile.SERVER,
+        max_attempts=1,
+        model_timeout_seconds=min(base.model_timeout_seconds, 90.0),
+        operation_timeout_seconds=_PROBE_TIMEOUT_SECONDS,
+        max_cycles=1,
+        change_mode=ChangeMode.DIRECT,
+        allow_direct_fallback=False,
+    )
+
+    previous_key = os.environ.get(_PROBE_API_KEY_ENV)
+    os.environ[_PROBE_API_KEY_ENV] = "unused-native-dump-probe-key"
+    session = None
+    result = None
+    close_error: str | None = None
+    rollback_error: str | None = None
+    cleanup_error: str | None = None
+    try:
+        session = create_new_local_session(
+            config,
+            task_id="realistic-native-dump-probe",
+            goal="Native dump probe only; no model invocation is allowed.",
+            now="2026-09-01T00:00:00Z",
+        )
+        controls = OperationControls(timeout_seconds=_PROBE_TIMEOUT_SECONDS)
+        created = await session.environment.clone_from_baseline(args.baseline_infobase, controls)
+        if not created:
+            raise RuntimeError("native dump probe could not create a fresh disposable TEST")
+
+        tools = cast(Any, session.recovery)._tools
+        target = ConfigurationTarget("Catalog", catalog_name)
+        scope = OperationScope.partial((ResourceRef.from_target(target),))
+        result = await tools.dump_objects((target,), scope, controls)
+    finally:
+        if session is not None:
+            try:
+                await session.close()
+            except Exception as exc:  # noqa: BLE001
+                close_error = type(exc).__name__
+            try:
+                await asyncio.to_thread(session.workspace.rollback_task)
+            except Exception as exc:  # noqa: BLE001
+                rollback_error = type(exc).__name__
+            try:
+                if session.environment.settings.run_root.exists():
+                    session.environment.cleanup()
+            except Exception as exc:  # noqa: BLE001
+                cleanup_error = type(exc).__name__
+        if previous_key is None:
+            os.environ.pop(_PROBE_API_KEY_ENV, None)
+        else:
+            os.environ[_PROBE_API_KEY_ENV] = previous_key
+
+    if result is None:
+        raise RuntimeError("native dump probe did not produce an operation result")
+
+    classification = _safe_dump_classification(result)
+    failure = result.failure
+    failure_kind = "none" if failure is None else failure.kind.value
+    mutation_state = "none" if failure is None else failure.mutation_state.value
+    retryability = "none" if failure is None else failure.retryability.value
+    source_files = len(result.value) if result.succeeded and result.value is not None else 0
+    print(
+        "Luna native dump probe: "
+        f"status={result.status.value} failure={failure_kind} "
+        f"mutation_state={mutation_state} retryability={retryability} "
+        f"mcp_code={classification.mcp_code} native_step={classification.native_step} "
+        f"adapter_protocol={classification.adapter_protocol} "
+        f"missing_forms={str(classification.missing_forms).lower()} "
+        f"missing_ext={str(classification.missing_ext).lower()} "
+        f"objects_to_get={str(classification.objects_to_get).lower()} "
+        f"objects_to_capture={str(classification.objects_to_capture).lower()} "
+        f"source_files={source_files} duration_seconds={result.duration_seconds:.3f}",
+        flush=True,
+    )
+    for label, value in (
+        ("close_error", close_error),
+        ("rollback_error", rollback_error),
+        ("cleanup_error", cleanup_error),
+    ):
+        if value is not None:
+            print(f"Luna native dump probe {label}={value}", flush=True)
+
+    return int(
+        not (
+            result.succeeded
+            and source_files >= 1
+            and close_error is None
+            and rollback_error is None
+            and cleanup_error is None
+        )
+    )
+
+
+def main() -> int:
+    try:
+        return asyncio.run(_run(_parser().parse_args()))
+    except Exception as exc:  # noqa: BLE001
+        print(f"Luna native dump probe error: class={type(exc).__name__}", flush=True)
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
