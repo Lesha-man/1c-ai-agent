@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Mapping
+import os
+import stat
+from collections.abc import Callable, Mapping
 from contextlib import suppress
 from pathlib import Path
 from threading import Event
@@ -9,8 +11,11 @@ from time import monotonic
 
 from tools.onec import OperationControls
 
+from .._workspace_change_token import file_change_token
+from . import source_search_index as source_index_module
 from .source_search_index import (
     PersistentSourceSearchIndex,
+    SourceIndexRefresh,
     SourceSearchIndexCancelled,
     SourceSearchIndexError,
 )
@@ -28,6 +33,90 @@ _INDEXED_GLOB = "*.{bsl,xml,mdo}"
 _MAX_TOP_LEVEL_UNBOUNDED_REPEATS = 8
 
 
+class _FastInitialSourceSearchIndex(PersistentSourceSearchIndex):
+    """Avoid native per-file ChangeTime opens until a product mutation occurs.
+
+    A fresh/reopened index has no in-process ChangeTime observation to compare against,
+    so the base implementation already treats matching size/mtime as sufficient for
+    persistent-cache reuse. Computing 30k native ChangeTime values in that state is
+    therefore pure overhead. After any explicit product invalidation we restore the
+    native tokens before refresh, preserving the same-size/restored-mtime guard.
+    """
+
+    def __init__(self, source_root: Path, cache_root: Path, source_revision: str) -> None:
+        self._native_change_tokens_required = False
+        super().__init__(source_root, cache_root, source_revision)
+
+    def invalidate(self) -> None:
+        self._native_change_tokens_required = True
+        super().invalidate()
+
+    def refresh(self, *, cancelled: Callable[[], bool] | None = None) -> SourceIndexRefresh:
+        result = super().refresh(cancelled=cancelled)
+        self._native_change_tokens_required = False
+        return result
+
+    def _scan_shape(
+        self,
+        cancelled: Callable[[], bool],
+    ) -> tuple[source_index_module._ShapeFile, ...]:
+        result: list[source_index_module._ShapeFile] = []
+        stack = [self.source_root]
+        while stack:
+            if cancelled():
+                raise SourceSearchIndexCancelled
+            directory = stack.pop()
+            try:
+                directory_info = directory.lstat()
+                entries = sorted(os.scandir(directory), key=lambda item: item.name.casefold())
+            except OSError as exc:
+                raise SourceSearchIndexError("source search index traversal failed") from exc
+            if source_index_module._link_like(directory_info) or not stat.S_ISDIR(
+                directory_info.st_mode
+            ):
+                raise SourceSearchIndexError("source search index contains unsafe directory")
+            child_directories: list[Path] = []
+            for entry in entries:
+                if cancelled():
+                    raise SourceSearchIndexCancelled
+                try:
+                    info = entry.stat(follow_symlinks=False)
+                except OSError as exc:
+                    raise SourceSearchIndexError(
+                        "source search index entry cannot be inspected"
+                    ) from exc
+                if source_index_module._link_like(info):
+                    raise SourceSearchIndexError("source search index contains link/reparse entry")
+                path = Path(entry.path)
+                if stat.S_ISDIR(info.st_mode):
+                    child_directories.append(path)
+                    continue
+                if not stat.S_ISREG(info.st_mode):
+                    raise SourceSearchIndexError("source search index contains non-file entry")
+                if path.suffix.casefold() not in source_index_module._SEARCH_SUFFIXES:
+                    continue
+                try:
+                    change_token = (
+                        file_change_token(path, info) if self._native_change_tokens_required else 0
+                    )
+                except OSError as exc:
+                    raise SourceSearchIndexError(
+                        "source search index entry change generation cannot be inspected"
+                    ) from exc
+                result.append(
+                    source_index_module._ShapeFile(
+                        path=path,
+                        relative=path.relative_to(self.source_root).as_posix(),
+                        size=int(info.st_size),
+                        mtime_ns=int(info.st_mtime_ns),
+                        change_token=change_token,
+                    )
+                )
+            stack.extend(reversed(child_directories))
+        result.sort(key=lambda item: (item.relative.casefold(), item.relative))
+        return tuple(result)
+
+
 class IndexedSourceMcpTransport:
     """Preserve the audited MCP transport contract while accelerating files_search."""
 
@@ -40,7 +129,7 @@ class IndexedSourceMcpTransport:
         source_revision: str,
     ) -> None:
         self._delegate = delegate
-        self._index = PersistentSourceSearchIndex(source_root, cache_root, source_revision)
+        self._index = _FastInitialSourceSearchIndex(source_root, cache_root, source_revision)
         self._source_root = self._index.source_root
 
     def invalidate_source_search(self) -> None:

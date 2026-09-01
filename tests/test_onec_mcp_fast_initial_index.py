@@ -1,0 +1,102 @@
+from __future__ import annotations
+
+import os
+import time
+from collections.abc import Mapping
+from pathlib import Path
+
+import pytest
+
+from integrations.onec_mcp import OneCMcpSettings, OneCMcpTools
+from integrations.onec_mcp import indexed_transport as indexed_transport_module
+from integrations.onec_mcp import metadata_adapter as metadata_adapter_module
+from integrations.onec_mcp import safe_adapter as safe_adapter_module
+from integrations.onec_mcp.transport import McpServerSpec, NativeReply, NativeTool
+from tools.onec import OperationControls, OperationStatus
+
+
+class _NoSearchTransport:
+    async def list_tools(
+        self,
+        spec: McpServerSpec,
+        controls: OperationControls,
+    ) -> frozenset[NativeTool]:
+        del spec, controls
+        raise AssertionError("indexed source search must not start MCP")
+
+    async def call(
+        self,
+        spec: McpServerSpec,
+        tool: NativeTool,
+        arguments: Mapping[str, object],
+        controls: OperationControls,
+    ) -> NativeReply:
+        del spec, tool, arguments, controls
+        raise AssertionError("indexed source search must not call MCP")
+
+    async def close(self) -> None:
+        return None
+
+
+@pytest.mark.asyncio
+async def test_reopened_product_index_skips_native_tokens_until_mutation(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    source = tmp_path / "source"
+    source.mkdir()
+    module = source / "CommonModules" / "Shared" / "Ext" / "Module.bsl"
+    module.parent.mkdir(parents=True)
+    module.write_text("// OldNeedle\n", encoding="utf-8")
+
+    monkeypatch.setattr(metadata_adapter_module, "SdkStdioTransport", _NoSearchTransport)
+    monkeypatch.setattr(
+        metadata_adapter_module,
+        "_source_index_root",
+        lambda: tmp_path / "index-temp",
+    )
+    monkeypatch.setattr(safe_adapter_module, "_runtime_materialization_reason", lambda _root: None)
+    evidence = tmp_path / "evidence" / "mcp"
+    evidence.mkdir(parents=True)
+    tools = OneCMcpTools(
+        OneCMcpSettings(
+            upstream_root=tmp_path / "mcp",
+            python_executable=tmp_path / "python.exe",
+            source_root=source,
+            workspace_root=source,
+            evidence_root=evidence,
+        ),
+        source_revision="d" * 64,
+    )
+    vars(tools)["_materialization_reason"] = None
+
+    original_change_token = indexed_transport_module.file_change_token
+
+    def unexpected_change_token(_path: Path, _info: os.stat_result) -> int:
+        raise AssertionError("fresh indexed search must not open every file for ChangeTime")
+
+    monkeypatch.setattr(indexed_transport_module, "file_change_token", unexpected_change_token)
+    first = await tools.search_code("OldNeedle")
+    assert first.status is OperationStatus.SUCCEEDED
+    assert first.value is not None
+    assert len(first.value) == 1
+
+    before = module.stat()
+    time.sleep(0.02)
+    module.write_text("// NewNeedle\n", encoding="utf-8")
+    os.utime(module, ns=(before.st_atime_ns, before.st_mtime_ns))
+    after = module.stat()
+    assert after.st_size == before.st_size
+    assert after.st_mtime_ns == before.st_mtime_ns
+
+    stale = await tools.search_code("NewNeedle")
+    assert stale.status is OperationStatus.SUCCEEDED
+    assert stale.value == ()
+
+    monkeypatch.setattr(indexed_transport_module, "file_change_token", original_change_token)
+    tools.invalidate_source_search()
+    refreshed = await tools.search_code("NewNeedle")
+    assert refreshed.status is OperationStatus.SUCCEEDED
+    assert refreshed.value is not None
+    assert len(refreshed.value) == 1
+    await tools.close()
