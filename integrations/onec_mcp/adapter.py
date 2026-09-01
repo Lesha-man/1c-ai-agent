@@ -88,6 +88,12 @@ _NATIVE_ARTIFACT_KEYS = frozenset(
         "storageAccessError",
     }
 )
+_NATIVE_FAILURE_STEP_CODES = {
+    "fix_forms_incomplete": "mcp.native.forms-incomplete",
+    "fix_configuration_ext_incomplete": "mcp.native.configuration-ext-incomplete",
+    "require_storage_for_work": "mcp.native.storage-required",
+    "refuse_dev_merge": "mcp.native.refuse-dev-merge",
+}
 
 
 @dataclass(frozen=True, slots=True)
@@ -738,6 +744,21 @@ def _workspace_relative(root: Path, value: Path) -> SourcePath:
     return SourcePath(relative.as_posix())
 
 
+def _native_failure_diagnostic_code(payload: Mapping[str, object]) -> str:
+    step = payload.get("step")
+    if isinstance(step, str):
+        mapped = _NATIVE_FAILURE_STEP_CODES.get(step.strip().casefold())
+        if mapped is not None:
+            return mapped
+    if payload.get("storageAccessError"):
+        return "mcp.native.storage-access-error"
+    if payload.get("storageError"):
+        return "mcp.native.storage-error"
+    if payload.get("storageOffline"):
+        return "mcp.native.storage-offline"
+    return "mcp.native.operation-failed"
+
+
 def _require_ok(reply: NativeReply, capability: CapabilityName) -> Mapping[str, object]:
     ok = reply.payload.get("ok")
     if ok is True:
@@ -749,16 +770,19 @@ def _require_ok(reply: NativeReply, capability: CapabilityName) -> Mapping[str, 
     )
     if not isinstance(message, str):
         message = "native operation failed"
+    diagnostic_code = _native_failure_diagnostic_code(reply.payload)
     if capability in {CapabilityName.DUMP_OBJECTS, CapabilityName.LOAD_CHANGES}:
         raise McpTransportError(
             TransportFailureKind.PROTOCOL,
             message[:2048],
             request_started=True,
+            diagnostic_code=diagnostic_code,
         )
     raise McpTransportError(
         TransportFailureKind.PROTOCOL,
         message[:2048],
         request_started=False,
+        diagnostic_code=diagnostic_code,
     )
 
 
@@ -794,7 +818,7 @@ def _transport_failure(
 ) -> OperationResult[Any]:
     diagnostics = (
         Diagnostic.bounded(
-            f"mcp.{exc.kind.value}",
+            exc.diagnostic_code or f"mcp.{exc.kind.value}",
             str(exc),
             exc.stderr_excerpt[-MAX_STDERR_CHARS:],
         ),

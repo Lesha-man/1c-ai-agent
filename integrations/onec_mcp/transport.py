@@ -61,11 +61,13 @@ class McpTransportError(RuntimeError):
         *,
         request_started: bool = False,
         stderr_excerpt: str = "",
+        diagnostic_code: str | None = None,
     ) -> None:
         super().__init__(message)
         self.kind = kind
         self.request_started = request_started
         self.stderr_excerpt = stderr_excerpt[:MAX_STDERR_CHARS]
+        self.diagnostic_code = diagnostic_code
 
 
 @dataclass(frozen=True, slots=True)

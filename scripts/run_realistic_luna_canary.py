@@ -30,7 +30,9 @@ _SOURCE_CF_SHA256_ENV = "ONEC_REALISTIC_CF_SHA256"
 _CATALOG_ROOT = re.compile(r"^Catalogs/(?P<name>[^/]+)\.xml$")
 _GIT_SHA = re.compile(r"^[0-9a-f]{40}$")
 _SAFE_MCP_DIAGNOSTIC_CODE = re.compile(
-    r"\bmcp\.(?:startup|protocol|timeout|cancelled|crash|missing-tool|closed)\b"
+    r"\bmcp\.(?:startup|protocol|timeout|cancelled|crash|missing-tool|closed|"
+    r"native\.(?:forms-incomplete|configuration-ext-incomplete|storage-required|"
+    r"refuse-dev-merge|storage-access-error|storage-error|storage-offline|operation-failed))\b"
 )
 _SAFE_PROVIDER_EXCEPTION_MODULES = frozenset(
     {"anyio", "builtins", "httpcore", "httpx", "openai", "ssl"}

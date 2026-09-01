@@ -264,6 +264,36 @@ async def test_dump_and_load_use_fixed_test_only_native_arguments_and_semantic_e
 
 
 @pytest.mark.asyncio
+async def test_native_dump_failure_preserves_unknown_state_and_exposes_safe_subtype(
+    tmp_path: Path,
+) -> None:
+    settings = _settings(tmp_path, mutation=True)
+    target = ConfigurationTarget("Catalog", "Items")
+    scope = _scope(target)
+    fake = FakeTransport()
+    fake.replies[NativeTool.DUMP_OBJECTS] = NativeReply(
+        {
+            "ok": False,
+            "step": "fix_forms_incomplete",
+            "message": "native dump rejected incomplete forms",
+            "missingForms": ["private/path/that/must/not/be/a/code"],
+        },
+        0.2,
+    )
+    adapter = OneCMcpTools(settings, transport=fake)
+
+    result = await adapter.dump_objects((target,), scope)
+
+    assert result.status is OperationStatus.UNKNOWN
+    assert result.failure is not None
+    assert result.failure.kind is FailureKind.UNKNOWN_STATE
+    assert result.failure.retryability is Retryability.AFTER_RECONCILIATION
+    assert result.failure.mutation_state is MutationState.UNKNOWN
+    assert tuple(item.code for item in result.diagnostics) == ("mcp.native.forms-incomplete",)
+    assert "private/path" not in result.diagnostics[0].code
+
+
+@pytest.mark.asyncio
 async def test_dispatched_mutating_timeout_becomes_unknown_not_safe_retry(
     tmp_path: Path,
 ) -> None:
