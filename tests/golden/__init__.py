@@ -4,22 +4,42 @@ import os
 import sys
 from typing import Any
 
-
 _SEMANTIC_REASON_CLASSES = (
     (("schema version", "plan_id", "plan revision", "task identity"), "plan-identity"),
     (("canonical portable form", "configuration target reference"), "resource-reference"),
     (("unknown evidence", "not linked to its cited discovery evidence"), "provenance"),
-    (("change_class", "mutating resource", "broad/full configuration", "code-only plan", "metadata/form plan"), "scope"),
+    (
+        (
+            "change_class",
+            "mutating resource",
+            "broad/full configuration",
+            "code-only plan",
+            "metadata/form plan",
+        ),
+        "scope",
+    ),
     (("mutates flag", "mutation-effect contract"), "step-effects"),
     (("does not accept resource kind",), "resource-capability"),
     (("verification", "acceptance criterion"), "verification"),
-    (("source-edit plan requires", "platform verification after source edits"), "source-edit-sequence"),
+    (
+        ("source-edit plan requires", "platform verification after source edits"),
+        "source-edit-sequence",
+    ),
     (("native provider/mcp tool",), "native-tool-reference"),
     (("typed metadata", "metadata request"), "metadata-request"),
-    (("step references unknown resources", "step dependencies", "discovery step"), "step-binding"),
+    (
+        ("step references unknown resources", "step dependencies", "discovery step"),
+        "step-binding",
+    ),
     (("required_capabilities", "semantic capability"), "capability-set"),
-    (("planning decision", "non-plan decision", "plan decision requires"), "decision-shape"),
-    (("implementation tautology", "executable repository verification kind"), "criterion-quality"),
+    (
+        ("planning decision", "non-plan decision", "plan decision requires"),
+        "decision-shape",
+    ),
+    (
+        ("implementation tautology", "executable repository verification kind"),
+        "criterion-quality",
+    ),
 )
 
 
@@ -77,7 +97,7 @@ def _install_luna_planner_observer() -> None:
         )
         return result
 
-    Planner.plan = observed  # type: ignore[assignment]
+    Planner.plan = observed  # type: ignore[method-assign]
 
 
 _install_luna_planner_observer()
