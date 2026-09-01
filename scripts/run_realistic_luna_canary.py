@@ -129,13 +129,73 @@ def _wrap_async_method(owner: Any, attribute: str, phase: str) -> None:
     setattr(owner, attribute, observed)
 
 
+def _wrap_discovery_tool(
+    tools: Any,
+    attribute: str,
+    counters: dict[str, int],
+) -> None:
+    original = getattr(tools, attribute)
+
+    async def observed(*args: Any, **kwargs: Any) -> Any:
+        counters[attribute] = counters.get(attribute, 0) + 1
+        call = counters[attribute]
+        started = perf_counter()
+        try:
+            result = await original(*args, **kwargs)
+        except asyncio.CancelledError:
+            print(
+                f"Luna discovery tool: method={attribute} call={call} "
+                f"outcome=cancelled elapsed_seconds={perf_counter() - started:.3f}",
+                flush=True,
+            )
+            raise
+        except Exception:  # noqa: BLE001
+            print(
+                f"Luna discovery tool: method={attribute} call={call} "
+                f"outcome=raised elapsed_seconds={perf_counter() - started:.3f}",
+                flush=True,
+            )
+            raise
+
+        status = getattr(getattr(result, "status", None), "value", "unknown")
+        value = getattr(result, "value", None)
+        items = len(value) if isinstance(value, (list, tuple)) else int(value is not None)
+        print(
+            f"Luna discovery tool: method={attribute} call={call} status={status} "
+            f"items={items} elapsed_seconds={perf_counter() - started:.3f}",
+            flush=True,
+        )
+        return result
+
+    setattr(tools, attribute, observed)
+
+
 def _instrument_phases(session: Any) -> None:
     _wrap_async_method(session.runner, "preflight_resume", "runtime-preflight")
+    _wrap_async_method(session.runner, "_prepare_resume", "runtime-prepare-resume")
+    _wrap_async_method(
+        session.runner,
+        "_persist_read_only_state",
+        "runtime-persist-read-only",
+    )
     discovery = session.runner._discovery
     planner = session.runner._planner
     _wrap_async_method(discovery, "discover", "discovery")
     _wrap_async_method(planner, "plan", "planner")
     _wrap_async_method(planner._model, "invoke", "planner-model-invoke")
+
+    from agent.discovery import engine as discovery_engine
+
+    selected_terms = discovery_engine._selected_search_terms(session.request)
+    print(
+        "Luna discovery request: "
+        f"configured_terms={len(session.request.search_terms)} "
+        f"selected_terms={len(selected_terms)}",
+        flush=True,
+    )
+    counters: dict[str, int] = {}
+    _wrap_discovery_tool(discovery._tools, "search_code", counters)
+    _wrap_discovery_tool(discovery._tools, "read_text", counters)
 
 
 def _select_catalog(source: Any) -> tuple[str, str]:
