@@ -42,6 +42,45 @@ _SEMANTIC_REASON_CLASSES = (
     ),
 )
 
+_METADATA_REASON_DETAILS = (
+    (
+        "metadata change_class requires exactly one typed metadata request",
+        "metadata-request-count",
+    ),
+    ("typed metadata requests require metadata change_class", "metadata-change-class"),
+    (
+        "typed metadata request requires configuration-change mutation class",
+        "metadata-mutation-class",
+    ),
+    (
+        "typed metadata request must exactly match one mutating configuration target",
+        "metadata-target-binding",
+    ),
+    (
+        "typed metadata target must be resolved to durable discovery evidence before execution",
+        "metadata-target-evidence",
+    ),
+    (
+        "typed metadata request requires one exact dump-backed authoring step",
+        "metadata-dump-step",
+    ),
+    (
+        "typed metadata request requires one exact partial-load implementation step",
+        "metadata-partial-load-step",
+    ),
+    (
+        "metadata partial-load step must depend on the dump-backed authoring step",
+        "metadata-load-dependency",
+    ),
+    (
+        "typed metadata request requires designer and database acceptance criteria",
+        "metadata-acceptance-criteria",
+    ),
+    ("metadata plan operation must be repository-owned", "metadata-operation"),
+    ("metadata plan request must be a typed addattributerequest", "metadata-request-type"),
+    ("unsupported metadata plan operation", "metadata-operation"),
+)
+
 
 def _planner_reason_class(reason: object) -> str:
     if not isinstance(reason, str):
@@ -84,6 +123,9 @@ def _planner_reason_detail_class(reason: object) -> str:
         return "provenance-unknown-evidence"
     if "not linked to its cited discovery evidence" in detail:
         return "provenance-unlinked-evidence"
+    for marker, label in _METADATA_REASON_DETAILS:
+        if marker in detail:
+            return label
     return "none"
 
 
