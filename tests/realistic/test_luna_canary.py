@@ -53,7 +53,7 @@ def test_luna_canary_is_one_small_real_metadata_task(tmp_path: Path) -> None:
     assert CANARY_MODEL == "gpt-5.6-luna"
     assert CANARY_REASONING_EFFORT == "low"
     assert CANARY_MAX_MODEL_TURNS == 3
-    assert CANARY_TASK_SECONDS == 420.0
+    assert CANARY_TASK_SECONDS == 900.0
     assert CANARY_MAX_INPUT_TOKENS >= (CANARY_MAX_MODEL_TURNS * CANARY_INPUT_ALLOWANCE_PER_CALL)
     assert CANARY_MAX_OUTPUT_TOKENS >= (CANARY_MAX_MODEL_TURNS * CANARY_OUTPUT_ALLOWANCE_PER_CALL)
     assert CANARY_STRING_LENGTH == 20
