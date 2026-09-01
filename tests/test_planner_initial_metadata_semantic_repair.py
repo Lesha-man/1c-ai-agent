@@ -11,14 +11,7 @@ from agent._planner_types import PlanningDecision
 from agent.planner import Planner
 from agent.state import TaskStatus
 from integrations.llm import ScriptedModel, ScriptedStep
-from tests.test_metadata_planner import (
-    NOW as METADATA_NOW,
-    PlannerMetadataTools,
-    PlannerPlatformTools,
-    _bundle as _metadata_bundle,
-    _payload as _metadata_payload,
-    _state as _metadata_state,
-)
+from tests import test_metadata_planner as metadata_planner
 from tests.test_planner import NOW, _bundle, _plan, _response, _state, _tools
 from tools.metadata import MetadataTools
 from tools.onec import OneCTools
@@ -26,12 +19,12 @@ from tools.onec import OneCTools
 
 @pytest.mark.asyncio
 async def test_initial_metadata_evidence_gets_one_semantic_repair_turn() -> None:
-    state = _metadata_state()
-    invalid = deepcopy(_metadata_payload(state))
+    state = metadata_planner._state()
+    invalid = deepcopy(metadata_planner._payload(state))
     plan = cast(dict[str, object], invalid["plan"])
     resources = cast(list[dict[str, object]], plan["resources"])
     resources[0]["evidence_ids"] = []
-    corrected = _metadata_payload(state)
+    corrected = metadata_planner._payload(state)
     model = ScriptedModel(
         (
             ScriptedStep(response=_response(invalid)),
@@ -41,9 +34,9 @@ async def test_initial_metadata_evidence_gets_one_semantic_repair_turn() -> None
 
     result = await Planner(
         model,
-        cast(OneCTools, PlannerPlatformTools()),
-        metadata_tools=cast(MetadataTools, PlannerMetadataTools()),
-    ).plan(state, _metadata_bundle(state), now=METADATA_NOW)
+        cast(OneCTools, metadata_planner.PlannerPlatformTools()),
+        metadata_tools=cast(MetadataTools, metadata_planner.PlannerMetadataTools()),
+    ).plan(state, metadata_planner._bundle(state), now=metadata_planner.NOW)
 
     assert result.decision is PlanningDecision.PLAN
     assert result.state.status is TaskStatus.EXECUTING
@@ -56,7 +49,7 @@ async def test_initial_metadata_evidence_gets_one_semantic_repair_turn() -> None
         segment for segment in repair_request.segments if segment.segment_id == "planner-policy"
     )
     assert "semantic validator feedback" in policy.content
-    assert "durable discovery evidence" in policy.content
+    assert "mutating resource requires discovery evidence or a discovery step" in policy.content
 
     evidence_contract = json.loads(
         next(
@@ -71,20 +64,57 @@ async def test_initial_metadata_evidence_gets_one_semantic_repair_turn() -> None
 
 
 @pytest.mark.asyncio
+async def test_metadata_capability_set_can_be_repaired_from_initial_evidence() -> None:
+    state = metadata_planner._state()
+    invalid = deepcopy(metadata_planner._payload(state))
+    plan = cast(dict[str, object], invalid["plan"])
+    required = cast(list[str], plan["required_capabilities"])
+    required.remove("update_database")
+    corrected = metadata_planner._payload(state)
+    model = ScriptedModel(
+        (
+            ScriptedStep(response=_response(invalid)),
+            ScriptedStep(response=_response(corrected)),
+        )
+    )
+
+    result = await Planner(
+        model,
+        cast(OneCTools, metadata_planner.PlannerPlatformTools()),
+        metadata_tools=cast(MetadataTools, metadata_planner.PlannerMetadataTools()),
+    ).plan(state, metadata_planner._bundle(state), now=metadata_planner.NOW)
+
+    assert result.decision is PlanningDecision.PLAN
+    assert result.state.status is TaskStatus.EXECUTING
+    assert result.model_turns == 2
+    assert result.follow_up_calls == 0
+    assert len(model.received_requests) == 2
+
+    policy = next(
+        segment
+        for segment in model.received_requests[1].segments
+        if segment.segment_id == "planner-policy"
+    )
+    assert "required_capabilities must exactly match capabilities used by plan steps" in policy.content
+    assert "required_capabilities must contain exactly dump_objects" in policy.content
+    assert "update_database, with no extras or omissions" in policy.content
+
+
+@pytest.mark.asyncio
 async def test_initial_metadata_repair_requires_visible_resource_evidence() -> None:
-    state = _metadata_state()
-    invalid = deepcopy(_metadata_payload(state))
+    state = metadata_planner._state()
+    invalid = deepcopy(metadata_planner._payload(state))
     plan = cast(dict[str, object], invalid["plan"])
     resources = cast(list[dict[str, object]], plan["resources"])
     resources[0]["evidence_ids"] = []
     model = ScriptedModel((ScriptedStep(response=_response(invalid)),))
-    discovery = replace(_metadata_bundle(state), snippets=())
+    discovery = replace(metadata_planner._bundle(state), snippets=())
 
     result = await Planner(
         model,
-        cast(OneCTools, PlannerPlatformTools()),
-        metadata_tools=cast(MetadataTools, PlannerMetadataTools()),
-    ).plan(state, discovery, now=METADATA_NOW)
+        cast(OneCTools, metadata_planner.PlannerPlatformTools()),
+        metadata_tools=cast(MetadataTools, metadata_planner.PlannerMetadataTools()),
+    ).plan(state, discovery, now=metadata_planner.NOW)
 
     assert result.decision is PlanningDecision.BLOCKED
     assert result.state.status is TaskStatus.BLOCKED
