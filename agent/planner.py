@@ -59,13 +59,14 @@ from ._planner_types import (
     VerificationStep,
 )
 from .discovery import DISCOVERY_SCHEMA_VERSION, DiscoveryBundle
+from .resource_limits import graceful_resource_limits_enabled
 from .state import Blocker, BlockerKind, TaskState, TaskStateError, TaskStatus
 
 _DEFAULT_PLANNER_BUDGET = PlannerBudget()
-_MAX_DOCUMENTATION_CALLS = 2
+_MAX_DOCUMENTATION_CALLS = 4
 _MAX_DOCUMENTATION_EVIDENCE_CHARS = 32_768
 _MAX_DOCUMENTATION_SNIPPETS = 8
-_MAX_SEMANTIC_CORRECTIONS = 1
+_MAX_SEMANTIC_CORRECTIONS = 2
 
 
 class Planner:
@@ -120,6 +121,7 @@ class Planner:
         known_documentation_locators: set[str] = set()
         semantic_corrections = 0
         semantic_validation_feedback: str | None = None
+        finalize_reason: str | None = None
         manifest = self._tools.capabilities()
         metadata_manifest = (
             None if self._metadata_tools is None else self._metadata_tools.capabilities()
@@ -182,8 +184,15 @@ class Planner:
             documentation_chars = sum(len(item.content) for item in cached_evidence)
             known_documentation_locators.update(item.canonical_locator for item in cached)
 
+        graceful = graceful_resource_limits_enabled()
         for turn in range(1, self._budget.max_model_turns + 1):
             total_follow_up_calls = source_follow_up_calls + documentation_calls
+            turn_limit_reason = finalize_reason
+            if graceful and turn == self._budget.max_model_turns and turn_limit_reason is None:
+                turn_limit_reason = "planner model-turn budget exhausted before final decision"
+            finalize_only = graceful and (
+                turn_limit_reason is not None or semantic_validation_feedback is not None
+            )
             try:
                 request = build_planner_request(
                     state=planning_state,
@@ -193,6 +202,7 @@ class Planner:
                     turn=turn,
                     budget=self._budget,
                     metadata_manifest=metadata_manifest,
+                    finalize_only=finalize_only,
                 )
                 if semantic_validation_feedback is not None:
                     request = _with_semantic_validation_feedback(
@@ -243,17 +253,46 @@ class Planner:
                         model_turns=turn,
                         follow_up_calls=total_follow_up_calls,
                     )
-                if (
-                    source_follow_up_calls + len(result.tool_calls)
-                    > self._budget.max_follow_up_calls
-                ):
+                if finalize_only:
+                    if graceful and turn_limit_reason is not None:
+                        return self._resource_limit_result(
+                            planning_state,
+                            turn_limit_reason,
+                            now=now,
+                            model_turns=turn,
+                            follow_up_calls=total_follow_up_calls,
+                        )
                     return self._blocked_result(
                         planning_state,
-                        "planner source follow-up call budget exhausted",
+                        "planner final decision turn requested additional follow-up tools",
                         now=now,
                         model_turns=turn,
                         follow_up_calls=total_follow_up_calls,
                     )
+                if (
+                    source_follow_up_calls + len(result.tool_calls)
+                    > self._budget.max_follow_up_calls
+                ):
+                    reason = "planner source follow-up call budget exhausted"
+                    if graceful and turn < self._budget.max_model_turns:
+                        finalize_reason = reason
+                        continue
+                    if graceful:
+                        return self._resource_limit_result(
+                            planning_state,
+                            reason,
+                            now=now,
+                            model_turns=turn,
+                            follow_up_calls=total_follow_up_calls,
+                        )
+                    return self._blocked_result(
+                        planning_state,
+                        reason,
+                        now=now,
+                        model_turns=turn,
+                        follow_up_calls=total_follow_up_calls,
+                    )
+                evidence_budget_exhausted = False
                 for call in result.tool_calls:
                     tool_signature = (call.name, call.arguments_json)
                     if tool_signature in seen_calls or call.call_id in seen_call_ids:
@@ -268,9 +307,22 @@ class Planner:
                     seen_call_ids.add(call.call_id)
                     remaining = self._budget.max_follow_up_evidence_chars - source_follow_up_chars
                     if remaining <= 0:
+                        reason = "planner source follow-up evidence budget exhausted"
+                        if graceful and turn < self._budget.max_model_turns:
+                            finalize_reason = reason
+                            evidence_budget_exhausted = True
+                            break
+                        if graceful:
+                            return self._resource_limit_result(
+                                planning_state,
+                                reason,
+                                now=now,
+                                model_turns=turn,
+                                follow_up_calls=source_follow_up_calls + documentation_calls,
+                            )
                         return self._blocked_result(
                             planning_state,
-                            "planner source follow-up evidence budget exhausted",
+                            reason,
                             now=now,
                             model_turns=turn,
                             follow_up_calls=source_follow_up_calls + documentation_calls,
@@ -303,10 +355,20 @@ class Planner:
                             model_turns=turn,
                             follow_up_calls=source_follow_up_calls + documentation_calls,
                         )
+                if evidence_budget_exhausted:
+                    continue
                 continue
 
             payload = result.structured_output_json
             if payload is None:
+                if graceful and finalize_only and turn_limit_reason is not None:
+                    return self._resource_limit_result(
+                        planning_state,
+                        turn_limit_reason,
+                        now=now,
+                        model_turns=turn,
+                        follow_up_calls=source_follow_up_calls + documentation_calls,
+                    )
                 return self._blocked_result(
                     planning_state,
                     "planner model returned neither plan nor follow-up calls",
@@ -334,6 +396,16 @@ class Planner:
                         model_turns=turn,
                         follow_up_calls=source_follow_up_calls + documentation_calls,
                     )
+                if finalize_only:
+                    reason = turn_limit_reason or "planner official documentation lookup budget exhausted"
+                    if graceful:
+                        return self._resource_limit_result(
+                            planning_state,
+                            reason,
+                            now=now,
+                            model_turns=turn,
+                            follow_up_calls=source_follow_up_calls + documentation_calls,
+                        )
                 if self._documentation is None:
                     return self._documentation_blocked_result(
                         planning_state,
@@ -343,9 +415,21 @@ class Planner:
                         follow_up_calls=source_follow_up_calls + documentation_calls,
                     )
                 if documentation_calls >= _MAX_DOCUMENTATION_CALLS:
+                    reason = "planner official documentation lookup budget exhausted"
+                    if graceful and turn < self._budget.max_model_turns:
+                        finalize_reason = reason
+                        continue
+                    if graceful:
+                        return self._resource_limit_result(
+                            planning_state,
+                            reason,
+                            now=now,
+                            model_turns=turn,
+                            follow_up_calls=source_follow_up_calls + documentation_calls,
+                        )
                     return self._blocked_result(
                         planning_state,
-                        "planner official documentation lookup budget exhausted",
+                        reason,
                         now=now,
                         model_turns=turn,
                         follow_up_calls=source_follow_up_calls + documentation_calls,
@@ -487,11 +571,26 @@ class Planner:
                             discovery,
                             self._budget,
                         )
-                    )
                 ):
                     semantic_corrections += 1
                     semantic_validation_feedback = str(exc)
                     continue
+                if graceful and (
+                    semantic_corrections >= _MAX_SEMANTIC_CORRECTIONS
+                    or turn >= self._budget.max_model_turns
+                ):
+                    limit_reason = (
+                        "planner semantic correction budget exhausted before a valid plan"
+                        if semantic_corrections >= _MAX_SEMANTIC_CORRECTIONS
+                        else "planner model-turn budget exhausted before a valid corrected plan"
+                    )
+                    return self._resource_limit_result(
+                        planning_state,
+                        limit_reason,
+                        now=now,
+                        model_turns=turn,
+                        follow_up_calls=source_follow_up_calls + documentation_calls,
+                    )
                 return self._blocked_result(
                     planning_state,
                     f"planner semantic validation failed: {exc}",
@@ -537,9 +636,18 @@ class Planner:
                 bound_reason(reason),
             )
 
+        reason = "planner model-turn budget exhausted before final decision"
+        if graceful:
+            return self._resource_limit_result(
+                planning_state,
+                reason,
+                now=now,
+                model_turns=self._budget.max_model_turns,
+                follow_up_calls=source_follow_up_calls + documentation_calls,
+            )
         return self._blocked_result(
             planning_state,
-            "planner model-turn budget exhausted before final decision",
+            reason,
             now=now,
             model_turns=self._budget.max_model_turns,
             follow_up_calls=source_follow_up_calls + documentation_calls,
@@ -567,6 +675,30 @@ class Planner:
             model_turns=model_turns,
             follow_up_calls=follow_up_calls,
             model_failure=failure,
+        )
+
+    def _resource_limit_result(
+        self,
+        state: TaskState,
+        reason: str,
+        *,
+        now: str,
+        model_turns: int,
+        follow_up_calls: int,
+    ) -> PlanningResult:
+        bounded = bound_reason(reason)
+        next_state = state.transition(
+            TaskStatus.NEEDS_HUMAN,
+            updated_at=now,
+            blocker=Blocker(BlockerKind.RESOURCE_LIMIT, bounded),
+        )
+        return PlanningResult(
+            PlanningDecision.NEEDS_HUMAN,
+            next_state,
+            None,
+            model_turns,
+            follow_up_calls,
+            bounded,
         )
 
     def _blocked_result(
