@@ -653,6 +653,10 @@ def _with_semantic_validation_feedback(request: ModelRequest, reason: str) -> Mo
         "Return one complete corrected final output now, preserving the task goal, mutation "
         "scope, and existing evidence boundaries. Do not request more tools or documentation. "
         "Only evidence IDs listed in planner-evidence-contract.allowed_evidence may be cited. "
+        "For metadata corrections, required_capabilities must contain exactly dump_objects, "
+        "load_changes, check_configuration, and update_database, with no extras or omissions; "
+        "implementation uses dump_objects then load_changes, Designer verification uses "
+        "check_configuration, and database verification uses update_database. "
         f"validator_feedback={payload}"
     )
     segments = tuple(
@@ -678,9 +682,18 @@ def _direct_metadata_repair_has_initial_resource_evidence(
     plan = decoded.get("plan")
     if not isinstance(plan, dict):
         return False
-    if (
-        plan.get("change_class") != PlanChangeClass.METADATA.value
-        and not plan.get("metadata_requests")
+    if plan.get("change_class") != PlanChangeClass.METADATA.value:
+        return False
+    metadata_requests = plan.get("metadata_requests")
+    if not isinstance(metadata_requests, list) or len(metadata_requests) != 1:
+        return False
+    resources = plan.get("resources")
+    if not isinstance(resources, list):
+        return False
+    if not any(
+        isinstance(resource, dict)
+        and resource.get("kind") == PlannedResourceKind.CONFIGURATION_TARGET.value
+        for resource in resources
     ):
         return False
     return any(
