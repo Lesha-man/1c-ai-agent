@@ -168,7 +168,9 @@ def _safe_exception_class_chain(exc: BaseException) -> str:
         seen.add(id(current))
         root_module = type(current).__module__.split(".", 1)[0]
         result.append(
-            type(current).__name__ if root_module in _SAFE_PROVIDER_EXCEPTION_MODULES else "OtherError"
+            type(current).__name__
+            if root_module in _SAFE_PROVIDER_EXCEPTION_MODULES
+            else "OtherError"
         )
         current = current.__cause__ or current.__context__
     return ">".join(result) or "OtherError"
@@ -190,9 +192,7 @@ def _wrap_provider_transport(model: Any) -> None:
             status = getattr(exc, "status_code", None)
             safe_status = (
                 status
-                if isinstance(status, int)
-                and not isinstance(status, bool)
-                and 100 <= status <= 599
+                if isinstance(status, int) and not isinstance(status, bool) and 100 <= status <= 599
                 else "none"
             )
             request_id = getattr(exc, "request_id", None)
