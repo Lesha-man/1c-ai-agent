@@ -25,6 +25,14 @@ _TOOL_ERROR_STEP = re.compile(
     r"require_storage_for_work|refuse_dev_merge)(?:$|[;| ])",
     re.IGNORECASE,
 )
+_TOOL_ERROR_EXCEPTION_CODES = (
+    ("FileNotFoundError", "mcp.native.exception-file-not-found"),
+    ("PermissionError", "mcp.native.exception-permission"),
+    ("TimeoutExpired", "mcp.native.exception-timeout"),
+    ("UnicodeError", "mcp.native.exception-unicode"),
+    ("OSError", "mcp.native.exception-os"),
+    ("ValueError", "mcp.native.exception-value"),
+)
 _TOOL_ERROR_STEP_CODES = {
     "fix_forms_incomplete": "mcp.native.forms-incomplete",
     "fix_configuration_ext_incomplete": "mcp.native.configuration-ext-incomplete",
@@ -552,9 +560,12 @@ def _tool_error_diagnostic_code(raw: str) -> str | None:
                 if code is not None:
                     return code
     match = _TOOL_ERROR_STEP.search(raw)
-    if match is None:
-        return None
-    return _TOOL_ERROR_STEP_CODES[match.group(1).casefold()]
+    if match is not None:
+        return _TOOL_ERROR_STEP_CODES[match.group(1).casefold()]
+    for signature, code in _TOOL_ERROR_EXCEPTION_CODES:
+        if signature in raw:
+            return code
+    return None
 
 
 def _extract_text_result(result: object, max_chars: int) -> str:

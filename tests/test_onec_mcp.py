@@ -385,3 +385,7 @@ def test_tool_level_error_classifies_only_allowlisted_native_steps() -> None:
         == "mcp.native.storage-required"
     )
     assert _tool_error_diagnostic_code('{"ok":false,"step":"private-secret"}') is None
+    assert (
+        _tool_error_diagnostic_code("Error executing tool: TimeoutExpired")
+        == "mcp.native.exception-timeout"
+    )

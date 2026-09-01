@@ -43,6 +43,12 @@ _SAFE_MCP_CODES = frozenset(
         "mcp.native.storage-error",
         "mcp.native.storage-offline",
         "mcp.native.operation-failed",
+        "mcp.native.exception-file-not-found",
+        "mcp.native.exception-permission",
+        "mcp.native.exception-timeout",
+        "mcp.native.exception-unicode",
+        "mcp.native.exception-os",
+        "mcp.native.exception-value",
     }
 )
 _STEP = re.compile(r"(?:^|[;| ])step=([A-Za-z0-9_-]{1,64})(?:$|[;| ])")
@@ -191,13 +197,13 @@ async def _run(args: argparse.Namespace) -> int:
     finally:
         if session is not None:
             try:
-                await session.close()
-            except Exception as exc:  # noqa: BLE001
-                close_error = type(exc).__name__
-            try:
                 await asyncio.to_thread(session.workspace.rollback_task)
             except Exception as exc:  # noqa: BLE001
                 rollback_error = type(exc).__name__
+            try:
+                await session.close()
+            except Exception as exc:  # noqa: BLE001
+                close_error = type(exc).__name__
             try:
                 if session.environment.settings.run_root.exists():
                     session.environment.cleanup()

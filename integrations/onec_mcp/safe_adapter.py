@@ -51,6 +51,12 @@ _SAFE_TRANSPORT_DIAGNOSTIC_CODES = frozenset(
         "mcp.native.configuration-ext-incomplete",
         "mcp.native.storage-required",
         "mcp.native.refuse-dev-merge",
+        "mcp.native.exception-file-not-found",
+        "mcp.native.exception-permission",
+        "mcp.native.exception-timeout",
+        "mcp.native.exception-unicode",
+        "mcp.native.exception-os",
+        "mcp.native.exception-value",
     }
 )
 T = TypeVar("T")
@@ -119,9 +125,7 @@ def _sanitized_transport_error(exc: McpTransportError) -> McpTransportError:
         request_started=exc.request_started,
         stderr_excerpt="",
         diagnostic_code=(
-            exc.diagnostic_code
-            if exc.diagnostic_code in _SAFE_TRANSPORT_DIAGNOSTIC_CODES
-            else None
+            exc.diagnostic_code if exc.diagnostic_code in _SAFE_TRANSPORT_DIAGNOSTIC_CODES else None
         ),
     )
 
