@@ -68,6 +68,8 @@ async def test_resource_bound_semantic_failure_gets_one_repair_turn() -> None:
     )
     assert "semantic validator feedback" in policy.content
     assert "Enterprise" in policy.content
+    assert "resources[].evidence_ids" in policy.content
+    assert "omit discovery_step_id entirely" in policy.content
 
     evidence_contract = json.loads(
         next(
