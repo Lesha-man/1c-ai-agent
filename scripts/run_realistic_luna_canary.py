@@ -313,7 +313,27 @@ def _instrument_phases(session: Any, provider_counters: dict[str, int]) -> None:
     _wrap_discovery_tool(discovery._tools, "read_text", counters)
 
 
+def _catalog_complexity(source: Any, name: str) -> tuple[bool, int, int]:
+    files = getattr(source, "files", ())
+    root = f"Catalogs/{name}.xml"
+    folder = f"Catalogs/{name}/"
+    selected = tuple(
+        entry
+        for entry in files
+        if entry.relative == root or entry.relative.startswith(folder)
+    )
+    has_managed_forms = any(
+        entry.relative.startswith(f"{folder}Forms/") for entry in selected
+    )
+    return (
+        has_managed_forms,
+        len(selected),
+        sum(int(getattr(entry, "size", 0)) for entry in selected),
+    )
+
+
 def _select_catalog(source: Any) -> tuple[str, str]:
+    candidates: list[tuple[int, int, str, str, str]] = []
     for entry in source.metadata:
         match = _CATALOG_ROOT.fullmatch(entry.relative)
         if match is None:
@@ -324,8 +344,15 @@ def _select_catalog(source: Any) -> tuple[str, str]:
             continue
         if CANARY_ATTRIBUTE.casefold() in text.casefold():
             continue
-        return match.group("name"), entry.relative
-    raise ValueError("owner CF does not expose a clean Catalog target for the Luna canary")
+        name = match.group("name")
+        has_managed_forms, file_count, total_size = _catalog_complexity(source, name)
+        if has_managed_forms:
+            continue
+        candidates.append((file_count, total_size, name.casefold(), name, entry.relative))
+    if candidates:
+        _, _, _, name, path = min(candidates)
+        return name, path
+    raise ValueError("owner CF does not expose a simple form-free Catalog target for the Luna canary")
 
 
 def _goal(catalog_name: str) -> str:
