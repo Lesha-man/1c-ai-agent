@@ -276,6 +276,8 @@ class CopyOnWriteFilesystemWorkspace(ResumableFilesystemWorkspace):
         self._persist_generation(snapshot, shape, state[1])
         self._prepared_paths(snapshot).clear()
         self._prepared_roots(snapshot).clear()
+        self._known_snapshots.pop(snapshot.snapshot_id, None)
+        self._known_snapshots[snapshot.snapshot_id] = snapshot
 
     def _persist_generation(
         self,
