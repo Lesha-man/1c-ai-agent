@@ -195,7 +195,7 @@ def _selected_search_terms(request: DiscoveryRequest) -> tuple[str, ...]:
             explicit.append(term)
         elif _has_code_signal(term):
             code_like.append(term)
-    selected = tuple((*explicit, *code_like))
+    selected = (*explicit, *code_like)
     return selected or bounded
 
 
