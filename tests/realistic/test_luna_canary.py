@@ -211,8 +211,18 @@ def test_luna_canary_runs_before_pr68_smoke_and_requires_full_cow_task() -> None
     assert "workflow_call:" in text
     assert "product_sha:" in text
     assert "ref: ${{ inputs.product_sha }}" in text
-    assert "OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}" in text
-    assert "ONEC_PAID_MODEL_BROKER_URL: ''" in text
+    assert "OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}" not in text
+    assert "PAID_PROXY_OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}" in text
+    assert "OPENAI_PROXY_URL: ${{ secrets.OPENAI_PROXY_URL }}" in text
+    assert "PAID_PROXY_OPENAI_MODEL: gpt-5.6-luna" in text
+    assert "PAID_PROXY_OPENAI_REASONING_EFFORT: low" in text
+    assert "ref: ${{ github.event.pull_request.base.sha }}" in text
+    assert "path: .trusted-policy" in text
+    assert ".trusted-policy\\scripts\\ci\\paid_model_budget_proxy.py" in text
+    assert "$env:OPENAI_API_KEY = $brokerToken" in text
+    assert "$env:OPENAI_PROXY_URL = $null" in text
+    assert "$env:ONEC_PAID_MODEL_BROKER_URL = $brokerUrl" in text
+    assert '$env:NO_PROXY = "127.0.0.1,localhost"' in text
     assert "gpt-5.6-luna" in text
     assert 'reasoning_effort = "low"' in text
     assert "max_attempts = 1" in text
