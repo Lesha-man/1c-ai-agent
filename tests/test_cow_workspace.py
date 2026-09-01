@@ -157,11 +157,12 @@ def test_cow_prepared_root_forces_exact_post_dump_snapshot(tmp_path: Path) -> No
         workspace.prepare_mutation_root(WorkspacePath("Catalogs/Items"))
         after_prepare = workspace.create_attempt_snapshot()
 
-        assert after_prepare.by_path()[target_path].sha256 == hashlib.sha256(
-            target.read_bytes()
-        ).hexdigest()
-        assert after_prepare.by_path()[sibling_path].sha256 == baseline.by_path()[
-            sibling_path
-        ].sha256
+        assert (
+            after_prepare.by_path()[target_path].sha256
+            == hashlib.sha256(target.read_bytes()).hexdigest()
+        )
+        assert (
+            after_prepare.by_path()[sibling_path].sha256 == baseline.by_path()[sibling_path].sha256
+        )
     finally:
         workspace.cleanup()
