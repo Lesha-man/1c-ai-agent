@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from collections.abc import Callable
 from dataclasses import replace
 
@@ -19,6 +20,9 @@ from .model import (
 from .resolution import match_sort_key
 
 SourceProvenanceResolver = Callable[[SourcePath], tuple[str, str]]
+
+_QUOTED_IDENTIFIER = re.compile(r"`([^`\r\n]{1,128})`")
+_CODELIKE_TERM = re.compile(r"[A-Za-zА-Яа-яЁё_][A-Za-zА-Яа-яЁё0-9_.]*")
 
 
 class DiscoveryEngine:
@@ -49,7 +53,7 @@ class DiscoveryEngine:
         failures: list[DiscoveryFailure] = []
         accumulators: dict[str, CandidateAccumulator] = {}
 
-        search_terms = request.search_terms[: request.budget.max_search_terms]
+        search_terms = _selected_search_terms(request)
         if len(search_terms) < len(request.search_terms):
             truncation.add("search-term-budget")
 
@@ -171,6 +175,41 @@ class DiscoveryEngine:
             bool(truncation),
             tuple(sorted(truncation)),
         )
+
+
+def _selected_search_terms(request: DiscoveryRequest) -> tuple[str, ...]:
+    bounded = request.search_terms[: request.budget.max_search_terms]
+    quoted = {
+        match.group(1).strip().casefold()
+        for match in _QUOTED_IDENTIFIER.finditer(request.task_goal)
+        if match.group(1).strip()
+    }
+    if not quoted:
+        return bounded
+
+    explicit: list[str] = []
+    code_like: list[str] = []
+    for term in bounded:
+        folded = term.casefold()
+        if folded in quoted:
+            explicit.append(term)
+        elif _has_code_signal(term):
+            code_like.append(term)
+    selected = tuple((*explicit, *code_like))
+    return selected or bounded
+
+
+def _has_code_signal(term: str) -> bool:
+    if _CODELIKE_TERM.fullmatch(term) is None:
+        return False
+    if "." in term or "_" in term or any(char.isdigit() for char in term):
+        return True
+    letters = [char for char in term if char.isalpha()]
+    return bool(
+        letters
+        and any(char.islower() for char in letters)
+        and any(char.isupper() for char in term[1:])
+    )
 
 
 def _dependency_reserve(request: DiscoveryRequest) -> int:

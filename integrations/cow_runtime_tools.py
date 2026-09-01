@@ -43,8 +43,9 @@ class CopyOnWriteProductOneCTools(ProductOneCTools):
         scope: OperationScope,
         controls: OperationControls = DEFAULT_CONTROLS,
     ) -> OperationResult[tuple[SourcePath, ...]]:
-        prepare = getattr(self._workspace, "prepare_mutation_root", None)
-        if callable(prepare):
+        prepare_path = getattr(self._workspace, "prepare_mutation", None)
+        prepare_root = getattr(self._workspace, "prepare_mutation_root", None)
+        if callable(prepare_root):
             started = perf_counter()
             cancellation = controls.cancellation
             if cancellation is not None and cancellation.is_cancelled:
@@ -56,10 +57,11 @@ class CopyOnWriteProductOneCTools(ProductOneCTools):
                     Retryability.NEVER,
                     "workspace COW preparation was cancelled before dump",
                 )
+            paths: list[WorkspacePath] = []
             roots: list[WorkspacePath] = []
             for target in targets:
                 try:
-                    target_roots = _cow_mutation_roots(target)
+                    root_xml, descendants = _cow_mutation_roots(target)
                 except ValueError:
                     return _cow_prepare_failure(
                         scope,
@@ -69,10 +71,25 @@ class CopyOnWriteProductOneCTools(ProductOneCTools):
                         Retryability.NEVER,
                         "workspace COW preparation cannot derive the target object root",
                     )
-                for root in target_roots:
-                    if root not in roots:
-                        roots.append(root)
+                if root_xml not in paths:
+                    paths.append(root_xml)
+                if descendants not in roots:
+                    roots.append(descendants)
             try:
+                for path in paths:
+                    if cancellation is not None and cancellation.is_cancelled:
+                        return _cow_prepare_failure(
+                            scope,
+                            started,
+                            OperationStatus.CANCELLED,
+                            FailureKind.CANCELLED,
+                            Retryability.NEVER,
+                            "workspace COW preparation was cancelled before dump",
+                        )
+                    if callable(prepare_path):
+                        await asyncio.to_thread(prepare_path, path)
+                    else:
+                        await asyncio.to_thread(prepare_root, path)
                 for root in roots:
                     if cancellation is not None and cancellation.is_cancelled:
                         return _cow_prepare_failure(
@@ -83,7 +100,7 @@ class CopyOnWriteProductOneCTools(ProductOneCTools):
                             Retryability.NEVER,
                             "workspace COW preparation was cancelled before dump",
                         )
-                    await asyncio.to_thread(prepare, root)
+                    await asyncio.to_thread(prepare_root, root)
             except WorkspaceError:
                 return _cow_prepare_failure(
                     scope,
