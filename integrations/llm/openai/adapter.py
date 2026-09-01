@@ -256,6 +256,16 @@ def _build_client(api_key: str) -> _AsyncOpenAIClient:
     return cast(_AsyncOpenAIClient, client_type(api_key=api_key, max_retries=0))
 
 
+def _drop_unsupported_openai_schema_keywords(value: object) -> None:
+    if isinstance(value, dict):
+        value.pop("maxProperties", None)
+        for item in value.values():
+            _drop_unsupported_openai_schema_keywords(item)
+    elif isinstance(value, list):
+        for item in value:
+            _drop_unsupported_openai_schema_keywords(item)
+
+
 def _build_request_payload(
     request: ModelRequest,
     settings: OpenAIResponsesSettings,
@@ -277,6 +287,7 @@ def _build_request_payload(
         parameters = tool.arguments.to_json_schema(
             max_expansion_chars=request.budget.max_tool_schema_chars
         )
+        _drop_unsupported_openai_schema_keywords(parameters)
         tools.append(
             {
                 "type": "function",
@@ -321,6 +332,7 @@ def _provider_output_schema(
     provider_schema = schema.to_json_schema(
         max_expansion_chars=request.budget.max_output_schema_chars
     )
+    _drop_unsupported_openai_schema_keywords(provider_schema)
     if schema.type is JsonType.OBJECT:
         return provider_schema, _supports_openai_strict(schema)
     wrapped = {
