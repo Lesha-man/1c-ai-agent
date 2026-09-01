@@ -29,6 +29,20 @@ def _safe_error_body(exc: BaseException) -> Mapping[str, object]:
     return body
 
 
+def _drop_max_properties(value: object) -> int:
+    removed = 0
+    if isinstance(value, dict):
+        if "maxProperties" in value:
+            del value["maxProperties"]
+            removed += 1
+        for item in value.values():
+            removed += _drop_max_properties(item)
+    elif isinstance(value, list):
+        for item in value:
+            removed += _drop_max_properties(item)
+    return removed
+
+
 def _install_luna_bad_request_diagnostic() -> None:
     if os.path.basename(sys.argv[0]).casefold() != "run_realistic_luna_canary.py":
         return
@@ -43,6 +57,8 @@ def _install_luna_bad_request_diagnostic() -> None:
         original_create = responses.create
 
         async def create(*create_args: Any, **create_kwargs: Any) -> Any:
+            removed = _drop_max_properties(create_kwargs)
+            print(f"Luna provider schema probe: dropped_max_properties={removed}", flush=True)
             try:
                 return await original_create(*create_args, **create_kwargs)
             except openai.BadRequestError as exc:
@@ -59,7 +75,7 @@ def _install_luna_bad_request_diagnostic() -> None:
         responses.create = create  # type: ignore[method-assign]
         return client
 
-    openai.AsyncOpenAI = diagnostic_client  # type: ignore[misc]
+    openai.AsyncOpenAI = diagnostic_client  # type: ignore[assignment]
 
 
 _install_luna_bad_request_diagnostic()
