@@ -480,7 +480,14 @@ class Planner:
                 if (
                     semantic_corrections < _MAX_SEMANTIC_CORRECTIONS
                     and turn < self._budget.max_model_turns
-                    and any(item.resource_refs for item in follow_up)
+                    and (
+                        any(item.resource_refs for item in follow_up)
+                        or _direct_metadata_repair_has_initial_resource_evidence(
+                            payload,
+                            discovery,
+                            self._budget,
+                        )
+                    )
                 ):
                     semantic_corrections += 1
                     semantic_validation_feedback = str(exc)
@@ -655,6 +662,31 @@ def _with_semantic_validation_feedback(request: ModelRequest, reason: str) -> Mo
         for segment in request.segments
     )
     return replace(request, segments=segments)
+
+
+def _direct_metadata_repair_has_initial_resource_evidence(
+    payload: str,
+    discovery: DiscoveryBundle,
+    budget: PlannerBudget,
+) -> bool:
+    try:
+        decoded = json.loads(payload)
+    except json.JSONDecodeError:
+        return False
+    if not isinstance(decoded, dict):
+        return False
+    plan = decoded.get("plan")
+    if not isinstance(plan, dict):
+        return False
+    if (
+        plan.get("change_class") != PlanChangeClass.METADATA.value
+        and not plan.get("metadata_requests")
+    ):
+        return False
+    return any(
+        snippet.source_path is not None or snippet.target is not None
+        for snippet in discovery.snippets[: budget.max_initial_evidence_segments]
+    )
 
 
 def _append_documentation_evidence(
