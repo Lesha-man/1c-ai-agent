@@ -26,6 +26,7 @@ from scripts.run_realistic_luna_canary import (
     _wrap_provider_model,
     _wrap_provider_transport,
 )
+from tests.golden import _planner_reason_class
 from tests.realistic.private_tasks import prepare_source
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -53,8 +54,12 @@ def test_luna_canary_is_one_small_real_metadata_task(tmp_path: Path) -> None:
     assert CANARY_REASONING_EFFORT == "low"
     assert CANARY_MAX_MODEL_TURNS == 3
     assert CANARY_TASK_SECONDS == 420.0
-    assert CANARY_MAX_INPUT_TOKENS >= CANARY_MAX_MODEL_TURNS * CANARY_INPUT_ALLOWANCE_PER_CALL
-    assert CANARY_MAX_OUTPUT_TOKENS >= CANARY_MAX_MODEL_TURNS * CANARY_OUTPUT_ALLOWANCE_PER_CALL
+    assert CANARY_MAX_INPUT_TOKENS >= (
+        CANARY_MAX_MODEL_TURNS * CANARY_INPUT_ALLOWANCE_PER_CALL
+    )
+    assert CANARY_MAX_OUTPUT_TOKENS >= (
+        CANARY_MAX_MODEL_TURNS * CANARY_OUTPUT_ALLOWANCE_PER_CALL
+    )
     assert CANARY_STRING_LENGTH == 20
     assert (name, path) == ("Target", "Catalogs/Target.xml")
     assert "справочник `Target`" in goal
@@ -81,6 +86,26 @@ def test_luna_canary_attests_detached_head_without_git_executable(tmp_path: Path
     (git_dir / "HEAD").write_text(commit + "\n", encoding="ascii")
 
     assert _attest_product_commit(commit, repository_root=tmp_path) == commit
+
+
+def test_luna_canary_planner_reason_classifier_is_value_free() -> None:
+    secret = "SENSITIVE-MODEL-VALUE"
+    reason = (
+        "planner semantic validation failed: mutating resource "
+        f"{secret!r} is not linked to its cited discovery evidence"
+    )
+
+    classification = _planner_reason_class(reason)
+
+    assert classification == "semantic-provenance"
+    assert secret not in classification
+    assert _planner_reason_class(
+        "planner semantic validation failed: metadata/form plan cannot be source-edit-only"
+    ) == "semantic-scope"
+    assert _planner_reason_class(
+        "planner semantic validation failed: typed metadata request requires one exact "
+        "partial-load implementation step"
+    ) == "semantic-metadata-request"
 
 
 @pytest.mark.asyncio

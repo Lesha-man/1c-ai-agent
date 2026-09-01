@@ -5,11 +5,28 @@ import sys
 from typing import Any
 
 
+_SEMANTIC_REASON_CLASSES = (
+    (("schema version", "plan_id", "plan revision", "task identity"), "plan-identity"),
+    (("canonical portable form", "configuration target reference"), "resource-reference"),
+    (("unknown evidence", "not linked to its cited discovery evidence"), "provenance"),
+    (("change_class", "mutating resource", "broad/full configuration", "code-only plan", "metadata/form plan"), "scope"),
+    (("mutates flag", "mutation-effect contract"), "step-effects"),
+    (("does not accept resource kind",), "resource-capability"),
+    (("verification", "acceptance criterion"), "verification"),
+    (("source-edit plan requires", "platform verification after source edits"), "source-edit-sequence"),
+    (("native provider/mcp tool",), "native-tool-reference"),
+    (("typed metadata", "metadata request"), "metadata-request"),
+    (("step references unknown resources", "step dependencies", "discovery step"), "step-binding"),
+    (("required_capabilities", "semantic capability"), "capability-set"),
+    (("planning decision", "non-plan decision", "plan decision requires"), "decision-shape"),
+    (("implementation tautology", "executable repository verification kind"), "criterion-quality"),
+)
+
+
 def _planner_reason_class(reason: object) -> str:
     if not isinstance(reason, str):
         return "unknown"
     prefixes = (
-        ("planner semantic validation failed:", "semantic-validation"),
         ("planner state validation failed:", "state-validation"),
         ("planner context/schema budget failed:", "context-schema-budget"),
         ("model ", "model-failure"),
@@ -26,6 +43,13 @@ def _planner_reason_class(reason: object) -> str:
     for prefix, label in prefixes:
         if reason.startswith(prefix):
             return label
+    semantic_prefix = "planner semantic validation failed:"
+    if reason.startswith(semantic_prefix):
+        detail = reason[len(semantic_prefix) :].casefold()
+        for markers, label in _SEMANTIC_REASON_CLASSES:
+            if any(marker in detail for marker in markers):
+                return f"semantic-{label}"
+        return "semantic-other"
     return "model-decision-or-other"
 
 
