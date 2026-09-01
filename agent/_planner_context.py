@@ -15,7 +15,13 @@ from tools.onec import CapabilityName, OneCTools
 from ._planner_identity import expected_plan_id
 from ._planner_schema import planner_output_schema
 from ._planner_types import PlannerBudget
-from .discovery import DiscoveryBundle, DiscoveryProvenance, DiscoverySourceKind
+from .discovery import (
+    DiscoveryBundle,
+    DiscoveryProvenance,
+    DiscoverySnippet,
+    DiscoverySourceKind,
+    resolve_source_resource,
+)
 from .state import TaskState
 
 _READ_ONLY_FOLLOW_UPS = frozenset(
@@ -32,7 +38,7 @@ Official 1C documentation is a separate read-only evidence channel. If a plannin
 Never invent objects, paths, native provider/MCP names, or unsupported capabilities.
 For every final plan, copy identity fields literally from task-state: use schema_version=1, plan_id=task-state.expected_plan_id, revision=task-state.next_plan_revision, task_id=task-state.task_id, and task_goal=task-state.goal. Never infer, recompute, rewrite, translate, normalize, or summarize these identity values.
 Every mutating resource needs matching durable discovery provenance; do not defer metadata target discovery to execution.
-In every final plan, provenance_ids and resource evidence_ids may contain only exact evidence_id values explicitly visible in included discovery evidence or exact follow-up segment IDs returned after a read-only tool call. Never invent, rename, summarize, or derive evidence IDs. Each mutating resource must cite at least one visible evidence item whose target or resource reference resolves to that same resource; evidence that merely mentions a name in free text does not authorize mutation.
+In every final plan, provenance_ids and resource evidence_ids may contain only exact evidence_id values listed in planner-evidence-contract.allowed_evidence. Copy those evidence_id values verbatim; never use context segment names, tool call IDs, paths, targets, summaries, or derived names as evidence IDs. Each mutating resource must cite at least one allowed evidence item whose resource_refs contains that exact resource reference (or its supported parent reference for managed-form evidence); evidence that merely mentions a name in free text does not authorize mutation.
 When discovery identifies a strong metadata target but a structural fact required for the plan is missing, request inspect_metadata before deciding. Treat normalized inspection as read-only evidence only: it cannot authorize mutation or broaden authoring scope. If a critical structural fact remains missing, unsupported, ambiguous, or truncated after bounded inspection, do not invent it; use needs-human or unsupported as appropriate.
 Metadata authoring may use only operations declared in the metadata-capabilities context and must encode a typed metadata_requests entry in the plan.
 For a non-form structural metadata plan, use change_class=metadata and expected_mutation=configuration-change; encode exactly one mutating configuration-target matching the typed metadata request; use one dump_objects authoring step followed by a dependent partial load_changes step for the same target; make required_capabilities exactly match the semantic capabilities used by implementation and verification; and include required Designer and database acceptance criteria verified with check_configuration and update_database. Never use generic write_text for typed metadata authoring.
@@ -41,7 +47,7 @@ For the supported managed-form slice, encode the mutating resource as <type>.<ob
 A form plan must use one dump-backed semantic authoring step followed by one dependent partial load_changes step; never use generic write_text for Form.xml and never pre-authorize update_database because actual-diff policy decides it.
 The initial form slice supports Catalog/Document managed forms and one root-level InputField bound to an existing metadata attribute; if the requested form operation is broader, use unsupported rather than inventing an encoding.
 Acceptance criteria must describe observable user/business outcomes and executable verification.
-Discovery context may be bounded or truncated; treat discovery-bounds as authoritative and never cite omitted evidence.
+Discovery context may be bounded or truncated; treat discovery-bounds and planner-evidence-contract as authoritative and never cite omitted evidence.
 Return exactly the requested structured output. If evidence is ambiguous or missing, use needs-human; if a required capability is unavailable, use unsupported.
 """
 
@@ -181,6 +187,14 @@ def build_planner_request(
         )
         for item in follow_up
     )
+    segments.append(
+        ContextSegment(
+            "planner-evidence-contract",
+            ContextSegmentKind.TOOL_EVIDENCE,
+            _evidence_contract_context(visible_snippets, follow_up),
+            "repository planner evidence allowlist",
+        )
+    )
 
     schemas = tuple(
         schema
@@ -202,6 +216,41 @@ def visible_initial_evidence_ids(
 ) -> frozenset[str]:
     return frozenset(
         item.snippet_id for item in discovery.snippets[: budget.max_initial_evidence_segments]
+    )
+
+
+def _evidence_contract_context(
+    visible_snippets: tuple[DiscoverySnippet, ...],
+    follow_up: tuple[FollowUpEvidence, ...],
+) -> str:
+    allowed: list[dict[str, object]] = []
+    for snippet in visible_snippets:
+        refs: set[str] = set()
+        if snippet.source_path is not None:
+            refs.add(snippet.source_path.value)
+            _, resolved = resolve_source_resource(snippet.source_path)
+            if resolved is not None:
+                refs.add(resolved.reference)
+        if snippet.target is not None:
+            refs.add(snippet.target.reference)
+        allowed.append(
+            {
+                "evidence_id": snippet.snippet_id,
+                "resource_refs": sorted(refs),
+            }
+        )
+    allowed.extend(
+        {
+            "evidence_id": item.segment_id,
+            "resource_refs": sorted(item.resource_refs),
+        }
+        for item in follow_up
+    )
+    return json.dumps(
+        {"allowed_evidence": allowed},
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
     )
 
 
