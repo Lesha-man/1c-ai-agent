@@ -177,6 +177,12 @@ def _safe_exception_class_chain(exc: BaseException) -> str:
 
 
 def _wrap_provider_transport(model: Any) -> None:
+    pool = getattr(model, "_pool", None)
+    stage = getattr(model, "stage", None)
+    runtime_model = getattr(pool, "runtime_model", None)
+    if stage is not None and callable(runtime_model):
+        model = runtime_model(stage)
+
     try:
         responses = model._client.responses
         original = responses.create

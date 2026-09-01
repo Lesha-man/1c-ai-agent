@@ -151,8 +151,15 @@ async def test_luna_canary_transport_diagnostic_logs_only_safe_shape(
             raise ConnectionError("http://user:secret@private-proxy.example")
 
     responses = Responses()
-    model = SimpleNamespace(_client=SimpleNamespace(responses=responses))
-    _wrap_provider_transport(model)
+    runtime_model = SimpleNamespace(_client=SimpleNamespace(responses=responses))
+
+    class Pool:
+        def runtime_model(self, stage: object) -> object:
+            assert stage == "planner"
+            return runtime_model
+
+    gateway = SimpleNamespace(_pool=Pool(), stage="planner")
+    _wrap_provider_transport(gateway)
 
     with pytest.raises(ConnectionError):
         await responses.create(model="test")
