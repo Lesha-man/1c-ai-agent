@@ -1,12 +1,13 @@
 from __future__ import annotations
 
+import asyncio
 import os
-import time
 from collections.abc import Mapping
 from pathlib import Path
 
 import pytest
 
+from integrations._workspace_change_token import file_change_token as native_file_change_token
 from integrations.onec_mcp import OneCMcpSettings, OneCMcpTools
 from integrations.onec_mcp import indexed_transport as indexed_transport_module
 from integrations.onec_mcp import metadata_adapter as metadata_adapter_module
@@ -55,7 +56,11 @@ async def test_reopened_product_index_skips_native_tokens_until_mutation(
         "_source_index_root",
         lambda: tmp_path / "index-temp",
     )
-    monkeypatch.setattr(safe_adapter_module, "_runtime_materialization_reason", lambda _root: None)
+    monkeypatch.setattr(
+        safe_adapter_module,
+        "_runtime_materialization_reason",
+        lambda _root: None,
+    )
     evidence = tmp_path / "evidence" / "mcp"
     evidence.mkdir(parents=True)
     tools = OneCMcpTools(
@@ -70,19 +75,21 @@ async def test_reopened_product_index_skips_native_tokens_until_mutation(
     )
     vars(tools)["_materialization_reason"] = None
 
-    original_change_token = indexed_transport_module.file_change_token
-
     def unexpected_change_token(_path: Path, _info: os.stat_result) -> int:
         raise AssertionError("fresh indexed search must not open every file for ChangeTime")
 
-    monkeypatch.setattr(indexed_transport_module, "file_change_token", unexpected_change_token)
+    monkeypatch.setattr(
+        indexed_transport_module,
+        "file_change_token",
+        unexpected_change_token,
+    )
     first = await tools.search_code("OldNeedle")
     assert first.status is OperationStatus.SUCCEEDED
     assert first.value is not None
     assert len(first.value) == 1
 
     before = module.stat()
-    time.sleep(0.02)
+    await asyncio.sleep(0.02)
     module.write_text("// NewNeedle\n", encoding="utf-8")
     os.utime(module, ns=(before.st_atime_ns, before.st_mtime_ns))
     after = module.stat()
@@ -93,7 +100,11 @@ async def test_reopened_product_index_skips_native_tokens_until_mutation(
     assert stale.status is OperationStatus.SUCCEEDED
     assert stale.value == ()
 
-    monkeypatch.setattr(indexed_transport_module, "file_change_token", original_change_token)
+    monkeypatch.setattr(
+        indexed_transport_module,
+        "file_change_token",
+        native_file_change_token,
+    )
     tools.invalidate_source_search()
     refreshed = await tools.search_code("NewNeedle")
     assert refreshed.status is OperationStatus.SUCCEEDED

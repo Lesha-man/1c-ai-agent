@@ -14,8 +14,10 @@ from scripts.run_realistic_luna_canary import (
     CANARY_TASK_SECONDS,
     _attest_product_commit,
     _goal,
+    _provider_result_is_confirmed,
     _select_catalog,
     _wrap_async_method,
+    _wrap_provider_model,
 )
 from tests.realistic.private_tasks import prepare_source
 
@@ -90,6 +92,68 @@ async def test_luna_canary_phase_wrapper_observes_without_stopping_execution() -
     assert model.calls == 1
 
 
+def test_luna_canary_requires_provider_request_id_and_positive_usage() -> None:
+    confirmed = SimpleNamespace(
+        failure=None,
+        provider_request_id="req-confirmed",
+        usage=SimpleNamespace(input_tokens=10, output_tokens=2, total_tokens=12),
+    )
+    assert _provider_result_is_confirmed(confirmed)
+
+    assert not _provider_result_is_confirmed(
+        SimpleNamespace(
+            failure=SimpleNamespace(kind=SimpleNamespace(value="authentication")),
+            provider_request_id=None,
+            usage=None,
+        )
+    )
+    assert not _provider_result_is_confirmed(
+        SimpleNamespace(
+            failure=None,
+            provider_request_id=None,
+            usage=SimpleNamespace(input_tokens=10, output_tokens=2, total_tokens=12),
+        )
+    )
+    assert not _provider_result_is_confirmed(
+        SimpleNamespace(
+            failure=None,
+            provider_request_id="req-no-usage",
+            usage=SimpleNamespace(input_tokens=10, output_tokens=0, total_tokens=10),
+        )
+    )
+
+
+@pytest.mark.asyncio
+async def test_luna_canary_counts_only_provider_confirmed_results() -> None:
+    results = iter(
+        (
+            SimpleNamespace(
+                failure=None,
+                provider_request_id="req-confirmed",
+                usage=SimpleNamespace(input_tokens=5, output_tokens=1, total_tokens=6),
+            ),
+            SimpleNamespace(
+                failure=SimpleNamespace(kind=SimpleNamespace(value="authentication")),
+                provider_request_id=None,
+                usage=None,
+            ),
+        )
+    )
+
+    class Model:
+        async def invoke(self) -> object:
+            return next(results)
+
+    counters: dict[str, int] = {}
+    model = Model()
+    _wrap_provider_model(model, counters)
+
+    await model.invoke()
+    await model.invoke()
+
+    assert counters == {"calls": 2, "confirmed": 1}
+
+
 def test_luna_canary_runs_before_pr68_smoke_and_requires_full_cow_task() -> None:
     text = WORKFLOW.read_text(encoding="utf-8")
     smoke = SMOKE_WORKFLOW.read_text(encoding="utf-8")
@@ -108,6 +172,8 @@ def test_luna_canary_runs_before_pr68_smoke_and_requires_full_cow_task() -> None
     assert "smoke-private-cf-source.ps1" in text
     assert "-PreservePreparedRun" in text
     assert "Run focused static and unit checks before model use" in text
+    assert "test_discovery_exact_metadata_anchor.py" in text
+    assert "test_onec_mcp_fast_initial_index.py" in text
     assert "Measure production COW baseline before model use" in text
     assert ".git\\HEAD" in text
     assert "git rev-parse HEAD" not in text
@@ -116,7 +182,15 @@ def test_luna_canary_runs_before_pr68_smoke_and_requires_full_cow_task() -> None
     assert "_materialize_dispatch_workspace" not in script
     assert "workspace_root=source.root" in script
     assert "TaskStatus.COMPLETED" in script
-    for capability in ("dumps >= 1", "loads >= 1", "checks >= 1", "updates >= 1"):
+    assert "provider_request_id" in script
+    assert "1 <= calls <= CANARY_MAX_MODEL_TURNS" in script
+    assert "provider_confirmed == calls" in script
+    for capability in (
+        "dumps >= 1",
+        "loads >= 1",
+        "checks >= 1",
+        "updates >= 1",
+    ):
         assert capability in script
 
     assert "github.event.pull_request.number == 68" in smoke

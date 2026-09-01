@@ -4,7 +4,14 @@ import re
 from collections.abc import Callable
 from dataclasses import replace
 
-from tools.onec import DEFAULT_CONTROLS, OneCTools, OperationControls, OperationStatus, SourcePath
+from tools.onec import (
+    DEFAULT_CONTROLS,
+    OneCTools,
+    OperationControls,
+    OperationStatus,
+    SearchMatch,
+    SourcePath,
+)
 
 from .ambiguity import ambiguity_questions, final_candidates
 from .candidate import CandidateAccumulator, accumulate_search_hit, rank, read_and_expand
@@ -18,6 +25,7 @@ from .model import (
     DiscoverySourceKind,
 )
 from .resolution import match_sort_key
+from .resolution_paths import canonical_metadata_root_paths
 
 SourceProvenanceResolver = Callable[[SourcePath], tuple[str, str]]
 
@@ -57,9 +65,34 @@ class DiscoveryEngine:
         if len(search_terms) < len(request.search_terms):
             truncation.add("search-term-budget")
 
-        budget_hits: set[tuple[str, int, str]] = set()
+        quoted = _quoted_search_terms(request, search_terms)
+        exact_matches: dict[str, tuple[SearchMatch, ...]] = {}
         cancelled = False
+        for term in quoted:
+            matches, cancelled = await self._exact_metadata_matches(term, controls)
+            if cancelled:
+                break
+            if matches:
+                exact_matches[term.casefold()] = matches
+        exact_anchor = bool(exact_matches)
+
+        budget_hits: set[tuple[str, int, str]] = set()
+        quoted_keys = {term.casefold() for term in quoted}
         for term in search_terms:
+            if cancelled:
+                break
+            folded = term.casefold()
+            direct = exact_matches.get(folded)
+            if direct is not None:
+                for match in direct:
+                    accumulate_search_hit(accumulators, term, match)
+                    accumulator = accumulators[match.path.value]
+                    accumulator.reasons.discard(f"search:{term}")
+                    accumulator.reasons.add(f"exact-metadata-root:{term}")
+                continue
+            if exact_anchor and folded in quoted_keys:
+                continue
+
             result = await self._tools.search_code(term, controls)
             if result.status is not OperationStatus.SUCCEEDED or result.value is None:
                 failure_item, cancelled = record_operation_failure(
@@ -176,6 +209,20 @@ class DiscoveryEngine:
             tuple(sorted(truncation)),
         )
 
+    async def _exact_metadata_matches(
+        self,
+        term: str,
+        controls: OperationControls,
+    ) -> tuple[tuple[SearchMatch, ...], bool]:
+        matches: list[SearchMatch] = []
+        for path in canonical_metadata_root_paths(term):
+            result = await self._tools.read_text(path, controls)
+            if result.status is OperationStatus.CANCELLED:
+                return (), True
+            if result.status is OperationStatus.SUCCEEDED and result.value is not None:
+                matches.append(SearchMatch(path, term))
+        return tuple(matches), False
+
 
 def _selected_search_terms(request: DiscoveryRequest) -> tuple[str, ...]:
     bounded = request.search_terms[: request.budget.max_search_terms]
@@ -197,6 +244,18 @@ def _selected_search_terms(request: DiscoveryRequest) -> tuple[str, ...]:
             code_like.append(term)
     selected = (*explicit, *code_like)
     return selected or bounded
+
+
+def _quoted_search_terms(
+    request: DiscoveryRequest,
+    search_terms: tuple[str, ...],
+) -> tuple[str, ...]:
+    quoted = {
+        match.group(1).strip().casefold()
+        for match in _QUOTED_IDENTIFIER.finditer(request.task_goal)
+        if match.group(1).strip()
+    }
+    return tuple(term for term in search_terms if term.casefold() in quoted)
 
 
 def _has_code_signal(term: str) -> bool:

@@ -129,6 +129,48 @@ def _wrap_async_method(owner: Any, attribute: str, phase: str) -> None:
     setattr(owner, attribute, observed)
 
 
+def _provider_result_is_confirmed(result: Any) -> bool:
+    if getattr(result, "failure", None) is not None:
+        return False
+    request_id = getattr(result, "provider_request_id", None)
+    usage = getattr(result, "usage", None)
+    if not isinstance(request_id, str) or not request_id.strip() or usage is None:
+        return False
+    values = (
+        getattr(usage, "input_tokens", None),
+        getattr(usage, "output_tokens", None),
+        getattr(usage, "total_tokens", None),
+    )
+    return all(
+        isinstance(value, int) and not isinstance(value, bool) and value > 0 for value in values
+    )
+
+
+def _wrap_provider_model(model: Any, counters: dict[str, int]) -> None:
+    original = getattr(model, "invoke")
+
+    async def observed(*args: Any, **kwargs: Any) -> Any:
+        result = await original(*args, **kwargs)
+        counters["calls"] = counters.get("calls", 0) + 1
+        confirmed = _provider_result_is_confirmed(result)
+        if confirmed:
+            counters["confirmed"] = counters.get("confirmed", 0) + 1
+        failure = getattr(result, "failure", None)
+        failure_kind = getattr(getattr(failure, "kind", None), "value", "none")
+        request_id = getattr(result, "provider_request_id", None)
+        usage = getattr(result, "usage", None)
+        print(
+            "Luna provider result: "
+            f"call={counters['calls']} confirmed={str(confirmed).lower()} "
+            f"request_id_present={str(isinstance(request_id, str) and bool(request_id.strip())).lower()} "
+            f"usage_present={str(usage is not None).lower()} failure={failure_kind}",
+            flush=True,
+        )
+        return result
+
+    setattr(model, "invoke", observed)
+
+
 def _wrap_discovery_tool(
     tools: Any,
     attribute: str,
@@ -170,7 +212,7 @@ def _wrap_discovery_tool(
     setattr(tools, attribute, observed)
 
 
-def _instrument_phases(session: Any) -> None:
+def _instrument_phases(session: Any, provider_counters: dict[str, int]) -> None:
     _wrap_async_method(session.runner, "preflight_resume", "runtime-preflight")
     _wrap_async_method(session.runner, "_prepare_resume", "runtime-prepare-resume")
     _wrap_async_method(
@@ -182,6 +224,7 @@ def _instrument_phases(session: Any) -> None:
     planner = session.runner._planner
     _wrap_async_method(discovery, "discover", "discovery")
     _wrap_async_method(planner, "plan", "planner")
+    _wrap_provider_model(session.model, provider_counters)
     _wrap_async_method(planner._model, "invoke", "planner-model-invoke")
 
     from agent.discovery import engine as discovery_engine
@@ -289,6 +332,7 @@ async def _run(args: argparse.Namespace) -> int:
         )
     )
     telemetry: SessionTelemetry | None = None
+    provider_counters: dict[str, int] = {}
     result = None
     close_error: str | None = None
     cleanup_error: str | None = None
@@ -308,7 +352,7 @@ async def _run(args: argparse.Namespace) -> int:
 
         with activate_paid_budget(ledger, CANARY_TASK_ID):
             telemetry = instrument_local_session(session)
-            _instrument_phases(session)
+            _instrument_phases(session, provider_counters)
             started = _phase_started("runtime-session")
             try:
                 async with asyncio.timeout(_remaining(deadline, "runtime session")):
@@ -330,6 +374,8 @@ async def _run(args: argparse.Namespace) -> int:
         raise RuntimeError("Luna canary runtime did not expose a completed run result")
 
     calls = ledger.dispatched_calls
+    provider_calls = provider_counters.get("calls", 0)
+    provider_confirmed = provider_counters.get("confirmed", 0)
     dumps = telemetry.tools.count(CapabilityName.DUMP_OBJECTS)
     loads = telemetry.tools.count(CapabilityName.LOAD_CHANGES)
     checks = telemetry.tools.count(CapabilityName.CHECK_CONFIGURATION)
@@ -339,7 +385,9 @@ async def _run(args: argparse.Namespace) -> int:
         "Luna canary result: "
         f"terminal={result.state.status.value} "
         f"runtime_blocked={str(result.runtime_blocked).lower()} "
-        f"model_calls={calls} planner_turns={telemetry.planner_model_turns} "
+        f"model_calls={calls} provider_calls={provider_calls} "
+        f"provider_confirmed={provider_confirmed} "
+        f"planner_turns={telemetry.planner_model_turns} "
         f"model_turns={telemetry.model.turns} dumps={dumps} loads={loads} "
         f"checks={checks} updates={updates} wall_seconds={wall:.3f}",
         flush=True,
@@ -354,7 +402,9 @@ async def _run(args: argparse.Namespace) -> int:
     succeeded = (
         result.state.status is TaskStatus.COMPLETED
         and not result.runtime_blocked
-        and calls == CANARY_MAX_MODEL_TURNS
+        and 1 <= calls <= CANARY_MAX_MODEL_TURNS
+        and provider_calls == calls
+        and provider_confirmed == calls
         and dumps >= 1
         and loads >= 1
         and checks >= 1
