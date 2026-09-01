@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import asyncio
+import tempfile
 from collections.abc import Mapping
 from datetime import datetime
+from pathlib import Path
 from time import perf_counter
 
 from integrations.metadata_inspection import inspect_metadata_source
@@ -33,7 +35,9 @@ from tools.onec import (
 
 from .adapter import OneCMcpSettings
 from .hardened_adapter import OneCMcpTools as _HardenedOneCMcpTools
-from .transport import McpTransport
+from .hardening_paths import runtime_materialization_reason
+from .indexed_transport import IndexedSourceMcpTransport
+from .transport import McpTransport, SdkStdioTransport
 
 
 class OneCMcpTools(_HardenedOneCMcpTools):
@@ -52,8 +56,36 @@ class OneCMcpTools(_HardenedOneCMcpTools):
             raise ValueError("metadata inspection source revision must not be empty")
         if len(revision) > MAX_SOURCE_REVISION_CHARS:
             raise ValueError("metadata inspection source revision exceeds the contract bound")
-        super().__init__(settings, transport=transport, environ=environ)
+        owns_transport = transport is None
+        effective_transport = transport
+        if effective_transport is None:
+            effective_transport = IndexedSourceMcpTransport(
+                SdkStdioTransport(),
+                source_root=settings.source_root,
+                cache_root=_source_index_root(),
+                source_revision=revision,
+            )
+        self._source_search_transport = (
+            effective_transport
+            if isinstance(effective_transport, IndexedSourceMcpTransport)
+            else None
+        )
+        super().__init__(settings, transport=effective_transport, environ=environ)
+        if owns_transport:
+            # The indexed transport is still repository-owned production transport.
+            # Preserve the hardened adapter's exact executable-materialization and
+            # disposable-database trust boundaries instead of treating it like an
+            # externally supplied test transport.
+            self._require_database_for_mutation = True
+            self._validate_runtime = True
+            reason = runtime_materialization_reason(settings.upstream_root)
+            if reason is not None:
+                self._materialization_reason = reason
         self._metadata_source_revision = revision
+
+    def invalidate_source_search(self) -> None:
+        if self._source_search_transport is not None:
+            self._source_search_transport.invalidate_source_search()
 
     def capabilities(self) -> CapabilityManifest:
         base = super().capabilities()
@@ -133,6 +165,13 @@ class OneCMcpTools(_HardenedOneCMcpTools):
             scope,
             value=inspection,
         )
+
+
+def _source_index_root() -> Path:
+    # Search contents are a local performance cache and must never become part of
+    # runtime evidence or benchmark artifacts. The user-private temp directory is
+    # outside those trees; a cache miss merely rebuilds the index.
+    return Path(tempfile.gettempdir()) / "onec-ai-source-index"
 
 
 def _inspection_failure(

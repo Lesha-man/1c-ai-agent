@@ -119,6 +119,96 @@ def bounded_diff(
     )
 
 
+def bounded_snapshot_diff(
+    workspace: _DiffWorkspace,
+    baseline: WorkspaceSnapshot,
+    current: WorkspaceSnapshot,
+    *,
+    context_lines: int,
+    max_patch_chars: int,
+) -> WorkspaceDiff:
+    """Build the same bounded diff from two exact owned snapshots without rescanning source."""
+
+    workspace._ensure_active()
+    if context_lines < 0:
+        raise ValueError("context_lines must not be negative")
+    if max_patch_chars < 1:
+        raise ValueError("max_patch_chars must be positive")
+
+    base = workspace._require_snapshot(baseline)
+    observed = workspace._require_snapshot(current)
+    before = base.by_path()
+    after = observed.by_path()
+    paths = sorted(set(before) | set(after), key=lambda item: item.value)
+
+    stats: list[DiffStat] = []
+    patch_parts: list[str] = []
+    retained_chars = 0
+    truncated = False
+    for path in paths:
+        before_file = before.get(path)
+        current_file = after.get(path)
+        if before_file is not None and current_file is not None:
+            if before_file.sha256 == current_file.sha256:
+                continue
+            kind = ChangeKind.MODIFIED
+            before_bytes = workspace._read_blob(before_file.sha256, path)
+            after_bytes = workspace._read_blob(current_file.sha256, path)
+            before_size = before_file.size
+            after_size = current_file.size
+        elif before_file is not None:
+            kind = ChangeKind.DELETED
+            before_bytes = workspace._read_blob(before_file.sha256, path)
+            after_bytes = b""
+            before_size = before_file.size
+            after_size = 0
+        else:
+            assert current_file is not None
+            kind = ChangeKind.ADDED
+            before_bytes = b""
+            after_bytes = workspace._read_blob(current_file.sha256, path)
+            before_size = 0
+            after_size = current_file.size
+
+        remaining = max(0, max_patch_chars - retained_chars)
+        patch, added, removed, patch_truncated = _bounded_file_patch(
+            workspace,
+            path,
+            kind,
+            before_bytes,
+            after_bytes,
+            context_lines,
+            remaining,
+        )
+        if patch:
+            patch_parts.append(patch)
+            retained_chars += len(patch)
+        truncated = truncated or patch_truncated
+        stats.append(
+            DiffStat(
+                path=path,
+                kind=kind,
+                added_lines=added,
+                removed_lines=removed,
+                before_size=before_size,
+                after_size=after_size,
+            )
+        )
+
+    full_patch = "".join(patch_parts)
+    if truncated:
+        marker = _PATCH_TRUNCATION_MARKER[:max_patch_chars]
+        keep = max_patch_chars - len(marker)
+        full_patch = full_patch[:keep] + marker
+
+    return WorkspaceDiff(
+        base_snapshot=base.snapshot_id,
+        stats=tuple(stats),
+        patch=full_patch,
+        truncated=truncated,
+    )
+
+
 def _bounded_file_patch(
     workspace: _DiffWorkspace,
     path: WorkspacePath,

@@ -78,6 +78,7 @@ class RepairOrchestrator(_RepairStopMixin):
         max_repair_model_turns: int = _MAX_REPAIR_MODEL_TURNS,
         max_loop_seconds: float = _MAX_LOOP_SECONDS,
         disposable_fixture_reconciler: DisposableFixtureReconciler | None = None,
+        source_search_invalidator: Callable[[], None] | None = None,
     ) -> None:
         if max_repair_model_turns < 1:
             raise ValueError("max_repair_model_turns must be positive")
@@ -98,6 +99,7 @@ class RepairOrchestrator(_RepairStopMixin):
         self._max_repair_model_turns = max_repair_model_turns
         self._max_loop_seconds = max_loop_seconds
         self._disposable_fixture_reconciler = disposable_fixture_reconciler
+        self._source_search_invalidator = source_search_invalidator
 
     async def run(
         self,
@@ -189,33 +191,37 @@ class RepairOrchestrator(_RepairStopMixin):
 
                 attempt_id = f"{working.task_id}-attempt-{len(working.attempts) + 1}"
                 phase = "execution"
-                if metadata_plan:
-                    assert self._metadata_executor is not None
-                    execution = await self._metadata_executor.execute(
-                        working,
-                        plan,
-                        attempt_id=attempt_id,
-                        now=now(),
-                        controls=controls,
-                    )
-                elif form_plan:
-                    assert self._form_executor is not None
-                    execution = await self._form_executor.execute(
-                        working,
-                        plan,
-                        attempt_id=attempt_id,
-                        now=now(),
-                        controls=controls,
-                    )
-                else:
-                    execution = await self._executor.execute(
-                        working,
-                        plan,
-                        next_edits,
-                        attempt_id=attempt_id,
-                        now=now(),
-                        controls=controls,
-                    )
+                try:
+                    if metadata_plan:
+                        assert self._metadata_executor is not None
+                        execution = await self._metadata_executor.execute(
+                            working,
+                            plan,
+                            attempt_id=attempt_id,
+                            now=now(),
+                            controls=controls,
+                        )
+                    elif form_plan:
+                        assert self._form_executor is not None
+                        execution = await self._form_executor.execute(
+                            working,
+                            plan,
+                            attempt_id=attempt_id,
+                            now=now(),
+                            controls=controls,
+                        )
+                    else:
+                        execution = await self._executor.execute(
+                            working,
+                            plan,
+                            next_edits,
+                            attempt_id=attempt_id,
+                            now=now(),
+                            controls=controls,
+                        )
+                finally:
+                    if self._source_search_invalidator is not None:
+                        self._source_search_invalidator()
                 phase = "post-execution"
                 working = execution.state
                 if execution.decision is ExecutionDecision.CANCELLED:
