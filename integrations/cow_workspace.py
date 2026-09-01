@@ -473,8 +473,16 @@ class CopyOnWriteFilesystemWorkspace(ResumableFilesystemWorkspace):
 
 
 def _identity(info: os.stat_result) -> _Generation:
-    change = int(info.st_mtime_ns if os.name == "nt" else info.st_ctime_ns)
-    return int(info.st_size), int(info.st_mtime_ns), change, int(info.st_dev), int(info.st_ino)
+    if os.name == "nt":
+        value = int(info.st_mtime_ns)
+        return int(info.st_size), value, value, 0, 0
+    return (
+        int(info.st_size),
+        int(info.st_mtime_ns),
+        int(info.st_ctime_ns),
+        int(info.st_dev),
+        int(info.st_ino),
+    )
 
 
 def _ordered(shape: _Shape) -> list[tuple[WorkspacePath, _Generation]]:
