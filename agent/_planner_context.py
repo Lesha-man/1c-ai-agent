@@ -22,6 +22,7 @@ from .discovery import (
     DiscoverySourceKind,
     resolve_source_resource,
 )
+from .resource_limits import graceful_resource_limits_enabled
 from .state import TaskState
 
 _READ_ONLY_FOLLOW_UPS = frozenset(
@@ -50,6 +51,11 @@ The initial form slice supports Catalog/Document managed forms and one root-leve
 Acceptance criteria must describe observable user/business outcomes and executable verification.
 Discovery context may be bounded or truncated; treat discovery-bounds and planner-evidence-contract as authoritative and never cite omitted evidence.
 Return exactly the requested structured output. If evidence is ambiguous or missing, use needs-human; if a required capability is unavailable, use unsupported.
+"""
+_RESOURCE_BOUNDARY_POLICY = """The current planning resource budget has reached its final usable boundary.
+Do not request any more source tools or official documentation. Use only the evidence already visible in this request.
+Return the best valid final decision now: an executable plan when current evidence safely supports one, needs-human when evidence remains materially ambiguous or insufficient, or unsupported when a required capability is unavailable.
+Never weaken validation, invent missing evidence, or broaden mutation scope merely to avoid a non-plan decision.
 """
 
 
@@ -197,10 +203,25 @@ def build_planner_request(
         )
     )
 
-    schemas = tuple(
-        schema
-        for schema in semantic_tool_schemas(tools.capabilities())
-        if schema.name in _READ_ONLY_FOLLOW_UPS
+    offer_follow_up_tools = _should_offer_follow_up_tools(turn, budget, follow_up)
+    if not offer_follow_up_tools and graceful_resource_limits_enabled():
+        segments.append(
+            ContextSegment(
+                "planner-resource-boundary",
+                ContextSegmentKind.SYSTEM_POLICY,
+                _RESOURCE_BOUNDARY_POLICY,
+                "graceful production resource-limit policy",
+            )
+        )
+
+    schemas = (
+        tuple(
+            schema
+            for schema in semantic_tool_schemas(tools.capabilities())
+            if schema.name in _READ_ONLY_FOLLOW_UPS
+        )
+        if offer_follow_up_tools
+        else ()
     )
     request_id = f"{expected_plan_id(state.task_id, next_revision)}-turn-{turn}"
     return ModelRequest(
@@ -209,6 +230,20 @@ def build_planner_request(
         tools=schemas,
         output_schema=planner_output_schema(),
     )
+
+
+def _should_offer_follow_up_tools(
+    turn: int,
+    budget: PlannerBudget,
+    follow_up: tuple[FollowUpEvidence, ...],
+) -> bool:
+    if not graceful_resource_limits_enabled():
+        return True
+    if turn >= budget.max_model_turns:
+        return False
+    if len(follow_up) >= budget.max_follow_up_calls:
+        return False
+    return sum(len(item.content) for item in follow_up) < budget.max_follow_up_evidence_chars
 
 
 def visible_initial_evidence_ids(

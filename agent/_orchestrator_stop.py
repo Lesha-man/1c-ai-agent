@@ -7,6 +7,7 @@ from tools.workspace import Workspace, WorkspaceError
 
 from ._orchestrator_budget import _stable_id
 from ._orchestrator_types import OrchestrationDecision, OrchestrationResult
+from .resource_limits import graceful_resource_limits_enabled, is_soft_resource_limit_reason
 from .retry import CorrectiveAction, CorrectiveDecision
 from .state import (
     AttemptStatus,
@@ -116,6 +117,24 @@ class _RepairStopMixin:
         report: VerificationReport | None,
         evidence_ids: tuple[str, ...] = (),
     ) -> OrchestrationResult:
+        if (
+            graceful_resource_limits_enabled()
+            and is_soft_resource_limit_reason(reason)
+            and not state.is_terminal
+            and state.status is not TaskStatus.BLOCKED
+        ):
+            yielded = state.transition(
+                TaskStatus.NEEDS_HUMAN,
+                updated_at=now,
+                blocker=Blocker(BlockerKind.RESOURCE_LIMIT, reason[:2048], evidence_ids),
+            )
+            return OrchestrationResult(
+                OrchestrationDecision.NEEDS_HUMAN,
+                yielded,
+                reason,
+                report,
+            )
+
         rollback = await self._rollback_failure_result(
             state, reason, now=now, report=report, evidence_ids=evidence_ids
         )
