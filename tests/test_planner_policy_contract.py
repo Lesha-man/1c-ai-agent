@@ -22,10 +22,10 @@ def test_planner_policy_surfaces_exact_provenance_contract() -> None:
 
     for required in (
         "provenance_ids and resource evidence_ids",
-        "exact evidence_id values",
-        "exact follow-up segment IDs",
-        "Never invent, rename, summarize, or derive evidence IDs",
-        "Each mutating resource must cite at least one visible evidence item",
+        "planner-evidence-contract.allowed_evidence",
+        "Copy those evidence_id values verbatim",
+        "context segment names",
+        "Each mutating resource must cite at least one allowed evidence item",
     ):
         assert required in policy
 
