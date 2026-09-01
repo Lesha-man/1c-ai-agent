@@ -41,9 +41,7 @@ def graceful_resource_limits_enabled() -> bool:
 
 def is_soft_resource_limit_reason(reason: str) -> bool:
     normalized = reason.strip().casefold()
-    return any(
-        normalized.startswith(prefix.casefold()) for prefix in _SOFT_RESOURCE_LIMIT_PREFIXES
-    )
+    return any(normalized.startswith(prefix.casefold()) for prefix in _SOFT_RESOURCE_LIMIT_PREFIXES)
 
 
 @contextmanager
