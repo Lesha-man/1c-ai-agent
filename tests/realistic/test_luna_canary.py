@@ -47,7 +47,7 @@ def test_luna_canary_is_one_small_real_metadata_task(tmp_path: Path) -> None:
 
     assert CANARY_MODEL == "gpt-5.6-luna"
     assert CANARY_REASONING_EFFORT == "low"
-    assert CANARY_MAX_MODEL_TURNS == 2
+    assert CANARY_MAX_MODEL_TURNS == 3
     assert CANARY_TASK_SECONDS == 240.0
     assert CANARY_STRING_LENGTH == 20
     assert (name, path) == ("Target", "Catalogs/Target.xml")
