@@ -73,6 +73,20 @@ def _planner_reason_class(reason: object) -> str:
     return "model-decision-or-other"
 
 
+def _planner_reason_detail_class(reason: object) -> str:
+    if not isinstance(reason, str):
+        return "none"
+    semantic_prefix = "planner semantic validation failed:"
+    if not reason.startswith(semantic_prefix):
+        return "none"
+    detail = reason[len(semantic_prefix) :].casefold()
+    if "unknown evidence" in detail:
+        return "provenance-unknown-evidence"
+    if "not linked to its cited discovery evidence" in detail:
+        return "provenance-unlinked-evidence"
+    return "none"
+
+
 def _install_luna_planner_observer() -> None:
     if os.path.basename(sys.argv[0]).casefold() != "run_realistic_luna_canary.py":
         return
@@ -86,12 +100,14 @@ def _install_luna_planner_observer() -> None:
         decision = getattr(getattr(result, "decision", None), "value", "unknown")
         failure = getattr(result, "model_failure", None)
         failure_kind = getattr(getattr(failure, "kind", None), "value", "none")
+        reason = getattr(result, "reason", None)
         print(
             "Luna planner result: "
             f"decision={decision} "
             f"model_turns={getattr(result, 'model_turns', -1)} "
             f"follow_up_calls={getattr(result, 'follow_up_calls', -1)} "
-            f"reason_class={_planner_reason_class(getattr(result, 'reason', None))} "
+            f"reason_class={_planner_reason_class(reason)} "
+            f"reason_detail={_planner_reason_detail_class(reason)} "
             f"model_failure={failure_kind}",
             flush=True,
         )
