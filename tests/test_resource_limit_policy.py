@@ -1,11 +1,14 @@
 from __future__ import annotations
 
+from typing import cast
+
 import pytest
 
 from agent._orchestrator_stop import _RepairStopMixin
 from agent._orchestrator_types import OrchestrationDecision
-from agent._planner_context import FollowUpEvidence, _should_offer_follow_up_tools
+from agent._planner_context import build_planner_request
 from agent._planner_types import PlannerBudget
+from agent.discovery import DISCOVERY_SCHEMA_VERSION, DiscoveryBundle
 from agent.resource_limits import (
     ResourceLimitMode,
     current_resource_limit_mode,
@@ -16,6 +19,13 @@ from agent.resource_limits import (
 from agent.runtime import RuntimeRunResult
 from agent.state import BlockerKind, TaskState, TaskStatus
 from cli import EXIT_BLOCKED, _exit_code, _normalize_graceful_limit_result
+from tools.onec import (
+    Capability,
+    CapabilityManifest,
+    CapabilityName,
+    MutationEffect,
+    OneCTools,
+)
 
 NOW = "2026-09-01T00:00:00Z"
 
@@ -23,6 +33,45 @@ NOW = "2026-09-01T00:00:00Z"
 class _StopHarness(_RepairStopMixin):
     def __init__(self) -> None:
         self._workspace = object()  # type: ignore[assignment]
+
+
+class _PlannerTools:
+    def capabilities(self) -> CapabilityManifest:
+        return CapabilityManifest(
+            tuple(
+                Capability(name, True, MutationEffect.READ_ONLY, True, False, True)
+                for name in (
+                    CapabilityName.SEARCH_CODE,
+                    CapabilityName.READ_TEXT,
+                    CapabilityName.INSPECT_METADATA,
+                )
+            )
+        )
+
+
+def _planner_bundle(goal: str) -> DiscoveryBundle:
+    return DiscoveryBundle(
+        DISCOVERY_SCHEMA_VERSION,
+        goal,
+        ("Prices",),
+        (),
+        (),
+        (),
+        (),
+        ("register structure is unresolved",),
+        0,
+        0,
+        False,
+        (),
+    )
+
+
+def _planner_state() -> TaskState:
+    return TaskState.create(
+        task_id="task-limit-plan",
+        goal="Set Price for Nomenclature in Prices",
+        created_at=NOW,
+    )
 
 
 def _verifying_state() -> TaskState:
@@ -65,23 +114,43 @@ def test_safety_failure_is_not_soft_classified() -> None:
     )
 
 
-def test_planner_keeps_strict_followups_in_tests() -> None:
-    budget = PlannerBudget(max_model_turns=3, max_follow_up_calls=2, max_follow_up_evidence_chars=8)
-    assert _should_offer_follow_up_tools(3, budget, ())
+def test_planner_normal_request_keeps_read_only_followups_available() -> None:
+    state = _planner_state()
+    request = build_planner_request(
+        state=state,
+        discovery=_planner_bundle(state.goal),
+        tools=cast(OneCTools, _PlannerTools()),
+        follow_up=(),
+        turn=3,
+        budget=PlannerBudget(),
+    )
+
+    assert {item.name for item in request.tools} == {
+        CapabilityName.SEARCH_CODE,
+        CapabilityName.READ_TEXT,
+        CapabilityName.INSPECT_METADATA,
+    }
+    assert all(item.segment_id != "planner-resource-boundary" for item in request.segments)
 
 
-def test_planner_graceful_mode_reserves_the_final_turn_for_a_decision() -> None:
-    budget = PlannerBudget(max_model_turns=3, max_follow_up_calls=2, max_follow_up_evidence_chars=8)
-    with resource_limit_mode(ResourceLimitMode.GRACEFUL):
-        assert not _should_offer_follow_up_tools(3, budget, ())
-        assert not _should_offer_follow_up_tools(
-            2,
-            budget,
-            (
-                FollowUpEvidence("a", "1234", "test"),
-                FollowUpEvidence("b", "5678", "test"),
-            ),
-        )
+def test_planner_finalize_only_request_has_no_followups_and_explicit_boundary() -> None:
+    state = _planner_state()
+    request = build_planner_request(
+        state=state,
+        discovery=_planner_bundle(state.goal),
+        tools=cast(OneCTools, _PlannerTools()),
+        follow_up=(),
+        turn=3,
+        budget=PlannerBudget(),
+        finalize_only=True,
+    )
+
+    assert request.tools == ()
+    boundary = next(
+        item.content for item in request.segments if item.segment_id == "planner-resource-boundary"
+    )
+    assert "final planning turn" in boundary
+    assert "Never weaken validation" in boundary
 
 
 @pytest.mark.asyncio
