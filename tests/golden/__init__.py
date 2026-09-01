@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 import sys
+from time import perf_counter
 from typing import Any
 
 _SEMANTIC_REASON_CLASSES = (
@@ -81,6 +82,56 @@ _METADATA_REASON_DETAILS = (
     ("unsupported metadata plan operation", "metadata-operation"),
 )
 
+_SAFE_DIAGNOSTIC_ENUM_VALUES = frozenset(
+    {
+        "succeeded",
+        "failed",
+        "unavailable",
+        "cancelled",
+        "unknown",
+        "invalid_request",
+        "target_not_found",
+        "duplicate_attribute",
+        "source_validation",
+        "editor_startup",
+        "editor_failed",
+        "timeout",
+        "unknown_state",
+        "not_mutated",
+        "mutated",
+        "never",
+        "safe",
+        "after_reconciliation",
+        "in-progress",
+        "blocked",
+        "not-applicable",
+        "not-run",
+        "known-succeeded",
+        "known-failed",
+        "search_code",
+        "read_text",
+        "inspect_metadata",
+        "write_text",
+        "dump_objects",
+        "load_changes",
+        "check_configuration",
+        "update_database",
+        "run_test",
+        "invalid_input",
+        "capability_unavailable",
+        "platform_startup",
+        "tool_startup",
+        "lock_conflict",
+        "session_conflict",
+        "dump",
+        "load",
+        "configuration_check",
+        "database_update",
+        "acceptance_test",
+        "internal",
+    }
+)
+
 
 def _planner_reason_class(reason: object) -> str:
     if not isinstance(reason, str):
@@ -129,6 +180,15 @@ def _planner_reason_detail_class(reason: object) -> str:
     return "none"
 
 
+def _safe_diagnostic_enum_value(value: object) -> str:
+    if value is None:
+        return "none"
+    raw = getattr(value, "value", None)
+    if not isinstance(raw, str) or raw not in _SAFE_DIAGNOSTIC_ENUM_VALUES:
+        return "other"
+    return raw
+
+
 def _install_luna_planner_observer() -> None:
     if os.path.basename(sys.argv[0]).casefold() != "run_realistic_luna_canary.py":
         return
@@ -158,4 +218,63 @@ def _install_luna_planner_observer() -> None:
     Planner.plan = observed  # type: ignore[method-assign]
 
 
+def _install_luna_metadata_observer() -> None:
+    if os.path.basename(sys.argv[0]).casefold() != "run_realistic_luna_canary.py":
+        return
+
+    from agent.metadata_executor import MetadataExecutor
+    from integrations.cc_1c_skills.metadata import PinnedMetadataEditor
+
+    original_add_attribute = PinnedMetadataEditor.add_attribute
+
+    async def observed_add_attribute(self: Any, *args: Any, **kwargs: Any) -> Any:
+        started = perf_counter()
+        result = await original_add_attribute(self, *args, **kwargs)
+        failure = getattr(result, "failure", None)
+        print(
+            "Luna metadata authoring result: "
+            f"status={_safe_diagnostic_enum_value(getattr(result, 'status', None))} "
+            f"failure_kind={_safe_diagnostic_enum_value(getattr(failure, 'kind', None))} "
+            "failure_mutation_state="
+            f"{_safe_diagnostic_enum_value(getattr(failure, 'mutation_state', None))} "
+            f"retryability={_safe_diagnostic_enum_value(getattr(failure, 'retryability', None))} "
+            f"elapsed_seconds={max(0.0, perf_counter() - started):.3f}",
+            flush=True,
+        )
+        return result
+
+    PinnedMetadataEditor.add_attribute = observed_add_attribute  # type: ignore[method-assign]
+
+    original_execute = MetadataExecutor.execute
+
+    async def observed_execute(self: Any, *args: Any, **kwargs: Any) -> Any:
+        started = perf_counter()
+        result = await original_execute(self, *args, **kwargs)
+        state = getattr(result, "state", None)
+        attempts = getattr(state, "attempts", ())
+        attempt = attempts[-1] if attempts else None
+        outcomes = () if attempt is None else getattr(attempt, "tool_outcomes", ())
+        last = outcomes[-1] if outcomes else None
+        changed = () if attempt is None else getattr(attempt, "changed_resources", ())
+        diff_evidence = () if attempt is None else getattr(attempt, "diff_evidence_ids", ())
+        print(
+            "Luna metadata executor result: "
+            f"attempt_status={_safe_diagnostic_enum_value(getattr(attempt, 'status', None))} "
+            f"tool_outcomes={len(outcomes)} "
+            f"last_capability={_safe_diagnostic_enum_value(getattr(last, 'capability', None))} "
+            f"last_status={_safe_diagnostic_enum_value(getattr(last, 'status', None))} "
+            f"last_failure_kind={_safe_diagnostic_enum_value(getattr(last, 'failure_kind', None))} "
+            "last_mutation_state="
+            f"{_safe_diagnostic_enum_value(getattr(last, 'mutation_state', None))} "
+            f"last_retryability={_safe_diagnostic_enum_value(getattr(last, 'retryability', None))} "
+            f"changed_resources={len(changed)} diff_evidence={len(diff_evidence)} "
+            f"elapsed_seconds={max(0.0, perf_counter() - started):.3f}",
+            flush=True,
+        )
+        return result
+
+    MetadataExecutor.execute = observed_execute  # type: ignore[method-assign]
+
+
 _install_luna_planner_observer()
+_install_luna_metadata_observer()
