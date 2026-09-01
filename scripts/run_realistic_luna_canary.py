@@ -149,7 +149,7 @@ def _wrap_discovery_tool(
                 flush=True,
             )
             raise
-        except Exception:  # noqa: BLE001
+        except Exception:
             print(
                 f"Luna discovery tool: method={attribute} call={call} "
                 f"outcome=raised elapsed_seconds={perf_counter() - started:.3f}",
