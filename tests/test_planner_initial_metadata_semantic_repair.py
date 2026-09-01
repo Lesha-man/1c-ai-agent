@@ -95,7 +95,9 @@ async def test_metadata_capability_set_can_be_repaired_from_initial_evidence() -
         for segment in model.received_requests[1].segments
         if segment.segment_id == "planner-policy"
     )
-    assert "required_capabilities must exactly match capabilities used by plan steps" in policy.content
+    assert (
+        "required_capabilities must exactly match capabilities used by plan steps" in policy.content
+    )
     assert "required_capabilities must contain exactly dump_objects" in policy.content
     assert "update_database, with no extras or omissions" in policy.content
 
