@@ -31,6 +31,15 @@ SourceProvenanceResolver = Callable[[SourcePath], tuple[str, str]]
 
 _QUOTED_IDENTIFIER = re.compile(r"`([^`\r\n]{1,128})`")
 _CODELIKE_TERM = re.compile(r"[A-Za-zА-Яа-яЁё_][A-Za-zА-Яа-яЁё0-9_.]*")
+_METADATA_FIELD_SIGNAL = re.compile(r"(?iu)\b(?:реквизит\w*|attribute\w*|field\w*)\b")
+_METADATA_SCALAR_SIGNAL = re.compile(
+    r"(?iu)(?:"
+    r"\b(?:строка|string)\s*\(\s*\d+\s*\)|"
+    r"\b(?:число|number)\s*\(\s*\d+\s*,\s*\d+\s*\)|"
+    r"\b(?:булево|boolean)\b"
+    r")"
+)
+_MUTABLE_METADATA_ROOT_PREFIXES = ("Catalogs/", "Documents/")
 
 
 class DiscoveryEngine:
@@ -68,12 +77,13 @@ class DiscoveryEngine:
         quoted = _quoted_search_terms(request, search_terms)
         exact_matches: dict[str, tuple[SearchMatch, ...]] = {}
         cancelled = False
-        for term in quoted:
-            matches, cancelled = await self._exact_metadata_matches(term, controls)
-            if cancelled:
-                break
-            if matches:
-                exact_matches[term.casefold()] = matches
+        if _supports_exact_metadata_attribute_anchor(request):
+            for term in quoted:
+                matches, cancelled = await self._exact_metadata_matches(term, controls)
+                if cancelled:
+                    break
+                if matches:
+                    exact_matches[term.casefold()] = matches
         exact_anchor = bool(exact_matches)
 
         budget_hits: set[tuple[str, int, str]] = set()
@@ -214,9 +224,16 @@ class DiscoveryEngine:
         term: str,
         controls: OperationControls,
     ) -> tuple[tuple[SearchMatch, ...], bool]:
+        try:
+            read_text = self._tools.read_text
+        except AttributeError:
+            return (), False
+
         matches: list[SearchMatch] = []
         for path in canonical_metadata_root_paths(term):
-            result = await self._tools.read_text(path, controls)
+            if not path.value.startswith(_MUTABLE_METADATA_ROOT_PREFIXES):
+                continue
+            result = await read_text(path, controls)
             if result.status is OperationStatus.CANCELLED:
                 return (), True
             if result.status is OperationStatus.SUCCEEDED and result.value is not None:
@@ -256,6 +273,16 @@ def _quoted_search_terms(
         if match.group(1).strip()
     }
     return tuple(term for term in search_terms if term.casefold() in quoted)
+
+
+def _supports_exact_metadata_attribute_anchor(request: DiscoveryRequest) -> bool:
+    quoted = tuple(_QUOTED_IDENTIFIER.finditer(request.task_goal))
+    if len(quoted) < 2:
+        return False
+    return bool(
+        _METADATA_FIELD_SIGNAL.search(request.task_goal)
+        and _METADATA_SCALAR_SIGNAL.search(request.task_goal)
+    )
 
 
 def _has_code_signal(term: str) -> bool:

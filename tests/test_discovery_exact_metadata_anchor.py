@@ -91,14 +91,12 @@ def _engine(tools: _ExactAnchorTools) -> DiscoveryEngine:
 
 
 @pytest.mark.asyncio
-async def test_quoted_exact_metadata_root_anchors_without_global_search() -> None:
-    tools = _ExactAnchorTools(
-        {"Catalogs/Orders.xml": "<Catalog><Name>Orders</Name></Catalog>"}
-    )
+async def test_quoted_exact_metadata_root_anchors_supported_attribute_change() -> None:
+    tools = _ExactAnchorTools({"Catalogs/Orders.xml": "<Catalog><Name>Orders</Name></Catalog>"})
 
     bundle = await _engine(tools).discover(
         DiscoveryRequest(
-            "В справочник `Orders` добавьте реквизит `NewAttribute`.",
+            "В справочник `Orders` добавьте реквизит `NewAttribute` типа Строка(20).",
             ("Orders", "NewAttribute"),
         )
     )
@@ -112,7 +110,7 @@ async def test_quoted_exact_metadata_root_anchors_without_global_search() -> Non
 
 
 @pytest.mark.asyncio
-async def test_exact_metadata_anchor_preserves_same_name_ambiguity() -> None:
+async def test_exact_metadata_anchor_preserves_catalog_document_ambiguity() -> None:
     tools = _ExactAnchorTools(
         {
             "Catalogs/Shared.xml": "<Catalog><Name>Shared</Name></Catalog>",
@@ -121,14 +119,41 @@ async def test_exact_metadata_anchor_preserves_same_name_ambiguity() -> None:
     )
 
     bundle = await _engine(tools).discover(
-        DiscoveryRequest("Измените объект `Shared`.", ("Shared",))
+        DiscoveryRequest(
+            "В объекте `Shared` добавьте реквизит `NewAttribute` типа String(20).",
+            ("Shared", "NewAttribute"),
+        )
     )
 
     assert tools.search_calls == []
-    assert {
-        item.target.reference for item in bundle.candidates if item.target is not None
-    } == {"Catalog.Shared", "Document.Shared"}
+    assert {item.target.reference for item in bundle.candidates if item.target is not None} == {
+        "Catalog.Shared",
+        "Document.Shared",
+    }
     assert any("multiple plausible resources" in item for item in bundle.unresolved_questions)
+
+
+@pytest.mark.asyncio
+async def test_non_metadata_code_task_with_object_name_keeps_full_text_search() -> None:
+    module = SourcePath("Catalogs/Orders/Ext/ObjectModule.bsl")
+    tools = _ExactAnchorTools(
+        {
+            "Catalogs/Orders.xml": "<Catalog><Name>Orders</Name></Catalog>",
+            module.value: "Процедура Validate() Экспорт\nКонецПроцедуры\n",
+        },
+        {
+            "Orders": (SearchMatch(module, "Процедура Validate() Экспорт", 1),),
+            "Validate": (SearchMatch(module, "Процедура Validate() Экспорт", 1),),
+        },
+    )
+
+    bundle = await _engine(tools).discover(
+        DiscoveryRequest("В `Orders` исправьте `Validate`.", ("Orders", "Validate"))
+    )
+
+    assert tools.search_calls == ["Orders", "Validate"]
+    assert "Catalogs/Orders.xml" not in tools.read_calls
+    assert bundle.candidates[0].source_path == module
 
 
 @pytest.mark.asyncio

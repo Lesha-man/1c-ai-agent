@@ -147,7 +147,7 @@ def _provider_result_is_confirmed(result: Any) -> bool:
 
 
 def _wrap_provider_model(model: Any, counters: dict[str, int]) -> None:
-    original = getattr(model, "invoke")
+    original = model.invoke
 
     async def observed(*args: Any, **kwargs: Any) -> Any:
         result = await original(*args, **kwargs)
@@ -168,7 +168,7 @@ def _wrap_provider_model(model: Any, counters: dict[str, int]) -> None:
         )
         return result
 
-    setattr(model, "invoke", observed)
+    model.invoke = observed
 
 
 def _wrap_discovery_tool(
