@@ -656,7 +656,9 @@ def _with_semantic_validation_feedback(request: ModelRequest, reason: str) -> Mo
         "For metadata corrections, required_capabilities must contain exactly dump_objects, "
         "load_changes, check_configuration, and update_database, with no extras or omissions; "
         "implementation uses dump_objects then load_changes, Designer verification uses "
-        "check_configuration, and database verification uses update_database. "
+        "check_configuration, and database verification uses update_database. Source and static "
+        "verification must remain non-mutating and use only no capability or check_configuration; "
+        "never use load_changes, update_database, or run_test for source/static verification. "
         f"validator_feedback={payload}"
     )
     segments = tuple(
