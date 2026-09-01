@@ -90,9 +90,7 @@ class HardeningTransport:
                 value = payload.get(key)
                 if key == "step" and isinstance(value, str):
                     normalized = value.strip().casefold()
-                    payload[key] = (
-                        normalized if normalized in _SAFE_FAILURE_STEPS else "<redacted>"
-                    )
+                    payload[key] = normalized if normalized in _SAFE_FAILURE_STEPS else "<redacted>"
                 elif isinstance(value, str):
                     payload[key] = "<redacted>"
                 elif isinstance(value, list):
