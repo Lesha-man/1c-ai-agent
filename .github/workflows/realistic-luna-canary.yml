@@ -230,11 +230,20 @@ jobs:
               $env:LUNA_FULL_STATE = $null
           }
 
+      - name: Checkout trusted broker policy
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: .trusted-policy
+          persist-credentials: false
+
       - name: Run one real metadata task with Luna
         shell: powershell
         env:
-          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
-          ONEC_PAID_MODEL_BROKER_URL: ''
+          PAID_PROXY_OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          OPENAI_PROXY_URL: ${{ secrets.OPENAI_PROXY_URL }}
+          PAID_PROXY_OPENAI_MODEL: gpt-5.6-luna
+          PAID_PROXY_OPENAI_REASONING_EFFORT: low
         run: |
           $ErrorActionPreference = "Stop"
           $prepared = Get-Content -LiteralPath $env:LUNA_CANARY_MANIFEST -Raw | ConvertFrom-Json
@@ -245,9 +254,59 @@ jobs:
           if ($cfHash -notmatch '^[0-9a-f]{64}$') {
               throw "Luna canary prepared CF hash is invalid."
           }
-          $env:ONEC_REALISTIC_SOURCE_PROFILE = [string]$prepared.profile
-          $env:ONEC_REALISTIC_CF_SHA256 = $cfHash
+
+          $readyFile = Join-Path $env:LUNA_CANARY_ROOT "paid-broker.json"
+          if (Test-Path -LiteralPath $readyFile) {
+              throw "Refusing to reuse Luna paid broker state."
+          }
+          $brokerToken = [Guid]::NewGuid().ToString("N")
+          $broker = $null
           try {
+              $env:PAID_PROXY_TOKEN = $brokerToken
+              $env:PAID_PROXY_READY_FILE = $readyFile
+              $env:PAID_PROXY_MAX_MODEL_TURNS = "2"
+              $env:PAID_PROXY_MAX_INPUT_TOKENS = "500000"
+              $env:PAID_PROXY_MAX_OUTPUT_TOKENS = "32000"
+              $env:PAID_PROXY_INPUT_PER_CALL = "250000"
+              $env:PAID_PROXY_OUTPUT_PER_CALL = "16000"
+              $env:PAID_PROXY_MAX_LIFETIME_SECONDS = "600"
+              $brokerScript = Join-Path $env:GITHUB_WORKSPACE (
+                  ".trusted-policy\scripts\ci\paid_model_budget_proxy.py"
+              )
+              if (-not (Test-Path -LiteralPath $brokerScript -PathType Leaf)) {
+                  throw "Trusted Luna paid broker script is unavailable."
+              }
+              $broker = Start-Process -FilePath "python" -ArgumentList @($brokerScript) -PassThru
+
+              # The real provider credential and upstream proxy are inherited only by the
+              # trusted broker process. The candidate receives a random loopback token.
+              $env:PAID_PROXY_OPENAI_API_KEY = $null
+              $env:OPENAI_PROXY_URL = $null
+
+              $deadline = [DateTime]::UtcNow.AddSeconds(20)
+              while (-not (Test-Path -LiteralPath $readyFile -PathType Leaf)) {
+                  $broker.Refresh()
+                  if ($broker.HasExited) {
+                      throw "Trusted Luna paid broker exited during startup."
+                  }
+                  if ([DateTime]::UtcNow -ge $deadline) {
+                      throw "Timed out starting trusted Luna paid broker."
+                  }
+                  Start-Sleep -Milliseconds 200
+              }
+              $ready = Get-Content -LiteralPath $readyFile -Raw | ConvertFrom-Json
+              $brokerUrl = [string]$ready.base_url
+              if ($brokerUrl -notmatch '^http://127\.0\.0\.1:[0-9]+$') {
+                  throw "Trusted Luna paid broker returned an invalid loopback endpoint."
+              }
+
+              $env:OPENAI_API_KEY = $brokerToken
+              $env:NO_PROXY = "127.0.0.1,localhost"
+              $env:no_proxy = "127.0.0.1,localhost"
+              $env:ONEC_PAID_MODEL_BROKER_URL = $brokerUrl
+              $env:ONEC_REALISTIC_SOURCE_PROFILE = [string]$prepared.profile
+              $env:ONEC_REALISTIC_CF_SHA256 = $cfHash
+
               & python .\scripts\run_realistic_luna_canary.py `
                   --config $env:LUNA_CANARY_CONFIG `
                   --source-checkout ([string]$prepared.source_root) `
@@ -261,6 +320,28 @@ jobs:
           finally {
               $env:ONEC_REALISTIC_SOURCE_PROFILE = $null
               $env:ONEC_REALISTIC_CF_SHA256 = $null
+              $env:OPENAI_API_KEY = $null
+              $env:ONEC_PAID_MODEL_BROKER_URL = $null
+              $env:NO_PROXY = $null
+              $env:no_proxy = $null
+              $env:PAID_PROXY_TOKEN = $null
+              $env:PAID_PROXY_READY_FILE = $null
+              $env:PAID_PROXY_MAX_MODEL_TURNS = $null
+              $env:PAID_PROXY_MAX_INPUT_TOKENS = $null
+              $env:PAID_PROXY_MAX_OUTPUT_TOKENS = $null
+              $env:PAID_PROXY_INPUT_PER_CALL = $null
+              $env:PAID_PROXY_OUTPUT_PER_CALL = $null
+              $env:PAID_PROXY_MAX_LIFETIME_SECONDS = $null
+              $env:PAID_PROXY_OPENAI_MODEL = $null
+              $env:PAID_PROXY_OPENAI_REASONING_EFFORT = $null
+              if ($null -ne $broker) {
+                  $broker.Refresh()
+                  if (-not $broker.HasExited) {
+                      Stop-Process -Id $broker.Id -Force
+                      [void]$broker.WaitForExit(5000)
+                  }
+                  $broker.Dispose()
+              }
           }
 
       - name: Cleanup Luna canary state
