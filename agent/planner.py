@@ -63,10 +63,10 @@ from .resource_limits import graceful_resource_limits_enabled
 from .state import Blocker, BlockerKind, TaskState, TaskStateError, TaskStatus
 
 _DEFAULT_PLANNER_BUDGET = PlannerBudget()
-_MAX_DOCUMENTATION_CALLS = 4
+_MAX_DOCUMENTATION_CALLS = 2
 _MAX_DOCUMENTATION_EVIDENCE_CHARS = 32_768
 _MAX_DOCUMENTATION_SNIPPETS = 8
-_MAX_SEMANTIC_CORRECTIONS = 2
+_MAX_SEMANTIC_CORRECTIONS = 1
 
 
 class Planner:
@@ -571,22 +571,15 @@ class Planner:
                             discovery,
                             self._budget,
                         )
+                    )
                 ):
                     semantic_corrections += 1
                     semantic_validation_feedback = str(exc)
                     continue
-                if graceful and (
-                    semantic_corrections >= _MAX_SEMANTIC_CORRECTIONS
-                    or turn >= self._budget.max_model_turns
-                ):
-                    limit_reason = (
-                        "planner semantic correction budget exhausted before a valid plan"
-                        if semantic_corrections >= _MAX_SEMANTIC_CORRECTIONS
-                        else "planner model-turn budget exhausted before a valid corrected plan"
-                    )
+                if graceful and turn >= self._budget.max_model_turns:
                     return self._resource_limit_result(
                         planning_state,
-                        limit_reason,
+                        "planner model-turn budget exhausted before a valid corrected plan",
                         now=now,
                         model_turns=turn,
                         follow_up_calls=source_follow_up_calls + documentation_calls,
