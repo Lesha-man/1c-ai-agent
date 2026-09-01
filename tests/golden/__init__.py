@@ -89,7 +89,10 @@ _VERIFICATION_REASON_DETAILS = (
         "metadata/form change requires a required designer acceptance criterion",
         "designer-criterion-missing",
     ),
-    ("form/mixed change requires a required enterprise acceptance criterion", "enterprise-criterion-missing"),
+    (
+        "form/mixed change requires a required enterprise acceptance criterion",
+        "enterprise-criterion-missing",
+    ),
     ("designer verification requires semantic capability", "designer-capability"),
     ("database verification requires semantic capability", "database-capability"),
     ("enterprise verification requires semantic capability", "enterprise-capability"),
