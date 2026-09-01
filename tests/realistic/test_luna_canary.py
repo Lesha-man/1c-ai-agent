@@ -211,7 +211,9 @@ def test_luna_canary_runs_before_pr68_smoke_and_requires_full_cow_task() -> None
     assert "workflow_call:" in text
     assert "product_sha:" in text
     assert "ref: ${{ inputs.product_sha }}" in text
-    assert "OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}" not in text
+    assert "OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}" not in {
+        line.strip() for line in text.splitlines()
+    }
     assert "PAID_PROXY_OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}" in text
     assert "OPENAI_PROXY_URL: ${{ secrets.OPENAI_PROXY_URL }}" in text
     assert "PAID_PROXY_OPENAI_MODEL: gpt-5.6-luna" in text
