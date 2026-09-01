@@ -1,0 +1,106 @@
+from __future__ import annotations
+
+import json
+from copy import deepcopy
+from dataclasses import replace
+from typing import cast
+
+import pytest
+
+from agent._planner_types import PlanningDecision
+from agent.planner import Planner
+from agent.state import TaskStatus
+from integrations.llm import ScriptedModel, ScriptedStep
+from tests.test_metadata_planner import (
+    NOW as METADATA_NOW,
+    PlannerMetadataTools,
+    PlannerPlatformTools,
+    _bundle as _metadata_bundle,
+    _payload as _metadata_payload,
+    _state as _metadata_state,
+)
+from tests.test_planner import NOW, _bundle, _plan, _response, _state, _tools
+from tools.metadata import MetadataTools
+from tools.onec import OneCTools
+
+
+@pytest.mark.asyncio
+async def test_initial_metadata_evidence_gets_one_semantic_repair_turn() -> None:
+    state = _metadata_state()
+    invalid = deepcopy(_metadata_payload(state))
+    plan = cast(dict[str, object], invalid["plan"])
+    resources = cast(list[dict[str, object]], plan["resources"])
+    resources[0]["evidence_ids"] = []
+    corrected = _metadata_payload(state)
+    model = ScriptedModel(
+        (
+            ScriptedStep(response=_response(invalid)),
+            ScriptedStep(response=_response(corrected)),
+        )
+    )
+
+    result = await Planner(
+        model,
+        cast(OneCTools, PlannerPlatformTools()),
+        metadata_tools=cast(MetadataTools, PlannerMetadataTools()),
+    ).plan(state, _metadata_bundle(state), now=METADATA_NOW)
+
+    assert result.decision is PlanningDecision.PLAN
+    assert result.state.status is TaskStatus.EXECUTING
+    assert result.model_turns == 2
+    assert result.follow_up_calls == 0
+    assert len(model.received_requests) == 2
+
+    repair_request = model.received_requests[1]
+    policy = next(
+        segment for segment in repair_request.segments if segment.segment_id == "planner-policy"
+    )
+    assert "semantic validator feedback" in policy.content
+    assert "durable discovery evidence" in policy.content
+
+    evidence_contract = json.loads(
+        next(
+            segment.content
+            for segment in repair_request.segments
+            if segment.segment_id == "planner-evidence-contract"
+        )
+    )
+    allowed_ids = {item["evidence_id"] for item in evidence_contract["allowed_evidence"]}
+    assert allowed_ids == {"evidence-1"}
+    assert all("validation-feedback" not in evidence_id for evidence_id in allowed_ids)
+
+
+@pytest.mark.asyncio
+async def test_initial_metadata_repair_requires_visible_resource_evidence() -> None:
+    state = _metadata_state()
+    invalid = deepcopy(_metadata_payload(state))
+    plan = cast(dict[str, object], invalid["plan"])
+    resources = cast(list[dict[str, object]], plan["resources"])
+    resources[0]["evidence_ids"] = []
+    model = ScriptedModel((ScriptedStep(response=_response(invalid)),))
+    discovery = replace(_metadata_bundle(state), snippets=())
+
+    result = await Planner(
+        model,
+        cast(OneCTools, PlannerPlatformTools()),
+        metadata_tools=cast(MetadataTools, PlannerMetadataTools()),
+    ).plan(state, discovery, now=METADATA_NOW)
+
+    assert result.decision is PlanningDecision.BLOCKED
+    assert result.state.status is TaskStatus.BLOCKED
+    assert result.model_turns == 1
+    assert len(model.received_requests) == 1
+
+
+@pytest.mark.asyncio
+async def test_direct_code_semantic_failure_does_not_use_metadata_repair_path() -> None:
+    state = _state()
+    tools, _ = _tools()
+    model = ScriptedModel((ScriptedStep(response=_response(_plan(state, enterprise=False))),))
+
+    result = await Planner(model, tools).plan(state, _bundle(state), now=NOW)
+
+    assert result.decision is PlanningDecision.BLOCKED
+    assert result.state.status is TaskStatus.BLOCKED
+    assert result.model_turns == 1
+    assert len(model.received_requests) == 1
