@@ -274,6 +274,8 @@ class CopyOnWriteFilesystemWorkspace(ResumableFilesystemWorkspace):
         if state is None or set(shape) != {item.path for item in snapshot.files}:
             raise self._error("cannot refresh invalid COW generation state")
         self._persist_generation(snapshot, shape, state[1])
+        self._prepared_paths(snapshot).clear()
+        self._prepared_roots(snapshot).clear()
 
     def _persist_generation(
         self,
