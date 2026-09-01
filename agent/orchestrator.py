@@ -36,6 +36,7 @@ from ._planner_types import Plan, PlanChangeClass
 from .executor import CodeExecutor
 from .form_executor import FormExecutor
 from .metadata_plan_executor import MetadataPlanExecutor
+from .resource_limits import graceful_resource_limits_enabled
 from .retry import (
     CorrectiveAction,
     CorrectiveDecision,
@@ -178,16 +179,21 @@ class RepairOrchestrator(_RepairStopMixin):
         next_edits = edits
         last_report: VerificationReport | None = None
         phase = "initialization"
+        graceful = graceful_resource_limits_enabled()
+        allow_boundary_execution = False
+        pending_boundary_reason: str | None = None
         try:
             while True:
                 current_now = now()
                 if _deadline_exceeded(budget, started, current_now):
-                    return await self._fail(
-                        working,
-                        "repair loop time budget exhausted",
-                        now=current_now,
-                        report=last_report,
-                    )
+                    if not (graceful and allow_boundary_execution):
+                        return await self._fail(
+                            working,
+                            pending_boundary_reason or "repair loop time budget exhausted",
+                            now=current_now,
+                            report=last_report,
+                        )
+                    allow_boundary_execution = False
 
                 attempt_id = f"{working.task_id}-attempt-{len(working.attempts) + 1}"
                 phase = "execution"
@@ -276,13 +282,6 @@ class RepairOrchestrator(_RepairStopMixin):
                             last_report,
                         )
                     phase = "post-execution-unknown-reconciliation"
-                    if _deadline_exceeded(budget, started, now()):
-                        return await self._fail(
-                            reconciled,
-                            "repair loop time budget exhausted after TEST reconciliation",
-                            now=now(),
-                            report=last_report,
-                        )
                     if has_unresolved_unknown_mutation(reconciled):
                         blocked_state = reconciled
                         if reconciled.status is not TaskStatus.BLOCKED:
@@ -310,6 +309,13 @@ class RepairOrchestrator(_RepairStopMixin):
                             ),
                             last_report,
                         )
+                    if _deadline_exceeded(budget, started, now()):
+                        return await self._fail(
+                            reconciled,
+                            "repair loop time budget exhausted after TEST reconciliation",
+                            now=now(),
+                            report=last_report,
+                        )
                     if len(reconciled.attempts) >= reconciled.max_attempts:
                         return await self._fail(
                             reconciled,
@@ -334,13 +340,17 @@ class RepairOrchestrator(_RepairStopMixin):
                         execution.reason,
                         last_report,
                     )
-                if _deadline_exceeded(budget, started, now()):
+
+                deadline_after_execution = _deadline_exceeded(budget, started, now())
+                if deadline_after_execution and not graceful:
                     return await self._fail(
                         working,
                         "repair loop time budget exhausted after execution",
                         now=now(),
                         report=last_report,
                     )
+                if deadline_after_execution and pending_boundary_reason is None:
+                    pending_boundary_reason = "repair loop time budget exhausted after execution"
                 if working.status is not TaskStatus.VERIFYING:
                     return await self._fail(
                         working,
@@ -367,7 +377,8 @@ class RepairOrchestrator(_RepairStopMixin):
                     )
                     phase = "post-verification"
                 working = last_report.state
-                if _deadline_exceeded(budget, started, now()):
+                deadline_after_verification = _deadline_exceeded(budget, started, now())
+                if deadline_after_verification and not graceful:
                     return await self._fail(
                         working,
                         "repair loop time budget exhausted after verification",
@@ -380,6 +391,14 @@ class RepairOrchestrator(_RepairStopMixin):
                         working,
                         "all required acceptance criteria have current authoritative PASS evidence",
                         last_report,
+                    )
+                if graceful and (deadline_after_verification or pending_boundary_reason is not None):
+                    return await self._fail(
+                        working,
+                        pending_boundary_reason
+                        or "repair loop time budget exhausted after verification",
+                        now=now(),
+                        report=last_report,
                     )
                 form_retry_used = any(
                     item.source == _FORM_SEMANTIC_RETRY_SOURCE for item in working.evidence
@@ -437,7 +456,8 @@ class RepairOrchestrator(_RepairStopMixin):
                     phase = "post-repair-model"
                     if action.model_turn_consumed:
                         working = _record_repair_turn(working, action, now=now())
-                    if _deadline_exceeded(budget, started, now()):
+                    deadline_after_corrective = _deadline_exceeded(budget, started, now())
+                    if deadline_after_corrective and not graceful:
                         return await self._fail(
                             working,
                             "repair loop time budget exhausted after corrective decision",
@@ -484,13 +504,6 @@ class RepairOrchestrator(_RepairStopMixin):
                                 report=last_report,
                             )
                         phase = "post-verification-unknown-reconciliation"
-                        if _deadline_exceeded(budget, started, now()):
-                            return await self._fail(
-                                reconciled,
-                                "repair loop time budget exhausted after TEST reconciliation",
-                                now=now(),
-                                report=last_report,
-                            )
                         if reconciled.status is not TaskStatus.VERIFYING:
                             blocked_action = CorrectiveAction(
                                 CorrectiveDecision.BLOCKED,
@@ -523,6 +536,13 @@ class RepairOrchestrator(_RepairStopMixin):
                                 now=now(),
                                 report=last_report,
                             )
+                        if _deadline_exceeded(budget, started, now()):
+                            return await self._fail(
+                                reconciled,
+                                "repair loop time budget exhausted after TEST reconciliation",
+                                now=now(),
+                                report=last_report,
+                            )
                         working = reconciled
                         continue
 
@@ -551,7 +571,8 @@ class RepairOrchestrator(_RepairStopMixin):
                             )
                             phase = "post-verification-rerun"
                             working = last_report.state
-                            if _deadline_exceeded(budget, started, now()):
+                            deadline_after_rerun = _deadline_exceeded(budget, started, now())
+                            if deadline_after_rerun and not graceful:
                                 return await self._fail(
                                     working,
                                     "repair loop time budget exhausted after verification rerun",
@@ -568,11 +589,23 @@ class RepairOrchestrator(_RepairStopMixin):
                                     ),
                                     last_report,
                                 )
+                            if graceful and (deadline_after_corrective or deadline_after_rerun):
+                                return await self._fail(
+                                    working,
+                                    "repair loop time budget exhausted after verification rerun",
+                                    now=now(),
+                                    report=last_report,
+                                )
                             continue
                         if action.edits:
                             next_edits = action.edits
                         working = working.transition(TaskStatus.RETRYING, updated_at=now())
                         working = working.transition(TaskStatus.EXECUTING, updated_at=now())
+                        if graceful and deadline_after_corrective:
+                            pending_boundary_reason = (
+                                "repair loop time budget exhausted after corrective decision"
+                            )
+                            allow_boundary_execution = True
                         break
 
                     return await self._stop_from_action(
