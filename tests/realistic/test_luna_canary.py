@@ -235,6 +235,21 @@ def test_luna_canary_runs_before_pr68_smoke_and_requires_full_cow_task() -> None
     assert "Run focused static and unit checks before model use" in text
     assert "test_discovery_exact_metadata_anchor.py" in text
     assert "test_onec_mcp_fast_initial_index.py" in text
+    assert "Probe OpenAI proxy without provider credential" in text
+    assert '"GET",' in text
+    assert '"https://api.openai.com/v1/models"' in text
+    assert "if status != 401:" in text
+    preflight = text.split("- name: Probe OpenAI proxy without provider credential", 1)[1].split(
+        "- name: Prepare cached owner CF and candidate runtime", 1
+    )[0]
+    assert "OPENAI_API_KEY" not in preflight
+    assert "PAID_PROXY_OPENAI_API_KEY" not in preflight
+    assert "Authorization" not in preflight
+    assert "str(exc)" not in preflight
+    assert "repr(exc)" not in preflight
+    assert text.index("Probe OpenAI proxy without provider credential") < text.index(
+        "Prepare cached owner CF and candidate runtime"
+    )
     assert "Measure production COW baseline before model use" in text
     assert ".git\\HEAD" in text
     assert "git rev-parse HEAD" not in text
