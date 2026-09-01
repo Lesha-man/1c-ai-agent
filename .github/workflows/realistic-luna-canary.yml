@@ -90,14 +90,63 @@ jobs:
         run: |
           $ErrorActionPreference = "Stop"
           $probe = @'
+          import ipaddress
           import os
+          import socket
           import ssl
+          from urllib.parse import urlsplit
 
           from openai import DefaultHttpxClient
 
           proxy_url = os.environ.get("OPENAI_PROXY_URL", "").strip()
           if not proxy_url:
               raise SystemExit("Luna proxy preflight: proxy_missing=true")
+
+          parsed = urlsplit(proxy_url)
+          hostname = parsed.hostname or ""
+          try:
+              address = ipaddress.ip_address(hostname)
+              if address.is_loopback:
+                  host_kind = "loopback"
+              elif address.is_private:
+                  host_kind = "private"
+              else:
+                  host_kind = "public"
+          except ValueError:
+              host_kind = "hostname"
+              try:
+                  infos = socket.getaddrinfo(hostname, parsed.port or 80, type=socket.SOCK_STREAM)
+                  classes = set()
+                  for info in infos:
+                      resolved = ipaddress.ip_address(info[4][0])
+                      if resolved.is_loopback:
+                          classes.add("loopback")
+                      elif resolved.is_private:
+                          classes.add("private")
+                      else:
+                          classes.add("public")
+                  if len(classes) == 1:
+                      host_kind = f"hostname-{next(iter(classes))}"
+                  elif classes:
+                      host_kind = "hostname-mixed"
+              except (OSError, ValueError):
+                  host_kind = "hostname-unresolved"
+
+          credentials_present = parsed.username is not None or parsed.password is not None
+          port_present = parsed.port is not None
+          ambient_proxy_present = any(
+              bool(os.environ.get(name, "").strip())
+              for name in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY")
+          )
+          print(
+              "Luna proxy preflight route: "
+              f"scheme={parsed.scheme.casefold() or 'none'} "
+              f"host_kind={host_kind} "
+              f"credentials_present={str(credentials_present).lower()} "
+              f"port_present={str(port_present).lower()} "
+              f"ambient_proxy_present={str(ambient_proxy_present).lower()}",
+              flush=True,
+          )
 
           options = {
               "proxy": proxy_url,
