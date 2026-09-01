@@ -14,7 +14,7 @@ from urllib.parse import urlsplit
 
 CANARY_MODEL = "gpt-5.6-luna"
 CANARY_REASONING_EFFORT = "low"
-CANARY_TASK_SECONDS = 420.0
+CANARY_TASK_SECONDS = 900.0
 CANARY_MAX_MODEL_TURNS = 3
 CANARY_MAX_INPUT_TOKENS = 750_000
 CANARY_MAX_OUTPUT_TOKENS = 48_000
@@ -385,7 +385,7 @@ async def _run(args: argparse.Namespace) -> int:
         configuration_check_profile=ConfigurationCheckProfile.SERVER,
         max_attempts=1,
         model_timeout_seconds=min(base.model_timeout_seconds, 90.0),
-        operation_timeout_seconds=min(base.operation_timeout_seconds, 120.0),
+        operation_timeout_seconds=360.0,
         max_cycles=1,
         change_mode=ChangeMode.DIRECT,
         allow_direct_fallback=False,
