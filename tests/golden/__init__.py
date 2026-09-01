@@ -75,7 +75,7 @@ def _install_luna_bad_request_diagnostic() -> None:
         responses.create = create  # type: ignore[method-assign]
         return client
 
-    openai.AsyncOpenAI = diagnostic_client  # type: ignore[assignment]
+    openai.AsyncOpenAI = diagnostic_client  # type: ignore[misc,assignment]
 
 
 _install_luna_bad_request_diagnostic()
