@@ -7,8 +7,12 @@ import pytest
 
 from scripts.run_realistic_luna_canary import (
     CANARY_ATTRIBUTE,
+    CANARY_INPUT_ALLOWANCE_PER_CALL,
+    CANARY_MAX_INPUT_TOKENS,
     CANARY_MAX_MODEL_TURNS,
+    CANARY_MAX_OUTPUT_TOKENS,
     CANARY_MODEL,
+    CANARY_OUTPUT_ALLOWANCE_PER_CALL,
     CANARY_REASONING_EFFORT,
     CANARY_STRING_LENGTH,
     CANARY_TASK_SECONDS,
@@ -48,7 +52,9 @@ def test_luna_canary_is_one_small_real_metadata_task(tmp_path: Path) -> None:
     assert CANARY_MODEL == "gpt-5.6-luna"
     assert CANARY_REASONING_EFFORT == "low"
     assert CANARY_MAX_MODEL_TURNS == 3
-    assert CANARY_TASK_SECONDS == 240.0
+    assert CANARY_TASK_SECONDS == 420.0
+    assert CANARY_MAX_INPUT_TOKENS >= CANARY_MAX_MODEL_TURNS * CANARY_INPUT_ALLOWANCE_PER_CALL
+    assert CANARY_MAX_OUTPUT_TOKENS >= CANARY_MAX_MODEL_TURNS * CANARY_OUTPUT_ALLOWANCE_PER_CALL
     assert CANARY_STRING_LENGTH == 20
     assert (name, path) == ("Target", "Catalogs/Target.xml")
     assert "справочник `Target`" in goal
@@ -253,6 +259,9 @@ def test_luna_canary_runs_before_pr68_smoke_and_requires_full_cow_task() -> None
     assert "Measure production COW baseline before model use" in text
     assert ".git\\HEAD" in text
     assert "git rev-parse HEAD" not in text
+    assert '$env:PAID_PROXY_MAX_MODEL_TURNS = "3"' in text
+    assert '$env:PAID_PROXY_MAX_INPUT_TOKENS = "750000"' in text
+    assert '$env:PAID_PROXY_MAX_OUTPUT_TOKENS = "48000"' in text
 
     assert "_ModelDispatchReached" not in script
     assert "_materialize_dispatch_workspace" not in script
