@@ -6,7 +6,7 @@ import pytest
 
 from agent._planner_types import PlanningDecision
 from agent.planner import Planner
-from agent.state import TaskStatus
+from agent.state import TaskState, TaskStatus
 from integrations.llm import ScriptedModel, ScriptedStep
 from tests.test_planner import NOW, _bundle, _plan, _response, _state, _tools
 from tools.model import ModelFinishReason, RawModelResponse, RawToolCall
@@ -28,7 +28,7 @@ def _search_step() -> ScriptedStep:
     )
 
 
-def _resolved_plan(state, *, enterprise: bool) -> dict[str, object]:
+def _resolved_plan(state: TaskState, *, enterprise: bool) -> dict[str, object]:
     return _plan(
         state,
         evidence="followup-call-1",
