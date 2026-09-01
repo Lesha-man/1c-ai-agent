@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import hashlib
 import os
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
@@ -8,7 +7,6 @@ from datetime import datetime
 from itertools import repeat
 from pathlib import Path
 from time import monotonic
-from typing import Any
 
 from tools.onec import OperationControls
 from tools.workspace import (
@@ -20,20 +18,9 @@ from tools.workspace import (
     WorkspaceSnapshot,
 )
 
-from . import _workspace_atomic as atomic
-from ._workspace_atomic import AnchoredPathError
-from ._workspace_safe_io import (
-    _read_all,
-    _win_open_read_handle,
-    _win_open_read_root,
-    _win_validated_fd,
-)
 from .resumable_workspace import ResumableFilesystemWorkspace
-from .workspace import FilesystemWorkspace
 
-_EXACT_SCAN_WORKERS = 32
-_EXACT_BATCH_FILES = 64
-_METADATA_SCAN_WORKERS = 16
+_EXACT_SCAN_WORKERS = 16
 
 
 class InitialBaselineCancelled(RuntimeError):
@@ -69,9 +56,7 @@ class _StopProbe:
 
 _MetadataIdentity = tuple[int, int, int, int, int]
 _MetadataShape = dict[WorkspacePath, _MetadataIdentity]
-_ExactValue = tuple[str, int, bytes]
-_ExactShape = dict[WorkspacePath, _ExactValue]
-_ExactItem = tuple[WorkspacePath, _ExactValue]
+_ExactShape = dict[WorkspacePath, tuple[str, int, bytes]]
 
 
 def capture_initial_baseline(
@@ -82,9 +67,9 @@ def capture_initial_baseline(
 
     This is intentionally an initialization-only seam. Normal snapshot, checkpoint,
     rollback, reopen, and diff contracts remain owned by the workspace classes.
-    Pending parallel file-hash/metadata work is cancelled once the operation controls
-    stop; already-running workers finish at most their current bounded file batch or
-    metadata probe before observing the shared stop probe.
+    Pending parallel file-hash work is cancelled once the operation controls stop;
+    already-running workers finish at most their current regular-file read before
+    observing the shared stop probe.
     """
 
     probe = _StopProbe.start(controls)
@@ -223,28 +208,22 @@ def _exact_shape(
     found: _ExactShape = {}
     if not candidates:
         return found
-    batches = _exact_candidate_batches(candidates)
-    worker_count = min(_EXACT_SCAN_WORKERS, len(batches))
+    worker_count = min(_EXACT_SCAN_WORKERS, len(candidates))
     pool = ThreadPoolExecutor(
         max_workers=worker_count,
         thread_name_prefix="onec-initial-baseline",
     )
     try:
         iterator = pool.map(
-            _scan_candidate_batch,
+            _scan_candidate,
             repeat(workspace),
-            batches,
+            candidates,
             repeat(probe),
         )
-        for items in iterator:
+        for item in iterator:
             probe.check()
-            for path, value in items:
-                if path in found:
-                    raise WorkspaceError(
-                        WorkspaceErrorKind.READ_FAILED,
-                        f"workspace scan produced a duplicate file: {path}",
-                        path=path,
-                    )
+            if item is not None:
+                path, value = item
                 found[path] = value
     except BaseException:
         pool.shutdown(wait=True, cancel_futures=True)
@@ -254,215 +233,11 @@ def _exact_shape(
     return found
 
 
-def _exact_candidate_batches(candidates: list[Path]) -> tuple[tuple[Path, ...], ...]:
-    """Create bounded ordered batches for cooperative exact-scan cancellation."""
-
-    return tuple(
-        tuple(candidates[start : start + _EXACT_BATCH_FILES])
-        for start in range(0, len(candidates), _EXACT_BATCH_FILES)
-    )
-
-
-def _scan_candidate_batch(
-    workspace: ResumableFilesystemWorkspace,
-    candidates: tuple[Path, ...],
-    probe: _StopProbe,
-) -> tuple[_ExactItem, ...]:
-    probe.check()
-    scanner = workspace._add_scanned_file
-    standard_scanner = getattr(scanner, "__func__", None) is FilesystemWorkspace._add_scanned_file
-    if os.name == "nt" and standard_scanner:
-        return _scan_windows_candidate_batch(workspace, candidates, probe)
-
-    result: list[_ExactItem] = []
-    for candidate in candidates:
-        item = _scan_candidate(workspace, candidate, probe)
-        if item is not None:
-            result.append(item)
-    return tuple(result)
-
-
-def _open_windows_directory(api: Any, parent: Any, name: str) -> Any:
-    desired = (
-        atomic._FILE_LIST_DIRECTORY
-        | atomic._FILE_TRAVERSE
-        | atomic._FILE_READ_ATTRIBUTES
-        | atomic._SYNCHRONIZE
-    )
-    options = (
-        atomic._FILE_DIRECTORY_FILE
-        | atomic._FILE_SYNCHRONOUS_IO_NONALERT
-        | atomic._FILE_OPEN_REPARSE_POINT
-    )
-    handle = atomic._win_open_relative(
-        api,
-        parent,
-        name,
-        desired=desired,
-        disposition=atomic._FILE_OPEN,
-        options=options,
-    )
-    try:
-        attributes = int(atomic._win_info(api, handle).dwFileAttributes)
-    except Exception:
-        api.CloseHandle(handle)
-        raise
-    if (
-        not attributes & atomic._FILE_ATTRIBUTE_DIRECTORY
-        or attributes & atomic._FILE_ATTRIBUTE_REPARSE_POINT
-    ):
-        api.CloseHandle(handle)
-        raise AnchoredPathError(f"unsafe workspace parent component: {name}")
-    return handle
-
-
-def _open_windows_file_beneath(
-    api: Any,
-    anchor: Any,
-    parts: tuple[str, ...],
-    *,
-    absolute_path: Path | None = None,
-) -> Any:
-    """Open one leaf while verified parent handles keep its directory chain stable."""
-
-    if len(parts) != 1:
-        raise AnchoredPathError("anchored Windows baseline read requires a single leaf name")
-    if absolute_path is None:
-        return _win_open_read_handle(api, anchor, parts[0])
-
-    handle = api.CreateFileW(
-        str(absolute_path),
-        0x80000000,
-        0x0001 | 0x0002 | 0x0004,
-        None,
-        3,
-        atomic._FILE_OPEN_REPARSE_POINT,
-        None,
-    )
-    if handle == api.ctypes.c_void_p(-1).value:
-        raise api.ctypes.WinError(api.ctypes.get_last_error())
-    return api.wintypes.HANDLE(handle)
-
-
-def _windows_parent_for_path(
-    api: Any,
-    root_handle: Any,
-    current_parts: tuple[str, ...],
-    current_handles: list[Any],
-    path: WorkspacePath,
-) -> tuple[Any, tuple[str, ...]]:
-    """Reuse the verified directory prefix while moving to the next scan parent."""
-
-    target_parts = path.parts[:-1]
-    common = 0
-    common_limit = min(len(current_parts), len(target_parts))
-    while common < common_limit and current_parts[common] == target_parts[common]:
-        common += 1
-
-    for handle in reversed(current_handles[common:]):
-        api.CloseHandle(handle)
-    del current_handles[common:]
-
-    parent = current_handles[-1] if current_handles else root_handle
-    for part in target_parts[common:]:
-        parent = _open_windows_directory(api, parent, part)
-        current_handles.append(parent)
-    return parent, target_parts
-
-
-def _scan_windows_candidate_batch(
-    workspace: ResumableFilesystemWorkspace,
-    candidates: tuple[Path, ...],
-    probe: _StopProbe,
-) -> tuple[_ExactItem, ...]:
-    if not candidates:
-        return ()
-
-    api = atomic._win_api()
-    root_handle = _win_open_read_root(api, workspace._root)
-    parent_handles: list[Any] = []
-    current_parent_parts: tuple[str, ...] = ()
-    try:
-        if atomic._win_identity(api, root_handle) != workspace._anchored_root_identity:
-            raise AnchoredPathError("workspace root identity changed before exact scan")
-
-        result: list[_ExactItem] = []
-        for candidate in candidates:
-            probe.check()
-            path = workspace._relative_path(candidate)
-            if not workspace._is_approved(path) or workspace._is_excluded(path):
-                continue
-            try:
-                parent, current_parent_parts = _windows_parent_for_path(
-                    api,
-                    root_handle,
-                    current_parent_parts,
-                    parent_handles,
-                    path,
-                )
-                handle = _open_windows_file_beneath(
-                    api,
-                    parent,
-                    (path.parts[-1],),
-                    absolute_path=candidate,
-                )
-                fd = _win_validated_fd(
-                    api,
-                    handle,
-                    "workspace read target",
-                    os.O_RDONLY,
-                )
-                try:
-                    content = _read_all(fd)
-                finally:
-                    os.close(fd)
-            except AnchoredPathError as exc:
-                raise WorkspaceError(
-                    WorkspaceErrorKind.INVALID_PATH,
-                    f"unsafe workspace scan entry {path}: {exc}",
-                    path=path,
-                ) from exc
-            except OSError as exc:
-                raise WorkspaceError(
-                    WorkspaceErrorKind.READ_FAILED,
-                    f"failed to snapshot {path}: {exc}",
-                    path=path,
-                ) from exc
-            result.append(
-                (
-                    path,
-                    (hashlib.sha256(content).hexdigest(), len(content), content),
-                )
-            )
-            probe.check()
-        return tuple(result)
-    except WorkspaceError:
-        raise
-    except AnchoredPathError as exc:
-        path = workspace._relative_path(candidates[0])
-        raise WorkspaceError(
-            WorkspaceErrorKind.INVALID_PATH,
-            f"unsafe workspace scan anchor: {exc}",
-            path=path,
-        ) from exc
-    except OSError as exc:
-        path = workspace._relative_path(candidates[0])
-        raise WorkspaceError(
-            WorkspaceErrorKind.READ_FAILED,
-            f"failed to open workspace scan anchor: {exc}",
-            path=path,
-        ) from exc
-    finally:
-        for handle in reversed(parent_handles):
-            api.CloseHandle(handle)
-        api.CloseHandle(root_handle)
-
-
 def _scan_candidate(
     workspace: ResumableFilesystemWorkspace,
     candidate: Path,
     probe: _StopProbe,
-) -> _ExactItem | None:
+) -> tuple[WorkspacePath, tuple[str, int, bytes]] | None:
     probe.check()
     local: _ExactShape = {}
     workspace._add_scanned_file(candidate, local, True)
@@ -482,7 +257,7 @@ def _metadata_shape(
     probe: _StopProbe,
 ) -> _MetadataShape:
     workspace._ensure_active()
-    candidates: list[Path] = []
+    found: _MetadataShape = {}
     for base in workspace._scan_bases():
         probe.check()
         if not base.exists():
@@ -495,7 +270,7 @@ def _metadata_shape(
                 path=relative,
             )
         if base.is_file():
-            candidates.append(base)
+            workspace._add_metadata_file(base, found)
             continue
         for directory, dir_names, file_names in os.walk(
             base,
@@ -532,53 +307,8 @@ def _metadata_shape(
                         f"link/reparse file is not allowed: {relative}",
                         path=relative,
                     )
-                candidates.append(child)
-
-    found: _MetadataShape = {}
-    if not candidates:
-        return found
-    worker_count = min(_METADATA_SCAN_WORKERS, len(candidates))
-    pool = ThreadPoolExecutor(
-        max_workers=worker_count,
-        thread_name_prefix="onec-initial-metadata",
-    )
-    try:
-        iterator = pool.map(
-            _scan_metadata_candidate,
-            repeat(workspace),
-            candidates,
-            repeat(probe),
-        )
-        for item in iterator:
-            probe.check()
-            if item is not None:
-                path, identity = item
-                found[path] = identity
-    except BaseException:
-        pool.shutdown(wait=True, cancel_futures=True)
-        raise
-    else:
-        pool.shutdown(wait=True)
+                workspace._add_metadata_file(child, found)
     return found
-
-
-def _scan_metadata_candidate(
-    workspace: ResumableFilesystemWorkspace,
-    candidate: Path,
-    probe: _StopProbe,
-) -> tuple[WorkspacePath, _MetadataIdentity] | None:
-    probe.check()
-    local: _MetadataShape = {}
-    workspace._add_metadata_file(candidate, local)
-    probe.check()
-    if not local:
-        return None
-    if len(local) != 1:
-        raise WorkspaceError(
-            WorkspaceErrorKind.READ_FAILED,
-            "workspace metadata worker returned an invalid file result",
-        )
-    return next(iter(local.items()))
 
 
 __all__ = ["InitialBaselineCancelled", "capture_initial_baseline"]
