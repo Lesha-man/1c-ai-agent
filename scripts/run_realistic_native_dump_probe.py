@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import hashlib
 import os
 import re
 from dataclasses import dataclass, replace
@@ -13,7 +14,9 @@ from tests.golden.benchmark.provenance import diagnose_product_checkout
 
 ROOT = Path(__file__).resolve().parents[1]
 _PROBE_API_KEY_ENV = "ONEC_NATIVE_DUMP_PROBE_API_KEY"
+_PRIVATE_CF_PATH_ENV = "PRIVATE_CF_PATH"
 _PROBE_TIMEOUT_SECONDS = 360.0
+_SOURCE_SEARCH_PREBUILD_TIMEOUT_SECONDS = 1200.0
 _CURRENT_STAGE = "startup"
 _SAFE_NATIVE_STEPS = frozenset(
     {
@@ -116,6 +119,30 @@ def _parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _private_cf_revision() -> str:
+    raw = os.environ.get(_PRIVATE_CF_PATH_ENV, "").strip()
+    if not raw:
+        raise RuntimeError("native dump source-search prebuild requires the trusted CF path")
+    requested = Path(raw)
+    if requested.is_symlink():
+        raise RuntimeError("trusted CF path must not be a symlink")
+    try:
+        cf_path = requested.resolve(strict=True)
+    except OSError as exc:
+        raise RuntimeError("trusted CF path cannot be resolved") from exc
+    if not cf_path.is_file() or cf_path.is_symlink():
+        raise RuntimeError("trusted CF path must be a real file")
+
+    digest = hashlib.sha256()
+    try:
+        with cf_path.open("rb") as stream:
+            while chunk := stream.read(1024 * 1024):
+                digest.update(chunk)
+    except OSError as exc:
+        raise RuntimeError("trusted CF cannot be hashed for source-search prebuild") from exc
+    return digest.hexdigest()
+
+
 def _safe_dump_classification(result: Any) -> SafeDumpClassification:
     texts: list[str] = []
     mcp_code = "none"
@@ -194,6 +221,7 @@ async def _run(args: argparse.Namespace) -> int:
     from integrations.local_runtime_config import load_local_runtime_config
     from integrations.onec_cli import ConfigurationCheckProfile
     from tests.realistic.private_tasks import prepare_source
+    from tests.realistic.source_search_warmup import warm_realistic_source_search
     from tools.metadata import (
         AddAttributeRequest,
         MetadataAttributeDefinition,
@@ -378,6 +406,13 @@ async def _run(args: argparse.Namespace) -> int:
         and rollback_error is None
         and cleanup_error is None
     )
+    if ready:
+        _mark_stage("source-search-prebuild")
+        await warm_realistic_source_search(
+            source.root,
+            _private_cf_revision(),
+            timeout_seconds=_SOURCE_SEARCH_PREBUILD_TIMEOUT_SECONDS,
+        )
     print(
         f"Luna metadata authoring probe: pre_provider_ready={str(ready).lower()}",
         flush=True,

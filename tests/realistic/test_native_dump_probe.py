@@ -1,9 +1,15 @@
 from __future__ import annotations
 
+import hashlib
 from pathlib import Path
 from types import SimpleNamespace
 
-from scripts.run_realistic_native_dump_probe import _safe_dump_classification
+import pytest
+
+from scripts.run_realistic_native_dump_probe import (
+    _private_cf_revision,
+    _safe_dump_classification,
+)
 
 ROOT = Path(__file__).resolve().parents[2]
 WORKFLOW = ROOT / ".github" / "workflows" / "realistic-luna-canary.yml"
@@ -12,6 +18,18 @@ SCRIPT = ROOT / "scripts" / "run_realistic_native_dump_probe.py"
 
 def _diagnostic(code: str, message: str, raw_excerpt: str = "") -> SimpleNamespace:
     return SimpleNamespace(code=code, message=message, raw_excerpt=raw_excerpt)
+
+
+def test_private_cf_revision_is_content_addressed(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    cf = tmp_path / "owner.cf"
+    content = b"trusted-owner-cf"
+    cf.write_bytes(content)
+    monkeypatch.setenv("PRIVATE_CF_PATH", str(cf))
+
+    assert _private_cf_revision() == hashlib.sha256(content).hexdigest()
 
 
 def test_native_dump_probe_classifies_adapter_no_source_files() -> None:
@@ -105,4 +123,6 @@ def test_native_dump_probe_runs_before_paid_broker_and_never_runs_session() -> N
     assert "unused-native-dump-probe-key" in script
     assert "rollback_task" in script
     assert '_mark_stage("dump-objects")' in script
+    assert '_mark_stage("source-search-prebuild")' in script
+    assert "warm_realistic_source_search" in script
     assert "stage={_CURRENT_STAGE}" in script
