@@ -64,8 +64,7 @@ def _streaming_partial_anchor(pattern: str, *, case_insensitive: bool) -> bool:
     if _STREAMING_ANCHOR_IDENTIFIER.fullmatch(pattern) is None:
         return False
     boundaries = sum(
-        previous.islower() and current.isupper()
-        for previous, current in pairwise(pattern)
+        previous.islower() and current.isupper() for previous, current in pairwise(pattern)
     )
     return boundaries >= _STREAMING_ANCHOR_MIN_CAMEL_BOUNDARIES
 
