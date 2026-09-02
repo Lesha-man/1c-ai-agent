@@ -75,9 +75,7 @@ def test_shared_source_cleanup_rolls_back_before_pristine_restore(tmp_path: Path
         SimpleNamespace(
             environment=Environment(),
             workspace=Workspace(),
-            store=SimpleNamespace(
-                load_manifest=lambda: SimpleNamespace(baseline="baseline")
-            ),
+            store=SimpleNamespace(load_manifest=lambda: SimpleNamespace(baseline="baseline")),
             paths=SimpleNamespace(effective_extension_source_root=None),
         ),
     )
