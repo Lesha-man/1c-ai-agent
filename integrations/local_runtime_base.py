@@ -10,6 +10,7 @@ from pathlib import Path
 
 from agent._planner_types import Plan
 from agent.authoring import InitialEditAuthor
+from agent.change_policy import ChangeMode, MutationTarget
 from agent.discovery import (
     DiscoveryEngine,
     DiscoveryExternalContext,
@@ -46,6 +47,7 @@ from .cc_1c_skills import UPSTREAM_REPOSITORY as SKILLS_REPOSITORY
 from .cc_1c_skills import SkillCatalog
 from .cc_1c_skills.forms import PinnedFormEditor
 from .cc_1c_skills.metadata import PinnedMetadataEditor
+from .cc_1c_skills.support_policy import SupportedMetadataPolicyRunner
 from .cow_initial_baseline import capture_cow_initial_baseline
 from .cow_runtime_tools import CopyOnWriteProductOneCTools
 from .cow_workspace import CopyOnWriteFilesystemWorkspace
@@ -513,7 +515,14 @@ def _build_effective_session(
     metadata = PinnedMetadataEditor(
         workspace.root,
         config.skills_root,
-        AsyncOwnedProcessRunner(),
+        SupportedMetadataPolicyRunner(
+            AsyncOwnedProcessRunner(),
+            workspace.root,
+            allow_supported_direct_edit=lambda: _metadata_supported_direct_edit_allowed(
+                config,
+                workspace,
+            ),
+        ),
     )
     forms = PinnedFormEditor(
         workspace.root,
@@ -747,6 +756,15 @@ def _unresolved_unknown_mutations(state: TaskState) -> tuple[tuple[str, str], ..
         if outcome.mutation_state is MutationState.UNKNOWN
         and (attempt.attempt_id, outcome.operation_id) not in resolved
     )
+
+
+def _metadata_supported_direct_edit_allowed(
+    config: LocalRuntimeConfig,
+    workspace: ResumableFilesystemWorkspace,
+) -> bool:
+    if config.change_mode is ChangeMode.DIRECT:
+        return True
+    return getattr(workspace, "mutation_target", None) is MutationTarget.BASE_CONFIGURATION
 
 
 def _selected_skill_context(
