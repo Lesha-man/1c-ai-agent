@@ -129,7 +129,9 @@ class CopyOnWriteProductOneCTools(ProductOneCTools):
                 for path in paths:
                     budget.check()
                     if isinstance(self._workspace, CopyOnWriteFilesystemWorkspace):
-                        await asyncio.to_thread(self._workspace.prepare_mutation, path, budget.check)
+                        await asyncio.to_thread(
+                            self._workspace.prepare_mutation, path, budget.check
+                        )
                     elif callable(prepare_path):
                         await asyncio.to_thread(prepare_path, path)
                     else:
