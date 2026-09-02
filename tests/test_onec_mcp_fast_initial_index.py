@@ -1,8 +1,7 @@
 from __future__ import annotations
 
-import asyncio
 import os
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from pathlib import Path
 
 import pytest
@@ -11,6 +10,7 @@ from integrations._workspace_change_token import file_change_token as native_fil
 from integrations.onec_mcp import OneCMcpSettings, OneCMcpTools
 from integrations.onec_mcp import indexed_transport as indexed_transport_module
 from integrations.onec_mcp import metadata_adapter as metadata_adapter_module
+from integrations.onec_mcp import native_prefilter_transport as native_prefilter_module
 from integrations.onec_mcp import safe_adapter as safe_adapter_module
 from integrations.onec_mcp.transport import McpServerSpec, NativeReply, NativeTool
 from tests.realistic import source_search_warmup as warmup_module
@@ -38,6 +38,26 @@ class _NoSearchTransport:
 
     async def close(self) -> None:
         return None
+
+
+class _FakeSourceChangeMonitor:
+    instances: list[_FakeSourceChangeMonitor] = []
+
+    def __init__(self, source_root: Path, on_change: Callable[[], None]) -> None:
+        self.source_root = source_root
+        self._on_change = on_change
+        self.closed = False
+        self.instances.append(self)
+
+    @property
+    def failed(self) -> bool:
+        return False
+
+    def emit(self) -> None:
+        self._on_change()
+
+    def close(self) -> None:
+        self.closed = True
 
 
 def test_slow_cold_size_probe_selects_live_scan_without_full_walk(
@@ -146,7 +166,7 @@ def test_parallel_cold_live_scan_preserves_lexical_result_order(
 
 
 @pytest.mark.asyncio
-async def test_large_cold_product_index_uses_bounded_live_literal_scan(
+async def test_large_cold_product_index_prebuilds_persistent_cache(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -163,8 +183,14 @@ async def test_large_cold_product_index_uses_bounded_live_literal_scan(
         path.write_text(text, encoding="utf-8")
 
     index_root = tmp_path / "index-temp"
+    _FakeSourceChangeMonitor.instances.clear()
     monkeypatch.setattr(metadata_adapter_module, "SdkStdioTransport", _NoSearchTransport)
     monkeypatch.setattr(metadata_adapter_module, "_source_index_root", lambda: index_root)
+    monkeypatch.setattr(
+        native_prefilter_module,
+        "SourceTreeChangeMonitor",
+        _FakeSourceChangeMonitor,
+    )
     monkeypatch.setattr(
         safe_adapter_module,
         "_runtime_materialization_reason",
@@ -172,22 +198,9 @@ async def test_large_cold_product_index_uses_bounded_live_literal_scan(
     )
     monkeypatch.setattr(indexed_transport_module, "_COLD_LIVE_SCAN_FILE_THRESHOLD", 2)
 
-    def unexpected_refresh(
-        _self: object,
-        *,
-        cancelled: object = None,
-    ) -> object:
-        del cancelled
-        raise AssertionError("large cold literal search must not build the persistent index")
-
-    monkeypatch.setattr(
-        indexed_transport_module._FastInitialSourceSearchIndex,
-        "refresh",
-        unexpected_refresh,
-    )
-
     evidence = tmp_path / "evidence" / "mcp"
     evidence.mkdir(parents=True)
+    revision = "e" * 64
     tools = OneCMcpTools(
         OneCMcpSettings(
             upstream_root=tmp_path / "mcp",
@@ -196,17 +209,26 @@ async def test_large_cold_product_index_uses_bounded_live_literal_scan(
             workspace_root=source,
             evidence_root=evidence,
         ),
-        source_revision="e" * 64,
+        source_revision=revision,
     )
     vars(tools)["_materialization_reason"] = None
+
+    reopened = indexed_transport_module._FastInitialSourceSearchIndex(
+        source,
+        index_root,
+        revision,
+    )
+    assert reopened._persistent_cache_ready()
 
     result = await tools.search_code("ColdNeedle")
 
     assert result.status is OperationStatus.SUCCEEDED
     assert result.value is not None
     assert [item.path.value for item in result.value] == ["A/Module.bsl"]
-    assert not index_root.exists()
+    assert len(_FakeSourceChangeMonitor.instances) == 1
+    monitor = _FakeSourceChangeMonitor.instances[0]
     await tools.close()
+    assert monitor.closed
 
 
 @pytest.mark.asyncio
@@ -246,7 +268,7 @@ async def test_large_cold_warmup_builds_persistent_cache(
 
 
 @pytest.mark.asyncio
-async def test_reopened_product_index_skips_native_tokens_until_mutation(
+async def test_product_index_detects_external_same_metadata_mutation(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -256,11 +278,17 @@ async def test_reopened_product_index_skips_native_tokens_until_mutation(
     module.parent.mkdir(parents=True)
     module.write_text("// OldNeedle\n", encoding="utf-8")
 
+    _FakeSourceChangeMonitor.instances.clear()
     monkeypatch.setattr(metadata_adapter_module, "SdkStdioTransport", _NoSearchTransport)
     monkeypatch.setattr(
         metadata_adapter_module,
         "_source_index_root",
         lambda: tmp_path / "index-temp",
+    )
+    monkeypatch.setattr(
+        native_prefilter_module,
+        "SourceTreeChangeMonitor",
+        _FakeSourceChangeMonitor,
     )
     monkeypatch.setattr(
         safe_adapter_module,
@@ -280,9 +308,11 @@ async def test_reopened_product_index_skips_native_tokens_until_mutation(
         source_revision="g" * 64,
     )
     vars(tools)["_materialization_reason"] = None
+    assert len(_FakeSourceChangeMonitor.instances) == 1
+    monitor = _FakeSourceChangeMonitor.instances[0]
 
     def unexpected_change_token(_path: Path, _info: os.stat_result) -> int:
-        raise AssertionError("fresh indexed search must not open every file for ChangeTime")
+        raise AssertionError("stable prepared search must not open every file for ChangeTime")
 
     monkeypatch.setattr(
         indexed_transport_module,
@@ -295,25 +325,21 @@ async def test_reopened_product_index_skips_native_tokens_until_mutation(
     assert len(first.value) == 1
 
     before = module.stat()
-    await asyncio.sleep(0.02)
     module.write_text("// NewNeedle\n", encoding="utf-8")
     os.utime(module, ns=(before.st_atime_ns, before.st_mtime_ns))
     after = module.stat()
     assert after.st_size == before.st_size
     assert after.st_mtime_ns == before.st_mtime_ns
 
-    stale = await tools.search_code("NewNeedle")
-    assert stale.status is OperationStatus.SUCCEEDED
-    assert stale.value == ()
-
     monkeypatch.setattr(
         indexed_transport_module,
         "file_change_token",
         native_file_change_token,
     )
-    tools.invalidate_source_search()
+    monitor.emit()
     refreshed = await tools.search_code("NewNeedle")
     assert refreshed.status is OperationStatus.SUCCEEDED
     assert refreshed.value is not None
     assert len(refreshed.value) == 1
     await tools.close()
+    assert monitor.closed

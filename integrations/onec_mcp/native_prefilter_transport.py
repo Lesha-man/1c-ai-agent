@@ -4,21 +4,24 @@ import os
 import re
 import shutil
 import subprocess
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import suppress
 from itertools import islice, pairwise
 from pathlib import Path
+from time import monotonic
 
-from tools.onec import SearchMatch
+from tools.onec import OperationControls, SearchMatch
 
 from . import indexed_transport as indexed_transport_module
+from .source_change_monitor import SourceTreeChangeMonitor
 from .source_search_index import (
     SourceIndexRefresh,
     SourceIndexSearch,
     SourceSearchIndexCancelled,
+    SourceSearchIndexError,
 )
-from .transport import McpTransport
+from .transport import McpServerSpec, McpTransport, NativeReply, NativeTool
 
 _NATIVE_PREFILTER_MIN_CHARS = 4
 _STREAMING_ANCHOR_MIN_CHARS = 16
@@ -123,6 +126,46 @@ def _run_git_grep(
 
 class _NativePrefilterSourceSearchIndex(indexed_transport_module._FastInitialSourceSearchIndex):
     """Use native fixed-string candidate discovery before authoritative Python matching."""
+
+    def refresh(self, *, cancelled: Callable[[], bool] | None = None) -> SourceIndexRefresh:
+        with self._generation_lock:
+            generation = self._generation
+        result = super().refresh(cancelled=cancelled)
+        with self._generation_lock:
+            if self._generation != generation:
+                # A filesystem notification landed while refresh was in progress. The
+                # base refresh clears this flag after scanning, so restore it for the
+                # mandatory retry to preserve same-size/restored-mtime detection.
+                self._native_change_tokens_required = True
+        return result
+
+    def prepare(
+        self,
+        *,
+        cancelled: Callable[[], bool] | None = None,
+    ) -> SourceIndexRefresh:
+        """Build/reconcile the persistent index and publish one stable generation."""
+
+        stop = cancelled or (lambda: False)
+        while not self._search_lock.acquire(
+            timeout=indexed_transport_module.source_index_module._SEARCH_LOCK_POLL_SECONDS
+        ):
+            if stop():
+                raise SourceSearchIndexCancelled
+        try:
+            while True:
+                if stop():
+                    raise SourceSearchIndexCancelled
+                with self._generation_lock:
+                    generation = self._generation
+                result = self.refresh(cancelled=stop)
+                with self._generation_lock:
+                    if self._generation == generation:
+                        self._refreshed_generation = generation
+                        return result
+                    self._refreshed_generation = None
+        finally:
+            self._search_lock.release()
 
     def _live_literal_search(
         self,
@@ -314,7 +357,7 @@ class _NativePrefilterSourceSearchIndex(indexed_transport_module._FastInitialSou
 
 
 class NativePrefilterIndexedSourceMcpTransport(indexed_transport_module.IndexedSourceMcpTransport):
-    """Production indexed transport with an opportunistic native cold-search prefilter."""
+    """Production persistent search plus native cold fallback and external-change tracking."""
 
     def __init__(
         self,
@@ -331,6 +374,55 @@ class NativePrefilterIndexedSourceMcpTransport(indexed_transport_module.IndexedS
             source_revision,
         )
         self._source_root = self._index.source_root
+        self._source_change_monitor = SourceTreeChangeMonitor(
+            self._source_root,
+            self._index.invalidate,
+        )
+
+    def prepare_source_search(self, controls: OperationControls) -> SourceIndexRefresh:
+        """Build/reconcile the persistent cache under a preparation-specific budget."""
+
+        if self._source_change_monitor.failed:
+            self._index.invalidate()
+        timeout = indexed_transport_module._effective_timeout(controls)
+        if timeout <= 0:
+            raise SourceSearchIndexError("source search index preparation deadline already elapsed")
+        started = monotonic()
+
+        def cancelled() -> bool:
+            return monotonic() - started >= timeout or (
+                controls.cancellation is not None and controls.cancellation.is_cancelled
+            )
+
+        try:
+            return self._index.prepare(cancelled=cancelled)
+        except SourceSearchIndexCancelled:
+            if controls.cancellation is not None and controls.cancellation.is_cancelled:
+                raise
+            raise SourceSearchIndexError(
+                "source search index preparation exceeded its timeout/deadline"
+            ) from None
+
+    async def call(
+        self,
+        server: McpServerSpec,
+        tool: NativeTool,
+        arguments: Mapping[str, object],
+        controls: OperationControls,
+    ) -> NativeReply:
+        if self._can_index(server, tool, arguments) and self._source_change_monitor.failed:
+            # A failed native watcher cannot prove that no external edits happened.
+            # Reconcile metadata on every indexed search; refresh still reads file
+            # contents only for entries whose identity actually changed.
+            self._index.invalidate()
+        return await super().call(server, tool, arguments, controls)
+
+    def close_source_monitor(self) -> None:
+        self._source_change_monitor.close()
+
+    async def close(self) -> None:
+        self.close_source_monitor()
+        await super().close()
 
 
 __all__ = ["NativePrefilterIndexedSourceMcpTransport"]
