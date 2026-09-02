@@ -3,6 +3,7 @@ from __future__ import annotations
 import os
 from collections.abc import Callable, Mapping
 from pathlib import Path
+from typing import ClassVar
 
 import pytest
 
@@ -41,7 +42,7 @@ class _NoSearchTransport:
 
 
 class _FakeSourceChangeMonitor:
-    instances: list[_FakeSourceChangeMonitor] = []
+    instances: ClassVar[list[_FakeSourceChangeMonitor]] = []
 
     def __init__(self, source_root: Path, on_change: Callable[[], None]) -> None:
         self.source_root = source_root
