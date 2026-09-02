@@ -195,7 +195,7 @@ def _install_sdk_process_capture(stdio: Any) -> None:
         return process
 
     setattr(stdio, _SDK_CAPTURE_MARKER, spawn)
-    setattr(stdio, "_create_platform_compatible_process", tracked_spawn)
+    stdio._create_platform_compatible_process = tracked_spawn
 
 
 class SdkStdioTransport:
@@ -504,8 +504,12 @@ class SdkStdioTransport:
                                                     TransportFailureKind.PROTOCOL,
                                                     "MCP server returned a tool-level protocol error",
                                                     request_started=True,
-                                                    stderr_excerpt=self._protocol_error_excerpt(raw),
-                                                    diagnostic_code=_tool_error_diagnostic_code(raw),
+                                                    stderr_excerpt=self._protocol_error_excerpt(
+                                                        raw
+                                                    ),
+                                                    diagnostic_code=_tool_error_diagnostic_code(
+                                                        raw
+                                                    ),
                                                 )
                                             )
                                         )
