@@ -60,8 +60,8 @@ class JsonSchema:
     properties: tuple[JsonProperty, ...] = ()
     items: JsonSchema | None = None
     enum_values: tuple[str, ...] = ()
-    min_length: int | None = None
     max_length: int | None = None
+    min_length: int | None = None
     max_items: int | None = None
     max_properties: int | None = None
     minimum: int | float | None = None
@@ -92,8 +92,8 @@ class JsonSchema:
         if len(names) != len(set(names)):
             raise ValueError("JSON object schema contains duplicate property names")
         for bound_name, value in (
-            ("min_length", self.min_length),
             ("max_length", self.max_length),
+            ("min_length", self.min_length),
             ("max_items", self.max_items),
             ("max_properties", self.max_properties),
         ):
@@ -118,8 +118,8 @@ class JsonSchema:
             if (
                 self.items is not None
                 or self.enum_values
-                or self.min_length is not None
                 or self.max_length is not None
+                or self.min_length is not None
             ):
                 raise ValueError("object schema has incompatible array/string settings")
             if self.minimum is not None or self.maximum is not None:
@@ -130,8 +130,8 @@ class JsonSchema:
             if (
                 self.properties
                 or self.enum_values
-                or self.min_length is not None
                 or self.max_length is not None
+                or self.min_length is not None
             ):
                 raise ValueError("array schema has incompatible object/string settings")
             if self.minimum is not None or self.maximum is not None:
@@ -149,8 +149,8 @@ class JsonSchema:
             if self.properties or self.items is not None or self.enum_values:
                 raise ValueError("numeric schema has incompatible object/array/string settings")
             if (
-                self.min_length is not None
-                or self.max_length is not None
+                self.max_length is not None
+                or self.min_length is not None
                 or self.max_items is not None
                 or self.max_properties is not None
             ):
@@ -159,8 +159,8 @@ class JsonSchema:
             self.properties
             or self.items is not None
             or self.enum_values
-            or self.min_length is not None
             or self.max_length is not None
+            or self.min_length is not None
             or self.max_items is not None
             or self.max_properties is not None
             or self.minimum is not None
@@ -221,8 +221,8 @@ def _schema_local_cost(schema: JsonSchema) -> int:
     cost += sum(len(item.name) + 16 for item in schema.properties)
     cost += sum(len(item) + 8 for item in schema.enum_values)
     for value in (
-        schema.min_length,
         schema.max_length,
+        schema.min_length,
         schema.max_items,
         schema.max_properties,
         schema.minimum,
