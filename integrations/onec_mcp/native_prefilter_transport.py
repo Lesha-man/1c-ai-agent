@@ -14,6 +14,7 @@ from time import monotonic
 from tools.onec import OperationControls, SearchMatch
 
 from . import indexed_transport as indexed_transport_module
+from . import source_search_index as source_index_module
 from .source_change_monitor import SourceTreeChangeMonitor
 from .source_search_index import (
     SourceIndexRefresh,
@@ -147,9 +148,7 @@ class _NativePrefilterSourceSearchIndex(indexed_transport_module._FastInitialSou
         """Build/reconcile the persistent index and publish one stable generation."""
 
         stop = cancelled or (lambda: False)
-        while not self._search_lock.acquire(
-            timeout=indexed_transport_module.source_index_module._SEARCH_LOCK_POLL_SECONDS
-        ):
+        while not self._search_lock.acquire(timeout=source_index_module._SEARCH_LOCK_POLL_SECONDS):
             if stop():
                 raise SourceSearchIndexCancelled
         try:
@@ -368,22 +367,24 @@ class NativePrefilterIndexedSourceMcpTransport(indexed_transport_module.IndexedS
         source_revision: str,
     ) -> None:
         self._delegate = delegate
-        self._index = _NativePrefilterSourceSearchIndex(
+        index = _NativePrefilterSourceSearchIndex(
             source_root,
             cache_root,
             source_revision,
         )
-        self._source_root = self._index.source_root
+        self._index = index
+        self._native_index = index
+        self._source_root = index.source_root
         self._source_change_monitor = SourceTreeChangeMonitor(
             self._source_root,
-            self._index.invalidate,
+            index.invalidate,
         )
 
     def prepare_source_search(self, controls: OperationControls) -> SourceIndexRefresh:
         """Build/reconcile the persistent cache under a preparation-specific budget."""
 
         if self._source_change_monitor.failed:
-            self._index.invalidate()
+            self._native_index.invalidate()
         timeout = indexed_transport_module._effective_timeout(controls)
         if timeout <= 0:
             raise SourceSearchIndexError("source search index preparation deadline already elapsed")
@@ -395,7 +396,7 @@ class NativePrefilterIndexedSourceMcpTransport(indexed_transport_module.IndexedS
             )
 
         try:
-            return self._index.prepare(cancelled=cancelled)
+            return self._native_index.prepare(cancelled=cancelled)
         except SourceSearchIndexCancelled:
             if controls.cancellation is not None and controls.cancellation.is_cancelled:
                 raise
@@ -414,7 +415,7 @@ class NativePrefilterIndexedSourceMcpTransport(indexed_transport_module.IndexedS
             # A failed native watcher cannot prove that no external edits happened.
             # Reconcile metadata on every indexed search; refresh still reads file
             # contents only for entries whose identity actually changed.
-            self._index.invalidate()
+            self._native_index.invalidate()
         return await super().call(server, tool, arguments, controls)
 
     def close_source_monitor(self) -> None:

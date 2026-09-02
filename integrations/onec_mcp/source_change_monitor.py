@@ -26,7 +26,7 @@ _BUFFER_BYTES = 64 * 1024
 def _kernel32() -> Any:
     if os.name != "nt":
         raise OSError("recursive source change notifications are only available on Windows")
-    loader = getattr(ctypes, "WinDLL")
+    loader = getattr(ctypes, "WinDLL")  # noqa: B009
     kernel32 = loader("kernel32", use_last_error=True)
     kernel32.CreateFileW.argtypes = [
         ctypes.c_wchar_p,
