@@ -128,7 +128,9 @@ async def _wait_for_descendant_pid(pid_path: Path, *, seconds: float = 10.0) -> 
     deadline = loop.time() + seconds
     while loop.time() < deadline:
         if pid_path.is_file():
-            return int(pid_path.read_text(encoding="ascii"))
+            raw_pid = pid_path.read_text(encoding="ascii").strip()
+            if raw_pid.isdecimal():
+                return int(raw_pid)
         await asyncio.sleep(0.05)
     raise AssertionError("MCP test server did not spawn its descendant before the deadline")
 
