@@ -7,7 +7,7 @@ import subprocess
 from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import suppress
-from itertools import islice
+from itertools import islice, pairwise
 from pathlib import Path
 
 from tools.onec import SearchMatch
@@ -65,7 +65,7 @@ def _streaming_partial_anchor(pattern: str, *, case_insensitive: bool) -> bool:
         return False
     boundaries = sum(
         previous.islower() and current.isupper()
-        for previous, current in zip(pattern, pattern[1:], strict=False)
+        for previous, current in pairwise(pattern)
     )
     return boundaries >= _STREAMING_ANCHOR_MIN_CAMEL_BOUNDARIES
 
