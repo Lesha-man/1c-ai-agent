@@ -347,8 +347,7 @@ async def _run(args: argparse.Namespace) -> int:
         and cleanup_error is None
     )
     print(
-        "Luna metadata authoring probe: "
-        f"pre_provider_ready={str(ready).lower()}",
+        f"Luna metadata authoring probe: pre_provider_ready={str(ready).lower()}",
         flush=True,
     )
     return 0 if ready else 1
