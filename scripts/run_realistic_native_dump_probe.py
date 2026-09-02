@@ -9,7 +9,9 @@ from pathlib import Path
 from typing import Any, cast
 
 from scripts.run_realistic_luna_canary import _attest_product_commit, _select_catalog
+from tests.golden.benchmark.provenance import diagnose_product_checkout
 
+ROOT = Path(__file__).resolve().parents[1]
 _PROBE_API_KEY_ENV = "ONEC_NATIVE_DUMP_PROBE_API_KEY"
 _PROBE_TIMEOUT_SECONDS = 360.0
 _CURRENT_STAGE = "startup"
@@ -205,6 +207,19 @@ async def _run(args: argparse.Namespace) -> int:
     )
 
     _mark_stage("attest")
+    provenance = diagnose_product_checkout(ROOT, expected_commit=args.product_commit)
+    print(
+        "Luna native dump probe provenance: "
+        f"root_available={str(provenance.root_available).lower()} "
+        f"head_command_ok={str(provenance.head_command_ok).lower()} "
+        f"head_valid={str(provenance.head_valid).lower()} "
+        f"expected_head_matches={str(provenance.expected_head_matches).lower()} "
+        f"status_command_ok={str(provenance.status_command_ok).lower()} "
+        f"dirty_entries={provenance.dirty_entries} "
+        f"ignored_command_ok={str(provenance.ignored_command_ok).lower()} "
+        f"ignored_importable_entries={provenance.ignored_importable_entries}",
+        flush=True,
+    )
     _attest_product_commit(args.product_commit)
     _mark_stage("prepare-source")
     source = prepare_source(args.source_checkout)
