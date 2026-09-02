@@ -108,6 +108,8 @@ def _instrument_canary_runtime(
     discovery_counters: dict[str, int],
     base_instrument: Any,
 ) -> None:
+    from tests.realistic import shared_source_runner as shared
+
     _enable_canary_response_storage(session)
 
     discovery_tools = session.runner._discovery._tools
@@ -119,11 +121,7 @@ def _instrument_canary_runtime(
 
     discovery_tools.search_code = observed_search
 
-    for model in session.models.stage_gateways() if session.models is not None else (session.model,):
-        pool = getattr(model, "_pool", None)
-        stage = getattr(model, "stage", None)
-        runtime_model = getattr(pool, "runtime_model", None)
-        effective = runtime_model(stage) if stage is not None and callable(runtime_model) else model
+    for effective in shared._provider_models(session):
         original_invoke = effective.invoke
 
         async def observed_provider(
@@ -197,10 +195,8 @@ async def _run(args: argparse.Namespace) -> int:
 
     output = args.output.resolve()
     output.mkdir(parents=True, exist_ok=False)
-    executable = shared.legacy._require_product_platform(
-        load_local_runtime_config(args.config), "8.3.27"
-    )
     base = load_local_runtime_config(args.config)
+    shared.legacy._require_product_platform(base, "8.3.27")
     config = replace(
         base,
         workspace_root=source.root,
@@ -218,7 +214,6 @@ async def _run(args: argparse.Namespace) -> int:
         change_mode=ChangeMode.DIRECT,
         allow_direct_fallback=False,
     )
-    del executable
 
     protected = (
         shared.legacy.snapshot_protected_repository(),
