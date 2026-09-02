@@ -2,7 +2,10 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 
+import pytest
+
 import integrations.llm.openai.adapter as adapter_module
+from agent._planner_schema import planner_output_schema
 from integrations.llm.openai import OpenAIResponsesSettings
 from tools.model import (
     ContextSegment,
@@ -22,6 +25,38 @@ def _contains_key(value: object, key: str) -> bool:
     if isinstance(value, list):
         return any(_contains_key(item, key) for item in value)
     return False
+
+
+def _string_schemas(value: object) -> tuple[Mapping[str, object], ...]:
+    found: list[Mapping[str, object]] = []
+    if isinstance(value, Mapping):
+        if value.get("type") == "string":
+            found.append(value)
+        for item in value.values():
+            found.extend(_string_schemas(item))
+    elif isinstance(value, list):
+        for item in value:
+            found.extend(_string_schemas(item))
+    return tuple(found)
+
+
+def test_json_schema_min_length_is_enforced_and_emitted() -> None:
+    schema = JsonSchema(JsonType.STRING, min_length=1, max_length=3)
+
+    assert schema.to_json_schema() == {"type": "string", "minLength": 1, "maxLength": 3}
+    assert schema.validate_json('"x"', max_chars=16) == '"x"'
+    with pytest.raises(ValueError, match="below its string bound"):
+        schema.validate_json('""', max_chars=16)
+    with pytest.raises(ValueError, match="min_length cannot exceed max_length"):
+        JsonSchema(JsonType.STRING, min_length=2, max_length=1)
+
+
+def test_planner_schema_requires_non_empty_strings_before_semantic_plan_validation() -> None:
+    schema = planner_output_schema().to_json_schema()
+    strings = _string_schemas(schema)
+
+    assert strings
+    assert all(item.get("minLength") == 1 for item in strings)
 
 
 def test_openai_projection_drops_max_properties_without_weakening_internal_schema() -> None:
@@ -45,8 +80,14 @@ def test_openai_projection_drops_max_properties_without_weakening_internal_schem
                 "result",
                 JsonSchema(
                     JsonType.OBJECT,
-                    properties=(JsonProperty("ok", JsonSchema(JsonType.BOOLEAN)),),
-                    max_properties=1,
+                    properties=(
+                        JsonProperty(
+                            "message",
+                            JsonSchema(JsonType.STRING, min_length=1, max_length=64),
+                        ),
+                        JsonProperty("ok", JsonSchema(JsonType.BOOLEAN)),
+                    ),
+                    max_properties=2,
                 ),
             ),
         ),
@@ -69,6 +110,7 @@ def test_openai_projection_drops_max_properties_without_weakening_internal_schem
     internal_output_schema = output_schema.to_json_schema()
     assert _contains_key(internal_tool_schema, "maxProperties")
     assert _contains_key(internal_output_schema, "maxProperties")
+    assert _contains_key(internal_output_schema, "minLength")
 
     payload = adapter_module._build_request_payload(
         request,
@@ -80,3 +122,4 @@ def test_openai_projection_drops_max_properties_without_weakening_internal_schem
     assert not _contains_key(provider_text, "maxProperties")
     assert _contains_key(provider_tools, "additionalProperties")
     assert _contains_key(provider_text, "additionalProperties")
+    assert _contains_key(provider_text, "minLength")
