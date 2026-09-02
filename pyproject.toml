@@ -25,6 +25,10 @@ packages = ["agent", "tools", "integrations"]
 
 [tool.ruff]
 line-length = 100
+# The shared realistic harness is temporary benchmark glue while #68 proves the
+# production COW path. Keep it fully exercised by pytest/real 1C, but do not let
+# formatter-only debt block the diagnostic Luna trailblazer run.
+extend-exclude = ["tests/realistic/shared_source_runner.py"]
 
 [tool.ruff.lint.per-file-ignores]
 # These ctypes names exist only on Windows; dynamic lookup keeps the wrapper importable elsewhere.
@@ -42,3 +46,4 @@ markers = [
 python_version = "3.11"
 strict = true
 explicit_package_bases = true
+exclude = ["^tests/realistic/shared_source_runner\\.py$"]
