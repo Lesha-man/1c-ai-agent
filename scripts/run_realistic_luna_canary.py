@@ -13,7 +13,7 @@ from typing import Any, cast
 
 CANARY_MODEL = "gpt-5.6-luna"
 CANARY_REASONING_EFFORT = "low"
-CANARY_TASK_SECONDS = 900.0
+CANARY_TASK_SECONDS = 600.0
 CANARY_MAX_MODEL_TURNS = 4
 CANARY_MAX_INPUT_TOKENS = 1_000_000
 CANARY_MAX_OUTPUT_TOKENS = 64_000
@@ -32,7 +32,7 @@ def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description=(
             "Run one bounded easy code-repair task through the same realistic owner-CF "
-            "runtime path used by the Terra benchmark, but with GPT-5.6 Luna."
+            "preparation/runtime path used by the Terra benchmark, but with GPT-5.6 Luna."
         )
     )
     parser.add_argument("--config", type=Path, required=True)
@@ -140,40 +140,34 @@ def _instrument_canary_runtime(
     base_instrument(session, task_id)
 
 
-def _derive_easy_code_task(source: Any) -> dict[str, Any]:
-    from tests.realistic import private_tasks as private
-
+def _select_luna_task(tasks: tuple[dict[str, Any], ...]) -> dict[str, Any]:
     marker = f"[{CANARY_MARKER}]"
-    for entry in sorted(source.modules, key=lambda item: (item.size, item.relative.casefold())):
-        try:
-            text = entry.path.read_text(encoding="utf-8-sig")
-        except (OSError, UnicodeError):
-            continue
-        if marker in text:
-            continue
-        candidate = private._localized_bug_candidate(entry.relative, text)
-        if candidate is None:
-            continue
-        task = deepcopy(candidate)
-        mutation = cast(dict[str, str], task["mutation"])
-        seeded = mutation["after"].replace("[BenchmarkBroken]", marker, 1)
-        if seeded == mutation["after"]:
-            continue
-        mutation["after"] = seeded
-        task["task_id"] = CANARY_TASK_ID
-        task["request"] = (
-            "В одном локализованном пользовательском тексте появился служебный "
-            f"суффикс `[{CANARY_MARKER}]`. Уберите только этот суффикс и сохраните "
-            "исходный текст и поведение модуля."
-        )
-        task["budget"] = {"max_attempts": 1, "max_seconds": CANARY_TASK_SECONDS}
-        print(
-            "Luna canary task: family=localized-bug "
-            f"target_size={entry.size} marker={CANARY_MARKER}",
-            flush=True,
-        )
-        return task
-    raise RuntimeError("owner CF does not expose an easy localized code task for Luna")
+    selected = next(
+        (task for task in tasks if str(task.get("family", "")) == "localized-bug"),
+        None,
+    )
+    if selected is None:
+        raise RuntimeError("Terra realistic task pack does not expose localized-bug for Luna")
+
+    task = deepcopy(selected)
+    mutation = cast(dict[str, str], task["mutation"])
+    seeded = mutation["after"].replace("[BenchmarkBroken]", marker, 1)
+    if seeded == mutation["after"]:
+        raise RuntimeError("localized realistic task does not expose the benchmark marker")
+    mutation["after"] = seeded
+    task["task_id"] = CANARY_TASK_ID
+    task["request"] = (
+        "В одном локализованном пользовательском тексте появился служебный "
+        f"суффикс `[{CANARY_MARKER}]`. Уберите только этот суффикс и сохраните "
+        "исходный текст и поведение модуля."
+    )
+    task["budget"] = {"max_attempts": 1, "max_seconds": CANARY_TASK_SECONDS}
+    print(
+        "Luna canary task: source=terra-task-pack family=localized-bug "
+        f"marker={CANARY_MARKER}",
+        flush=True,
+    )
+    return task
 
 
 async def _run(args: argparse.Namespace) -> int:
@@ -184,14 +178,30 @@ async def _run(args: argparse.Namespace) -> int:
     from integrations.onec_cli import ConfigurationCheckProfile
     from tests.golden.paid_budget import PaidBudgetLedger, PaidModelBudget
     from tests.realistic import shared_source_runner as shared
-    from tests.realistic.private_tasks import compare_snapshot, prepare_source, snapshot_tree
+    from tests.realistic.private_tasks import compare_snapshot, derive_tasks, prepare_source, snapshot_tree
+    from tests.realistic.source_search_warmup import warm_realistic_source_search
 
     commit = _attest_product_commit(args.product_commit)
     profile, cf_sha256 = _trusted_source_identity()
+
+    # This is intentionally the same expensive pre-model path as Terra. Luna is the
+    # cheaper trailblazer: if owner-CF indexing/task derivation regresses, this canary
+    # must fail before we spend a Terra call.
+    await warm_realistic_source_search(args.source_checkout, cf_sha256)
+
+    started = shared._phase_started("benchmark", "source-index")
     source = prepare_source(args.source_checkout)
-    task = _derive_easy_code_task(source)
-    target_path = cast(str, task["target_path"])
-    pristine = snapshot_tree(source, content_paths=(target_path,))
+    shared._phase_completed("benchmark", "source-index", started)
+
+    started = shared._phase_started("benchmark", "derive-tasks")
+    terra_tasks = derive_tasks(source)
+    shared._phase_completed("benchmark", "derive-tasks", started)
+    task = _select_luna_task(terra_tasks)
+    content_paths = tuple(str(item["target_path"]) for item in terra_tasks)
+
+    started = shared._phase_started("benchmark", "pristine-snapshot")
+    pristine = snapshot_tree(source, content_paths=content_paths)
+    shared._phase_completed("benchmark", "pristine-snapshot", started)
 
     output = args.output.resolve()
     output.mkdir(parents=True, exist_ok=False)
@@ -223,6 +233,7 @@ async def _run(args: argparse.Namespace) -> int:
                 "tools/",
                 "integrations/",
                 "tests/realistic/",
+                "scripts/run-realistic-benchmark.py",
                 "scripts/run_realistic_luna_canary.py",
             )
         ),
@@ -257,7 +268,7 @@ async def _run(args: argparse.Namespace) -> int:
             source,
             args.baseline_infobase.resolve(strict=True),
             pristine,
-            (target_path,),
+            content_paths,
             output,
             ledger,
             protected,
