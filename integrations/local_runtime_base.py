@@ -46,6 +46,9 @@ from .cc_1c_skills import UPSTREAM_REPOSITORY as SKILLS_REPOSITORY
 from .cc_1c_skills import SkillCatalog
 from .cc_1c_skills.forms import PinnedFormEditor
 from .cc_1c_skills.metadata import PinnedMetadataEditor
+from .cow_initial_baseline import capture_cow_initial_baseline
+from .cow_runtime_tools import CopyOnWriteProductOneCTools
+from .cow_workspace import CopyOnWriteFilesystemWorkspace
 from .disposable_onec import (
     DisposableOneCEnvironment,
     DisposableOneCError,
@@ -385,7 +388,7 @@ def create_new_local_session(
         path.exists() for path in (paths.task_dir, paths.workspace_state_root, paths.onec_run_root)
     ):
         raise LocalRuntimeError("new task paths already exist; refusing to overwrite runtime state")
-    workspace = ResumableFilesystemWorkspace(
+    workspace = CopyOnWriteFilesystemWorkspace(
         config.workspace_root,
         state_root=paths.workspace_state_root,
     )
@@ -427,7 +430,7 @@ def resume_local_session(config: LocalRuntimeConfig, task_dir: Path) -> LocalRun
     if supplied != paths.task_dir or not _is_real_directory(supplied):
         raise LocalRuntimeError("resume task path does not match configured task-root identity")
     manifest = store.load_manifest()
-    workspace = ResumableFilesystemWorkspace.reopen(
+    workspace = CopyOnWriteFilesystemWorkspace.reopen(
         config.workspace_root,
         state_root=paths.workspace_state_root,
         workspace_id=manifest.workspace_id,
@@ -499,7 +502,10 @@ def _build_effective_session(
         raise LocalRuntimeError(reason or "1C executable is not configured")
     if not initialized:
         try:
-            capture_initial_baseline(workspace, config.runtime_controls.operation)
+            if isinstance(workspace, CopyOnWriteFilesystemWorkspace):
+                capture_cow_initial_baseline(workspace, config.runtime_controls.operation)
+            else:
+                capture_initial_baseline(workspace, config.runtime_controls.operation)
         except InitialBaselineCancelled as exc:
             raise LocalRuntimeError(f"initial workspace baseline {exc}") from exc
     catalog = SkillCatalog(config.skills_root)
@@ -542,11 +548,20 @@ def _build_effective_session(
         evidence_root=enterprise_evidence,
         scenario_resolver=resolve_managed_form_scenario,
     )
-    tools = ProductOneCTools(
-        mcp=bindings.mcp,
-        cli=bindings.cli,
-        workspace=workspace,
-        enterprise=enterprise,
+    tools = (
+        CopyOnWriteProductOneCTools(
+            mcp=bindings.mcp,
+            cli=bindings.cli,
+            workspace=workspace,
+            enterprise=enterprise,
+        )
+        if isinstance(workspace, CopyOnWriteFilesystemWorkspace)
+        else ProductOneCTools(
+            mcp=bindings.mcp,
+            cli=bindings.cli,
+            workspace=workspace,
+            enterprise=enterprise,
+        )
     )
     model = create_runtime_model(
         config.provider,
