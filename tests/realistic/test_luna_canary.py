@@ -129,6 +129,7 @@ def test_luna_canary_trailblazes_terra_pre_model_path() -> None:
     script = SCRIPT.read_text(encoding="utf-8")
     terra_script = TERRA_SCRIPT.read_text(encoding="utf-8")
 
+    assert "PYTHONDONTWRITEBYTECODE: '1'" in workflow
     assert "PAID_PROXY_OPENAI_MODEL: gpt-5.6-luna" in workflow
     assert "PAID_PROXY_OPENAI_REASONING_EFFORT: low" in workflow
     assert ".trusted-policy\\scripts\\ci\\paid_model_budget_proxy.py" in workflow
