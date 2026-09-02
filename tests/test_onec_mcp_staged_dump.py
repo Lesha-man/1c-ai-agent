@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 
+import integrations.onec_mcp.safe_adapter as safe_adapter_module
 from integrations.onec_mcp import OneCMcpSettings, OneCMcpTools
 from integrations.onec_mcp.transport import (
     McpServerSpec,
@@ -116,6 +117,17 @@ def _scope(target: ConfigurationTarget) -> OperationScope:
     return OperationScope.partial((ResourceRef.from_target(target),))
 
 
+def _force_real_runtime_path(
+    adapter: OneCMcpTools,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Exact pinned-runtime materialization is tested independently. These regressions
+    # replace only the external MCP transport boundary while exercising the production
+    # real-runtime staging and publication path.
+    monkeypatch.setattr(safe_adapter_module, "_runtime_materialization_reason", lambda _root: None)
+    monkeypatch.setattr(adapter, "_validate_runtime", True)
+
+
 @pytest.mark.asyncio
 async def test_real_runtime_dump_stages_outside_workspace_and_publishes_only_target(
     tmp_path: Path,
@@ -124,7 +136,7 @@ async def test_real_runtime_dump_stages_outside_workspace_and_publishes_only_tar
     settings = _settings(tmp_path)
     transport = _StagingTransport(("Catalogs/Items.xml",))
     adapter = OneCMcpTools(settings, transport=transport)
-    monkeypatch.setattr(adapter, "_validate_runtime", True)
+    _force_real_runtime_path(adapter, monkeypatch)
     target = ConfigurationTarget("Catalog", "Items")
 
     result = await adapter.dump_objects((target,), _scope(target))
@@ -148,11 +160,9 @@ async def test_staged_dump_rejects_source_outside_requested_object_before_public
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     settings = _settings(tmp_path)
-    transport = _StagingTransport(
-        ("Catalogs/Items.xml", "CommonModules/Unexpected/Ext/Module.bsl")
-    )
+    transport = _StagingTransport(("Catalogs/Items.xml", "CommonModules/Unexpected/Ext/Module.bsl"))
     adapter = OneCMcpTools(settings, transport=transport)
-    monkeypatch.setattr(adapter, "_validate_runtime", True)
+    _force_real_runtime_path(adapter, monkeypatch)
     target = ConfigurationTarget("Catalog", "Items")
 
     result = await adapter.dump_objects((target,), _scope(target))
