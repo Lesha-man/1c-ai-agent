@@ -45,7 +45,10 @@ def test_native_prefilter_reads_only_candidates_and_preserves_unicode_fold(
         "j" * 64,
     )
     monkeypatch.setattr(indexed_transport_module, "_COLD_LIVE_SCAN_FILE_THRESHOLD", 2)
-    monkeypatch.setattr(native_prefilter_module.shutil, "which", lambda _name: "git")
+    monkeypatch.setattr(
+        "integrations.onec_mcp.native_prefilter_transport.shutil.which",
+        lambda _name: "git",
+    )
 
     def fake_git_grep(
         executable: str,

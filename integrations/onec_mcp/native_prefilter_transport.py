@@ -98,9 +98,7 @@ def _run_git_grep(
                 process.communicate()
 
 
-class _NativePrefilterSourceSearchIndex(
-    indexed_transport_module._FastInitialSourceSearchIndex
-):
+class _NativePrefilterSourceSearchIndex(indexed_transport_module._FastInitialSourceSearchIndex):
     """Use native fixed-string candidate discovery before authoritative Python matching."""
 
     def _live_literal_search(
@@ -142,9 +140,7 @@ class _NativePrefilterSourceSearchIndex(
             while True:
                 if cancelled():
                     raise SourceSearchIndexCancelled
-                batch = tuple(
-                    islice(files, indexed_transport_module._COLD_LIVE_SCAN_BATCH_FILES)
-                )
+                batch = tuple(islice(files, indexed_transport_module._COLD_LIVE_SCAN_BATCH_FILES))
                 if not batch:
                     break
                 futures: list[Future[tuple[SearchMatch, ...]]] = [
@@ -202,10 +198,13 @@ class _NativePrefilterSourceSearchIndex(
         *,
         case_insensitive: bool,
         cancelled: Callable[[], bool],
-    ) -> tuple[
-        tuple[tuple[Path, os.stat_result], ...],
-        tuple[tuple[Path, os.stat_result], ...],
-    ] | None:
+    ) -> (
+        tuple[
+            tuple[tuple[Path, os.stat_result], ...],
+            tuple[tuple[Path, os.stat_result], ...],
+        ]
+        | None
+    ):
         literal = _native_ascii_prefilter_literal(
             pattern,
             case_insensitive=case_insensitive,
@@ -263,10 +262,10 @@ class _NativePrefilterSourceSearchIndex(
         for raw in stdout.split(b"\0"):
             if not raw:
                 continue
-            relative = lookup.get(raw)
-            if relative is None:
+            matched_relative = lookup.get(raw)
+            if matched_relative is None:
                 return None
-            selected.add(relative)
+            selected.add(matched_relative)
 
         candidates = tuple(
             entry
@@ -276,9 +275,7 @@ class _NativePrefilterSourceSearchIndex(
         return files, candidates
 
 
-class NativePrefilterIndexedSourceMcpTransport(
-    indexed_transport_module.IndexedSourceMcpTransport
-):
+class NativePrefilterIndexedSourceMcpTransport(indexed_transport_module.IndexedSourceMcpTransport):
     """Production indexed transport with an opportunistic native cold-search prefilter."""
 
     def __init__(
