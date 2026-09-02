@@ -112,9 +112,7 @@ class _FastInitialSourceSearchIndex(PersistentSourceSearchIndex):
                 cancelled=stop,
             )
 
-        while not self._search_lock.acquire(
-            timeout=source_index_module._SEARCH_LOCK_POLL_SECONDS
-        ):
+        while not self._search_lock.acquire(timeout=source_index_module._SEARCH_LOCK_POLL_SECONDS):
             if stop():
                 raise SourceSearchIndexCancelled
         try:
@@ -160,9 +158,7 @@ class _FastInitialSourceSearchIndex(PersistentSourceSearchIndex):
         *,
         cancelled: Callable[[], bool],
     ) -> bool:
-        count = 0
-        for _path, _info in self._iter_live_source_files(cancelled):
-            count += 1
+        for count, _entry in enumerate(self._iter_live_source_files(cancelled), start=1):
             if count >= minimum:
                 return True
         return False
@@ -213,9 +209,7 @@ class _FastInitialSourceSearchIndex(PersistentSourceSearchIndex):
             except SourceSearchIndexCancelled:
                 raise
             except OSError as exc:
-                raise SourceSearchIndexError(
-                    "source search index file cannot be read"
-                ) from exc
+                raise SourceSearchIndexError("source search index file cannot be read") from exc
         return SourceIndexSearch(
             tuple(matches),
             SourceIndexRefresh(
