@@ -35,15 +35,17 @@ from .transport import (
 _INDEXED_GLOB = "*.{bsl,xml,mdo}"
 _MAX_TOP_LEVEL_UNBOUNDED_REPEATS = 8
 _COLD_LIVE_SCAN_FILE_THRESHOLD = 2048
+_COLD_LIVE_SCAN_PROBE_SECONDS = 1.0
 
 
 class _FastInitialSourceSearchIndex(PersistentSourceSearchIndex):
     """Avoid a full cold SQLite/FTS build before the first useful literal search.
 
-    Small source trees keep the normal persistent-index behavior. Large cold trees use
-    a bounded deterministic live scan for literal searches until a complete persistent
-    cache already exists. This avoids making the first product search pay for reading
-    every source file while preserving the existing SQLite/FTS path for warm caches.
+    Small source trees keep the normal persistent-index behavior. Large or slow cold
+    trees use a bounded deterministic live scan for literal searches until a complete
+    persistent cache already exists. This avoids making the first product search pay for
+    reading every source file while preserving the existing SQLite/FTS path for warm
+    caches.
 
     A fresh/reopened persistent index also has no in-process ChangeTime observation to
     compare against, so matching size/mtime remains sufficient for reuse. After an
@@ -68,7 +70,7 @@ class _FastInitialSourceSearchIndex(PersistentSourceSearchIndex):
         *,
         cancelled: Callable[[], bool] | None = None,
     ) -> bool:
-        """Return whether a large cold tree should defer the full persistent build."""
+        """Return whether a cold tree should defer the full persistent build."""
 
         stop = cancelled or (lambda: False)
         if stop():
@@ -158,9 +160,29 @@ class _FastInitialSourceSearchIndex(PersistentSourceSearchIndex):
         *,
         cancelled: Callable[[], bool],
     ) -> bool:
-        for count, _entry in enumerate(self._iter_live_source_files(cancelled), start=1):
-            if count >= minimum:
+        started = monotonic()
+        probe_expired = False
+
+        def probe_cancelled() -> bool:
+            nonlocal probe_expired
+            if cancelled():
                 return True
+            probe_expired = monotonic() - started >= _COLD_LIVE_SCAN_PROBE_SECONDS
+            return probe_expired
+
+        try:
+            for count, _entry in enumerate(
+                self._iter_live_source_files(probe_cancelled),
+                start=1,
+            ):
+                if count >= minimum:
+                    return True
+        except SourceSearchIndexCancelled:
+            if cancelled():
+                raise
+            if probe_expired:
+                return True
+            raise
         return False
 
     def _live_literal_search(
