@@ -54,9 +54,7 @@ def test_planner_request_surfaces_runtime_capability_mutation_contract() -> None
     assert capabilities["load_changes"]["mutation_effect"] == "infobase"
     assert capabilities["check_configuration"]["mutation_effect"] == "read_only"
 
-    policy = next(
-        segment for segment in request.segments if segment.segment_id == "planner-policy"
-    )
+    policy = next(segment for segment in request.segments if segment.segment_id == "planner-policy")
     assert "planner-capability-contract" in policy.content
     assert "mutates=true if and only if" in policy.content
     assert "do not infer mutation behavior from capability names" in policy.content
