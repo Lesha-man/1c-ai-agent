@@ -21,8 +21,11 @@ from tools.onec import (
 )
 from tools.workspace import WorkspaceError, WorkspacePath
 
+from .cow_workspace import CopyOnWriteFilesystemWorkspace
 from .onec_mcp.source_layout import metadata_object_folder, metadata_root_source_path
 from .runtime_tools import ProductOneCTools
+
+_Stop = tuple[OperationStatus, FailureKind, Retryability, str]
 
 
 def _cow_mutation_roots(target: ConfigurationTarget) -> tuple[WorkspacePath, WorkspacePath]:
@@ -34,6 +37,12 @@ def _cow_mutation_roots(target: ConfigurationTarget) -> tuple[WorkspacePath, Wor
         WorkspacePath(metadata_root_source_path(root_target).value),
         WorkspacePath(f"{folder}/{target.name}"),
     )
+
+
+class _BudgetStopped(RuntimeError):
+    def __init__(self, outcome: _Stop) -> None:
+        super().__init__(outcome[3])
+        self.outcome = outcome
 
 
 @dataclass(frozen=True, slots=True)
@@ -55,7 +64,7 @@ class _OperationBudget:
             )
         )
 
-    def stop(self) -> tuple[OperationStatus, FailureKind, Retryability, str] | None:
+    def stop(self) -> _Stop | None:
         cancellation = self.controls.cancellation
         if cancellation is not None and cancellation.is_cancelled:
             return (
@@ -73,6 +82,11 @@ class _OperationBudget:
                 "workspace COW preparation exhausted the dump operation deadline",
             )
         return None
+
+    def check(self) -> None:
+        stopped = self.stop()
+        if stopped is not None:
+            raise _BudgetStopped(stopped)
 
 
 class CopyOnWriteProductOneCTools(ProductOneCTools):
@@ -113,24 +127,27 @@ class CopyOnWriteProductOneCTools(ProductOneCTools):
                     roots.append(descendants)
             try:
                 for path in paths:
-                    stopped = budget.stop()
-                    if stopped is not None:
-                        return _cow_prepare_failure(scope, started, *stopped)
-                    if callable(prepare_path):
+                    budget.check()
+                    if isinstance(self._workspace, CopyOnWriteFilesystemWorkspace):
+                        await asyncio.to_thread(self._workspace.prepare_mutation, path, budget.check)
+                    elif callable(prepare_path):
                         await asyncio.to_thread(prepare_path, path)
                     else:
                         await asyncio.to_thread(prepare_root, path)
-                    stopped = budget.stop()
-                    if stopped is not None:
-                        return _cow_prepare_failure(scope, started, *stopped)
+                    budget.check()
                 for root in roots:
-                    stopped = budget.stop()
-                    if stopped is not None:
-                        return _cow_prepare_failure(scope, started, *stopped)
-                    await asyncio.to_thread(prepare_root, root)
-                    stopped = budget.stop()
-                    if stopped is not None:
-                        return _cow_prepare_failure(scope, started, *stopped)
+                    budget.check()
+                    if isinstance(self._workspace, CopyOnWriteFilesystemWorkspace):
+                        await asyncio.to_thread(
+                            self._workspace.prepare_mutation_root,
+                            root,
+                            budget.check,
+                        )
+                    else:
+                        await asyncio.to_thread(prepare_root, root)
+                    budget.check()
+            except _BudgetStopped as exc:
+                return _cow_prepare_failure(scope, started, *exc.outcome)
             except WorkspaceError:
                 return _cow_prepare_failure(
                     scope,
