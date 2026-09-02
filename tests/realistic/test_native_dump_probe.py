@@ -104,3 +104,5 @@ def test_native_dump_probe_runs_before_paid_broker_and_never_runs_session() -> N
     assert "session.run(" not in script
     assert "unused-native-dump-probe-key" in script
     assert "rollback_task" in script
+    assert '_mark_stage("dump-objects")' in script
+    assert "stage={_CURRENT_STAGE}" in script
