@@ -252,7 +252,7 @@ async def _run(args: argparse.Namespace) -> int:
         scope = OperationScope.partial((ResourceRef.from_target(target),))
         result = await tools.dump_objects((target,), scope, controls)
         if result.succeeded:
-            orchestrator = cast(Any, session.runner)._orchestrator
+            orchestrator = cast(Any, session.runner)._orchestrator._inner
             metadata_executor = orchestrator._metadata_executor
             if metadata_executor is None:
                 raise RuntimeError("production runtime has no metadata executor")
