@@ -275,6 +275,32 @@ def _provider_gateways(session: Any) -> tuple[Any, ...]:
     return (session.model,)
 
 
+def _enable_canary_response_storage(session: Any) -> None:
+    seen: set[int] = set()
+    enabled = 0
+    for gateway in _provider_gateways(session):
+        pool = getattr(gateway, "_pool", None)
+        stage = getattr(gateway, "stage", None)
+        runtime_model = getattr(pool, "runtime_model", None)
+        model = runtime_model(stage) if stage is not None and callable(runtime_model) else gateway
+        identity = id(model)
+        if identity in seen:
+            continue
+        seen.add(identity)
+        provenance_method = getattr(model, "provenance", None)
+        provenance = provenance_method() if callable(provenance_method) else None
+        if getattr(provenance, "provider", None) != "openai-responses":
+            raise RuntimeError("Luna canary response storage requires OpenAI Responses")
+        settings = getattr(model, "_settings", None)
+        if settings is None or not hasattr(settings, "store"):
+            raise RuntimeError("Luna canary model does not expose response storage policy")
+        model._settings = replace(settings, store=True)
+        enabled += 1
+    if enabled < 1:
+        raise RuntimeError("Luna canary did not expose an OpenAI Responses model")
+    print("Luna provider storage: store=true", flush=True)
+
+
 def _wrap_discovery_tool(
     tools: Any,
     attribute: str,
@@ -457,6 +483,7 @@ async def _run(args: argparse.Namespace) -> int:
         goal=_goal(catalog_name),
         now=_utc_now(),
     )
+    _enable_canary_response_storage(session)
     _phase_completed("session-construction", started)
 
     ledger = PaidBudgetLedger(
