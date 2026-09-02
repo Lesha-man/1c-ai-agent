@@ -73,9 +73,7 @@ def diagnose_product_checkout(
 
     ignored_result = runner(_IGNORED_IMPORT_STATUS, root)
     ignored_ok = ignored_result.returncode == 0
-    ignored_count = (
-        len(_ignored_import_artifacts(ignored_result.stdout)) if ignored_ok else 0
-    )
+    ignored_count = len(_ignored_import_artifacts(ignored_result.stdout)) if ignored_ok else 0
     return ProductCheckoutDiagnostic(
         True,
         head_command_ok,
