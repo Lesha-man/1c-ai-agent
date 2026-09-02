@@ -47,7 +47,7 @@ def test_json_schema_min_length_is_enforced_and_emitted() -> None:
 
     assert schema.to_json_schema() == {"type": "string", "minLength": 1, "maxLength": 3}
     assert schema.validate_json('"x"', max_chars=16) == '"x"'
-    with pytest.raises(ValueError, match="below its string bound"):
+    with pytest.raises(ValueError, match="must be non-empty"):
         schema.validate_json('""', max_chars=16)
     with pytest.raises(ValueError, match="min_length cannot exceed max_length"):
         JsonSchema(JsonType.STRING, min_length=2, max_length=1)
@@ -91,7 +91,7 @@ def test_final_review_schema_matches_non_empty_domain_contract() -> None:
         assert isinstance(item, Mapping)
         assert item.get("minLength") == 1
 
-    with pytest.raises(ValueError, match="below its string bound"):
+    with pytest.raises(ValueError, match="must be non-empty"):
         FINAL_REVIEW_OUTPUT_SCHEMA.validate_json(
             json.dumps(
                 {

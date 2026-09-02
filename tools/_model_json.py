@@ -326,6 +326,8 @@ def _validate_json_value(schema: JsonSchema, value: object, *, path: str, depth:
         if not isinstance(value, str):
             raise JsonValidationError(f"{path} must be a string")
         if schema.min_length is not None and len(value) < schema.min_length:
+            if schema.min_length == 1:
+                raise JsonValidationError(f"{path} must be non-empty")
             raise JsonValidationError(f"{path} is below its string bound")
         if schema.max_length is not None and len(value) > schema.max_length:
             raise JsonValidationError(f"{path} exceeds its string bound")
