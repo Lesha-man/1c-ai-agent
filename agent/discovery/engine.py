@@ -322,9 +322,7 @@ def _has_code_signal(term: str) -> bool:
         # A trailing sentence period must not turn ordinary prose into a broad
         # source-code query. Dotted code identifiers still require non-empty
         # identifier segments on both sides of every dot.
-        if term.startswith(".") or term.endswith(".") or ".." in term:
-            return False
-        return True
+        return not (term.startswith(".") or term.endswith(".") or ".." in term)
     if "_" in term or any(char.isdigit() for char in term):
         return True
     letters = [char for char in term if char.isalpha()]
