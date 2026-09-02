@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import importlib.util
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any, cast
 
 from agent.discovery import DiscoveryRequest
@@ -21,31 +20,43 @@ def _load_script() -> Any:
     return module
 
 
-def test_luna_canary_uses_code_search_instead_of_metadata_anchor(tmp_path: Path) -> None:
-    module_path = tmp_path / "CommonModules" / "Small" / "Ext" / "Module.bsl"
-    module_path.parent.mkdir(parents=True)
-    module_path.write_text(
-        'Процедура Тест()\n    Сообщить("Простой текст");\nКонецПроцедуры\n',
-        encoding="utf-8",
-    )
-    source = SimpleNamespace(
-        modules=(
-            SimpleNamespace(
-                path=module_path,
-                relative="CommonModules/Small/Ext/Module.bsl",
-                size=module_path.stat().st_size,
-            ),
-        )
-    )
+def test_luna_canary_selects_localized_task_from_terra_pack_and_forces_code_search() -> None:
     script = _load_script()
+    terra_localized = {
+        "task_id": "rt-01-localized",
+        "family": "localized-bug",
+        "request": "terra request",
+        "target_path": "CommonModules/Small/Ext/Module.bsl",
+        "allowed_paths": ["CommonModules/Small/Ext/Module.bsl"],
+        "mutation": {
+            "before": 'Сообщить("Простой текст");',
+            "after": 'Сообщить("Простой текст [BenchmarkBroken]");',
+        },
+        "budget": {"max_attempts": 3, "max_seconds": 600.0},
+    }
+    terra_metadata = {
+        "task_id": "rt-05-metadata",
+        "family": "metadata",
+        "request": "metadata request",
+        "target_path": "Catalogs/Test.xml",
+        "allowed_paths": ["Catalogs/Test.xml"],
+        "mutation": {"before": "A", "after": "B"},
+        "budget": {"max_attempts": 3, "max_seconds": 600.0},
+    }
 
-    task = cast(dict[str, Any], script._derive_easy_code_task(source))
+    task = cast(
+        dict[str, Any],
+        script._select_luna_task((terra_metadata, terra_localized)),
+    )
     request_text = cast(str, task["request"])
     request = DiscoveryRequest(request_text, local_runtime_base._search_terms(request_text))
 
     assert task["family"] == "localized-bug"
     assert task["task_id"] == "realistic-luna-localized-canary"
-    assert task["budget"] == {"max_attempts": 1, "max_seconds": 900.0}
+    assert task["target_path"] == terra_localized["target_path"]
+    assert task["allowed_paths"] == terra_localized["allowed_paths"]
+    assert task["budget"] == {"max_attempts": 1, "max_seconds": 600.0}
     assert "[BenchmarkLunaBroken]" in cast(dict[str, str], task["mutation"])["after"]
+    assert "[BenchmarkBroken]" in cast(dict[str, str], terra_localized["mutation"])["after"]
     assert discovery_engine._selected_search_terms(request) == ("BenchmarkLunaBroken",)
     assert not discovery_engine._supports_exact_metadata_attribute_anchor(request)
