@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 
 from tests.golden.benchmark import BenchmarkError
+from tests.golden.benchmark import provenance as provenance_module
 from tests.golden.benchmark.provenance import (
     attest_product_checkout,
     diagnose_product_checkout,
@@ -44,6 +45,35 @@ def _runner(
         return subprocess.CompletedProcess(command, returncode, stdout, "")
 
     return run
+
+
+def test_default_process_runner_scopes_safe_directory(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    captured: dict[str, object] = {}
+
+    def fake_run(
+        command: tuple[str, ...],
+        **kwargs: object,
+    ) -> subprocess.CompletedProcess[str]:
+        captured["command"] = command
+        captured["cwd"] = kwargs.get("cwd")
+        return subprocess.CompletedProcess(command, 0, _HEAD + "\n", "")
+
+    monkeypatch.setattr(provenance_module.subprocess, "run", fake_run)
+
+    completed = provenance_module._run_process(("git", "rev-parse", "HEAD"), tmp_path)
+
+    assert completed.returncode == 0
+    assert captured["command"] == (
+        "git",
+        "-c",
+        f"safe.directory={tmp_path}",
+        "rev-parse",
+        "HEAD",
+    )
+    assert captured["cwd"] == tmp_path
 
 
 def test_product_checkout_diagnostic_reports_only_aggregate_shape(tmp_path: Path) -> None:
