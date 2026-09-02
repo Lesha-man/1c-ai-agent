@@ -155,8 +155,14 @@ def _run_process(
     cwd: Path,
 ) -> subprocess.CompletedProcess[str]:
     try:
+        scoped_command = (
+            command[0],
+            "-c",
+            f"safe.directory={cwd}",
+            *command[1:],
+        )
         return subprocess.run(
-            command,
+            scoped_command,
             cwd=cwd,
             check=False,
             capture_output=True,
