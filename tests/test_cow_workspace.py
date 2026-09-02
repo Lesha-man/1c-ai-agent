@@ -170,6 +170,57 @@ def test_cow_prepared_root_forces_exact_post_dump_snapshot(tmp_path: Path) -> No
         workspace.cleanup()
 
 
+def test_cow_root_preparation_does_not_rescan_whole_workspace(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    source = tmp_path / "source"
+    target = source / "Catalogs" / "Items" / "Ext" / "ObjectModule.bsl"
+    target.parent.mkdir(parents=True)
+    target.write_text("Procedure Item()\nEndProcedure\n", encoding="utf-8")
+    _write_tree(source, count=64)
+    workspace = CopyOnWriteFilesystemWorkspace(source, state_root=tmp_path / "state")
+    try:
+        workspace.create_task_baseline()
+
+        def refuse_full_scan(*args: object, **kwargs: object) -> object:
+            del args, kwargs
+            raise AssertionError("target COW preparation must not rescan the full workspace")
+
+        monkeypatch.setattr(workspace, "_scan_generation", refuse_full_scan)
+        workspace.prepare_mutation_root(WorkspacePath("Catalogs/Items"))
+    finally:
+        workspace.cleanup()
+
+
+def test_cow_root_preparation_checks_stop_inside_target_scan(tmp_path: Path) -> None:
+    source = tmp_path / "source"
+    target_root = source / "Catalogs" / "Items"
+    for index in range(32):
+        target = target_root / "Forms" / f"Form{index:03d}" / "Ext" / "Form.xml"
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(f"<Form>{index}</Form>", encoding="utf-8")
+    workspace = CopyOnWriteFilesystemWorkspace(source, state_root=tmp_path / "state")
+    calls = 0
+
+    class Stopped(RuntimeError):
+        pass
+
+    def check() -> None:
+        nonlocal calls
+        calls += 1
+        if calls >= 8:
+            raise Stopped
+
+    try:
+        workspace.create_task_baseline()
+        with pytest.raises(Stopped):
+            workspace.prepare_mutation_root(WorkspacePath("Catalogs/Items"), check)
+        assert calls == 8
+    finally:
+        workspace.cleanup()
+
+
 def test_cow_dump_roots_cover_metadata_xml_and_descendants() -> None:
     assert _cow_mutation_roots(ConfigurationTarget("Catalog", "Items")) == (
         WorkspacePath("Catalogs/Items.xml"),
