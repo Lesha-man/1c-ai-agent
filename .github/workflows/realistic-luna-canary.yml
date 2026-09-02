@@ -20,6 +20,7 @@ jobs:
       PRIVATE_CF_PROFILE: owner-real-cf
       PRIVATE_CF_PATH: 'C:\1c-ai-sources\1Cv8.cf'
       PRODUCT_SHA: ${{ inputs.product_sha }}
+      PYTHONDONTWRITEBYTECODE: '1'
     steps:
       - name: Checkout exact branch head
         uses: actions/checkout@v4
