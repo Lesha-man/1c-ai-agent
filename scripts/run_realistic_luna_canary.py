@@ -26,6 +26,7 @@ ROOT = Path(__file__).resolve().parents[1]
 _SOURCE_PROFILE_ENV = "ONEC_REALISTIC_SOURCE_PROFILE"
 _SOURCE_CF_SHA256_ENV = "ONEC_REALISTIC_CF_SHA256"
 _GIT_SHA = re.compile(r"^[0-9a-f]{40}$")
+_CATALOG_ROOT = re.compile(r"^Catalogs/(?P<name>[^/]+)\.xml$")
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -79,6 +80,46 @@ def _provider_result_is_confirmed(result: Any) -> bool:
     return all(
         isinstance(value, int) and not isinstance(value, bool) and value > 0 for value in values
     )
+
+
+def _catalog_complexity(source: Any, name: str) -> tuple[bool, int, int]:
+    files = getattr(source, "files", ())
+    root = f"Catalogs/{name}.xml"
+    folder = f"Catalogs/{name}/"
+    selected = tuple(
+        entry for entry in files if entry.relative == root or entry.relative.startswith(folder)
+    )
+    has_managed_forms = any(entry.relative.startswith(f"{folder}Forms/") for entry in selected)
+    return (
+        has_managed_forms,
+        len(selected),
+        sum(int(getattr(entry, "size", 0)) for entry in selected),
+    )
+
+
+def _select_catalog(source: Any) -> tuple[str, str]:
+    """Keep the old simple-Catalog selector only for the unpaid native dump probe."""
+
+    candidates: list[tuple[int, int, str, str, str]] = []
+    for entry in source.metadata:
+        match = _CATALOG_ROOT.fullmatch(entry.relative)
+        if match is None:
+            continue
+        try:
+            text = entry.path.read_text(encoding="utf-8-sig")
+        except (OSError, UnicodeError):
+            continue
+        if "BenchmarkCanary".casefold() in text.casefold():
+            continue
+        name = match.group("name")
+        has_managed_forms, file_count, total_size = _catalog_complexity(source, name)
+        if has_managed_forms:
+            continue
+        candidates.append((file_count, total_size, name.casefold(), name, entry.relative))
+    if candidates:
+        _, _, _, name, path = min(candidates)
+        return name, path
+    raise ValueError("owner CF does not expose a simple form-free Catalog target")
 
 
 def _enable_canary_response_storage(session: Any) -> None:
@@ -163,8 +204,7 @@ def _select_luna_task(tasks: tuple[dict[str, Any], ...]) -> dict[str, Any]:
     )
     task["budget"] = {"max_attempts": 1, "max_seconds": CANARY_TASK_SECONDS}
     print(
-        "Luna canary task: source=terra-task-pack family=localized-bug "
-        f"marker={CANARY_MARKER}",
+        f"Luna canary task: source=terra-task-pack family=localized-bug marker={CANARY_MARKER}",
         flush=True,
     )
     return task
@@ -176,9 +216,16 @@ async def _run(args: argparse.Namespace) -> int:
     from agent.change_policy import ChangeMode
     from integrations.local_runtime_config import load_local_runtime_config
     from integrations.onec_cli import ConfigurationCheckProfile
+    from tests.golden.live_runner import _require_product_platform
     from tests.golden.paid_budget import PaidBudgetLedger, PaidModelBudget
+    from tests.golden.protection import snapshot_protected_repository
     from tests.realistic import shared_source_runner as shared
-    from tests.realistic.private_tasks import compare_snapshot, derive_tasks, prepare_source, snapshot_tree
+    from tests.realistic.private_tasks import (
+        compare_snapshot,
+        derive_tasks,
+        prepare_source,
+        snapshot_tree,
+    )
     from tests.realistic.source_search_warmup import warm_realistic_source_search
 
     commit = _attest_product_commit(args.product_commit)
@@ -206,7 +253,7 @@ async def _run(args: argparse.Namespace) -> int:
     output = args.output.resolve()
     output.mkdir(parents=True, exist_ok=False)
     base = load_local_runtime_config(args.config)
-    shared.legacy._require_product_platform(base, "8.3.27")
+    _require_product_platform(base, "8.3.27")
     config = replace(
         base,
         workspace_root=source.root,
@@ -226,8 +273,8 @@ async def _run(args: argparse.Namespace) -> int:
     )
 
     protected = (
-        shared.legacy.snapshot_protected_repository(),
-        shared.legacy.snapshot_protected_repository(
+        snapshot_protected_repository(),
+        snapshot_protected_repository(
             paths=(
                 "agent/",
                 "tools/",
