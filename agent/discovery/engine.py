@@ -318,7 +318,14 @@ def _supports_exact_metadata_attribute_anchor(request: DiscoveryRequest) -> bool
 def _has_code_signal(term: str) -> bool:
     if _CODELIKE_TERM.fullmatch(term) is None:
         return False
-    if "." in term or "_" in term or any(char.isdigit() for char in term):
+    if "." in term:
+        # A trailing sentence period must not turn ordinary prose into a broad
+        # source-code query. Dotted code identifiers still require non-empty
+        # identifier segments on both sides of every dot.
+        if term.startswith(".") or term.endswith(".") or ".." in term:
+            return False
+        return True
+    if "_" in term or any(char.isdigit() for char in term):
         return True
     letters = [char for char in term if char.isalpha()]
     return bool(
