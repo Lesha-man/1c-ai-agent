@@ -59,16 +59,20 @@ jobs:
           $files = @(
               ".\agent\discovery\engine.py",
               ".\agent\discovery\resolution_paths.py",
+              ".\integrations\cc_1c_skills\support_policy.py",
               ".\integrations\cow_workspace.py",
               ".\integrations\cow_initial_baseline.py",
               ".\integrations\cow_runtime_tools.py",
               ".\integrations\local_runtime_base.py",
               ".\integrations\llm\openai\adapter.py",
               ".\integrations\onec_mcp\indexed_transport.py",
+              ".\integrations\onec_mcp\transport.py",
               ".\scripts\run_realistic_luna_canary.py",
               ".\scripts\run_realistic_native_dump_probe.py",
+              ".\tests\integration\test_onec_mcp_process_cleanup.py",
               ".\tests\test_cow_workspace.py",
               ".\tests\test_discovery_exact_metadata_anchor.py",
+              ".\tests\test_metadata_support_policy.py",
               ".\tests\test_onec_mcp_fast_initial_index.py",
               ".\tests\test_openai_schema_projection.py",
               ".\tests\realistic\test_luna_canary.py",
@@ -81,13 +85,15 @@ jobs:
           python -m mypy @files
           if ($LASTEXITCODE -ne 0) { throw "Luna canary mypy check failed." }
           python -m pytest `
+              .\tests\integration\test_onec_mcp_process_cleanup.py `
               .\tests\test_cow_workspace.py `
               .\tests\test_discovery_exact_metadata_anchor.py `
+              .\tests\test_metadata_support_policy.py `
               .\tests\test_onec_mcp_fast_initial_index.py `
               .\tests\test_openai_schema_projection.py `
               .\tests\realistic\test_luna_canary.py `
               .\tests\realistic\test_native_dump_probe.py -q
-          if ($LASTEXITCODE -ne 0) { throw "Luna canary unit test failed." }
+          if ($LASTEXITCODE -ne 0) { throw "Luna canary pre-model test gate failed." }
 
       - name: Probe OpenAI proxy without provider credential
         shell: powershell
