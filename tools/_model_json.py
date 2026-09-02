@@ -60,6 +60,7 @@ class JsonSchema:
     properties: tuple[JsonProperty, ...] = ()
     items: JsonSchema | None = None
     enum_values: tuple[str, ...] = ()
+    min_length: int | None = None
     max_length: int | None = None
     max_items: int | None = None
     max_properties: int | None = None
@@ -91,12 +92,19 @@ class JsonSchema:
         if len(names) != len(set(names)):
             raise ValueError("JSON object schema contains duplicate property names")
         for bound_name, value in (
+            ("min_length", self.min_length),
             ("max_length", self.max_length),
             ("max_items", self.max_items),
             ("max_properties", self.max_properties),
         ):
             if value is not None:
                 _require_non_negative_int(value, bound_name)
+        if (
+            self.min_length is not None
+            and self.max_length is not None
+            and self.min_length > self.max_length
+        ):
+            raise ValueError("min_length cannot exceed max_length")
         if self.minimum is not None:
             _require_finite_number(self.minimum, "minimum")
         if self.maximum is not None:
@@ -107,14 +115,24 @@ class JsonSchema:
             raise ValueError("JSON string enum values must be unique")
 
         if self.type is JsonType.OBJECT:
-            if self.items is not None or self.enum_values or self.max_length is not None:
+            if (
+                self.items is not None
+                or self.enum_values
+                or self.min_length is not None
+                or self.max_length is not None
+            ):
                 raise ValueError("object schema has incompatible array/string settings")
             if self.minimum is not None or self.maximum is not None:
                 raise ValueError("object schema cannot have numeric bounds")
         elif self.type is JsonType.ARRAY:
             if self.items is None:
                 raise ValueError("array schema requires an item schema")
-            if self.properties or self.enum_values or self.max_length is not None:
+            if (
+                self.properties
+                or self.enum_values
+                or self.min_length is not None
+                or self.max_length is not None
+            ):
                 raise ValueError("array schema has incompatible object/string settings")
             if self.minimum is not None or self.maximum is not None:
                 raise ValueError("array schema cannot have numeric bounds")
@@ -131,7 +149,8 @@ class JsonSchema:
             if self.properties or self.items is not None or self.enum_values:
                 raise ValueError("numeric schema has incompatible object/array/string settings")
             if (
-                self.max_length is not None
+                self.min_length is not None
+                or self.max_length is not None
                 or self.max_items is not None
                 or self.max_properties is not None
             ):
@@ -140,6 +159,7 @@ class JsonSchema:
             self.properties
             or self.items is not None
             or self.enum_values
+            or self.min_length is not None
             or self.max_length is not None
             or self.max_items is not None
             or self.max_properties is not None
@@ -201,6 +221,7 @@ def _schema_local_cost(schema: JsonSchema) -> int:
     cost += sum(len(item.name) + 16 for item in schema.properties)
     cost += sum(len(item) + 8 for item in schema.enum_values)
     for value in (
+        schema.min_length,
         schema.max_length,
         schema.max_items,
         schema.max_properties,
@@ -236,6 +257,8 @@ def _to_json_schema(schema: JsonSchema, budget: _SchemaExpansionBudget) -> dict[
     elif schema.type is JsonType.STRING:
         if schema.enum_values:
             result["enum"] = list(schema.enum_values)
+        if schema.min_length is not None:
+            result["minLength"] = schema.min_length
         if schema.max_length is not None:
             result["maxLength"] = schema.max_length
     elif schema.type in {JsonType.INTEGER, JsonType.NUMBER}:
@@ -302,6 +325,8 @@ def _validate_json_value(schema: JsonSchema, value: object, *, path: str, depth:
     if schema.type is JsonType.STRING:
         if not isinstance(value, str):
             raise JsonValidationError(f"{path} must be a string")
+        if schema.min_length is not None and len(value) < schema.min_length:
+            raise JsonValidationError(f"{path} is below its string bound")
         if schema.max_length is not None and len(value) > schema.max_length:
             raise JsonValidationError(f"{path} exceeds its string bound")
         if schema.enum_values and value not in schema.enum_values:
