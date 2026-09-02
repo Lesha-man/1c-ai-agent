@@ -114,6 +114,37 @@ def test_completed_cache_readiness_uses_marker_without_opening_sqlite(
     assert not reopened.cold_live_scan_required()
 
 
+def test_parallel_cold_live_scan_preserves_lexical_result_order(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    source = tmp_path / "source"
+    for relative, text in (
+        ("A/Module.bsl", "Needle first\nNeedle second\n"),
+        ("B/Module.bsl", "Needle third\n"),
+        ("C/Module.bsl", "Needle fourth\n"),
+    ):
+        path = source / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+
+    index = indexed_transport_module._FastInitialSourceSearchIndex(
+        source,
+        tmp_path / "cache",
+        "d" * 64,
+    )
+    monkeypatch.setattr(indexed_transport_module, "_COLD_LIVE_SCAN_FILE_THRESHOLD", 2)
+    monkeypatch.setattr(indexed_transport_module, "_COLD_LIVE_SCAN_BATCH_FILES", 3)
+
+    result = index.search("Needle", max_results=2, case_insensitive=False)
+
+    assert [(match.path.value, match.line) for match in result.matches] == [
+        ("A/Module.bsl", 1),
+        ("A/Module.bsl", 2),
+    ]
+    assert not result.refresh.performed
+
+
 @pytest.mark.asyncio
 async def test_large_cold_product_index_uses_bounded_live_literal_scan(
     tmp_path: Path,
@@ -250,7 +281,7 @@ async def test_reopened_product_index_skips_native_tokens_until_mutation(
             workspace_root=source,
             evidence_root=evidence,
         ),
-        source_revision="d" * 64,
+        source_revision="g" * 64,
     )
     vars(tools)["_materialization_reason"] = None
 

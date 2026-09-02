@@ -6,7 +6,9 @@ import re
 import stat
 import tempfile
 from collections.abc import Callable, Iterator, Mapping
+from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import suppress
+from itertools import islice
 from pathlib import Path
 from threading import Event
 from time import monotonic
@@ -36,6 +38,8 @@ _INDEXED_GLOB = "*.{bsl,xml,mdo}"
 _MAX_TOP_LEVEL_UNBOUNDED_REPEATS = 8
 _COLD_LIVE_SCAN_FILE_THRESHOLD = 2048
 _COLD_LIVE_SCAN_PROBE_SECONDS = 1.0
+_COLD_LIVE_SCAN_WORKERS = 8
+_COLD_LIVE_SCAN_BATCH_FILES = 64
 _READY_MARKER_VERSION = 1
 
 
@@ -236,40 +240,51 @@ class _FastInitialSourceSearchIndex(PersistentSourceSearchIndex):
         matches: list[SearchMatch] = []
         files_scanned = 0
         bytes_read = 0
-        for path, info in self._iter_live_source_files(cancelled):
-            if cancelled():
-                raise SourceSearchIndexCancelled
-            files_scanned += 1
-            bytes_read += int(info.st_size)
-            relative = path.relative_to(self.source_root).as_posix()
-            try:
-                with path.open("r", encoding="utf-8", errors="replace") as source:
-                    for line_number, raw_line in enumerate(source, start=1):
-                        if cancelled():
-                            raise SourceSearchIndexCancelled
-                        line = raw_line.rstrip("\r\n")
-                        if expression.search(line):
-                            matches.append(
-                                SearchMatch(SourcePath(relative), line[:400], line_number)
+        files = self._iter_live_source_files(cancelled)
+
+        with ThreadPoolExecutor(max_workers=_COLD_LIVE_SCAN_WORKERS) as executor:
+            while True:
+                if cancelled():
+                    raise SourceSearchIndexCancelled
+                batch = tuple(islice(files, _COLD_LIVE_SCAN_BATCH_FILES))
+                if not batch:
+                    break
+                futures: list[Future[tuple[SearchMatch, ...]]] = [
+                    executor.submit(
+                        self._scan_live_literal_file,
+                        path,
+                        expression,
+                        cancelled,
+                    )
+                    for path, _info in batch
+                ]
+                try:
+                    batch_matches = tuple(future.result() for future in futures)
+                except BaseException:
+                    for future in futures:
+                        future.cancel()
+                    raise
+
+                files_scanned += len(batch)
+                bytes_read += sum(int(info.st_size) for _path, info in batch)
+                for file_matches in batch_matches:
+                    for match in file_matches:
+                        matches.append(match)
+                        if len(matches) >= max_results:
+                            return SourceIndexSearch(
+                                tuple(matches),
+                                SourceIndexRefresh(
+                                    files_scanned,
+                                    0,
+                                    0,
+                                    0,
+                                    0,
+                                    bytes_read,
+                                    performed=False,
+                                ),
+                                False,
                             )
-                            if len(matches) >= max_results:
-                                return SourceIndexSearch(
-                                    tuple(matches),
-                                    SourceIndexRefresh(
-                                        files_scanned,
-                                        0,
-                                        0,
-                                        0,
-                                        0,
-                                        bytes_read,
-                                        performed=False,
-                                    ),
-                                    False,
-                                )
-            except SourceSearchIndexCancelled:
-                raise
-            except OSError as exc:
-                raise SourceSearchIndexError("source search index file cannot be read") from exc
+
         return SourceIndexSearch(
             tuple(matches),
             SourceIndexRefresh(
@@ -283,6 +298,32 @@ class _FastInitialSourceSearchIndex(PersistentSourceSearchIndex):
             ),
             False,
         )
+
+    def _scan_live_literal_file(
+        self,
+        path: Path,
+        expression: re.Pattern[str],
+        cancelled: Callable[[], bool],
+    ) -> tuple[SearchMatch, ...]:
+        if cancelled():
+            raise SourceSearchIndexCancelled
+        relative = path.relative_to(self.source_root).as_posix()
+        try:
+            text = path.read_text(encoding="utf-8", errors="replace")
+        except OSError as exc:
+            raise SourceSearchIndexError("source search index file cannot be read") from exc
+        if cancelled():
+            raise SourceSearchIndexCancelled
+        if expression.search(text) is None:
+            return ()
+
+        matches: list[SearchMatch] = []
+        for line_number, line in enumerate(text.splitlines(), start=1):
+            if cancelled():
+                raise SourceSearchIndexCancelled
+            if expression.search(line):
+                matches.append(SearchMatch(SourcePath(relative), line[:400], line_number))
+        return tuple(matches)
 
     def _iter_live_source_files(
         self,
