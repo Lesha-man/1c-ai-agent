@@ -61,6 +61,33 @@ def test_slow_cold_size_probe_selects_live_scan_without_full_walk(
     assert not cache.exists()
 
 
+def test_incomplete_cold_cache_readiness_never_initializes_fts(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    source = tmp_path / "source"
+    source.mkdir()
+    (source / "Module.bsl").write_text("// Needle\n", encoding="utf-8")
+    cache = tmp_path / "cache"
+    index = indexed_transport_module._FastInitialSourceSearchIndex(
+        source,
+        cache,
+        "b" * 64,
+    )
+
+    connection = index._open()
+    connection.close()
+
+    def unexpected_open() -> object:
+        raise AssertionError("cache readiness must not initialize schema or FTS")
+
+    monkeypatch.setattr(index, "_open", unexpected_open)
+    monkeypatch.setattr(indexed_transport_module, "_COLD_LIVE_SCAN_PROBE_SECONDS", 0.0)
+
+    assert not index._persistent_cache_ready()
+    assert index.cold_live_scan_required()
+
+
 @pytest.mark.asyncio
 async def test_large_cold_product_index_uses_bounded_live_literal_scan(
     tmp_path: Path,
