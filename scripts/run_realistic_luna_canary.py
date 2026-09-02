@@ -28,6 +28,7 @@ _SOURCE_CF_SHA256_ENV = "ONEC_REALISTIC_CF_SHA256"
 _GIT_SHA = re.compile(r"^[0-9a-f]{40}$")
 _CATALOG_ROOT = re.compile(r"^Catalogs/(?P<name>[^/]+)\.xml$")
 _CODE_ROOTS = ("agent", "tools", "integrations", "tests", "scripts")
+_TRUSTED_POLICY_DIR = ".trusted-policy"
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -79,6 +80,55 @@ def _clean_generated_python_bytecode() -> int:
     if removed:
         print(f"Luna provenance cleanup: generated_python_artifacts={removed}", flush=True)
     return removed
+
+
+def _relocate_trusted_policy_checkout() -> tuple[Path, Path] | None:
+    """Hide trusted broker policy from the candidate checkout while it executes.
+
+    The broker is already started by the workflow before this process begins. Keeping its
+    checkout under the candidate repository makes strict provenance fail and also exposes
+    trusted policy bytes to candidate code. Move that checkout into this run's private
+    temp root for the duration of the candidate process and restore it afterwards so the
+    checkout action's post-cleanup can still run.
+    """
+
+    source = ROOT / _TRUSTED_POLICY_DIR
+    if not source.exists():
+        return None
+    if source.is_symlink() or not source.is_dir():
+        raise RuntimeError("trusted Luna policy checkout is not a real directory")
+
+    run_root_raw = os.environ.get("LUNA_CANARY_ROOT", "").strip()
+    runner_temp_raw = os.environ.get("RUNNER_TEMP", "").strip()
+    if not run_root_raw or not runner_temp_raw:
+        raise RuntimeError("trusted Luna policy isolation requires run-owned temp roots")
+    run_root = Path(run_root_raw).resolve()
+    runner_temp = Path(runner_temp_raw).resolve()
+    try:
+        run_root.relative_to(runner_temp)
+    except ValueError as exc:
+        raise RuntimeError("Luna canary root is outside runner temp") from exc
+
+    destination = run_root / "trusted-policy-runtime"
+    if destination.exists():
+        raise RuntimeError("refusing to reuse trusted Luna policy runtime")
+    source.rename(destination)
+    print("Luna trusted policy isolation: state=hidden", flush=True)
+    return source, destination
+
+
+def _restore_trusted_policy_checkout(relocation: tuple[Path, Path] | None) -> None:
+    if relocation is None:
+        return
+    source, destination = relocation
+    if not destination.exists():
+        if source.exists():
+            return
+        raise RuntimeError("trusted Luna policy runtime disappeared during candidate run")
+    if source.exists():
+        raise RuntimeError("trusted Luna policy checkout reappeared before restoration")
+    destination.rename(source)
+    print("Luna trusted policy isolation: state=restored", flush=True)
 
 
 def _attest_product_commit(expected_commit: str) -> str:
@@ -401,7 +451,12 @@ async def _run(args: argparse.Namespace) -> int:
 
 
 def main() -> int:
-    return asyncio.run(_run(_parser().parse_args()))
+    args = _parser().parse_args()
+    relocation = _relocate_trusted_policy_checkout()
+    try:
+        return asyncio.run(_run(args))
+    finally:
+        _restore_trusted_policy_checkout(relocation)
 
 
 if __name__ == "__main__":
