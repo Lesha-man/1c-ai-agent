@@ -169,3 +169,53 @@ def test_openai_projection_drops_max_properties_without_weakening_internal_schem
     assert _contains_key(provider_tools, "additionalProperties")
     assert _contains_key(provider_text, "additionalProperties")
     assert _contains_key(provider_text, "minLength")
+
+
+def test_openai_strict_projection_makes_optional_enum_nullable() -> None:
+    output_schema = JsonSchema(
+        JsonType.OBJECT,
+        properties=(
+            JsonProperty(
+                "decision",
+                JsonSchema(JsonType.STRING, enum_values=("continue", "stop")),
+                required=False,
+            ),
+        ),
+    )
+    request = ModelRequest(
+        request_id="openai-optional-enum-projection",
+        segments=(
+            ContextSegment(
+                "goal",
+                ContextSegmentKind.USER_GOAL,
+                "Return the requested structured result.",
+            ),
+        ),
+        output_schema=output_schema,
+    )
+
+    internal = output_schema.to_json_schema()
+    internal_properties = internal["properties"]
+    assert isinstance(internal_properties, Mapping)
+    internal_decision = internal_properties["decision"]
+    assert isinstance(internal_decision, Mapping)
+    assert internal_decision["type"] == "string"
+    assert internal_decision["enum"] == ["continue", "stop"]
+
+    payload = adapter_module._build_request_payload(
+        request,
+        OpenAIResponsesSettings("configured-model", max_transport_retries=0),
+    )
+    provider_text = payload["text"]
+    assert isinstance(provider_text, Mapping)
+    format_payload = provider_text["format"]
+    assert isinstance(format_payload, Mapping)
+    assert format_payload["strict"] is True
+    provider_schema = format_payload["schema"]
+    assert isinstance(provider_schema, Mapping)
+    provider_properties = provider_schema["properties"]
+    assert isinstance(provider_properties, Mapping)
+    provider_decision = provider_properties["decision"]
+    assert isinstance(provider_decision, Mapping)
+    assert provider_decision["type"] == ["string", "null"]
+    assert provider_decision["enum"] == ["continue", "stop", None]

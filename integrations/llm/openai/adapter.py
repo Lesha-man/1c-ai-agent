@@ -278,12 +278,12 @@ def _project_openai_strict_output_schema(schema: JsonSchema, value: dict[str, ob
     if schema.type is JsonType.OBJECT:
         properties = value.get("properties")
         if not isinstance(properties, dict):
-            raise RuntimeError("OpenAI output schema projection lost object properties")
+            raise TypeError("OpenAI output schema projection lost object properties")
         value["required"] = [item.name for item in schema.properties]
         for item in schema.properties:
             projected = properties.get(item.name)
             if not isinstance(projected, dict):
-                raise RuntimeError("OpenAI output schema projection lost a property")
+                raise TypeError("OpenAI output schema projection lost a property")
             _project_openai_strict_output_schema(item.schema, projected)
             if not item.required:
                 _make_openai_nullable(projected)
@@ -293,7 +293,7 @@ def _project_openai_strict_output_schema(schema: JsonSchema, value: dict[str, ob
             raise RuntimeError("OpenAI output schema projection lost array items")
         items = value.get("items")
         if not isinstance(items, dict):
-            raise RuntimeError("OpenAI output schema projection lost array items")
+            raise TypeError("OpenAI output schema projection lost array items")
         _project_openai_strict_output_schema(schema.items, items)
 
 
@@ -303,12 +303,18 @@ def _make_openai_nullable(value: dict[str, object]) -> None:
         return
     if isinstance(kind, str):
         value["type"] = [kind, JsonType.NULL.value]
-        return
-    if isinstance(kind, list) and all(isinstance(item, str) for item in kind):
+    elif isinstance(kind, list) and all(isinstance(item, str) for item in kind):
         if JsonType.NULL.value not in kind:
             value["type"] = [*kind, JsonType.NULL.value]
-        return
-    raise RuntimeError("OpenAI output schema projection has an invalid type")
+    else:
+        raise TypeError("OpenAI output schema projection has an invalid type")
+
+    enum_values = value.get("enum")
+    if enum_values is not None:
+        if not isinstance(enum_values, list):
+            raise TypeError("OpenAI output schema projection has an invalid enum")
+        if None not in enum_values:
+            value["enum"] = [*enum_values, None]
 
 
 def _build_request_payload(
