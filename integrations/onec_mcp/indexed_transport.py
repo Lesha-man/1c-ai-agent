@@ -41,6 +41,48 @@ _COLD_LIVE_SCAN_PROBE_SECONDS = 1.0
 _COLD_LIVE_SCAN_WORKERS = 8
 _COLD_LIVE_SCAN_BATCH_FILES = 64
 _READY_MARKER_VERSION = 1
+_ASCII_IGNORECASE_EXTRA_FOLDS = {
+    "i": ("İ", "ı"),
+    "k": ("K",),
+    "s": ("ſ",),
+}
+
+
+def _literal_bytes_expression(
+    pattern: str,
+    *,
+    case_insensitive: bool,
+) -> re.Pattern[bytes] | None:
+    """Build an exact UTF-8 prefilter for ASCII literal regex semantics.
+
+    Python Unicode ``re.IGNORECASE`` lets ASCII ``i``, ``k`` and ``s`` match four
+    additional non-ASCII code points. Include those UTF-8 spellings so the binary
+    prefilter cannot discard a file that the authoritative text regex would match.
+    Non-ASCII queries stay on the text path because their full Unicode case mapping is
+    intentionally owned by Python's regex engine.
+    """
+
+    if not pattern.isascii():
+        return None
+    if not case_insensitive:
+        return re.compile(re.escape(pattern.encode("ascii")))
+
+    pieces: list[bytes] = []
+    for char in pattern:
+        if not ("A" <= char <= "Z" or "a" <= char <= "z"):
+            pieces.append(re.escape(char.encode("ascii")))
+            continue
+        folded = char.casefold()
+        lower = folded.encode("ascii")
+        upper = folded.upper().encode("ascii")
+        extras = _ASCII_IGNORECASE_EXTRA_FOLDS.get(folded)
+        if extras is None:
+            pieces.append(b"[" + lower + upper + b"]")
+            continue
+        variants = [lower, upper]
+        variants.extend(item.encode("utf-8") for item in extras)
+        pieces.append(b"(?:" + b"|".join(re.escape(item) for item in variants) + b")")
+    return re.compile(b"".join(pieces))
 
 
 class _FastInitialSourceSearchIndex(PersistentSourceSearchIndex):
@@ -237,6 +279,10 @@ class _FastInitialSourceSearchIndex(PersistentSourceSearchIndex):
     ) -> SourceIndexSearch:
         flags = re.IGNORECASE if case_insensitive else 0
         expression = re.compile(pattern, flags)
+        bytes_expression = _literal_bytes_expression(
+            pattern,
+            case_insensitive=case_insensitive,
+        )
         matches: list[SearchMatch] = []
         files_scanned = 0
         bytes_read = 0
@@ -254,6 +300,7 @@ class _FastInitialSourceSearchIndex(PersistentSourceSearchIndex):
                         self._scan_live_literal_file,
                         path,
                         expression,
+                        bytes_expression,
                         cancelled,
                     )
                     for path, _info in batch
@@ -303,13 +350,21 @@ class _FastInitialSourceSearchIndex(PersistentSourceSearchIndex):
         self,
         path: Path,
         expression: re.Pattern[str],
+        bytes_expression: re.Pattern[bytes] | None,
         cancelled: Callable[[], bool],
     ) -> tuple[SearchMatch, ...]:
         if cancelled():
             raise SourceSearchIndexCancelled
-        relative = path.relative_to(self.source_root).as_posix()
         try:
-            text = path.read_text(encoding="utf-8", errors="replace")
+            if bytes_expression is None:
+                text = path.read_text(encoding="utf-8", errors="replace")
+            else:
+                data = path.read_bytes()
+                if cancelled():
+                    raise SourceSearchIndexCancelled
+                if bytes_expression.search(data) is None:
+                    return ()
+                text = data.decode("utf-8", errors="replace")
         except OSError as exc:
             raise SourceSearchIndexError("source search index file cannot be read") from exc
         if cancelled():
@@ -317,6 +372,7 @@ class _FastInitialSourceSearchIndex(PersistentSourceSearchIndex):
         if expression.search(text) is None:
             return ()
 
+        relative = path.relative_to(self.source_root).as_posix()
         matches: list[SearchMatch] = []
         for line_number, line in enumerate(text.splitlines(), start=1):
             if cancelled():
