@@ -231,9 +231,7 @@ async def test_large_cold_warmup_builds_persistent_cache(
         timeout_seconds=2.0,
     )
 
-    expected_bytes = sum(
-        (source / name / "Module.bsl").stat().st_size for name in ("A", "B", "C")
-    )
+    expected_bytes = sum((source / name / "Module.bsl").stat().st_size for name in ("A", "B", "C"))
     assert result.performed
     assert result.files == 3
     assert result.added == 3
