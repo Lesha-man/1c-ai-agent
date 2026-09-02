@@ -272,7 +272,7 @@ async def _run(args: argparse.Namespace) -> int:
         reasoning_effort="low",
         model_profiles=(),
         source_origin="private-profile:owner-real-cf",
-        source_revision="owner-real-cf-native-dump-probe",
+        source_revision=_private_cf_revision(),
         configuration_check_profile=ConfigurationCheckProfile.SERVER,
         max_attempts=1,
         model_timeout_seconds=min(base.model_timeout_seconds, 90.0),
