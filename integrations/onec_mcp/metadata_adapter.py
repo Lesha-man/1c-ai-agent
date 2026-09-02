@@ -37,6 +37,7 @@ from .adapter import OneCMcpSettings
 from .hardened_adapter import OneCMcpTools as _HardenedOneCMcpTools
 from .hardening_paths import runtime_materialization_reason
 from .indexed_transport import IndexedSourceMcpTransport
+from .native_prefilter_transport import NativePrefilterIndexedSourceMcpTransport
 from .transport import McpTransport, SdkStdioTransport
 
 
@@ -59,7 +60,7 @@ class OneCMcpTools(_HardenedOneCMcpTools):
         owns_transport = transport is None
         effective_transport = transport
         if effective_transport is None:
-            effective_transport = IndexedSourceMcpTransport(
+            effective_transport = NativePrefilterIndexedSourceMcpTransport(
                 SdkStdioTransport(),
                 source_root=settings.source_root,
                 cache_root=_source_index_root(),
