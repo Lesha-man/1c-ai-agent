@@ -40,6 +40,27 @@ class _NoSearchTransport:
         return None
 
 
+def test_slow_cold_size_probe_selects_live_scan_without_full_walk(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    source = tmp_path / "source"
+    source.mkdir()
+    (source / "Module.bsl").write_text("// Needle\n", encoding="utf-8")
+    cache = tmp_path / "cache"
+    index = indexed_transport_module._FastInitialSourceSearchIndex(
+        source,
+        cache,
+        "a" * 64,
+    )
+
+    monkeypatch.setattr(indexed_transport_module, "_COLD_LIVE_SCAN_FILE_THRESHOLD", 2048)
+    monkeypatch.setattr(indexed_transport_module, "_COLD_LIVE_SCAN_PROBE_SECONDS", 0.0)
+
+    assert index.cold_live_scan_required()
+    assert not cache.exists()
+
+
 @pytest.mark.asyncio
 async def test_large_cold_product_index_uses_bounded_live_literal_scan(
     tmp_path: Path,
