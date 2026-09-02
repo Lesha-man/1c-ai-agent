@@ -244,7 +244,20 @@ class DiscoveryEngine:
 
 
 def _selected_search_terms(request: DiscoveryRequest) -> tuple[str, ...]:
-    bounded = request.search_terms[: request.budget.max_search_terms]
+    limit = request.budget.max_search_terms
+    priority = _priority_goal_terms(request.task_goal)
+    combined: list[str] = []
+    seen: set[str] = set()
+    for term in (*priority, *request.search_terms):
+        key = term.casefold()
+        if key in seen:
+            continue
+        seen.add(key)
+        combined.append(term)
+        if len(combined) >= limit:
+            break
+    bounded = tuple(combined)
+
     quoted = {
         match.group(1).strip().casefold()
         for match in _QUOTED_IDENTIFIER.finditer(request.task_goal)
@@ -263,6 +276,21 @@ def _selected_search_terms(request: DiscoveryRequest) -> tuple[str, ...]:
             code_like.append(term)
     selected = (*explicit, *code_like)
     return selected or bounded
+
+
+def _priority_goal_terms(goal: str) -> tuple[str, ...]:
+    result: list[str] = []
+    seen: set[str] = set()
+    for match in _CODELIKE_TERM.finditer(goal):
+        term = match.group(0)
+        if not _has_code_signal(term):
+            continue
+        key = term.casefold()
+        if key in seen:
+            continue
+        seen.add(key)
+        result.append(term)
+    return tuple(result)
 
 
 def _quoted_search_terms(
