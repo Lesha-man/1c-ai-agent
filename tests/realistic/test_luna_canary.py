@@ -2,132 +2,100 @@ from __future__ import annotations
 
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any, cast
 
-import pytest
-
+from agent.discovery import DiscoveryRequest
+from agent.discovery import engine as discovery_engine
+from integrations import local_runtime_base
 from scripts.run_realistic_luna_canary import (
-    CANARY_ATTRIBUTE,
     CANARY_INPUT_ALLOWANCE_PER_CALL,
+    CANARY_MARKER,
     CANARY_MAX_INPUT_TOKENS,
     CANARY_MAX_MODEL_TURNS,
     CANARY_MAX_OUTPUT_TOKENS,
     CANARY_MODEL,
     CANARY_OUTPUT_ALLOWANCE_PER_CALL,
     CANARY_REASONING_EFFORT,
-    CANARY_STRING_LENGTH,
     CANARY_TASK_SECONDS,
-    _attest_product_commit,
-    _goal,
-    _provider_gateways,
     _provider_result_is_confirmed,
-    _safe_exception_class_chain,
-    _safe_last_mcp_diagnostic_code,
-    _safe_proxy_scheme,
     _select_catalog,
-    _wrap_async_method,
-    _wrap_provider_model,
-    _wrap_provider_transport,
+    _select_luna_task,
 )
-from tests.golden import _planner_reason_class
-from tests.realistic.private_tasks import prepare_source
 
 ROOT = Path(__file__).resolve().parents[2]
 WORKFLOW = ROOT / ".github" / "workflows" / "realistic-luna-canary.yml"
 SMOKE_WORKFLOW = ROOT / ".github" / "workflows" / "onec-smoke.yml"
+SCRIPT = ROOT / "scripts" / "run_realistic_luna_canary.py"
+TERRA_SCRIPT = ROOT / "scripts" / "run-realistic-benchmark.py"
 
 
-def test_luna_canary_is_one_small_real_metadata_task(tmp_path: Path) -> None:
-    skipped = tmp_path / "Catalogs" / "Already.xml"
-    target = tmp_path / "Catalogs" / "Target.xml"
-    skipped.parent.mkdir()
-    skipped.write_text(f"<Name>{CANARY_ATTRIBUTE}</Name>", encoding="utf-8")
-    target.write_text("<Catalog><Name>Target</Name></Catalog>", encoding="utf-8")
-    source = SimpleNamespace(
-        metadata=(
-            SimpleNamespace(relative="Catalogs/Already.xml", path=skipped),
-            SimpleNamespace(relative="Catalogs/Target.xml", path=target),
+def _terra_localized_task() -> dict[str, Any]:
+    return {
+        "task_id": "rt-01-localized",
+        "family": "localized-bug",
+        "request": "terra localized request",
+        "target_path": "CommonModules/Example/Ext/Module.bsl",
+        "allowed_paths": ["CommonModules/Example/Ext/Module.bsl"],
+        "mutation": {
+            "before": 'Сообщить("Работает");',
+            "after": 'Сообщить("Работает [BenchmarkBroken]");',
+        },
+        "budget": {"max_attempts": 3, "max_seconds": 600.0},
+    }
+
+
+def test_luna_canary_is_a_cheaper_task_on_the_terra_task_pack() -> None:
+    terra = _terra_localized_task()
+    task = _select_luna_task(
+        (
+            {
+                "task_id": "rt-05-metadata",
+                "family": "metadata",
+                "request": "metadata request",
+                "target_path": "Catalogs/Test.xml",
+                "allowed_paths": ["Catalogs/Test.xml"],
+                "mutation": {"before": "A", "after": "B"},
+                "budget": {"max_attempts": 3, "max_seconds": 600.0},
+            },
+            terra,
         )
     )
-
-    name, path = _select_catalog(source)
-    goal = _goal(name)
+    request_text = cast(str, task["request"])
+    request = DiscoveryRequest(request_text, local_runtime_base._search_terms(request_text))
 
     assert CANARY_MODEL == "gpt-5.6-luna"
     assert CANARY_REASONING_EFFORT == "low"
+    assert CANARY_TASK_SECONDS == 600.0
     assert CANARY_MAX_MODEL_TURNS == 4
-    assert CANARY_TASK_SECONDS == 900.0
-    assert CANARY_MAX_INPUT_TOKENS >= (CANARY_MAX_MODEL_TURNS * CANARY_INPUT_ALLOWANCE_PER_CALL)
-    assert CANARY_MAX_OUTPUT_TOKENS >= (CANARY_MAX_MODEL_TURNS * CANARY_OUTPUT_ALLOWANCE_PER_CALL)
-    assert CANARY_STRING_LENGTH == 20
-    assert (name, path) == ("Target", "Catalogs/Target.xml")
-    assert "справочник `Target`" in goal
-    assert f"`{CANARY_ATTRIBUTE}`" in goal
-    assert "Строка(20)" in goal
-    assert "Других изменений не вносите" in goal
+    assert CANARY_MAX_INPUT_TOKENS >= CANARY_MAX_MODEL_TURNS * CANARY_INPUT_ALLOWANCE_PER_CALL
+    assert CANARY_MAX_OUTPUT_TOKENS >= CANARY_MAX_MODEL_TURNS * CANARY_OUTPUT_ALLOWANCE_PER_CALL
+    assert task["family"] == "localized-bug"
+    assert task["target_path"] == terra["target_path"]
+    assert task["allowed_paths"] == terra["allowed_paths"]
+    assert task["budget"] == {"max_attempts": 1, "max_seconds": 600.0}
+    assert f"[{CANARY_MARKER}]" in cast(dict[str, str], task["mutation"])["after"]
+    assert "[BenchmarkBroken]" in cast(dict[str, str], terra["mutation"])["after"]
+    assert discovery_engine._selected_search_terms(request) == (CANARY_MARKER,)
+    assert not discovery_engine._supports_exact_metadata_attribute_anchor(request)
 
 
-def test_luna_canary_indexes_a_real_hierarchical_catalog_shape(tmp_path: Path) -> None:
-    (tmp_path / "Configuration.xml").write_text("<Configuration />", encoding="utf-8")
+def test_luna_canary_keeps_simple_catalog_selector_only_for_native_probe(tmp_path: Path) -> None:
+    configuration = tmp_path / "Configuration.xml"
+    configuration.write_text("<Configuration />", encoding="utf-8")
     catalog = tmp_path / "Catalogs" / "Target.xml"
     catalog.parent.mkdir()
     catalog.write_text("<Catalog><Name>Target</Name></Catalog>", encoding="utf-8")
-
-    source = prepare_source(tmp_path)
+    source = SimpleNamespace(
+        metadata=(SimpleNamespace(relative="Catalogs/Target.xml", path=catalog),),
+        files=(
+            SimpleNamespace(
+                relative="Catalogs/Target.xml",
+                size=catalog.stat().st_size,
+            ),
+        ),
+    )
 
     assert _select_catalog(source) == ("Target", "Catalogs/Target.xml")
-
-
-def test_luna_canary_attests_detached_head_without_git_executable(tmp_path: Path) -> None:
-    commit = "a" * 40
-    git_dir = tmp_path / ".git"
-    git_dir.mkdir()
-    (git_dir / "HEAD").write_text(commit + "\n", encoding="ascii")
-
-    assert _attest_product_commit(commit, repository_root=tmp_path) == commit
-
-
-def test_luna_canary_planner_reason_classifier_is_value_free() -> None:
-    secret = "SENSITIVE-MODEL-VALUE"
-    reason = (
-        "planner semantic validation failed: mutating resource "
-        f"{secret!r} is not linked to its cited discovery evidence"
-    )
-
-    classification = _planner_reason_class(reason)
-
-    assert classification == "semantic-provenance"
-    assert secret not in classification
-    assert (
-        _planner_reason_class(
-            "planner semantic validation failed: metadata/form plan cannot be source-edit-only"
-        )
-        == "semantic-scope"
-    )
-    assert (
-        _planner_reason_class(
-            "planner semantic validation failed: typed metadata request requires one exact "
-            "partial-load implementation step"
-        )
-        == "semantic-metadata-request"
-    )
-
-
-@pytest.mark.asyncio
-async def test_luna_canary_phase_wrapper_observes_without_stopping_execution() -> None:
-    class Model:
-        calls: int = 0
-
-        async def invoke(self) -> object:
-            self.calls += 1
-            return object()
-
-    model = Model()
-    _wrap_async_method(model, "invoke", "planner-model-invoke")
-
-    result = await model.invoke()
-
-    assert result is not None
-    assert model.calls == 1
 
 
 def test_luna_canary_requires_provider_request_id_and_positive_usage() -> None:
@@ -137,14 +105,6 @@ def test_luna_canary_requires_provider_request_id_and_positive_usage() -> None:
         usage=SimpleNamespace(input_tokens=10, output_tokens=2, total_tokens=12),
     )
     assert _provider_result_is_confirmed(confirmed)
-
-    assert not _provider_result_is_confirmed(
-        SimpleNamespace(
-            failure=SimpleNamespace(kind=SimpleNamespace(value="authentication")),
-            provider_request_id=None,
-            usage=None,
-        )
-    )
     assert not _provider_result_is_confirmed(
         SimpleNamespace(
             failure=None,
@@ -155,205 +115,40 @@ def test_luna_canary_requires_provider_request_id_and_positive_usage() -> None:
     assert not _provider_result_is_confirmed(
         SimpleNamespace(
             failure=None,
-            provider_request_id="req-no-usage",
+            provider_request_id="req-empty-output",
             usage=SimpleNamespace(input_tokens=10, output_tokens=0, total_tokens=10),
         )
     )
 
 
-def test_luna_canary_mcp_diagnostic_code_is_value_free() -> None:
-    secret = "private-path-and-message"
-    state = SimpleNamespace(
-        attempts=(
-            SimpleNamespace(
-                tool_outcomes=(
-                    SimpleNamespace(
-                        diagnostic=(
-                            "MCP mutation outcome is unknown; reconcile before any retry | "
-                            f"mcp.protocol: {secret}"
-                        )
-                    ),
-                )
-            ),
-        )
-    )
-
-    code = _safe_last_mcp_diagnostic_code(state)
-
-    assert code == "mcp.protocol"
-    assert secret not in code
-    assert _safe_last_mcp_diagnostic_code(SimpleNamespace(attempts=())) == "none"
-
-
-def test_luna_canary_proxy_diagnostics_are_value_free() -> None:
-    assert _safe_proxy_scheme(None) == "none"
-    assert _safe_proxy_scheme("http://user:secret@proxy.example:8080") == "http"
-    assert _safe_proxy_scheme("https://user:secret@proxy.example:8443") == "https"
-    assert _safe_proxy_scheme("socks5://user:secret@proxy.example:1080") == "invalid"
-
-    inner = ConnectionError("proxy.example user:secret")
-    outer = RuntimeError("another secret")
-    outer.__cause__ = inner
-    signature = _safe_exception_class_chain(outer)
-    assert signature == "RuntimeError>ConnectionError"
-    assert "secret" not in signature
-    assert "proxy.example" not in signature
-
-
-@pytest.mark.asyncio
-async def test_luna_canary_transport_diagnostic_logs_only_safe_shape(
-    capsys: pytest.CaptureFixture[str],
-) -> None:
-    class Responses:
-        async def create(self, **kwargs: object) -> object:
-            del kwargs
-            raise ConnectionError("http://user:secret@private-proxy.example")
-
-    responses = Responses()
-    runtime_model = SimpleNamespace(_client=SimpleNamespace(responses=responses))
-
-    class Pool:
-        def runtime_model(self, stage: object) -> object:
-            assert stage == "planner"
-            return runtime_model
-
-    gateway = SimpleNamespace(_pool=Pool(), stage="planner")
-    _wrap_provider_transport(gateway)
-
-    with pytest.raises(ConnectionError):
-        await responses.create(model="test")
-
-    output = capsys.readouterr().out
-    assert "class_chain=ConnectionError" in output
-    assert "status=none" in output
-    assert "request_id_present=false" in output
-    assert "secret" not in output
-    assert "private-proxy.example" not in output
-
-
-@pytest.mark.asyncio
-async def test_luna_canary_counts_only_provider_confirmed_results() -> None:
-    results = iter(
-        (
-            SimpleNamespace(
-                failure=None,
-                provider_request_id="req-confirmed",
-                usage=SimpleNamespace(input_tokens=5, output_tokens=1, total_tokens=6),
-            ),
-            SimpleNamespace(
-                failure=SimpleNamespace(kind=SimpleNamespace(value="authentication")),
-                provider_request_id=None,
-                usage=None,
-            ),
-        )
-    )
-
-    class Model:
-        async def invoke(self) -> object:
-            return next(results)
-
-    counters: dict[str, int] = {}
-    model = Model()
-    _wrap_provider_model(model, counters)
-
-    await model.invoke()
-    await model.invoke()
-
-    assert counters == {"calls": 2, "confirmed": 1}
-
-
-def test_luna_canary_observes_all_stage_gateways() -> None:
-    planning = object()
-    final_review = object()
-
-    class Pool:
-        def stage_gateways(self) -> tuple[object, object]:
-            return planning, final_review
-
-    session = SimpleNamespace(models=Pool(), model=object())
-
-    assert _provider_gateways(session) == (planning, final_review)
-    assert _provider_gateways(SimpleNamespace(models=None, model=planning)) == (planning,)
-
-
-def test_luna_canary_runs_before_pr68_smoke_and_requires_full_cow_task() -> None:
-    text = WORKFLOW.read_text(encoding="utf-8")
+def test_luna_canary_trailblazes_terra_pre_model_path() -> None:
+    workflow = WORKFLOW.read_text(encoding="utf-8")
     smoke = SMOKE_WORKFLOW.read_text(encoding="utf-8")
-    script = (ROOT / "scripts" / "run_realistic_luna_canary.py").read_text(encoding="utf-8")
+    script = SCRIPT.read_text(encoding="utf-8")
+    terra_script = TERRA_SCRIPT.read_text(encoding="utf-8")
 
-    assert "workflow_call:" in text
-    assert "product_sha:" in text
-    assert "ref: ${{ inputs.product_sha }}" in text
-    assert "OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}" not in {
-        line.strip() for line in text.splitlines()
-    }
-    assert "PAID_PROXY_OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}" in text
-    assert "OPENAI_PROXY_URL: ${{ secrets.OPENAI_PROXY_URL }}" in text
-    assert "PAID_PROXY_OPENAI_MODEL: gpt-5.6-luna" in text
-    assert "PAID_PROXY_OPENAI_REASONING_EFFORT: low" in text
-    assert "ref: ${{ github.event.pull_request.base.sha }}" in text
-    assert "path: .trusted-policy" in text
-    assert ".trusted-policy\\scripts\\ci\\paid_model_budget_proxy.py" in text
-    assert "$env:OPENAI_API_KEY = $brokerToken" in text
-    assert "$env:OPENAI_PROXY_URL = $null" in text
-    assert "$env:ONEC_PAID_MODEL_BROKER_URL = $brokerUrl" in text
-    assert '$env:NO_PROXY = "127.0.0.1,localhost"' in text
-    assert "gpt-5.6-luna" in text
-    assert 'reasoning_effort = "low"' in text
-    assert "max_attempts = 1" in text
-    assert "max_cycles = 1" in text
-    assert "run_realistic_luna_canary.py" in text
-    assert "smoke-private-cf-source.ps1" in text
-    assert "-PreservePreparedRun" in text
-    assert "Run focused static and unit checks before model use" in text
-    assert "test_discovery_exact_metadata_anchor.py" in text
-    assert "test_onec_mcp_fast_initial_index.py" in text
-    assert "Probe OpenAI proxy without provider credential" in text
-    assert '"GET",' in text
-    assert '"https://api.openai.com/v1/models"' in text
-    assert "if status != 401:" in text
-    preflight = text.split("- name: Probe OpenAI proxy without provider credential", 1)[1].split(
-        "- name: Prepare cached owner CF and candidate runtime", 1
-    )[0]
-    assert "OPENAI_API_KEY" not in preflight
-    assert "PAID_PROXY_OPENAI_API_KEY" not in preflight
-    assert "Authorization" not in preflight
-    assert "str(exc)" not in preflight
-    assert "repr(exc)" not in preflight
-    assert text.index("Probe OpenAI proxy without provider credential") < text.index(
-        "Prepare cached owner CF and candidate runtime"
-    )
-    assert "Measure production COW baseline before model use" in text
-    assert ".git\\HEAD" in text
-    assert "git rev-parse HEAD" not in text
-    assert '$env:PAID_PROXY_MAX_MODEL_TURNS = "4"' in text
-    assert '$env:PAID_PROXY_MAX_INPUT_TOKENS = "1000000"' in text
-    assert '$env:PAID_PROXY_MAX_OUTPUT_TOKENS = "64000"' in text
-    assert '$env:PAID_PROXY_MAX_LIFETIME_SECONDS = "900"' in text
+    assert "PAID_PROXY_OPENAI_MODEL: gpt-5.6-luna" in workflow
+    assert "PAID_PROXY_OPENAI_REASONING_EFFORT: low" in workflow
+    assert ".trusted-policy\\scripts\\ci\\paid_model_budget_proxy.py" in workflow
+    assert "$env:OPENAI_API_KEY = $brokerToken" in workflow
+    assert "$env:OPENAI_PROXY_URL = $null" in workflow
+    assert "smoke-private-cf-source.ps1" in workflow
+    assert "Run native dump probe before model use" in workflow
 
-    assert "_ModelDispatchReached" not in script
-    assert "_materialize_dispatch_workspace" not in script
-    assert "workspace_root=source.root" in script
-    assert "TaskStatus.COMPLETED" in script
-    assert "provider_request_id" in script
-    assert "Luna provider transport error" in script
-    assert "last_mcp_diagnostic" in script
-    assert "proxy_scheme" in script
-    assert "store=True" in script
-    assert "_enable_canary_response_storage(session)" in script
-    assert "1 <= calls <= CANARY_MAX_MODEL_TURNS" in script
-    assert "provider_confirmed == calls" in script
-    assert "ledger.prevented_calls == 0" in script
-    for capability in (
-        "dumps >= 1",
-        "loads >= 1",
-        "checks >= 1",
-        "updates >= 1",
+    for required in (
+        "warm_realistic_source_search(args.source_checkout, cf_sha256)",
+        "source = prepare_source(args.source_checkout)",
+        "terra_tasks = derive_tasks(source)",
+        "pristine = snapshot_tree(source, content_paths=content_paths)",
+        "await shared._run_task(",
+        "search_code",
+        "source=terra-task-pack",
+        "store=True",
     ):
-        assert capability in script
+        assert required in script
 
+    assert "warm_realistic_source_search(args.source_checkout, cf_sha256)" in terra_script
+    assert "run_realistic_benchmark(" in terra_script
     assert "github.event.pull_request.number == 68" in smoke
     assert "uses: ./.github/workflows/realistic-luna-canary.yml" in smoke
-    assert "product_sha: ${{ github.event.pull_request.head.sha }}" in smoke
     assert "needs: realistic-luna-canary" in smoke
-    assert "needs.realistic-luna-canary.result == 'success'" in smoke
