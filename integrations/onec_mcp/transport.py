@@ -8,6 +8,7 @@ import re
 import tempfile
 from collections.abc import Coroutine, Mapping
 from contextlib import suppress
+from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import datetime
 from enum import StrEnum
@@ -165,6 +166,36 @@ class _SessionOwner:
     startup_error: McpTransportError | None = None
     terminal_error: McpTransportError | None = None
     task: asyncio.Task[None] | None = None
+    sdk_process: Any | None = None
+    sdk_terminator: Any | None = None
+
+
+_SDK_PROCESS_OWNER: ContextVar[_SessionOwner | None] = ContextVar(
+    "onec_mcp_sdk_process_owner",
+    default=None,
+)
+_SDK_CAPTURE_MARKER = "_onec_ai_agent_original_create_platform_compatible_process"
+
+
+def _install_sdk_process_capture(stdio: Any) -> None:
+    """Track the exact SDK-owned process without changing its spawn semantics."""
+    if getattr(stdio, _SDK_CAPTURE_MARKER, None) is not None:
+        return
+    spawn = getattr(stdio, "_create_platform_compatible_process", None)
+    terminate = getattr(stdio, "_terminate_process_tree", None)
+    if not callable(spawn) or not callable(terminate):
+        return
+
+    async def tracked_spawn(*args: Any, **kwargs: Any) -> Any:
+        process = await spawn(*args, **kwargs)
+        owner = _SDK_PROCESS_OWNER.get()
+        if owner is not None:
+            owner.sdk_process = process
+            owner.sdk_terminator = terminate
+        return process
+
+    setattr(stdio, _SDK_CAPTURE_MARKER, spawn)
+    setattr(stdio, "_create_platform_compatible_process", tracked_spawn)
 
 
 class SdkStdioTransport:
@@ -262,15 +293,15 @@ class SdkStdioTransport:
 
     def _load_sdk(self) -> tuple[Any, Any]:
         try:
-            return (
-                importlib.import_module("mcp"),
-                importlib.import_module("mcp.client.stdio"),
-            )
+            mcp = importlib.import_module("mcp")
+            stdio = importlib.import_module("mcp.client.stdio")
         except (ImportError, ModuleNotFoundError) as exc:
             raise McpTransportError(
                 TransportFailureKind.STARTUP,
                 "pinned MCP runtime is not installed",
             ) from exc
+        _install_sdk_process_capture(stdio)
+        return mcp, stdio
 
     async def _session_operation(
         self,
@@ -387,7 +418,18 @@ class SdkStdioTransport:
                 self._owners.pop(server, None)
             await self._stop_owner(owner)
 
+    async def _terminate_owned_process_tree(self, owner: _SessionOwner) -> None:
+        process = owner.sdk_process
+        terminate = owner.sdk_terminator
+        owner.sdk_process = None
+        owner.sdk_terminator = None
+        if process is None or not callable(terminate):
+            return
+        with suppress(asyncio.CancelledError, Exception):
+            await terminate(process)
+
     async def _stop_owner(self, owner: _SessionOwner) -> None:
+        await self._terminate_owned_process_tree(owner)
         task = owner.task
         if task is None:
             return
@@ -418,72 +460,76 @@ class SdkStdioTransport:
                         env=owner.server.env_dict(),
                         cwd=str(owner.server.cwd),
                     )
-                    async with (
-                        stdio_client(params, errlog=errlog) as (read_stream, write_stream),
-                        session_type(read_stream, write_stream) as session,
-                    ):
-                        await session.initialize()
-                        listed = await session.list_tools()
-                        owner.names = frozenset(
-                            name
-                            for item in listed.tools
-                            if isinstance((name := getattr(item, "name", None)), str)
-                        )
-                        owner.ready.set()
-                        while True:
-                            active = await owner.queue.get()
-                            if active is None:
-                                return
-                            if active.tool.value not in owner.names:
-                                active.response.set_result(
-                                    _OwnerResult(
-                                        error=McpTransportError(
-                                            TransportFailureKind.MISSING_TOOL,
-                                            "pinned MCP server does not expose required tool "
-                                            f"{active.tool.value}",
-                                        )
-                                    )
-                                )
-                                active = None
-                                continue
-                            try:
-                                active.request_started[0] = True
-                                result = await session.call_tool(
-                                    active.tool.value,
-                                    arguments=active.arguments,
-                                )
-                                raw = _extract_text_result(result, self._max_response_chars)
-                                if bool(getattr(result, "isError", False)):
+                    capture_token = _SDK_PROCESS_OWNER.set(owner)
+                    try:
+                        async with (
+                            stdio_client(params, errlog=errlog) as (read_stream, write_stream),
+                            session_type(read_stream, write_stream) as session,
+                        ):
+                            await session.initialize()
+                            listed = await session.list_tools()
+                            owner.names = frozenset(
+                                name
+                                for item in listed.tools
+                                if isinstance((name := getattr(item, "name", None)), str)
+                            )
+                            owner.ready.set()
+                            while True:
+                                active = await owner.queue.get()
+                                if active is None:
+                                    return
+                                if active.tool.value not in owner.names:
                                     active.response.set_result(
                                         _OwnerResult(
                                             error=McpTransportError(
-                                                TransportFailureKind.PROTOCOL,
-                                                "MCP server returned a tool-level protocol error",
-                                                request_started=True,
-                                                stderr_excerpt=self._protocol_error_excerpt(raw),
-                                                diagnostic_code=_tool_error_diagnostic_code(raw),
+                                                TransportFailureKind.MISSING_TOOL,
+                                                "pinned MCP server does not expose required tool "
+                                                f"{active.tool.value}",
                                             )
                                         )
                                     )
-                                else:
-                                    active.response.set_result(_OwnerResult(raw=raw))
-                            except McpTransportError as exc:
-                                if not active.response.done():
-                                    active.response.set_result(_OwnerResult(error=exc))
-                            except asyncio.CancelledError:
-                                raise
-                            except Exception as exc:  # noqa: BLE001
-                                terminal = McpTransportError(
-                                    TransportFailureKind.CRASH,
-                                    f"MCP session failed: {type(exc).__name__}",
-                                    request_started=active.request_started[0],
-                                    stderr_excerpt=_read_stderr(errlog),
-                                )
-                                if not active.response.done():
-                                    active.response.set_result(_OwnerResult(error=terminal))
-                                return
-                            finally:
-                                active = None
+                                    active = None
+                                    continue
+                                try:
+                                    active.request_started[0] = True
+                                    result = await session.call_tool(
+                                        active.tool.value,
+                                        arguments=active.arguments,
+                                    )
+                                    raw = _extract_text_result(result, self._max_response_chars)
+                                    if bool(getattr(result, "isError", False)):
+                                        active.response.set_result(
+                                            _OwnerResult(
+                                                error=McpTransportError(
+                                                    TransportFailureKind.PROTOCOL,
+                                                    "MCP server returned a tool-level protocol error",
+                                                    request_started=True,
+                                                    stderr_excerpt=self._protocol_error_excerpt(raw),
+                                                    diagnostic_code=_tool_error_diagnostic_code(raw),
+                                                )
+                                            )
+                                        )
+                                    else:
+                                        active.response.set_result(_OwnerResult(raw=raw))
+                                except McpTransportError as exc:
+                                    if not active.response.done():
+                                        active.response.set_result(_OwnerResult(error=exc))
+                                except asyncio.CancelledError:
+                                    raise
+                                except Exception as exc:  # noqa: BLE001
+                                    terminal = McpTransportError(
+                                        TransportFailureKind.CRASH,
+                                        f"MCP session failed: {type(exc).__name__}",
+                                        request_started=active.request_started[0],
+                                        stderr_excerpt=_read_stderr(errlog),
+                                    )
+                                    if not active.response.done():
+                                        active.response.set_result(_OwnerResult(error=terminal))
+                                    return
+                                finally:
+                                    active = None
+                    finally:
+                        _SDK_PROCESS_OWNER.reset(capture_token)
                 except asyncio.CancelledError:
                     terminal = McpTransportError(
                         TransportFailureKind.CLOSED if self._closed else TransportFailureKind.CRASH,
@@ -518,6 +564,7 @@ class SdkStdioTransport:
                         owner.startup_error = terminal
                         owner.ready.set()
         finally:
+            await self._terminate_owned_process_tree(owner)
             if not owner.ready.is_set():
                 owner.startup_error = terminal or McpTransportError(
                     TransportFailureKind.CRASH,
