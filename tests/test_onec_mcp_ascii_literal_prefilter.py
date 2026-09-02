@@ -33,9 +33,7 @@ def test_ascii_prefilter_preserves_python_ignorecase_special_folds(
 
     result = index.search(query, max_results=50, case_insensitive=True)
 
-    assert [(match.path.value, match.line) for match in result.matches] == [
-        ("Module.bsl", 1)
-    ]
+    assert [(match.path.value, match.line) for match in result.matches] == [("Module.bsl", 1)]
     assert not result.refresh.performed
 
 
