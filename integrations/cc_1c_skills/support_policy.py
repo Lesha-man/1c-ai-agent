@@ -37,7 +37,10 @@ class SupportedMetadataPolicyRunner:
         allow_supported_direct_edit: Callable[[], bool],
     ) -> None:
         self._inner = inner
-        self._source_root = Path(os.path.abspath(os.fspath(source_root)))
+        try:
+            self._source_root = Path(os.path.abspath(os.fspath(source_root))).resolve(strict=True)
+        except OSError as exc:
+            raise ValueError("metadata support policy source_root must be resolvable") from exc
         if not self._source_root.is_dir():
             raise ValueError("metadata support policy source_root must be an existing directory")
         self._allow_supported_direct_edit = allow_supported_direct_edit
@@ -50,6 +53,7 @@ class SupportedMetadataPolicyRunner:
         if not self._direct_edit_allowed():
             return await self._inner.run(request, controls)
 
+        policy_root: Path | None = None
         try:
             policy_root = Path(tempfile.mkdtemp(prefix="onec-meta-support-policy-"))
             payload = {
@@ -65,6 +69,8 @@ class SupportedMetadataPolicyRunner:
                 encoding="utf-8",
             )
         except OSError as exc:
+            if policy_root is not None:
+                shutil.rmtree(policy_root, ignore_errors=True)
             raise ProcessStartupError("cannot materialize metadata support policy") from exc
 
         try:
