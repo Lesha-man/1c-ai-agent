@@ -18,6 +18,7 @@ from scripts.run_realistic_luna_canary import (
     CANARY_TASK_SECONDS,
     _attest_product_commit,
     _goal,
+    _provider_gateways,
     _provider_result_is_confirmed,
     _safe_exception_class_chain,
     _safe_last_mcp_diagnostic_code,
@@ -53,7 +54,7 @@ def test_luna_canary_is_one_small_real_metadata_task(tmp_path: Path) -> None:
 
     assert CANARY_MODEL == "gpt-5.6-luna"
     assert CANARY_REASONING_EFFORT == "low"
-    assert CANARY_MAX_MODEL_TURNS == 3
+    assert CANARY_MAX_MODEL_TURNS == 4
     assert CANARY_TASK_SECONDS == 900.0
     assert CANARY_MAX_INPUT_TOKENS >= (CANARY_MAX_MODEL_TURNS * CANARY_INPUT_ALLOWANCE_PER_CALL)
     assert CANARY_MAX_OUTPUT_TOKENS >= (CANARY_MAX_MODEL_TURNS * CANARY_OUTPUT_ALLOWANCE_PER_CALL)
@@ -261,6 +262,20 @@ async def test_luna_canary_counts_only_provider_confirmed_results() -> None:
     assert counters == {"calls": 2, "confirmed": 1}
 
 
+def test_luna_canary_observes_all_stage_gateways() -> None:
+    planning = object()
+    final_review = object()
+
+    class Pool:
+        def stage_gateways(self) -> tuple[object, object]:
+            return planning, final_review
+
+    session = SimpleNamespace(models=Pool(), model=object())
+
+    assert _provider_gateways(session) == (planning, final_review)
+    assert _provider_gateways(SimpleNamespace(models=None, model=planning)) == (planning,)
+
+
 def test_luna_canary_runs_before_pr68_smoke_and_requires_full_cow_task() -> None:
     text = WORKFLOW.read_text(encoding="utf-8")
     smoke = SMOKE_WORKFLOW.read_text(encoding="utf-8")
@@ -311,9 +326,10 @@ def test_luna_canary_runs_before_pr68_smoke_and_requires_full_cow_task() -> None
     assert "Measure production COW baseline before model use" in text
     assert ".git\\HEAD" in text
     assert "git rev-parse HEAD" not in text
-    assert '$env:PAID_PROXY_MAX_MODEL_TURNS = "3"' in text
-    assert '$env:PAID_PROXY_MAX_INPUT_TOKENS = "750000"' in text
-    assert '$env:PAID_PROXY_MAX_OUTPUT_TOKENS = "48000"' in text
+    assert '$env:PAID_PROXY_MAX_MODEL_TURNS = "4"' in text
+    assert '$env:PAID_PROXY_MAX_INPUT_TOKENS = "1000000"' in text
+    assert '$env:PAID_PROXY_MAX_OUTPUT_TOKENS = "64000"' in text
+    assert '$env:PAID_PROXY_MAX_LIFETIME_SECONDS = "900"' in text
 
     assert "_ModelDispatchReached" not in script
     assert "_materialize_dispatch_workspace" not in script
@@ -325,6 +341,7 @@ def test_luna_canary_runs_before_pr68_smoke_and_requires_full_cow_task() -> None
     assert "proxy_scheme" in script
     assert "1 <= calls <= CANARY_MAX_MODEL_TURNS" in script
     assert "provider_confirmed == calls" in script
+    assert "ledger.prevented_calls == 0" in script
     for capability in (
         "dumps >= 1",
         "loads >= 1",
