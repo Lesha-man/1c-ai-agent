@@ -210,7 +210,7 @@ async def test_large_cold_product_index_uses_bounded_live_literal_scan(
 
 
 @pytest.mark.asyncio
-async def test_large_cold_warmup_selects_live_scan_without_building_cache(
+async def test_large_cold_warmup_builds_persistent_cache(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -221,32 +221,30 @@ async def test_large_cold_warmup_selects_live_scan_without_building_cache(
         module.write_text(f"// {name}\n", encoding="utf-8")
 
     index_root = tmp_path / "index-temp"
+    revision = "f" * 64
     monkeypatch.setattr(indexed_transport_module, "_COLD_LIVE_SCAN_FILE_THRESHOLD", 2)
     monkeypatch.setattr(warmup_module, "_source_index_root", lambda: index_root)
 
-    def unexpected_refresh(
-        _self: object,
-        *,
-        cancelled: object = None,
-    ) -> object:
-        del cancelled
-        raise AssertionError("large cold warm-up must not build the persistent index")
-
-    monkeypatch.setattr(
-        indexed_transport_module._FastInitialSourceSearchIndex,
-        "refresh",
-        unexpected_refresh,
-    )
-
     result = await warmup_module.warm_realistic_source_search(
         source,
-        "f" * 64,
+        revision,
         timeout_seconds=2.0,
     )
 
-    assert not result.performed
-    assert result.bytes_read == 0
-    assert not index_root.exists()
+    expected_bytes = sum(
+        (source / name / "Module.bsl").stat().st_size for name in ("A", "B", "C")
+    )
+    assert result.performed
+    assert result.files == 3
+    assert result.added == 3
+    assert result.changed == 0
+    assert result.bytes_read == expected_bytes
+    reopened = indexed_transport_module._FastInitialSourceSearchIndex(
+        source,
+        index_root,
+        revision,
+    )
+    assert reopened._persistent_cache_ready()
 
 
 @pytest.mark.asyncio
