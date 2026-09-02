@@ -59,6 +59,21 @@ _PROTOCOL_SIGNATURES = (
     ("dumped path escapes the configured workspace", "dumped_path_escape"),
     ("native MCP response must contain boolean ok", "missing_ok"),
 )
+_METADATA_FAILURE_SIGNATURES = (
+    ("metadata source is not valid xml", "invalid_xml"),
+    ("metadata source does not contain", "object_type_missing"),
+    ("does not match", "object_name_mismatch"),
+    ("metadata attribute already exists", "duplicate_attribute"),
+    ("cannot read metadata source before edit", "source_read_failed"),
+    ("script cannot be re-attested", "script_reattest_failed"),
+    ("script file identity changed", "script_identity_changed"),
+    ("script bytes no longer match", "script_digest_changed"),
+    ("structural validation failed", "editor_structural_validation"),
+    ("reported success without a material source change", "no_material_change"),
+    ("did not produce exactly one requested", "requested_attribute_missing"),
+    ("different semantic type", "semantic_type_mismatch"),
+    ("changed existing metadata outside", "unexpected_structural_delta"),
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -72,9 +87,17 @@ class SafeDumpClassification:
     objects_to_capture: bool
 
 
+@dataclass(frozen=True, slots=True)
+class SafeMetadataClassification:
+    failure_signature: str
+    diagnostic_present: bool
+    support_guard: bool
+    validation_output: bool
+
+
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="Probe the production semantic dump path before any paid model call."
+        description="Probe production dump and metadata-authoring preflight before paid model use."
     )
     parser.add_argument("--config", type=Path, required=True)
     parser.add_argument("--source-checkout", type=Path, required=True)
@@ -128,12 +151,43 @@ def _safe_dump_classification(result: Any) -> SafeDumpClassification:
     )
 
 
+def _safe_metadata_classification(result: Any) -> SafeMetadataClassification:
+    texts: list[str] = []
+    failure = getattr(result, "failure", None)
+    message = getattr(failure, "message", None)
+    if isinstance(message, str):
+        texts.append(message)
+    diagnostics = getattr(result, "diagnostics", ())
+    for diagnostic in diagnostics:
+        for value in (
+            getattr(diagnostic, "message", None),
+            getattr(diagnostic, "raw_excerpt", None),
+        ):
+            if isinstance(value, str):
+                texts.append(value)
+    joined = " | ".join(texts).casefold()
+    signature = "other"
+    for needle, label in _METADATA_FAILURE_SIGNATURES:
+        if needle in joined:
+            signature = label
+            break
+    return SafeMetadataClassification(
+        failure_signature=signature,
+        diagnostic_present=bool(diagnostics),
+        support_guard=("поддерж" in joined or "замок" in joined or "support" in joined),
+        validation_output=("validation" in joined or "проверк" in joined),
+    )
+
+
 async def _run(args: argparse.Namespace) -> int:
     from agent.change_policy import ChangeMode
+    from integrations.cc_1c_skills.metadata import PinnedMetadataEditor
     from integrations.local_runtime import create_new_local_session
     from integrations.local_runtime_config import load_local_runtime_config
     from integrations.onec_cli import ConfigurationCheckProfile
+    from integrations.onec_cli.process import AsyncOwnedProcessRunner
     from tests.realistic.private_tasks import prepare_source
+    from tools.metadata import AddAttributeRequest, MetadataAttributeDefinition, MetadataAttributeType
     from tools.onec import (
         ConfigurationTarget,
         OperationControls,
@@ -175,6 +229,7 @@ async def _run(args: argparse.Namespace) -> int:
     os.environ[_PROBE_API_KEY_ENV] = "unused-native-dump-probe-key"
     session = None
     result = None
+    metadata_result = None
     close_error: str | None = None
     rollback_error: str | None = None
     cleanup_error: str | None = None
@@ -182,7 +237,7 @@ async def _run(args: argparse.Namespace) -> int:
         session = create_new_local_session(
             config,
             task_id="realistic-native-dump-probe",
-            goal="Native dump probe only; no model invocation is allowed.",
+            goal="Native dump and metadata authoring diagnostic only; no model invocation is allowed.",
             now="2026-09-01T00:00:00Z",
         )
         controls = OperationControls(timeout_seconds=_PROBE_TIMEOUT_SECONDS)
@@ -194,6 +249,22 @@ async def _run(args: argparse.Namespace) -> int:
         target = ConfigurationTarget("Catalog", catalog_name)
         scope = OperationScope.partial((ResourceRef.from_target(target),))
         result = await tools.dump_objects((target,), scope, controls)
+        if result.succeeded:
+            metadata = PinnedMetadataEditor(
+                session.workspace.root,
+                config.skills_root,
+                AsyncOwnedProcessRunner(),
+            )
+            metadata_result = await metadata.add_attribute(
+                AddAttributeRequest(
+                    target,
+                    MetadataAttributeDefinition(
+                        "BenchmarkCanary",
+                        MetadataAttributeType.string(20),
+                    ),
+                ),
+                controls,
+            )
     finally:
         if session is not None:
             try:
@@ -236,6 +307,27 @@ async def _run(args: argparse.Namespace) -> int:
         f"source_files={source_files} duration_seconds={result.duration_seconds:.3f}",
         flush=True,
     )
+    if metadata_result is not None:
+        metadata_classification = _safe_metadata_classification(metadata_result)
+        metadata_failure = metadata_result.failure
+        metadata_kind = "none" if metadata_failure is None else metadata_failure.kind.value
+        metadata_mutation = (
+            "none" if metadata_failure is None else metadata_failure.mutation_state.value
+        )
+        metadata_retryability = (
+            "none" if metadata_failure is None else metadata_failure.retryability.value
+        )
+        print(
+            "Luna metadata authoring probe: "
+            f"status={metadata_result.status.value} failure={metadata_kind} "
+            f"mutation_state={metadata_mutation} retryability={metadata_retryability} "
+            f"failure_signature={metadata_classification.failure_signature} "
+            f"diagnostic_present={str(metadata_classification.diagnostic_present).lower()} "
+            f"support_guard={str(metadata_classification.support_guard).lower()} "
+            f"validation_output={str(metadata_classification.validation_output).lower()} "
+            f"duration_seconds={metadata_result.duration_seconds:.3f}",
+            flush=True,
+        )
     for label, value in (
         ("close_error", close_error),
         ("rollback_error", rollback_error),
@@ -244,15 +336,10 @@ async def _run(args: argparse.Namespace) -> int:
         if value is not None:
             print(f"Luna native dump probe {label}={value}", flush=True)
 
-    return int(
-        not (
-            result.succeeded
-            and source_files >= 1
-            and close_error is None
-            and rollback_error is None
-            and cleanup_error is None
-        )
-    )
+    # This commit is intentionally diagnostic: always stop before the trusted paid broker
+    # can expose a provider credential. Revert this guard after the authoring failure is classified.
+    print("Luna metadata authoring probe: diagnostic_stop_before_provider=true", flush=True)
+    return 1
 
 
 def main() -> int:
