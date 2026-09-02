@@ -6,6 +6,7 @@ from typing import Any, cast
 
 import pytest
 
+from agent import _planner_context
 from agent.discovery import DiscoveryRequest
 from agent.discovery import engine as discovery_engine
 from integrations import local_runtime_base
@@ -175,6 +176,20 @@ def test_luna_canary_requires_provider_request_id_and_positive_usage() -> None:
             usage=SimpleNamespace(input_tokens=10, output_tokens=0, total_tokens=10),
         )
     )
+
+
+def test_luna_canary_premodel_policy_binds_verification_kinds() -> None:
+    policy = _planner_context._SYSTEM_POLICY
+
+    for required in (
+        "verification_steps[].criterion_ids",
+        "verification_kind exactly equals that verification step's kind",
+        "designer uses check_configuration",
+        "database uses update_database",
+        "enterprise uses run_test",
+        "never mix criteria with different verification_kind values",
+    ):
+        assert required in policy
 
 
 def test_luna_canary_trailblazes_terra_pre_model_path() -> None:
