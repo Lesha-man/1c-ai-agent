@@ -102,6 +102,7 @@ async def _run(args: argparse.Namespace) -> int:
 
     from integrations.local_runtime_config import load_local_runtime_config
     from tests.realistic.shared_source_runner import run_realistic_benchmark
+    from tests.realistic.source_search_warmup import warm_realistic_source_search
 
     if not args.confirm_paid_live_run:
         raise SystemExit("refusing realistic live benchmark without --confirm-paid-live-run")
@@ -113,6 +114,13 @@ async def _run(args: argparse.Namespace) -> int:
         cf_sha256,
     )
     baseline = args.baseline_infobase or (args.source_checkout.parent / "infobase")
+
+    # Build/reuse the exact production files_search cache before the first scored
+    # task. Seed mutations still force the normal incremental refresh inside the
+    # production IndexedSourceMcpTransport, but the first planner-facing search no
+    # longer pays the cold full-source SQLite/FTS construction cost.
+    await warm_realistic_source_search(args.source_checkout, cf_sha256)
+
     result = await run_realistic_benchmark(
         config,
         args.source_checkout,
