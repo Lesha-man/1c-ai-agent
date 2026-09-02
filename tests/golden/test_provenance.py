@@ -61,7 +61,7 @@ def test_default_process_runner_scopes_safe_directory(
         captured["cwd"] = kwargs.get("cwd")
         return subprocess.CompletedProcess(command, 0, _HEAD + "\n", "")
 
-    monkeypatch.setattr(provenance_module.subprocess, "run", fake_run)
+    monkeypatch.setattr(getattr(provenance_module, "subprocess"), "run", fake_run)
 
     completed = provenance_module._run_process(("git", "rev-parse", "HEAD"), tmp_path)
 
