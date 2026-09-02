@@ -23,6 +23,16 @@ pytestmark = pytest.mark.skipif(
     os.name != "nt",
     reason="MCP Job Object cleanup is Windows-specific",
 )
+_SAFE_ENV_KEYS = (
+    "PATH",
+    "PATHEXT",
+    "SYSTEMROOT",
+    "WINDIR",
+    "COMSPEC",
+    "TEMP",
+    "TMP",
+    "USERPROFILE",
+)
 
 
 class _Cancellation:
@@ -87,12 +97,18 @@ if __name__ == "__main__":
 
 
 def _server_spec(server: Path, pid_path: Path, cwd: Path) -> McpServerSpec:
+    environment = {
+        key: value
+        for key, value in os.environ.items()
+        if key.upper() in _SAFE_ENV_KEYS
+    }
+    environment["MCP_CHILD_PID_PATH"] = str(pid_path)
     return McpServerSpec(
         NativeServer.FILES,
         Path(sys.executable).resolve(),
         server.resolve(),
         cwd.resolve(),
-        (("MCP_CHILD_PID_PATH", str(pid_path)),),
+        tuple(sorted(environment.items())),
     )
 
 
