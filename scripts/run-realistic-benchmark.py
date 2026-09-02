@@ -101,7 +101,7 @@ async def _run(args: argparse.Namespace) -> int:
     sys.dont_write_bytecode = True
 
     from integrations.local_runtime_config import load_local_runtime_config
-    from tests.realistic.runner import run_realistic_benchmark
+    from tests.realistic.shared_source_runner import run_realistic_benchmark
 
     if not args.confirm_paid_live_run:
         raise SystemExit("refusing realistic live benchmark without --confirm-paid-live-run")
