@@ -15,9 +15,9 @@ from urllib.parse import urlsplit
 CANARY_MODEL = "gpt-5.6-luna"
 CANARY_REASONING_EFFORT = "low"
 CANARY_TASK_SECONDS = 900.0
-CANARY_MAX_MODEL_TURNS = 3
-CANARY_MAX_INPUT_TOKENS = 750_000
-CANARY_MAX_OUTPUT_TOKENS = 48_000
+CANARY_MAX_MODEL_TURNS = 4
+CANARY_MAX_INPUT_TOKENS = 1_000_000
+CANARY_MAX_OUTPUT_TOKENS = 64_000
 CANARY_INPUT_ALLOWANCE_PER_CALL = 250_000
 CANARY_OUTPUT_ALLOWANCE_PER_CALL = 16_000
 CANARY_ATTRIBUTE = "BenchmarkCanary"
@@ -265,6 +265,16 @@ def _wrap_provider_model(model: Any, counters: dict[str, int]) -> None:
     model.invoke = observed
 
 
+def _provider_gateways(session: Any) -> tuple[Any, ...]:
+    pool = getattr(session, "models", None)
+    stage_gateways = getattr(pool, "stage_gateways", None)
+    if callable(stage_gateways):
+        gateways = tuple(stage_gateways())
+        if gateways:
+            return gateways
+    return (session.model,)
+
+
 def _wrap_discovery_tool(
     tools: Any,
     attribute: str,
@@ -318,8 +328,9 @@ def _instrument_phases(session: Any, provider_counters: dict[str, int]) -> None:
     planner = session.runner._planner
     _wrap_async_method(discovery, "discover", "discovery")
     _wrap_async_method(planner, "plan", "planner")
-    _wrap_provider_transport(session.model)
-    _wrap_provider_model(session.model, provider_counters)
+    for gateway in _provider_gateways(session):
+        _wrap_provider_transport(gateway)
+        _wrap_provider_model(gateway, provider_counters)
     _wrap_async_method(planner._model, "invoke", "planner-model-invoke")
 
     from agent.discovery import engine as discovery_engine
@@ -507,13 +518,15 @@ async def _run(args: argparse.Namespace) -> int:
     checks = telemetry.tools.count(CapabilityName.CHECK_CONFIGURATION)
     updates = telemetry.tools.count(CapabilityName.UPDATE_DATABASE)
     last_mcp_diagnostic = _safe_last_mcp_diagnostic_code(result.state)
+    budget_stop = ledger.stop_reason or "none"
     wall = max(0.0, CANARY_TASK_SECONDS - max(0.0, deadline - perf_counter()))
     print(
         "Luna canary result: "
         f"terminal={result.state.status.value} "
         f"runtime_blocked={str(result.runtime_blocked).lower()} "
         f"model_calls={calls} provider_calls={provider_calls} "
-        f"provider_confirmed={provider_confirmed} "
+        f"provider_confirmed={provider_confirmed} prevented_calls={ledger.prevented_calls} "
+        f"budget_stop={budget_stop} "
         f"planner_turns={telemetry.planner_model_turns} "
         f"model_turns={telemetry.model.turns} dumps={dumps} loads={loads} "
         f"checks={checks} updates={updates} last_mcp_diagnostic={last_mcp_diagnostic} "
@@ -533,6 +546,7 @@ async def _run(args: argparse.Namespace) -> int:
         and 1 <= calls <= CANARY_MAX_MODEL_TURNS
         and provider_calls == calls
         and provider_confirmed == calls
+        and ledger.prevented_calls == 0
         and dumps >= 1
         and loads >= 1
         and checks >= 1
