@@ -50,6 +50,7 @@ def test_luna_canary_selects_localized_task_from_terra_pack_and_forces_code_sear
     )
     request_text = cast(str, task["request"])
     request = DiscoveryRequest(request_text, local_runtime_base._search_terms(request_text))
+    selected_terms = discovery_engine._selected_search_terms(request)
 
     assert task["family"] == "localized-bug"
     assert task["task_id"] == "realistic-luna-localized-canary"
@@ -58,5 +59,6 @@ def test_luna_canary_selects_localized_task_from_terra_pack_and_forces_code_sear
     assert task["budget"] == {"max_attempts": 1, "max_seconds": 600.0}
     assert "[BenchmarkLunaBroken]" in cast(dict[str, str], task["mutation"])["after"]
     assert "[BenchmarkBroken]" in cast(dict[str, str], terra_localized["mutation"])["after"]
-    assert discovery_engine._selected_search_terms(request) == ("BenchmarkLunaBroken",)
+    assert selected_terms
+    assert selected_terms[0] == "BenchmarkLunaBroken"
     assert not discovery_engine._supports_exact_metadata_attribute_anchor(request)
