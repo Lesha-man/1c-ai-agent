@@ -113,27 +113,42 @@ class CopyOnWriteFilesystemWorkspace(ResumableFilesystemWorkspace):
         self.prepare_mutation(path)
         super().delete(path)
 
-    def prepare_mutation(self, path: WorkspacePath) -> None:
+    def prepare_mutation(
+        self,
+        path: WorkspacePath,
+        check: Callable[[], None] | None = None,
+    ) -> None:
+        guard = check or (lambda: None)
+        guard()
         base = self._latest_stable_snapshot()
         if base is None:
             return
         state = self._generation_state(base)
         if state is None or self._prepared(base, path):
             return
+        guard()
         shape, lazy = state
         expected = shape.get(path)
         current = self._generation_for_path(path)
+        guard()
         if expected is None:
             if current is not None:
                 raise self._error(f"path appeared outside mutation lifecycle: {path}", path)
         elif current != expected:
             raise self._error(f"path changed before COW preparation: {path}", path)
         elif path in lazy:
-            self._materialize(base, path, expected)
+            self._materialize(base, path, expected, guard)
+        guard()
         self._write_prepared(base, "path", path)
         self._prepared_paths(base).add(path)
 
-    def prepare_mutation_root(self, root: WorkspacePath) -> None:
+    def prepare_mutation_root(
+        self,
+        root: WorkspacePath,
+        check: Callable[[], None] | None = None,
+    ) -> None:
+        guard = check or (lambda: None)
+        guard()
         base = self._latest_stable_snapshot()
         if base is None:
             return
@@ -142,14 +157,15 @@ class CopyOnWriteFilesystemWorkspace(ResumableFilesystemWorkspace):
             return
         shape, lazy = state
         expected = {path: value for path, value in shape.items() if path.is_within(root)}
-        current = {
-            path: value for path, value in self._scan_generation().items() if path.is_within(root)
-        }
+        current = self._scan_generation_root(root, guard)
+        guard()
         if current != expected:
             raise self._error(f"object root changed before COW preparation: {root}", root)
         for path, identity in _ordered(expected):
+            guard()
             if path in lazy:
-                self._materialize(base, path, identity)
+                self._materialize(base, path, identity, guard)
+        guard()
         self._write_prepared(base, "root", root)
         self._prepared_roots(base).add(root)
 
@@ -158,7 +174,10 @@ class CopyOnWriteFilesystemWorkspace(ResumableFilesystemWorkspace):
         snapshot: WorkspaceSnapshot,
         path: WorkspacePath,
         identity: _Generation,
+        check: Callable[[], None] | None = None,
     ) -> None:
+        guard = check or (lambda: None)
+        guard()
         token = _lazy_token(path, identity[0])
         item = snapshot.by_path().get(path)
         if item is None or item.sha256 != token:
@@ -167,11 +186,15 @@ class CopyOnWriteFilesystemWorkspace(ResumableFilesystemWorkspace):
         if mapped is not None:
             super()._read_blob(mapped, path)
             return
+        guard()
         content = self.read_bytes(path)
+        guard()
         if self._generation_for_path(path) != identity or len(content) != identity[0]:
             raise self._error(f"path changed while capturing COW original: {path}", path)
         digest = hashlib.sha256(content).hexdigest()
+        guard()
         self._store_blob(digest, content)
+        guard()
         self._write_immutable_marker(_MAP_PREFIX + token, b"map-v1 " + digest.encode() + b"\n")
 
     def _restore_snapshot(self, snapshot: WorkspaceSnapshot) -> None:
@@ -352,38 +375,79 @@ class CopyOnWriteFilesystemWorkspace(ResumableFilesystemWorkspace):
                 continue
             if not stat.S_ISDIR(info.st_mode):
                 raise self._error("generation root is not a file or directory")
-            pending = [base]
-            while pending:
-                guard()
-                directory = pending.pop()
-                try:
-                    entries = sorted(os.scandir(directory), key=lambda item: item.name.casefold())
-                except OSError as exc:
-                    raise WorkspaceError(WorkspaceErrorKind.READ_FAILED, str(exc)) from exc
-                children: list[Path] = []
-                for entry in entries:
-                    guard()
-                    child = Path(entry.path)
-                    relative = self._relative_path(child)
-                    if self._is_excluded(relative):
-                        continue
-                    try:
-                        child_info = entry.stat(follow_symlinks=False)
-                    except OSError as exc:
-                        raise WorkspaceError(
-                            WorkspaceErrorKind.READ_FAILED, str(exc), path=relative
-                        ) from exc
-                    if self._stat_is_link_like(child_info):
-                        raise self._error(f"unsafe generation entry: {relative}", relative)
-                    if stat.S_ISDIR(child_info.st_mode):
-                        if self._is_traversable(relative):
-                            children.append(child)
-                    elif stat.S_ISREG(child_info.st_mode):
-                        self._add_generation(child, child_info, found)
-                    else:
-                        raise self._error(f"non-regular generation entry: {relative}", relative)
-                pending.extend(reversed(children))
+            self._walk_generation_directory(base, guard, found)
         return found
+
+    def _scan_generation_root(
+        self,
+        root: WorkspacePath,
+        check: Callable[[], None] | None = None,
+    ) -> _Shape:
+        self._ensure_active()
+        guard = check or (lambda: None)
+        guard()
+        candidate = self._resolve_workspace_path(root, allow_missing=True)
+        found: _Shape = {}
+        try:
+            info = candidate.lstat()
+        except FileNotFoundError:
+            return found
+        except OSError as exc:
+            raise WorkspaceError(WorkspaceErrorKind.READ_FAILED, str(exc), path=root) from exc
+        if self._stat_is_link_like(info):
+            raise self._error(f"unsafe generation root: {root}", root)
+        if stat.S_ISREG(info.st_mode):
+            self._add_generation(candidate, info, found)
+            return found
+        if not stat.S_ISDIR(info.st_mode):
+            raise self._error(f"generation root is not a file or directory: {root}", root)
+        self._walk_generation_directory(candidate, guard, found)
+        return found
+
+    def _walk_generation_directory(
+        self,
+        base: Path,
+        guard: Callable[[], None],
+        found: _Shape,
+    ) -> None:
+        pending = [base]
+        while pending:
+            guard()
+            directory = pending.pop()
+            try:
+                entries = sorted(os.scandir(directory), key=lambda item: item.name.casefold())
+            except OSError as exc:
+                relative = self._relative_path(directory)
+                raise WorkspaceError(
+                    WorkspaceErrorKind.READ_FAILED,
+                    str(exc),
+                    path=relative,
+                ) from exc
+            children: list[Path] = []
+            for entry in entries:
+                guard()
+                child = Path(entry.path)
+                relative = self._relative_path(child)
+                if self._is_excluded(relative):
+                    continue
+                try:
+                    child_info = entry.stat(follow_symlinks=False)
+                except OSError as exc:
+                    raise WorkspaceError(
+                        WorkspaceErrorKind.READ_FAILED,
+                        str(exc),
+                        path=relative,
+                    ) from exc
+                if self._stat_is_link_like(child_info):
+                    raise self._error(f"unsafe generation entry: {relative}", relative)
+                if stat.S_ISDIR(child_info.st_mode):
+                    if self._is_traversable(relative):
+                        children.append(child)
+                elif stat.S_ISREG(child_info.st_mode):
+                    self._add_generation(child, child_info, found)
+                else:
+                    raise self._error(f"non-regular generation entry: {relative}", relative)
+            pending.extend(reversed(children))
 
     def _add_generation(self, candidate: Path, info: os.stat_result, found: _Shape) -> None:
         path = self._relative_path(candidate)

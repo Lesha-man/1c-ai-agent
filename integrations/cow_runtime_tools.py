@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Sequence
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from time import perf_counter
 
 from tools.onec import (
@@ -19,8 +21,11 @@ from tools.onec import (
 )
 from tools.workspace import WorkspaceError, WorkspacePath
 
+from .cow_workspace import CopyOnWriteFilesystemWorkspace
 from .onec_mcp.source_layout import metadata_object_folder, metadata_root_source_path
 from .runtime_tools import ProductOneCTools
+
+_Stop = tuple[OperationStatus, FailureKind, Retryability, str]
 
 
 def _cow_mutation_roots(target: ConfigurationTarget) -> tuple[WorkspacePath, WorkspacePath]:
@@ -34,6 +39,56 @@ def _cow_mutation_roots(target: ConfigurationTarget) -> tuple[WorkspacePath, Wor
     )
 
 
+class _BudgetStopped(RuntimeError):
+    def __init__(self, outcome: _Stop) -> None:
+        super().__init__(outcome[3])
+        self.outcome = outcome
+
+
+@dataclass(frozen=True, slots=True)
+class _OperationBudget:
+    controls: OperationControls
+
+    @classmethod
+    def start(cls, controls: OperationControls) -> _OperationBudget:
+        deadlines: list[datetime] = []
+        if controls.deadline is not None:
+            deadlines.append(controls.deadline.astimezone(UTC))
+        if controls.timeout_seconds is not None:
+            deadlines.append(datetime.now(UTC) + timedelta(seconds=controls.timeout_seconds))
+        return cls(
+            OperationControls(
+                timeout_seconds=None,
+                deadline=min(deadlines) if deadlines else None,
+                cancellation=controls.cancellation,
+            )
+        )
+
+    def stop(self) -> _Stop | None:
+        cancellation = self.controls.cancellation
+        if cancellation is not None and cancellation.is_cancelled:
+            return (
+                OperationStatus.CANCELLED,
+                FailureKind.CANCELLED,
+                Retryability.NEVER,
+                "workspace COW preparation was cancelled before dump",
+            )
+        deadline = self.controls.deadline
+        if deadline is not None and datetime.now(deadline.tzinfo) >= deadline:
+            return (
+                OperationStatus.FAILED,
+                FailureKind.TIMEOUT,
+                Retryability.SAFE,
+                "workspace COW preparation exhausted the dump operation deadline",
+            )
+        return None
+
+    def check(self) -> None:
+        stopped = self.stop()
+        if stopped is not None:
+            raise _BudgetStopped(stopped)
+
+
 class CopyOnWriteProductOneCTools(ProductOneCTools):
     """Product tools that establish COW originals before external source dumps."""
 
@@ -43,20 +98,15 @@ class CopyOnWriteProductOneCTools(ProductOneCTools):
         scope: OperationScope,
         controls: OperationControls = DEFAULT_CONTROLS,
     ) -> OperationResult[tuple[SourcePath, ...]]:
+        started = perf_counter()
+        budget = _OperationBudget.start(controls)
+        stopped = budget.stop()
+        if stopped is not None:
+            return _cow_prepare_failure(scope, started, *stopped)
+
         prepare_path = getattr(self._workspace, "prepare_mutation", None)
         prepare_root = getattr(self._workspace, "prepare_mutation_root", None)
         if callable(prepare_root):
-            started = perf_counter()
-            cancellation = controls.cancellation
-            if cancellation is not None and cancellation.is_cancelled:
-                return _cow_prepare_failure(
-                    scope,
-                    started,
-                    OperationStatus.CANCELLED,
-                    FailureKind.CANCELLED,
-                    Retryability.NEVER,
-                    "workspace COW preparation was cancelled before dump",
-                )
             paths: list[WorkspacePath] = []
             roots: list[WorkspacePath] = []
             for target in targets:
@@ -77,30 +127,29 @@ class CopyOnWriteProductOneCTools(ProductOneCTools):
                     roots.append(descendants)
             try:
                 for path in paths:
-                    if cancellation is not None and cancellation.is_cancelled:
-                        return _cow_prepare_failure(
-                            scope,
-                            started,
-                            OperationStatus.CANCELLED,
-                            FailureKind.CANCELLED,
-                            Retryability.NEVER,
-                            "workspace COW preparation was cancelled before dump",
+                    budget.check()
+                    if isinstance(self._workspace, CopyOnWriteFilesystemWorkspace):
+                        await asyncio.to_thread(
+                            self._workspace.prepare_mutation, path, budget.check
                         )
-                    if callable(prepare_path):
+                    elif callable(prepare_path):
                         await asyncio.to_thread(prepare_path, path)
                     else:
                         await asyncio.to_thread(prepare_root, path)
+                    budget.check()
                 for root in roots:
-                    if cancellation is not None and cancellation.is_cancelled:
-                        return _cow_prepare_failure(
-                            scope,
-                            started,
-                            OperationStatus.CANCELLED,
-                            FailureKind.CANCELLED,
-                            Retryability.NEVER,
-                            "workspace COW preparation was cancelled before dump",
+                    budget.check()
+                    if isinstance(self._workspace, CopyOnWriteFilesystemWorkspace):
+                        await asyncio.to_thread(
+                            self._workspace.prepare_mutation_root,
+                            root,
+                            budget.check,
                         )
-                    await asyncio.to_thread(prepare_root, root)
+                    else:
+                        await asyncio.to_thread(prepare_root, root)
+                    budget.check()
+            except _BudgetStopped as exc:
+                return _cow_prepare_failure(scope, started, *exc.outcome)
             except WorkspaceError:
                 return _cow_prepare_failure(
                     scope,
@@ -110,7 +159,7 @@ class CopyOnWriteProductOneCTools(ProductOneCTools):
                     Retryability.NEVER,
                     "workspace COW preparation failed before external source dump",
                 )
-        return await super().dump_objects(targets, scope, controls)
+        return await super().dump_objects(targets, scope, budget.controls)
 
 
 def _cow_prepare_failure(
