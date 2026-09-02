@@ -12,6 +12,7 @@ from scripts.run_realistic_luna_canary import _attest_product_commit, _select_ca
 
 _PROBE_API_KEY_ENV = "ONEC_NATIVE_DUMP_PROBE_API_KEY"
 _PROBE_TIMEOUT_SECONDS = 360.0
+_CURRENT_STAGE = "startup"
 _SAFE_NATIVE_STEPS = frozenset(
     {
         "fix_configuration_ext_incomplete",
@@ -93,6 +94,12 @@ class SafeMetadataClassification:
     diagnostic_present: bool
     support_guard: bool
     validation_output: bool
+
+
+def _mark_stage(stage: str) -> None:
+    global _CURRENT_STAGE
+    _CURRENT_STAGE = stage
+    print(f"Luna native dump probe phase={stage} state=started", flush=True)
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -197,15 +204,20 @@ async def _run(args: argparse.Namespace) -> int:
         ResourceRef,
     )
 
+    _mark_stage("attest")
     _attest_product_commit(args.product_commit)
+    _mark_stage("prepare-source")
     source = prepare_source(args.source_checkout)
+    _mark_stage("select-catalog")
     catalog_name, _ = _select_catalog(source)
 
+    _mark_stage("prepare-output")
     output = args.output.resolve()
     output.mkdir(parents=True, exist_ok=False)
     task_root = output / "tasks"
     task_root.mkdir()
 
+    _mark_stage("load-config")
     base = load_local_runtime_config(args.config)
     config = replace(
         base,
@@ -236,6 +248,7 @@ async def _run(args: argparse.Namespace) -> int:
     rollback_error: str | None = None
     cleanup_error: str | None = None
     try:
+        _mark_stage("create-session")
         session = create_new_local_session(
             config,
             task_id="realistic-native-dump-probe",
@@ -243,6 +256,7 @@ async def _run(args: argparse.Namespace) -> int:
             now="2026-09-01T00:00:00Z",
         )
         controls = OperationControls(timeout_seconds=_PROBE_TIMEOUT_SECONDS)
+        _mark_stage("clone-test")
         created = await session.environment.clone_from_baseline(args.baseline_infobase, controls)
         if not created:
             raise RuntimeError("native dump probe could not create a fresh disposable TEST")
@@ -250,8 +264,10 @@ async def _run(args: argparse.Namespace) -> int:
         tools = cast(Any, session.recovery)._tools
         target = ConfigurationTarget("Catalog", catalog_name)
         scope = OperationScope.partial((ResourceRef.from_target(target),))
+        _mark_stage("dump-objects")
         result = await tools.dump_objects((target,), scope, controls)
         if result.succeeded:
+            _mark_stage("metadata-authoring")
             orchestrator = cast(Any, session.runner)._orchestrator._inner
             metadata_executor = orchestrator._metadata_executor
             if metadata_executor is None:
@@ -269,6 +285,7 @@ async def _run(args: argparse.Namespace) -> int:
             )
     finally:
         if session is not None:
+            _mark_stage("cleanup")
             try:
                 await asyncio.to_thread(session.workspace.rollback_task)
             except Exception as exc:  # noqa: BLE001
@@ -357,7 +374,10 @@ def main() -> int:
     try:
         return asyncio.run(_run(_parser().parse_args()))
     except Exception as exc:  # noqa: BLE001
-        print(f"Luna native dump probe error: class={type(exc).__name__}", flush=True)
+        print(
+            f"Luna native dump probe error: class={type(exc).__name__} stage={_CURRENT_STAGE}",
+            flush=True,
+        )
         return 1
 
 
