@@ -4,6 +4,7 @@ import asyncio
 import os
 import subprocess
 import sys
+from contextlib import suppress
 from pathlib import Path
 
 import pytest
@@ -18,7 +19,19 @@ from integrations.onec_mcp.transport import (
 )
 from tools.onec import OperationControls
 
-pytestmark = pytest.mark.skipif(os.name != "nt", reason="MCP Job Object cleanup is Windows-specific")
+pytestmark = pytest.mark.skipif(
+    os.name != "nt",
+    reason="MCP Job Object cleanup is Windows-specific",
+)
+
+
+class _Cancellation:
+    def __init__(self) -> None:
+        self.cancelled = False
+
+    @property
+    def is_cancelled(self) -> bool:
+        return self.cancelled
 
 
 def _write_descendant_server(path: Path) -> None:
@@ -73,6 +86,16 @@ if __name__ == "__main__":
     )
 
 
+def _server_spec(server: Path, pid_path: Path, cwd: Path) -> McpServerSpec:
+    return McpServerSpec(
+        NativeServer.FILES,
+        Path(sys.executable).resolve(),
+        server.resolve(),
+        cwd.resolve(),
+        (("MCP_CHILD_PID_PATH", str(pid_path)),),
+    )
+
+
 async def _pid_exists(pid: int) -> bool:
     probe = await asyncio.create_subprocess_exec(
         "powershell.exe",
@@ -89,6 +112,22 @@ async def _pid_exists(pid: int) -> bool:
     return probe.returncode == 2
 
 
+async def _wait_for_descendant_pid(pid_path: Path, *, seconds: float = 10.0) -> int:
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + seconds
+    while loop.time() < deadline:
+        if pid_path.is_file():
+            return int(pid_path.read_text(encoding="ascii"))
+        await asyncio.sleep(0.05)
+    raise AssertionError("MCP test server did not spawn its descendant before the deadline")
+
+
+def _stop_unrelated(process: subprocess.Popen[bytes]) -> None:
+    if process.poll() is None:
+        process.terminate()
+    process.wait(timeout=10)
+
+
 @pytest.mark.integration
 @pytest.mark.onec
 @pytest.mark.asyncio
@@ -100,17 +139,10 @@ async def test_mcp_timeout_terminates_owned_descendant_but_not_unrelated_process
     _write_descendant_server(server)
     unrelated = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
     transport = SdkStdioTransport()
-    spec = McpServerSpec(
-        NativeServer.FILES,
-        Path(sys.executable).resolve(),
-        server.resolve(),
-        tmp_path.resolve(),
-        (("MCP_CHILD_PID_PATH", str(pid_path)),),
-    )
     try:
         with pytest.raises(McpTransportError) as timed_out:
             await transport.call(
-                spec,
+                _server_spec(server, pid_path, tmp_path),
                 NativeTool.FILES_SEARCH,
                 {"pattern": "Catalog"},
                 OperationControls(timeout_seconds=3.0),
@@ -118,12 +150,48 @@ async def test_mcp_timeout_terminates_owned_descendant_but_not_unrelated_process
 
         assert timed_out.value.kind is TransportFailureKind.TIMEOUT
         assert timed_out.value.request_started
-        assert pid_path.is_file()
-        descendant_pid = int(pid_path.read_text(encoding="ascii"))
+        descendant_pid = await _wait_for_descendant_pid(pid_path)
         assert not await _pid_exists(descendant_pid)
         assert unrelated.poll() is None
     finally:
         await transport.close()
-        if unrelated.poll() is None:
-            unrelated.terminate()
-        unrelated.wait(timeout=10)
+        _stop_unrelated(unrelated)
+
+
+@pytest.mark.integration
+@pytest.mark.onec
+@pytest.mark.asyncio
+async def test_mcp_cancellation_terminates_owned_descendant_but_not_unrelated_process(
+    tmp_path: Path,
+) -> None:
+    server = tmp_path / "mcp_descendant_server.py"
+    pid_path = tmp_path / "mcp-descendant.pid"
+    _write_descendant_server(server)
+    unrelated = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+    cancellation = _Cancellation()
+    transport = SdkStdioTransport()
+    call = asyncio.create_task(
+        transport.call(
+            _server_spec(server, pid_path, tmp_path),
+            NativeTool.FILES_SEARCH,
+            {"pattern": "Catalog"},
+            OperationControls(timeout_seconds=30.0, cancellation=cancellation),
+        )
+    )
+    try:
+        descendant_pid = await _wait_for_descendant_pid(pid_path)
+        cancellation.cancelled = True
+        with pytest.raises(McpTransportError) as cancelled:
+            await call
+
+        assert cancelled.value.kind is TransportFailureKind.CANCELLED
+        assert cancelled.value.request_started
+        assert not await _pid_exists(descendant_pid)
+        assert unrelated.poll() is None
+    finally:
+        if not call.done():
+            call.cancel()
+            with suppress(asyncio.CancelledError, McpTransportError):
+                await call
+        await transport.close()
+        _stop_unrelated(unrelated)
