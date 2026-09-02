@@ -4,9 +4,12 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
 
+import pytest
+
 from agent.discovery import DiscoveryRequest
 from agent.discovery import engine as discovery_engine
 from integrations import local_runtime_base
+from scripts import run_realistic_luna_canary as luna_module
 from scripts.run_realistic_luna_canary import (
     CANARY_INPUT_ALLOWANCE_PER_CALL,
     CANARY_MARKER,
@@ -100,6 +103,57 @@ def test_luna_canary_keeps_simple_catalog_selector_only_for_native_probe(tmp_pat
     assert _select_catalog(source) == ("Target", "Catalogs/Target.xml")
 
 
+def test_luna_canary_hides_trusted_policy_during_candidate_run(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    repo = tmp_path / "repo"
+    trusted = repo / ".trusted-policy"
+    trusted.mkdir(parents=True)
+    (trusted / "policy.py").write_text("trusted = True\n", encoding="utf-8")
+    runner_temp = tmp_path / "runner-temp"
+    run_root = runner_temp / "run"
+    run_root.mkdir(parents=True)
+
+    monkeypatch.setattr(luna_module, "ROOT", repo)
+    monkeypatch.setenv("RUNNER_TEMP", str(runner_temp))
+    monkeypatch.setenv("LUNA_CANARY_ROOT", str(run_root))
+
+    relocation = luna_module._relocate_trusted_policy_checkout()
+    assert relocation is not None
+    source, destination = relocation
+    assert source == trusted
+    assert not trusted.exists()
+    assert destination == run_root / "trusted-policy-runtime"
+    assert (destination / "policy.py").is_file()
+
+    luna_module._restore_trusted_policy_checkout(relocation)
+    assert trusted.is_dir()
+    assert (trusted / "policy.py").is_file()
+    assert not destination.exists()
+
+
+def test_luna_canary_refuses_policy_isolation_outside_runner_temp(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    repo = tmp_path / "repo"
+    trusted = repo / ".trusted-policy"
+    trusted.mkdir(parents=True)
+    runner_temp = tmp_path / "runner-temp"
+    runner_temp.mkdir()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+
+    monkeypatch.setattr(luna_module, "ROOT", repo)
+    monkeypatch.setenv("RUNNER_TEMP", str(runner_temp))
+    monkeypatch.setenv("LUNA_CANARY_ROOT", str(outside))
+
+    with pytest.raises(RuntimeError, match="outside runner temp"):
+        luna_module._relocate_trusted_policy_checkout()
+    assert trusted.is_dir()
+
+
 def test_luna_canary_requires_provider_request_id_and_positive_usage() -> None:
     confirmed = SimpleNamespace(
         failure=None,
@@ -147,6 +201,8 @@ def test_luna_canary_trailblazes_terra_pre_model_path() -> None:
         "search_code",
         "source=terra-task-pack",
         "store=True",
+        "_relocate_trusted_policy_checkout()",
+        "_restore_trusted_policy_checkout(relocation)",
     ):
         assert required in script
 
