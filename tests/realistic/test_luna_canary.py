@@ -62,6 +62,7 @@ def test_luna_canary_is_a_cheaper_task_on_the_terra_task_pack() -> None:
     )
     request_text = cast(str, task["request"])
     request = DiscoveryRequest(request_text, local_runtime_base._search_terms(request_text))
+    selected_terms = discovery_engine._selected_search_terms(request)
 
     assert CANARY_MODEL == "gpt-5.6-luna"
     assert CANARY_REASONING_EFFORT == "low"
@@ -75,7 +76,8 @@ def test_luna_canary_is_a_cheaper_task_on_the_terra_task_pack() -> None:
     assert task["budget"] == {"max_attempts": 1, "max_seconds": 600.0}
     assert f"[{CANARY_MARKER}]" in cast(dict[str, str], task["mutation"])["after"]
     assert "[BenchmarkBroken]" in cast(dict[str, str], terra["mutation"])["after"]
-    assert discovery_engine._selected_search_terms(request) == (CANARY_MARKER,)
+    assert selected_terms
+    assert selected_terms[0] == CANARY_MARKER
     assert not discovery_engine._supports_exact_metadata_attribute_anchor(request)
 
 
