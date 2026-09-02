@@ -187,7 +187,11 @@ async def _run(args: argparse.Namespace) -> int:
     from integrations.onec_cli import ConfigurationCheckProfile
     from integrations.onec_cli.process import AsyncOwnedProcessRunner
     from tests.realistic.private_tasks import prepare_source
-    from tools.metadata import AddAttributeRequest, MetadataAttributeDefinition, MetadataAttributeType
+    from tools.metadata import (
+        AddAttributeRequest,
+        MetadataAttributeDefinition,
+        MetadataAttributeType,
+    )
     from tools.onec import (
         ConfigurationTarget,
         OperationControls,
