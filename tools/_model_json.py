@@ -61,11 +61,11 @@ class JsonSchema:
     items: JsonSchema | None = None
     enum_values: tuple[str, ...] = ()
     max_length: int | None = None
-    min_length: int | None = None
     max_items: int | None = None
     max_properties: int | None = None
     minimum: int | float | None = None
     maximum: int | float | None = None
+    min_length: int | None = None
 
     def __post_init__(self) -> None:
         _require_enum(self.type, JsonType, "JSON schema type")
@@ -93,9 +93,9 @@ class JsonSchema:
             raise ValueError("JSON object schema contains duplicate property names")
         for bound_name, value in (
             ("max_length", self.max_length),
-            ("min_length", self.min_length),
             ("max_items", self.max_items),
             ("max_properties", self.max_properties),
+            ("min_length", self.min_length),
         ):
             if value is not None:
                 _require_non_negative_int(value, bound_name)
@@ -150,9 +150,9 @@ class JsonSchema:
                 raise ValueError("numeric schema has incompatible object/array/string settings")
             if (
                 self.max_length is not None
-                or self.min_length is not None
                 or self.max_items is not None
                 or self.max_properties is not None
+                or self.min_length is not None
             ):
                 raise ValueError("numeric schema has incompatible size bounds")
         elif (
@@ -160,11 +160,11 @@ class JsonSchema:
             or self.items is not None
             or self.enum_values
             or self.max_length is not None
-            or self.min_length is not None
             or self.max_items is not None
             or self.max_properties is not None
             or self.minimum is not None
             or self.maximum is not None
+            or self.min_length is not None
         ):
             raise ValueError(f"{self.type.value} schema cannot carry extra constraints")
         _validate_schema_depth(self)
@@ -222,11 +222,11 @@ def _schema_local_cost(schema: JsonSchema) -> int:
     cost += sum(len(item) + 8 for item in schema.enum_values)
     for value in (
         schema.max_length,
-        schema.min_length,
         schema.max_items,
         schema.max_properties,
         schema.minimum,
         schema.maximum,
+        schema.min_length,
     ):
         if value is not None:
             cost += len(str(value)) + 16
