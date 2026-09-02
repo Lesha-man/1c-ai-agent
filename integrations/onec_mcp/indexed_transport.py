@@ -138,15 +138,46 @@ class _FastInitialSourceSearchIndex(PersistentSourceSearchIndex):
             self._search_lock.release()
 
     def _persistent_cache_ready(self) -> bool:
+        """Inspect an existing cache without starting schema/FTS work or waiting on it.
+
+        A cold build is one transaction, so a cache with no committed file rows is not
+        reusable. Readiness is only a performance hint: if an incomplete cache is busy
+        or still lacks its schema, authoritative live source scanning is safer than
+        blocking the first product search on cache maintenance.
+        """
+
         if self.path.is_symlink():
             raise SourceSearchIndexError("source search index cache path is unsafe")
         if not self.path.exists():
             return False
         if not self.path.is_file():
             raise SourceSearchIndexError("source search index cache path is invalid")
-        connection = self._open()
+
         try:
-            return connection.execute("SELECT 1 FROM files LIMIT 1").fetchone() is not None
+            connection = sqlite3.connect(
+                self.path.as_uri() + "?mode=ro",
+                uri=True,
+                timeout=0.0,
+            )
+        except sqlite3.OperationalError:
+            return False
+        except sqlite3.Error as exc:
+            raise SourceSearchIndexError(
+                "persistent source search cache cannot be inspected"
+            ) from exc
+        try:
+            try:
+                metadata = dict(connection.execute("SELECT key,value FROM metadata"))
+                row = connection.execute("SELECT 1 FROM files LIMIT 1").fetchone()
+            except sqlite3.OperationalError:
+                return False
+            if metadata.get("schema_version") != str(source_index_module._SCHEMA_VERSION):
+                raise SourceSearchIndexError("source search index schema version mismatch")
+            if metadata.get("source_revision") != self.source_revision:
+                raise SourceSearchIndexError("source search index revision mismatch")
+            return row is not None
+        except SourceSearchIndexError:
+            raise
         except sqlite3.Error as exc:
             raise SourceSearchIndexError(
                 "persistent source search cache cannot be inspected"
