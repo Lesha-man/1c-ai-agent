@@ -339,6 +339,8 @@ def test_luna_canary_runs_before_pr68_smoke_and_requires_full_cow_task() -> None
     assert "Luna provider transport error" in script
     assert "last_mcp_diagnostic" in script
     assert "proxy_scheme" in script
+    assert "store=True" in script
+    assert "_enable_canary_response_storage(session)" in script
     assert "1 <= calls <= CANARY_MAX_MODEL_TURNS" in script
     assert "provider_confirmed == calls" in script
     assert "ledger.prevented_calls == 0" in script
