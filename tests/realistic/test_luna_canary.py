@@ -188,6 +188,10 @@ def test_luna_canary_premodel_policy_binds_verification_kinds() -> None:
         "database uses update_database",
         "enterprise uses run_test",
         "never mix criteria with different verification_kind values",
+        "code-only requires a required enterprise criterion",
+        "write every mutating source-path with write_text",
+        "later dependent load_changes implementation step",
+        "Source or static checks do not replace required Enterprise verification",
     ):
         assert required in policy
 
