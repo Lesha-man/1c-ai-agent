@@ -29,13 +29,29 @@ def _enum_schema(values: tuple[str, ...], *, max_length: int = 64) -> JsonSchema
     return JsonSchema(
         JsonType.STRING,
         enum_values=values,
+        min_length=1,
         max_length=max_length,
     )
 
 
-_ID = JsonSchema(JsonType.STRING, max_length=128)
-_TEXT = JsonSchema(JsonType.STRING, max_length=MAX_PLAN_TEXT_CHARS)
-_TASK_GOAL = JsonSchema(JsonType.STRING, max_length=8192)
+_ID = JsonSchema(
+    JsonType.STRING,
+    description="Must contain at least one non-whitespace character.",
+    min_length=1,
+    max_length=128,
+)
+_TEXT = JsonSchema(
+    JsonType.STRING,
+    description="Must contain at least one non-whitespace character.",
+    min_length=1,
+    max_length=MAX_PLAN_TEXT_CHARS,
+)
+_TASK_GOAL = JsonSchema(
+    JsonType.STRING,
+    description="Must contain at least one non-whitespace character.",
+    min_length=1,
+    max_length=8192,
+)
 _CAPABILITY = _enum_schema(
     tuple(item.value for item in CapabilityName),
     max_length=128,
@@ -201,12 +217,22 @@ _DOCUMENTATION_REQUEST = JsonSchema(
         JsonProperty("operation", _enum_schema(_DOCUMENTATION_OPERATIONS)),
         JsonProperty(
             "query",
-            JsonSchema(JsonType.STRING, max_length=512),
+            JsonSchema(
+                JsonType.STRING,
+                description="Must contain at least one non-whitespace character.",
+                min_length=1,
+                max_length=512,
+            ),
             required=False,
         ),
         JsonProperty(
             "locator",
-            JsonSchema(JsonType.STRING, max_length=2048),
+            JsonSchema(
+                JsonType.STRING,
+                description="Must contain at least one non-whitespace character.",
+                min_length=1,
+                max_length=2048,
+            ),
             required=False,
         ),
     ),
