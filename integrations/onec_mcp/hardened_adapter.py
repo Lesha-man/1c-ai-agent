@@ -257,7 +257,9 @@ class OneCMcpTools(_SafeOneCMcpTools):
                     try:
                         source_path = SourcePath(normalized)
                     except ValueError as exc:
-                        raise adapter_module._protocol("dumped path must be relative and safe") from exc
+                        raise adapter_module._protocol(
+                            "dumped path must be relative and safe"
+                        ) from exc
                     if not _dump_path_matches_targets(source_path, targets):
                         raise adapter_module._protocol(
                             "dumped path is outside the requested metadata object roots"
