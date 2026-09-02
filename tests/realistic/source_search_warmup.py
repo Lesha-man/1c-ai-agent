@@ -19,13 +19,11 @@ async def warm_realistic_source_search(
     *,
     timeout_seconds: float = DEFAULT_WARMUP_TIMEOUT_SECONDS,
 ) -> SourceIndexRefresh:
-    """Warm the exact production files_search cache before paid model dispatch.
+    """Prepare the exact production files_search path before paid model dispatch.
 
-    The scored discovery path still calls the normal IndexedSourceMcpTransport.
-    Warming only moves the cold full-source SQLite/FTS build out of the first
-    model-facing search. A seeded task changes its target file afterwards, so the
-    production transport performs its normal incremental refresh before returning
-    search results.
+    A complete persistent cache is refreshed normally. A large cold tree is intentionally
+    left in production ``cold-live-scan`` mode instead of prebuilding every SQLite/FTS row
+    before the model can perform its first literal discovery search.
     """
 
     if timeout_seconds <= 0:
@@ -40,12 +38,20 @@ async def warm_realistic_source_search(
     started = perf_counter()
     print("Realistic preparation: phase=source-search-warmup state=started", flush=True)
 
+    def prepare() -> tuple[str, SourceIndexRefresh]:
+        if index.cold_live_scan_required(cancelled=stop.is_set):
+            return (
+                "cold-live-scan",
+                SourceIndexRefresh(0, 0, 0, 0, 0, 0, performed=False),
+            )
+        return "persistent-refresh", index.refresh(cancelled=stop.is_set)
+
     worker = asyncio.create_task(
-        asyncio.to_thread(index.refresh, cancelled=stop.is_set),
+        asyncio.to_thread(prepare),
         name="realistic-source-search-warmup",
     )
     try:
-        result = await asyncio.wait_for(asyncio.shield(worker), timeout=timeout_seconds)
+        mode, result = await asyncio.wait_for(asyncio.shield(worker), timeout=timeout_seconds)
     except TimeoutError:
         stop.set()
         with suppress(BaseException):
@@ -63,7 +69,7 @@ async def warm_realistic_source_search(
 
     print(
         "Realistic source-search warm-up: "
-        f"files={result.files} added={result.added} changed={result.changed} "
+        f"mode={mode} files={result.files} added={result.added} changed={result.changed} "
         f"removed={result.removed} unchanged={result.unchanged} "
         f"bytes_read={result.bytes_read}",
         flush=True,

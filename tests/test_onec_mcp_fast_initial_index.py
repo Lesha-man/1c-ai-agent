@@ -13,6 +13,7 @@ from integrations.onec_mcp import indexed_transport as indexed_transport_module
 from integrations.onec_mcp import metadata_adapter as metadata_adapter_module
 from integrations.onec_mcp import safe_adapter as safe_adapter_module
 from integrations.onec_mcp.transport import McpServerSpec, NativeReply, NativeTool
+from tests.realistic import source_search_warmup as warmup_module
 from tools.onec import OperationControls, OperationStatus
 
 
@@ -37,6 +38,110 @@ class _NoSearchTransport:
 
     async def close(self) -> None:
         return None
+
+
+@pytest.mark.asyncio
+async def test_large_cold_product_index_uses_bounded_live_literal_scan(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    source = tmp_path / "source"
+    first = source / "A" / "Module.bsl"
+    second = source / "B" / "Module.bsl"
+    third = source / "C" / "Module.bsl"
+    for path, text in (
+        (first, "// ColdNeedle\n"),
+        (second, "// Other\n"),
+        (third, "// Tail\n"),
+    ):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+
+    index_root = tmp_path / "index-temp"
+    monkeypatch.setattr(metadata_adapter_module, "SdkStdioTransport", _NoSearchTransport)
+    monkeypatch.setattr(metadata_adapter_module, "_source_index_root", lambda: index_root)
+    monkeypatch.setattr(
+        safe_adapter_module,
+        "_runtime_materialization_reason",
+        lambda _root: None,
+    )
+    monkeypatch.setattr(indexed_transport_module, "_COLD_LIVE_SCAN_FILE_THRESHOLD", 2)
+
+    def unexpected_refresh(
+        _self: object,
+        *,
+        cancelled: object = None,
+    ) -> object:
+        del cancelled
+        raise AssertionError("large cold literal search must not build the persistent index")
+
+    monkeypatch.setattr(
+        indexed_transport_module._FastInitialSourceSearchIndex,
+        "refresh",
+        unexpected_refresh,
+    )
+
+    evidence = tmp_path / "evidence" / "mcp"
+    evidence.mkdir(parents=True)
+    tools = OneCMcpTools(
+        OneCMcpSettings(
+            upstream_root=tmp_path / "mcp",
+            python_executable=tmp_path / "python.exe",
+            source_root=source,
+            workspace_root=source,
+            evidence_root=evidence,
+        ),
+        source_revision="e" * 64,
+    )
+    vars(tools)["_materialization_reason"] = None
+
+    result = await tools.search_code("ColdNeedle")
+
+    assert result.status is OperationStatus.SUCCEEDED
+    assert result.value is not None
+    assert [item.path.value for item in result.value] == ["A/Module.bsl"]
+    assert not index_root.exists()
+    await tools.close()
+
+
+@pytest.mark.asyncio
+async def test_large_cold_warmup_selects_live_scan_without_building_cache(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    source = tmp_path / "source"
+    for name in ("A", "B", "C"):
+        module = source / name / "Module.bsl"
+        module.parent.mkdir(parents=True, exist_ok=True)
+        module.write_text(f"// {name}\n", encoding="utf-8")
+
+    index_root = tmp_path / "index-temp"
+    monkeypatch.setattr(indexed_transport_module, "_COLD_LIVE_SCAN_FILE_THRESHOLD", 2)
+    monkeypatch.setattr(warmup_module, "_source_index_root", lambda: index_root)
+
+    def unexpected_refresh(
+        _self: object,
+        *,
+        cancelled: object = None,
+    ) -> object:
+        del cancelled
+        raise AssertionError("large cold warm-up must not build the persistent index")
+
+    monkeypatch.setattr(
+        indexed_transport_module._FastInitialSourceSearchIndex,
+        "refresh",
+        unexpected_refresh,
+    )
+
+    result = await warmup_module.warm_realistic_source_search(
+        source,
+        "f" * 64,
+        timeout_seconds=2.0,
+    )
+
+    assert not result.performed
+    assert result.bytes_read == 0
+    assert not index_root.exists()
 
 
 @pytest.mark.asyncio

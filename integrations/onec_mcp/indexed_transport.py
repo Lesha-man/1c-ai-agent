@@ -2,20 +2,23 @@ from __future__ import annotations
 
 import asyncio
 import os
+import re
+import sqlite3
 import stat
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import suppress
 from pathlib import Path
 from threading import Event
 from time import monotonic
 
-from tools.onec import OperationControls
+from tools.onec import OperationControls, SearchMatch, SourcePath
 
 from .._workspace_change_token import file_change_token
 from . import source_search_index as source_index_module
 from .source_search_index import (
     PersistentSourceSearchIndex,
     SourceIndexRefresh,
+    SourceIndexSearch,
     SourceSearchIndexCancelled,
     SourceSearchIndexError,
 )
@@ -31,16 +34,20 @@ from .transport import (
 
 _INDEXED_GLOB = "*.{bsl,xml,mdo}"
 _MAX_TOP_LEVEL_UNBOUNDED_REPEATS = 8
+_COLD_LIVE_SCAN_FILE_THRESHOLD = 2048
 
 
 class _FastInitialSourceSearchIndex(PersistentSourceSearchIndex):
-    """Avoid native per-file ChangeTime opens until a product mutation occurs.
+    """Avoid a full cold SQLite/FTS build before the first useful literal search.
 
-    A fresh/reopened index has no in-process ChangeTime observation to compare against,
-    so the base implementation already treats matching size/mtime as sufficient for
-    persistent-cache reuse. Computing 30k native ChangeTime values in that state is
-    therefore pure overhead. After any explicit product invalidation we restore the
-    native tokens before refresh, preserving the same-size/restored-mtime guard.
+    Small source trees keep the normal persistent-index behavior. Large cold trees use
+    a bounded deterministic live scan for literal searches until a complete persistent
+    cache already exists. This avoids making the first product search pay for reading
+    every source file while preserving the existing SQLite/FTS path for warm caches.
+
+    A fresh/reopened persistent index also has no in-process ChangeTime observation to
+    compare against, so matching size/mtime remains sufficient for reuse. After an
+    explicit product invalidation we restore native ChangeTime tokens before refresh.
     """
 
     def __init__(self, source_root: Path, cache_root: Path, source_revision: str) -> None:
@@ -55,6 +62,219 @@ class _FastInitialSourceSearchIndex(PersistentSourceSearchIndex):
         result = super().refresh(cancelled=cancelled)
         self._native_change_tokens_required = False
         return result
+
+    def cold_live_scan_required(
+        self,
+        *,
+        cancelled: Callable[[], bool] | None = None,
+    ) -> bool:
+        """Return whether a large cold tree should defer the full persistent build."""
+
+        stop = cancelled or (lambda: False)
+        if stop():
+            raise SourceSearchIndexCancelled
+        if self._persistent_cache_ready():
+            return False
+        return self._source_file_count_at_least(
+            _COLD_LIVE_SCAN_FILE_THRESHOLD,
+            cancelled=stop,
+        )
+
+    def search(
+        self,
+        pattern: str,
+        *,
+        max_results: int,
+        case_insensitive: bool,
+        cancelled: Callable[[], bool] | None = None,
+    ) -> SourceIndexSearch:
+        if not source_index_module._literal_pattern(pattern):
+            return super().search(
+                pattern,
+                max_results=max_results,
+                case_insensitive=case_insensitive,
+                cancelled=cancelled,
+            )
+        if max_results < 1:
+            raise ValueError("source search result limit must be positive")
+        if len(pattern) > source_index_module._MAX_REGEX_PATTERN_CHARS:
+            raise SourceSearchIndexError(
+                "unsafe source search regex is not allowed",
+                invalid_pattern=True,
+            )
+
+        stop = cancelled or (lambda: False)
+        if not self.cold_live_scan_required(cancelled=stop):
+            return super().search(
+                pattern,
+                max_results=max_results,
+                case_insensitive=case_insensitive,
+                cancelled=stop,
+            )
+
+        while not self._search_lock.acquire(
+            timeout=source_index_module._SEARCH_LOCK_POLL_SECONDS
+        ):
+            if stop():
+                raise SourceSearchIndexCancelled
+        try:
+            while True:
+                if stop():
+                    raise SourceSearchIndexCancelled
+                with self._generation_lock:
+                    generation = self._generation
+                result = self._live_literal_search(
+                    pattern,
+                    max_results=max_results,
+                    case_insensitive=case_insensitive,
+                    cancelled=stop,
+                )
+                with self._generation_lock:
+                    if self._generation == generation:
+                        return result
+                    # A product mutation completed during the live scan. Restart from
+                    # the new authoritative generation instead of returning mixed data.
+        finally:
+            self._search_lock.release()
+
+    def _persistent_cache_ready(self) -> bool:
+        if self.path.is_symlink():
+            raise SourceSearchIndexError("source search index cache path is unsafe")
+        if not self.path.exists():
+            return False
+        if not self.path.is_file():
+            raise SourceSearchIndexError("source search index cache path is invalid")
+        connection = self._open()
+        try:
+            return connection.execute("SELECT 1 FROM files LIMIT 1").fetchone() is not None
+        except sqlite3.Error as exc:
+            raise SourceSearchIndexError(
+                "persistent source search cache cannot be inspected"
+            ) from exc
+        finally:
+            connection.close()
+
+    def _source_file_count_at_least(
+        self,
+        minimum: int,
+        *,
+        cancelled: Callable[[], bool],
+    ) -> bool:
+        count = 0
+        for _path, _info in self._iter_live_source_files(cancelled):
+            count += 1
+            if count >= minimum:
+                return True
+        return False
+
+    def _live_literal_search(
+        self,
+        pattern: str,
+        *,
+        max_results: int,
+        case_insensitive: bool,
+        cancelled: Callable[[], bool],
+    ) -> SourceIndexSearch:
+        flags = re.IGNORECASE if case_insensitive else 0
+        expression = re.compile(pattern, flags)
+        matches: list[SearchMatch] = []
+        files_scanned = 0
+        bytes_read = 0
+        for path, info in self._iter_live_source_files(cancelled):
+            if cancelled():
+                raise SourceSearchIndexCancelled
+            files_scanned += 1
+            bytes_read += int(info.st_size)
+            relative = path.relative_to(self.source_root).as_posix()
+            try:
+                with path.open("r", encoding="utf-8", errors="replace") as source:
+                    for line_number, raw_line in enumerate(source, start=1):
+                        if cancelled():
+                            raise SourceSearchIndexCancelled
+                        line = raw_line.rstrip("\r\n")
+                        if expression.search(line):
+                            matches.append(
+                                SearchMatch(SourcePath(relative), line[:400], line_number)
+                            )
+                            if len(matches) >= max_results:
+                                return SourceIndexSearch(
+                                    tuple(matches),
+                                    SourceIndexRefresh(
+                                        files_scanned,
+                                        0,
+                                        0,
+                                        0,
+                                        0,
+                                        bytes_read,
+                                        performed=False,
+                                    ),
+                                    False,
+                                )
+            except SourceSearchIndexCancelled:
+                raise
+            except OSError as exc:
+                raise SourceSearchIndexError(
+                    "source search index file cannot be read"
+                ) from exc
+        return SourceIndexSearch(
+            tuple(matches),
+            SourceIndexRefresh(
+                files_scanned,
+                0,
+                0,
+                0,
+                0,
+                bytes_read,
+                performed=False,
+            ),
+            False,
+        )
+
+    def _iter_live_source_files(
+        self,
+        cancelled: Callable[[], bool],
+    ) -> Iterator[tuple[Path, os.stat_result]]:
+        yield from self._walk_live_directory(self.source_root, cancelled)
+
+    def _walk_live_directory(
+        self,
+        directory: Path,
+        cancelled: Callable[[], bool],
+    ) -> Iterator[tuple[Path, os.stat_result]]:
+        if cancelled():
+            raise SourceSearchIndexCancelled
+        try:
+            directory_info = directory.lstat()
+            entries = sorted(
+                os.scandir(directory),
+                key=lambda item: (item.name.casefold(), item.name),
+            )
+        except OSError as exc:
+            raise SourceSearchIndexError("source search index traversal failed") from exc
+        if source_index_module._link_like(directory_info) or not stat.S_ISDIR(
+            directory_info.st_mode
+        ):
+            raise SourceSearchIndexError("source search index contains unsafe directory")
+
+        for entry in entries:
+            if cancelled():
+                raise SourceSearchIndexCancelled
+            try:
+                info = entry.stat(follow_symlinks=False)
+            except OSError as exc:
+                raise SourceSearchIndexError(
+                    "source search index entry cannot be inspected"
+                ) from exc
+            if source_index_module._link_like(info):
+                raise SourceSearchIndexError("source search index contains link/reparse entry")
+            path = Path(entry.path)
+            if stat.S_ISDIR(info.st_mode):
+                yield from self._walk_live_directory(path, cancelled)
+                continue
+            if not stat.S_ISREG(info.st_mode):
+                raise SourceSearchIndexError("source search index contains non-file entry")
+            if path.suffix.casefold() in source_index_module._SEARCH_SUFFIXES:
+                yield path, info
 
     def _scan_shape(
         self,
