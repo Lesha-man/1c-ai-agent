@@ -21,6 +21,9 @@ from .source_search_index import (
 from .transport import McpTransport
 
 _NATIVE_PREFILTER_MIN_CHARS = 4
+_STREAMING_ANCHOR_MIN_CHARS = 16
+_STREAMING_ANCHOR_MIN_CAMEL_BOUNDARIES = 2
+_STREAMING_ANCHOR_IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 
 
 def _native_ascii_prefilter_literal(
@@ -44,6 +47,27 @@ def _native_ascii_prefilter_literal(
     if len(best) < _NATIVE_PREFILTER_MIN_CHARS:
         return None
     return best
+
+
+def _streaming_partial_anchor(pattern: str, *, case_insensitive: bool) -> bool:
+    """Identify high-specificity symbols where one exact hit is useful partial discovery.
+
+    SEARCH_CODE explicitly supports partial results. Long ASCII identifiers with multiple
+    CamelCase boundaries are strong source anchors, while broad words and ordinary
+    identifiers retain the normal multi-hit search. Using a one-hit streaming scan here
+    avoids forcing a cold source tree to be read in full merely to prove that 49 more
+    copies of a highly specific symbol do not exist.
+    """
+
+    if not case_insensitive or len(pattern) < _STREAMING_ANCHOR_MIN_CHARS:
+        return False
+    if _STREAMING_ANCHOR_IDENTIFIER.fullmatch(pattern) is None:
+        return False
+    boundaries = sum(
+        previous.islower() and current.isupper()
+        for previous, current in zip(pattern, pattern[1:], strict=False)
+    )
+    return boundaries >= _STREAMING_ANCHOR_MIN_CAMEL_BOUNDARIES
 
 
 def _run_git_grep(
@@ -109,6 +133,21 @@ class _NativePrefilterSourceSearchIndex(indexed_transport_module._FastInitialSou
         case_insensitive: bool,
         cancelled: Callable[[], bool],
     ) -> SourceIndexSearch:
+        if max_results > 1 and _streaming_partial_anchor(
+            pattern,
+            case_insensitive=case_insensitive,
+        ):
+            # Candidate collection has to read the entire source tree before it can
+            # return filenames. A one-hit partial anchor is instead served by the
+            # lexical streaming implementation, which remains authoritative for the
+            # returned hit and can stop immediately after the first matching batch.
+            return super()._live_literal_search(
+                pattern,
+                max_results=1,
+                case_insensitive=case_insensitive,
+                cancelled=cancelled,
+            )
+
         native = self._native_literal_candidates(
             pattern,
             case_insensitive=case_insensitive,

@@ -25,15 +25,30 @@ def test_native_ignorecase_prefilter_uses_fold_safe_segment() -> None:
     )
 
 
-def test_native_prefilter_reads_only_candidates_and_preserves_unicode_fold(
+def test_streaming_partial_anchor_is_limited_to_high_specificity_symbols() -> None:
+    assert native_prefilter_module._streaming_partial_anchor(
+        "BenchmarkLunaBroken",
+        case_insensitive=True,
+    )
+    assert not native_prefilter_module._streaming_partial_anchor(
+        "OrdinaryIdentifier",
+        case_insensitive=True,
+    )
+    assert not native_prefilter_module._streaming_partial_anchor(
+        "BenchmarkLunaBroken",
+        case_insensitive=False,
+    )
+
+
+def test_high_specificity_anchor_stops_after_first_lexical_match(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     source = tmp_path / "source"
     for relative, text in (
-        ("A/Module.bsl", "// unrelated\n"),
-        ("B/Module.bsl", "// BenchmarKLunaBroken\n"),
-        ("C/Module.bsl", "// unrelated tail\n"),
+        ("A/Module.bsl", "// BenchmarkLunaBroken\n"),
+        ("B/Module.bsl", "// unrelated\n"),
+        ("C/Module.bsl", "// BenchmarkLunaBroken tail\n"),
     ):
         path = source / relative
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -43,6 +58,53 @@ def test_native_prefilter_reads_only_candidates_and_preserves_unicode_fold(
         source,
         tmp_path / "cache",
         "j" * 64,
+    )
+    monkeypatch.setattr(indexed_transport_module, "_COLD_LIVE_SCAN_FILE_THRESHOLD", 2)
+    monkeypatch.setattr(indexed_transport_module, "_COLD_LIVE_SCAN_BATCH_FILES", 1)
+
+    def unexpected_git_grep(*_args: object, **_kwargs: object) -> object:
+        raise AssertionError("single partial anchor must not collect whole-tree native candidates")
+
+    monkeypatch.setattr(native_prefilter_module, "_run_git_grep", unexpected_git_grep)
+
+    original_read_bytes = Path.read_bytes
+    reads: list[str] = []
+
+    def tracked_read_bytes(path: Path) -> bytes:
+        reads.append(path.relative_to(source).as_posix())
+        return original_read_bytes(path)
+
+    monkeypatch.setattr(Path, "read_bytes", tracked_read_bytes)
+
+    result = index.search(
+        "BenchmarkLunaBroken",
+        max_results=50,
+        case_insensitive=True,
+    )
+
+    assert [(match.path.value, match.line) for match in result.matches] == [("A/Module.bsl", 1)]
+    assert reads == ["A/Module.bsl"]
+    assert not result.refresh.performed
+
+
+def test_native_prefilter_reads_only_candidates_and_preserves_unicode_fold(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    source = tmp_path / "source"
+    for relative, text in (
+        ("A/Module.bsl", "// unrelated\n"),
+        ("B/Module.bsl", "// BenchmarK\n"),
+        ("C/Module.bsl", "// unrelated tail\n"),
+    ):
+        path = source / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+
+    index = native_prefilter_module._NativePrefilterSourceSearchIndex(
+        source,
+        tmp_path / "cache",
+        "k" * 64,
     )
     monkeypatch.setattr(indexed_transport_module, "_COLD_LIVE_SCAN_FILE_THRESHOLD", 2)
     monkeypatch.setattr(
@@ -77,7 +139,7 @@ def test_native_prefilter_reads_only_candidates_and_preserves_unicode_fold(
     monkeypatch.setattr(Path, "read_bytes", tracked_read_bytes)
 
     result = index.search(
-        "BenchmarkLunaBroken",
+        "BenchmarK",
         max_results=50,
         case_insensitive=True,
     )
