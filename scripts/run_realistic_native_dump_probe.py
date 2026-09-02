@@ -338,9 +338,20 @@ async def _run(args: argparse.Namespace) -> int:
         if value is not None:
             print(f"Luna native dump probe {label}={value}", flush=True)
 
-    # Keep the trusted paid broker unreachable until this no-model authoring probe succeeds.
-    print("Luna metadata authoring probe: diagnostic_stop_before_provider=true", flush=True)
-    return 1
+    ready = (
+        result.succeeded
+        and metadata_result is not None
+        and metadata_result.succeeded
+        and close_error is None
+        and rollback_error is None
+        and cleanup_error is None
+    )
+    print(
+        "Luna metadata authoring probe: "
+        f"pre_provider_ready={str(ready).lower()}",
+        flush=True,
+    )
+    return 0 if ready else 1
 
 
 def main() -> int:
