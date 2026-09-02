@@ -3,8 +3,8 @@ from __future__ import annotations
 import asyncio
 import os
 import re
-import sqlite3
 import stat
+import tempfile
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import suppress
 from pathlib import Path
@@ -36,6 +36,7 @@ _INDEXED_GLOB = "*.{bsl,xml,mdo}"
 _MAX_TOP_LEVEL_UNBOUNDED_REPEATS = 8
 _COLD_LIVE_SCAN_FILE_THRESHOLD = 2048
 _COLD_LIVE_SCAN_PROBE_SECONDS = 1.0
+_READY_MARKER_VERSION = 1
 
 
 class _FastInitialSourceSearchIndex(PersistentSourceSearchIndex):
@@ -55,6 +56,7 @@ class _FastInitialSourceSearchIndex(PersistentSourceSearchIndex):
     def __init__(self, source_root: Path, cache_root: Path, source_revision: str) -> None:
         self._native_change_tokens_required = False
         super().__init__(source_root, cache_root, source_revision)
+        self._ready_path = self.path.with_name(f"{self.path.name}.ready")
 
     def invalidate(self) -> None:
         self._native_change_tokens_required = True
@@ -63,6 +65,7 @@ class _FastInitialSourceSearchIndex(PersistentSourceSearchIndex):
     def refresh(self, *, cancelled: Callable[[], bool] | None = None) -> SourceIndexRefresh:
         result = super().refresh(cancelled=cancelled)
         self._native_change_tokens_required = False
+        self._write_ready_marker()
         return result
 
     def cold_live_scan_required(
@@ -138,52 +141,56 @@ class _FastInitialSourceSearchIndex(PersistentSourceSearchIndex):
             self._search_lock.release()
 
     def _persistent_cache_ready(self) -> bool:
-        """Inspect an existing cache without starting schema/FTS work or waiting on it.
+        """Use an explicit completion marker; never inspect SQLite on the fast path.
 
-        A cold build is one transaction, so a cache with no committed file rows is not
-        reusable. Readiness is only a performance hint: if an incomplete cache is busy
-        or still lacks its schema, authoritative live source scanning is safer than
-        blocking the first product search on cache maintenance.
+        Cold refresh is one transaction. The marker is written only after that
+        transaction commits, so a missing marker means the cache is merely a derived,
+        incomplete performance artifact and must not delay authoritative live search.
         """
 
-        if self.path.is_symlink():
+        if self.path.is_symlink() or self._ready_path.is_symlink():
             raise SourceSearchIndexError("source search index cache path is unsafe")
-        if not self.path.exists():
+        if not self.path.exists() or not self._ready_path.exists():
             return False
-        if not self.path.is_file():
+        if not self.path.is_file() or not self._ready_path.is_file():
             raise SourceSearchIndexError("source search index cache path is invalid")
+        try:
+            marker_info = self._ready_path.lstat()
+            if source_index_module._link_like(marker_info):
+                raise SourceSearchIndexError("source search index cache path is unsafe")
+            marker = self._ready_path.read_text(encoding="utf-8")
+        except OSError as exc:
+            raise SourceSearchIndexError(
+                "persistent source search cache cannot be inspected"
+            ) from exc
+        expected = f"{_READY_MARKER_VERSION}\n{self.source_revision}\n"
+        return marker == expected
 
+    def _write_ready_marker(self) -> None:
+        payload = f"{_READY_MARKER_VERSION}\n{self.source_revision}\n"
+        temporary: Path | None = None
         try:
-            connection = sqlite3.connect(
-                self.path.as_uri() + "?mode=ro",
-                uri=True,
-                timeout=0.0,
-            )
-        except sqlite3.OperationalError:
-            return False
-        except sqlite3.Error as exc:
-            raise SourceSearchIndexError(
-                "persistent source search cache cannot be inspected"
-            ) from exc
-        try:
-            try:
-                metadata = dict(connection.execute("SELECT key,value FROM metadata"))
-                row = connection.execute("SELECT 1 FROM files LIMIT 1").fetchone()
-            except sqlite3.OperationalError:
-                return False
-            if metadata.get("schema_version") != str(source_index_module._SCHEMA_VERSION):
-                raise SourceSearchIndexError("source search index schema version mismatch")
-            if metadata.get("source_revision") != self.source_revision:
-                raise SourceSearchIndexError("source search index revision mismatch")
-            return row is not None
-        except SourceSearchIndexError:
-            raise
-        except sqlite3.Error as exc:
-            raise SourceSearchIndexError(
-                "persistent source search cache cannot be inspected"
-            ) from exc
+            self.cache_root.mkdir(parents=True, exist_ok=True)
+            with tempfile.NamedTemporaryFile(
+                mode="w",
+                encoding="utf-8",
+                dir=self.cache_root,
+                prefix=f"{self._ready_path.name}.",
+                suffix=".tmp",
+                delete=False,
+            ) as stream:
+                stream.write(payload)
+                temporary = Path(stream.name)
+            os.replace(temporary, self._ready_path)
+            temporary = None
+        except OSError:
+            # The marker is a reuse hint only. A committed SQLite cache remains valid
+            # for this process even if reopening it later falls back to live scanning.
+            return
         finally:
-            connection.close()
+            if temporary is not None:
+                with suppress(OSError):
+                    temporary.unlink()
 
     def _source_file_count_at_least(
         self,

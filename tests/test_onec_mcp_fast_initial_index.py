@@ -88,6 +88,32 @@ def test_incomplete_cold_cache_readiness_never_initializes_fts(
     assert index.cold_live_scan_required()
 
 
+def test_completed_cache_readiness_uses_marker_without_opening_sqlite(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    source = tmp_path / "source"
+    source.mkdir()
+    (source / "Module.bsl").write_text("// Needle\n", encoding="utf-8")
+    cache = tmp_path / "cache"
+    revision = "c" * 64
+    index = indexed_transport_module._FastInitialSourceSearchIndex(source, cache, revision)
+
+    refresh = index.refresh()
+    assert refresh.performed
+    assert index._ready_path.is_file()
+
+    reopened = indexed_transport_module._FastInitialSourceSearchIndex(source, cache, revision)
+
+    def unexpected_open() -> object:
+        raise AssertionError("cache readiness must be marker-only")
+
+    monkeypatch.setattr(reopened, "_open", unexpected_open)
+
+    assert reopened._persistent_cache_ready()
+    assert not reopened.cold_live_scan_required()
+
+
 @pytest.mark.asyncio
 async def test_large_cold_product_index_uses_bounded_live_literal_scan(
     tmp_path: Path,
