@@ -181,11 +181,9 @@ def _safe_metadata_classification(result: Any) -> SafeMetadataClassification:
 
 async def _run(args: argparse.Namespace) -> int:
     from agent.change_policy import ChangeMode
-    from integrations.cc_1c_skills.metadata import PinnedMetadataEditor
     from integrations.local_runtime import create_new_local_session
     from integrations.local_runtime_config import load_local_runtime_config
     from integrations.onec_cli import ConfigurationCheckProfile
-    from integrations.onec_cli.process import AsyncOwnedProcessRunner
     from tests.realistic.private_tasks import prepare_source
     from tools.metadata import (
         AddAttributeRequest,
@@ -254,11 +252,7 @@ async def _run(args: argparse.Namespace) -> int:
         scope = OperationScope.partial((ResourceRef.from_target(target),))
         result = await tools.dump_objects((target,), scope, controls)
         if result.succeeded:
-            metadata = PinnedMetadataEditor(
-                session.workspace.root,
-                config.skills_root,
-                AsyncOwnedProcessRunner(),
-            )
+            metadata = cast(Any, session.runner)._orchestrator._metadata_tools
             metadata_result = await metadata.add_attribute(
                 AddAttributeRequest(
                     target,
@@ -340,8 +334,7 @@ async def _run(args: argparse.Namespace) -> int:
         if value is not None:
             print(f"Luna native dump probe {label}={value}", flush=True)
 
-    # This commit is intentionally diagnostic: always stop before the trusted paid broker
-    # can expose a provider credential. Revert this guard after the authoring failure is classified.
+    # Keep the trusted paid broker unreachable until this no-model authoring probe succeeds.
     print("Luna metadata authoring probe: diagnostic_stop_before_provider=true", flush=True)
     return 1
 
