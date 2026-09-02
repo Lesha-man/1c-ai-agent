@@ -1,11 +1,13 @@
 from __future__ import annotations
 
+import json
 from collections.abc import Mapping
 
 import pytest
 
 import integrations.llm.openai.adapter as adapter_module
 from agent._planner_schema import planner_output_schema
+from agent.final_review import FINAL_REVIEW_OUTPUT_SCHEMA
 from integrations.llm.openai import OpenAIResponsesSettings
 from tools.model import (
     ContextSegment,
@@ -57,6 +59,50 @@ def test_planner_schema_requires_non_empty_strings_before_semantic_plan_validati
 
     assert strings
     assert all(item.get("minLength") == 1 for item in strings)
+
+
+def test_final_review_schema_matches_non_empty_domain_contract() -> None:
+    schema = FINAL_REVIEW_OUTPUT_SCHEMA.to_json_schema()
+    properties = schema["properties"]
+    assert isinstance(properties, Mapping)
+
+    reason = properties["reason"]
+    fingerprint = properties["candidate_fingerprint"]
+    findings = properties["findings"]
+    assert isinstance(reason, Mapping)
+    assert isinstance(fingerprint, Mapping)
+    assert isinstance(findings, Mapping)
+    assert reason.get("minLength") == 1
+    assert fingerprint.get("minLength") == 64
+    assert fingerprint.get("maxLength") == 64
+
+    finding = findings["items"]
+    assert isinstance(finding, Mapping)
+    finding_properties = finding["properties"]
+    assert isinstance(finding_properties, Mapping)
+    for name in ("finding_id", "invariant", "failure_scenario", "suggested_verification"):
+        item = finding_properties[name]
+        assert isinstance(item, Mapping)
+        assert item.get("minLength") == 1
+    for name in ("resources", "evidence_ids"):
+        array = finding_properties[name]
+        assert isinstance(array, Mapping)
+        item = array["items"]
+        assert isinstance(item, Mapping)
+        assert item.get("minLength") == 1
+
+    with pytest.raises(ValueError, match="below its string bound"):
+        FINAL_REVIEW_OUTPUT_SCHEMA.validate_json(
+            json.dumps(
+                {
+                    "decision": "pass",
+                    "candidate_fingerprint": "a" * 64,
+                    "reason": "",
+                    "findings": [],
+                }
+            ),
+            max_chars=16_000,
+        )
 
 
 def test_openai_projection_drops_max_properties_without_weakening_internal_schema() -> None:

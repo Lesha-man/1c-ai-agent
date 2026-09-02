@@ -262,9 +262,13 @@ class FinalReviewResult:
             raise FinalReviewError("pass/blocked final-review result cannot carry findings")
 
 
-_REVIEW_TEXT = JsonSchema(JsonType.STRING, max_length=MAX_FINAL_REVIEW_TEXT_CHARS)
-_REVIEW_ID = JsonSchema(JsonType.STRING, max_length=128)
-_REVIEW_RESOURCE = JsonSchema(JsonType.STRING, max_length=1024)
+_REVIEW_TEXT = JsonSchema(
+    JsonType.STRING,
+    max_length=MAX_FINAL_REVIEW_TEXT_CHARS,
+    min_length=1,
+)
+_REVIEW_ID = JsonSchema(JsonType.STRING, max_length=128, min_length=1)
+_REVIEW_RESOURCE = JsonSchema(JsonType.STRING, max_length=1024, min_length=1)
 _REVIEW_FINDING = JsonSchema(
     JsonType.OBJECT,
     properties=(
@@ -312,7 +316,11 @@ FINAL_REVIEW_OUTPUT_SCHEMA = JsonSchema(
         ),
         JsonProperty(
             "candidate_fingerprint",
-            JsonSchema(JsonType.STRING, max_length=_MAX_FINGERPRINT_CHARS),
+            JsonSchema(
+                JsonType.STRING,
+                max_length=_MAX_FINGERPRINT_CHARS,
+                min_length=_MAX_FINGERPRINT_CHARS,
+            ),
         ),
         JsonProperty("reason", _REVIEW_TEXT),
         JsonProperty(
