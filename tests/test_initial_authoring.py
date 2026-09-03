@@ -54,6 +54,13 @@ def _response(
     )
 
 
+def _empty_response() -> RawModelResponse:
+    return RawModelResponse(
+        ModelFinishReason.STOP,
+        structured_output_json=json.dumps({"patches": []}),
+    )
+
+
 @pytest.mark.asyncio
 async def test_initial_authoring_returns_hash_bound_authorized_edit_from_compact_patch() -> None:
     state, plan = _state_and_plan()
@@ -95,6 +102,7 @@ async def test_initial_authoring_returns_hash_bound_authorized_edit_from_compact
     assert sha_schema["maxLength"] == 64
     operations = cast(dict[str, object], patch_properties["operations"])
     assert operations["maxItems"] == 12
+    assert patches["maxItems"] == 1
     assert request.budget.max_structured_output_chars == 65_536
 
 
@@ -140,28 +148,31 @@ async def test_initial_authoring_rejects_patch_outside_plan_authorized_paths() -
 
 
 @pytest.mark.asyncio
-async def test_initial_authoring_rejects_noop_patch_operation() -> None:
+async def test_initial_authoring_rejects_noop_patch_after_one_correction() -> None:
     state, plan = _state_and_plan()
-    model = ScriptedModel((ScriptedStep(response=_response(replacement=_OLD_LINE)),))
+    invalid = _response(replacement=_OLD_LINE)
+    model = ScriptedModel(
+        (
+            ScriptedStep(response=invalid),
+            ScriptedStep(response=invalid),
+        )
+    )
 
     result = await InitialEditAuthor(model, cast(Workspace, FakeWorkspace())).author(state, plan)
 
     assert result.decision is InitialAuthoringDecision.BLOCKED
     assert "no-op" in result.reason
-    assert len(model.received_requests) == 1
+    assert len(model.received_requests) == 2
 
 
 @pytest.mark.asyncio
-async def test_initial_authoring_rejects_empty_patch_set_even_if_schema_accepts_array() -> None:
+async def test_initial_authoring_rejects_empty_patch_set_after_one_correction() -> None:
     state, plan = _state_and_plan()
+    invalid = _empty_response()
     model = ScriptedModel(
         (
-            ScriptedStep(
-                response=RawModelResponse(
-                    ModelFinishReason.STOP,
-                    structured_output_json=json.dumps({"patches": []}),
-                )
-            ),
+            ScriptedStep(response=invalid),
+            ScriptedStep(response=invalid),
         )
     )
 
@@ -169,4 +180,4 @@ async def test_initial_authoring_rejects_empty_patch_set_even_if_schema_accepts_
 
     assert result.decision is InitialAuthoringDecision.BLOCKED
     assert "at least one patch" in result.reason
-    assert len(model.received_requests) == 1
+    assert len(model.received_requests) == 2
