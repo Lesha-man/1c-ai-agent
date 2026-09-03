@@ -318,15 +318,12 @@ class AcceptanceVerifier:
                 return self._unsupported(state, step, criterion_id, criterion_revision, now)
             if not _capability_available(self._tools, CapabilityName.RUN_TEST):
                 return self._unsupported(state, step, criterion_id, criterion_revision, now)
-            scenario = enterprise_scenario or TestScenarioId(step.verification_id)
+            scenario = (
+                CODE_ONLY_SMOKE_SCENARIO_ID
+                if enterprise_scenario is None and code_only_smoke_fallback
+                else enterprise_scenario or TestScenarioId(step.verification_id)
+            )
             test_result = await self._tools.run_test(scenario, controls)
-            if (
-                enterprise_scenario is None
-                and code_only_smoke_fallback
-                and _is_unknown_enterprise_scenario(test_result)
-            ):
-                scenario = CODE_ONLY_SMOKE_SCENARIO_ID
-                test_result = await self._tools.run_test(scenario, controls)
             expected_scope = OperationScope.partial(
                 (ResourceRef(ResourceKind.TEST_SCENARIO, scenario.value),)
             )
