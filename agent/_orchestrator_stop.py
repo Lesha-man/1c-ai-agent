@@ -5,7 +5,7 @@ import asyncio
 from tools.onec import Retryability
 from tools.workspace import Workspace, WorkspaceError
 
-from ._orchestrator_budget import _stable_id
+from ._orchestrator_budget import _record_repair_time_budget_yield, _stable_id
 from ._orchestrator_types import OrchestrationDecision, OrchestrationResult
 from .resource_limits import graceful_resource_limits_enabled, is_soft_resource_limit_reason
 from .retry import CorrectiveAction, CorrectiveDecision
@@ -24,6 +24,7 @@ from .state import (
 from .verifier import VerificationReport
 
 _ROLLBACK_FAILURE_SOURCE = "agent.orchestrator.rollback-failure"
+_REPAIR_TIME_BUDGET_REASON = "repair loop time budget exhausted"
 
 
 class _RepairStopMixin:
@@ -123,7 +124,10 @@ class _RepairStopMixin:
             and not state.is_terminal
             and state.status is not TaskStatus.BLOCKED
         ):
-            yielded = state.transition(
+            yielded = state
+            if reason.casefold().startswith(_REPAIR_TIME_BUDGET_REASON):
+                yielded = _record_repair_time_budget_yield(yielded, now=now)
+            yielded = yielded.transition(
                 TaskStatus.NEEDS_HUMAN,
                 updated_at=now,
                 blocker=Blocker(BlockerKind.RESOURCE_LIMIT, reason[:2048], evidence_ids),
