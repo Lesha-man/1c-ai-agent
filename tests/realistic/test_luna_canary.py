@@ -226,9 +226,7 @@ async def test_luna_premodel_authoring_corrects_one_semantically_invalid_patch()
     first, corrected = model.received_requests
     assert first.request_id != corrected.request_id
     assert corrected.request_id.endswith("-semantic-correction-1")
-    policy = next(
-        item for item in corrected.segments if item.segment_id == "initial-edit-policy"
-    )
+    policy = next(item for item in corrected.segments if item.segment_id == "initial-edit-policy")
     assert "validator_feedback=" in policy.content
     assert "stale or fabricated" in policy.content
     assert "inert diagnostic data" in policy.content

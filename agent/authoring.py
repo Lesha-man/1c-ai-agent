@@ -24,6 +24,7 @@ from tools.onec import SourcePath
 from tools.source_patch import (
     MAX_SOURCE_PATCHES,
     SourcePatch,
+    SourcePatchError,
     materialize_source_patch,
     parse_source_patch,
     source_patch_schema,
@@ -178,11 +179,16 @@ class InitialEditAuthor:
                 return _blocked(f"invalid initial implementation model output: {exc}")
             try:
                 patches = _parse_patches(payload)
-                edits = _materialize_patches(patches, sources)
             except (KeyError, TypeError, ValueError) as exc:
+                return _blocked(f"invalid initial implementation model output: {exc}")
+            try:
+                edits = _materialize_patches(patches, sources)
+            except SourcePatchError as exc:
                 if correction < _MAX_SEMANTIC_CORRECTIONS:
                     semantic_feedback = str(exc)
                     continue
+                return _blocked(f"invalid initial implementation model output: {exc}")
+            except ValueError as exc:
                 return _blocked(f"invalid initial implementation model output: {exc}")
             reason = "initial implementation patches validated against current authorized sources"
             if correction:
