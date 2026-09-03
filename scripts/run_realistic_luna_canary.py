@@ -368,9 +368,7 @@ def _print_failure_diagnostics(base_record: Any) -> None:
     reasons = tuple(str(item) for item in getattr(base_record, "failure_reasons", ()))
     classes = tuple(dict.fromkeys(_failure_reason_class(item) for item in reasons))
     snapshot_unavailable = any(
-        item.strip().casefold().startswith(
-            _TASK_WALL_BUDGET_PREFIX + " before workspace snapshot"
-        )
+        item.strip().casefold().startswith(_TASK_WALL_BUDGET_PREFIX + " before workspace snapshot")
         for item in reasons
     )
     if snapshot_unavailable:
