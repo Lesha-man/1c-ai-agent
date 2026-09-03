@@ -124,6 +124,25 @@ async def test_cow_dump_prepares_root_xml_as_path_and_descendants_as_root() -> N
 
 
 @pytest.mark.asyncio
+async def test_cow_dump_duration_includes_workspace_preparation() -> None:
+    workspace = _RecordingWorkspace(delay_seconds=0.02)
+    mcp = _DumpTools()
+    tools = CopyOnWriteProductOneCTools(
+        mcp=cast(OneCTools, mcp),
+        cli=cast(OneCTools, object()),
+        workspace=cast(Workspace, workspace),
+    )
+    target = ConfigurationTarget("Catalog", "Items")
+    scope = OperationScope.partial((ResourceRef.from_target(target),))
+
+    result = await tools.dump_objects((target,), scope)
+
+    assert result.succeeded
+    assert result.duration_seconds >= 0.03
+    assert result.value == (SourcePath("Catalogs/Items.xml"),)
+
+
+@pytest.mark.asyncio
 async def test_cow_dump_timeout_during_preparation_never_starts_native_request() -> None:
     workspace = _RecordingWorkspace(delay_seconds=0.02)
     mcp = _DumpTools()
