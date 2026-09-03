@@ -1,11 +1,16 @@
 from __future__ import annotations
 
 import json
+from typing import cast
+
+import pytest
 
 from agent import _planner_context
 from agent._planner_context import build_planner_request
-from agent._planner_types import PlannerBudget
-from tests.test_planner import _bundle, _cap, _state, _tools
+from agent._planner_types import PlannerBudget, PlanningDecision
+from agent.planner import Planner
+from integrations.llm import ScriptedModel, ScriptedStep
+from tests.test_planner import NOW, _bundle, _cap, _plan, _response, _state, _tools
 from tools.onec import CapabilityManifest, CapabilityName, MutationEffect
 
 
@@ -58,3 +63,41 @@ def test_planner_request_surfaces_runtime_capability_mutation_contract() -> None
     assert "planner-capability-contract" in policy.content
     assert "mutates=true if and only if" in policy.content
     assert "do not infer mutation behavior from capability names" in policy.content
+
+
+@pytest.mark.asyncio
+async def test_planner_derives_required_capabilities_from_executable_steps() -> None:
+    state = _state()
+    tools, _ = _tools()
+    payload = _plan(state)
+    plan_payload = cast(dict[str, object], payload["plan"])
+    plan_payload["required_capabilities"] = [CapabilityName.UPDATE_DATABASE.value]
+    model = ScriptedModel((ScriptedStep(response=_response(payload)),))
+
+    result = await Planner(model, tools).plan(state, _bundle(state), now=NOW)
+
+    assert result.decision is PlanningDecision.PLAN
+    assert result.plan is not None
+    assert result.plan.required_capabilities == (
+        CapabilityName.WRITE_TEXT,
+        CapabilityName.LOAD_CHANGES,
+        CapabilityName.RUN_TEST,
+    )
+    assert len(model.received_requests) == 1
+
+
+@pytest.mark.asyncio
+async def test_planner_checks_availability_from_executable_steps_not_summary() -> None:
+    state = _state()
+    tools, _ = _tools(run_test=False)
+    payload = _plan(state)
+    plan_payload = cast(dict[str, object], payload["plan"])
+    plan_payload["required_capabilities"] = []
+    model = ScriptedModel((ScriptedStep(response=_response(payload)),))
+
+    result = await Planner(model, tools).plan(state, _bundle(state), now=NOW)
+
+    assert result.decision is PlanningDecision.UNSUPPORTED
+    assert result.plan is None
+    assert "run_test" in result.reason
+    assert len(model.received_requests) == 1
