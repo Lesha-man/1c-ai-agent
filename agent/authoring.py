@@ -41,6 +41,12 @@ _MAX_SOURCE_CHARS = 16_000
 _MAX_CONTEXT_CHARS = 48_000
 _MAX_STRUCTURED_OUTPUT_CHARS = 65_536
 _MAX_SEMANTIC_CORRECTIONS = 1
+_RETRYABLE_PATCH_VALUE_ERRORS = frozenset(
+    {
+        "initial implementation requires at least one patch",
+        "initial implementation contains duplicate source patches",
+    }
+)
 
 
 class InitialAuthoringDecision(StrEnum):
@@ -191,16 +197,12 @@ class InitialEditAuthor:
                 return _blocked(f"invalid initial implementation model output: {exc}")
             try:
                 patches = _parse_patches(payload)
-            except (KeyError, TypeError, ValueError) as exc:
-                return _blocked(f"invalid initial implementation model output: {exc}")
-            try:
                 edits = _materialize_patches(patches, sources)
-            except SourcePatchError as exc:
-                if correction < _MAX_SEMANTIC_CORRECTIONS:
-                    semantic_feedback = str(exc)
+            except (KeyError, TypeError, ValueError) as exc:
+                feedback = _semantic_patch_feedback(exc)
+                if feedback is not None and correction < _MAX_SEMANTIC_CORRECTIONS:
+                    semantic_feedback = feedback
                     continue
-                return _blocked(f"invalid initial implementation model output: {exc}")
-            except ValueError as exc:
                 return _blocked(f"invalid initial implementation model output: {exc}")
             reason = "initial implementation patches validated against current authorized sources"
             if correction:
@@ -252,6 +254,16 @@ def _schema_boundary_failure_reason(failure: ModelFailure) -> str | None:
     return None
 
 
+def _semantic_patch_feedback(exc: Exception) -> str | None:
+    """Return inert feedback only for bounded model-authored patch semantics."""
+
+    if isinstance(exc, SourcePatchError):
+        return str(exc)
+    if isinstance(exc, ValueError) and str(exc) in _RETRYABLE_PATCH_VALUE_ERRORS:
+        return str(exc)
+    return None
+
+
 def _with_patch_validation_feedback(
     request: ModelRequest,
     reason: str,
@@ -271,6 +283,7 @@ def _with_patch_validation_feedback(
         "authorized source paths, or mutation scope. Re-read authorized_sources and use only an "
         "exact supplied path and its exact current sha256. Every non-empty old_fragment must be "
         "copied exactly from the supplied current content and must identify one unique occurrence. "
+        "Return at least one material non-noop patch and at least one operation in every patch. "
         "Do not invent validation results, files, hashes, source text, or capabilities. "
         f"validator_feedback={payload}"
     )
@@ -433,7 +446,7 @@ def _patches_schema(sources: tuple[_CurrentSource, ...]) -> JsonSchema:
                 JsonSchema(
                     JsonType.ARRAY,
                     items=patch,
-                    max_items=MAX_SOURCE_PATCHES,
+                    max_items=min(MAX_SOURCE_PATCHES, len(allowed_paths)),
                 ),
             ),
         ),

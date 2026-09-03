@@ -58,6 +58,7 @@ jobs:
         run: |
           $ErrorActionPreference = "Stop"
           $files = @(
+              ".\agent\authoring.py",
               ".\agent\discovery\engine.py",
               ".\agent\discovery\resolution_paths.py",
               ".\integrations\cc_1c_skills\support_policy.py",
@@ -400,7 +401,7 @@ jobs:
           path: .trusted-policy
           persist-credentials: false
 
-      - name: Run one real metadata task with Luna
+      - name: Run one real localized code task with Luna
         shell: powershell
         env:
           PAID_PROXY_OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
@@ -427,9 +428,9 @@ jobs:
           try {
               $env:PAID_PROXY_TOKEN = $brokerToken
               $env:PAID_PROXY_READY_FILE = $readyFile
-              $env:PAID_PROXY_MAX_MODEL_TURNS = "4"
-              $env:PAID_PROXY_MAX_INPUT_TOKENS = "1000000"
-              $env:PAID_PROXY_MAX_OUTPUT_TOKENS = "64000"
+              $env:PAID_PROXY_MAX_MODEL_TURNS = "5"
+              $env:PAID_PROXY_MAX_INPUT_TOKENS = "1250000"
+              $env:PAID_PROXY_MAX_OUTPUT_TOKENS = "80000"
               $env:PAID_PROXY_INPUT_PER_CALL = "250000"
               $env:PAID_PROXY_OUTPUT_PER_CALL = "16000"
               $env:PAID_PROXY_MAX_LIFETIME_SECONDS = "900"
@@ -477,7 +478,7 @@ jobs:
                   --output (Join-Path $env:LUNA_CANARY_ROOT "candidate-output") `
                   --product-commit $env:PRODUCT_SHA
               if ($LASTEXITCODE -ne 0) {
-                  throw "Luna metadata canary failed."
+                  throw "Luna localized-code canary failed."
               }
           }
           finally {

@@ -106,7 +106,7 @@ def test_luna_canary_is_a_cheaper_task_on_the_terra_task_pack() -> None:
     assert CANARY_MODEL == "gpt-5.6-luna"
     assert CANARY_REASONING_EFFORT == "low"
     assert CANARY_TASK_SECONDS == 600.0
-    assert CANARY_MAX_MODEL_TURNS == 4
+    assert CANARY_MAX_MODEL_TURNS == 5
     assert CANARY_MAX_INPUT_TOKENS >= CANARY_MAX_MODEL_TURNS * CANARY_INPUT_ALLOWANCE_PER_CALL
     assert CANARY_MAX_OUTPUT_TOKENS >= CANARY_MAX_MODEL_TURNS * CANARY_OUTPUT_ALLOWANCE_PER_CALL
     assert task["family"] == "localized-bug"
@@ -267,6 +267,36 @@ async def test_luna_premodel_authoring_corrects_one_missing_anchor() -> None:
 
 
 @pytest.mark.asyncio
+async def test_luna_premodel_authoring_corrects_one_parse_stage_noop() -> None:
+    state, plan = _state_and_plan()
+    valid_sha256 = hashlib.sha256(ORIGINAL).hexdigest()
+    model = ScriptedModel(
+        (
+            ScriptedStep(
+                response=_authoring_response(
+                    valid_sha256,
+                    replacement="    Result = 1;",
+                )
+            ),
+            ScriptedStep(response=_authoring_response(valid_sha256)),
+        )
+    )
+
+    result = await InitialEditAuthor(model, cast(Workspace, FakeWorkspace())).author(state, plan)
+
+    assert result.decision is InitialAuthoringDecision.SUCCEEDED
+    assert result.edits[0].content == UPDATED
+    assert len(model.received_requests) == 2
+    policy = next(
+        item
+        for item in model.received_requests[1].segments
+        if item.segment_id == "initial-edit-policy"
+    )
+    assert "source patch operation is a no-op" in policy.content
+    assert "inert diagnostic data" in policy.content
+
+
+@pytest.mark.asyncio
 async def test_luna_premodel_authoring_allows_only_one_anchor_correction() -> None:
     state, plan = _state_and_plan()
     valid_sha256 = hashlib.sha256(ORIGINAL).hexdigest()
@@ -321,6 +351,9 @@ def test_luna_canary_trailblazes_terra_pre_model_path() -> None:
     assert "PYTHONDONTWRITEBYTECODE: '1'" in workflow
     assert "PAID_PROXY_OPENAI_MODEL: gpt-5.6-luna" in workflow
     assert "PAID_PROXY_OPENAI_REASONING_EFFORT: low" in workflow
+    assert '$env:PAID_PROXY_MAX_MODEL_TURNS = "5"' in workflow
+    assert '$env:PAID_PROXY_MAX_INPUT_TOKENS = "1250000"' in workflow
+    assert '$env:PAID_PROXY_MAX_OUTPUT_TOKENS = "80000"' in workflow
     assert ".trusted-policy\\scripts\\ci\\paid_model_budget_proxy.py" in workflow
     assert "$env:OPENAI_API_KEY = $brokerToken" in workflow
     assert "$env:OPENAI_PROXY_URL = $null" in workflow
