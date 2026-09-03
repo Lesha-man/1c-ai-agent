@@ -11,6 +11,7 @@ from ._planner_decode import EvidenceRefs, decode_plan
 from ._planner_schema import planner_parse_schema
 from ._planner_types import (
     Plan,
+    PlanChangeClass,
     PlannerAmbiguityError,
     PlannerValidationError,
     PlanningDecision,
@@ -27,6 +28,9 @@ _AMBIGUITY_MARKERS = (
     "similarly named",
     "неоднознач",
     "несколько возмож",
+)
+_CODE_ONLY_EXECUTOR_IMPLEMENTATION_CAPABILITIES = frozenset(
+    {CapabilityName.WRITE_TEXT, CapabilityName.LOAD_CHANGES}
 )
 
 
@@ -89,11 +93,31 @@ def parse_planning_output(
         capability_effects,
         allow_required_source_static=False,
     )
+    _validate_executor_compatibility(plan)
     validate_form_plan(plan)
 
     if ambiguous:
         _validate_ambiguity_resolution(plan, discovery, follow_up_evidence)
     return decision, reason, plan
+
+
+def _validate_executor_compatibility(plan: Plan) -> None:
+    if plan.change_class is not PlanChangeClass.CODE_ONLY:
+        return
+    unsupported = sorted(
+        {
+            capability
+            for step in plan.implementation_steps
+            for capability in step.capabilities
+            if capability not in _CODE_ONLY_EXECUTOR_IMPLEMENTATION_CAPABILITIES
+        },
+        key=lambda item: item.value,
+    )
+    if unsupported:
+        raise PlannerValidationError(
+            "code-only implementation steps may use only write_text and load_changes; "
+            "unsupported: " + ", ".join(item.value for item in unsupported)
+        )
 
 
 def _validate_ambiguity_resolution(
