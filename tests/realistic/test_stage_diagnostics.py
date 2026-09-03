@@ -1,0 +1,113 @@
+from __future__ import annotations
+
+from types import SimpleNamespace
+from typing import Any, cast
+
+import pytest
+
+from tests.realistic.instrumentation import (
+    _safe_stage_outcome,
+    instrument_realistic_discovery,
+)
+
+
+def _result(
+    decision: str,
+    reason: str,
+    *,
+    model_failure: str | None = None,
+) -> SimpleNamespace:
+    failure = (
+        None
+        if model_failure is None
+        else SimpleNamespace(kind=SimpleNamespace(value=model_failure))
+    )
+    return SimpleNamespace(
+        decision=SimpleNamespace(value=decision),
+        reason=reason,
+        model_failure=failure,
+    )
+
+
+def test_realistic_stage_outcome_is_bounded_and_does_not_echo_reason() -> None:
+    secret = "DO-NOT-ECHO-MODEL-CONTENT"
+    outcome = _safe_stage_outcome(
+        _result(
+            "blocked",
+            f"invalid initial implementation model output: {secret}",
+            model_failure="malformed_output",
+        )
+    )
+
+    assert outcome == "blocked:authoring-invalid-output:model-malformed_output"
+    assert secret not in outcome
+
+
+def test_realistic_stage_outcome_classifies_pre_write_capability_block() -> None:
+    outcome = _safe_stage_outcome(
+        _result(
+            "blocked",
+            "required semantic capabilities are unavailable: run_test: hidden detail",
+        )
+    )
+
+    assert outcome == "blocked:capability-unavailable:model-none"
+    assert "hidden detail" not in outcome
+
+
+@pytest.mark.asyncio
+async def test_realistic_instrumentation_records_authoring_executor_and_orchestrator(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    class Planner:
+        async def plan(self, *_args: Any, **_kwargs: Any) -> Any:
+            raise AssertionError("planner is not exercised by this diagnostic regression")
+
+    class Authoring:
+        async def author(self, *_args: Any, **_kwargs: Any) -> Any:
+            return _result(
+                "succeeded",
+                "initial implementation patches validated against current authorized sources",
+            )
+
+    class Executor:
+        async def execute(self, *_args: Any, **_kwargs: Any) -> Any:
+            return _result(
+                "blocked",
+                "required semantic capabilities are unavailable: run_test: hidden detail",
+            )
+
+    class Orchestrator:
+        def __init__(self) -> None:
+            self._executor = Executor()
+
+        async def run(self, *_args: Any, **_kwargs: Any) -> Any:
+            return _result(
+                "blocked",
+                "required semantic capabilities are unavailable: run_test: hidden detail",
+            )
+
+    authoring = Authoring()
+    orchestrator = Orchestrator()
+    session = SimpleNamespace(
+        task_id="realistic-stage-regression",
+        runner=SimpleNamespace(
+            _planner=Planner(),
+            _authoring=authoring,
+            _orchestrator=orchestrator,
+        ),
+    )
+
+    telemetry = instrument_realistic_discovery(cast(Any, session))
+    await cast(Any, authoring).author()
+    await cast(Any, orchestrator._executor).execute()
+    await cast(Any, orchestrator).run()
+
+    assert telemetry.authoring_outcomes == ["succeeded:other-30e7ffa62b2e:model-none"]
+    assert telemetry.executor_outcomes == ["blocked:capability-unavailable:model-none"]
+    assert telemetry.orchestrator_outcomes == ["blocked:capability-unavailable:model-none"]
+    output = capsys.readouterr().out
+    assert "stage=authoring" in output
+    assert "stage=executor" in output
+    assert "stage=orchestrator" in output
+    assert "hidden detail" not in output
