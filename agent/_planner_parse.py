@@ -8,7 +8,7 @@ from tools.metadata import MetadataCapabilityManifest
 from tools.onec import CapabilityName, MutationEffect
 
 from ._planner_decode import EvidenceRefs, decode_plan
-from ._planner_schema import planner_output_schema
+from ._planner_schema import planner_parse_schema
 from ._planner_types import (
     Plan,
     PlannerAmbiguityError,
@@ -41,7 +41,7 @@ def parse_planning_output(
     initial_evidence_ids: frozenset[str] | None = None,
     metadata_manifest: MetadataCapabilityManifest | None = None,
 ) -> tuple[PlanningDecision, str, Plan | None]:
-    canonical = planner_output_schema().validate_json(
+    canonical = planner_parse_schema().validate_json(
         payload,
         max_chars=262_144,
     )

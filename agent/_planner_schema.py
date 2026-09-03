@@ -56,12 +56,15 @@ _CAPABILITY = _enum_schema(
     tuple(item.value for item in CapabilityName),
     max_length=128,
 )
-_VERIFICATION_KIND = _enum_schema(
+_MODEL_VERIFICATION_KIND = _enum_schema(
     (
         VerificationKind.DESIGNER.value,
         VerificationKind.DATABASE.value,
         VerificationKind.ENTERPRISE.value,
     )
+)
+_PARSE_VERIFICATION_KIND = _enum_schema(
+    tuple(item.value for item in VerificationKind if item is not VerificationKind.CUSTOM)
 )
 _STRING_LIST = JsonSchema(
     JsonType.ARRAY,
@@ -126,41 +129,6 @@ _STEP = JsonSchema(
         JsonProperty("mutates", JsonSchema(JsonType.BOOLEAN)),
     ),
     max_properties=7,
-)
-_VERIFICATION = JsonSchema(
-    JsonType.OBJECT,
-    properties=(
-        JsonProperty("verification_id", _ID),
-        JsonProperty("kind", _VERIFICATION_KIND),
-        JsonProperty("summary", _TEXT),
-        JsonProperty(
-            "resource_ids",
-            JsonSchema(
-                JsonType.ARRAY,
-                items=_ID,
-                max_items=MAX_PLAN_RESOURCES,
-            ),
-        ),
-        JsonProperty(
-            "criterion_ids",
-            JsonSchema(
-                JsonType.ARRAY,
-                items=_ID,
-                max_items=MAX_PLAN_CRITERIA,
-            ),
-        ),
-        JsonProperty("capability", _CAPABILITY, required=False),
-    ),
-    max_properties=6,
-)
-_CRITERION = JsonSchema(
-    JsonType.OBJECT,
-    properties=(
-        JsonProperty("criterion_id", _ID),
-        JsonProperty("requirement", _TEXT),
-        JsonProperty("verification_kind", _VERIFICATION_KIND),
-    ),
-    max_properties=3,
 )
 _METADATA_TARGET = JsonSchema(
     JsonType.OBJECT,
@@ -242,131 +210,187 @@ _DOCUMENTATION_REQUEST = JsonSchema(
     ),
     max_properties=3,
 )
-_PLAN = JsonSchema(
-    JsonType.OBJECT,
-    properties=(
-        JsonProperty(
-            "schema_version",
-            JsonSchema(
-                JsonType.INTEGER,
-                minimum=PLAN_SCHEMA_VERSION,
-                maximum=PLAN_SCHEMA_VERSION,
-            ),
-        ),
-        JsonProperty("plan_id", _ID),
-        JsonProperty(
-            "revision",
-            JsonSchema(
-                JsonType.INTEGER,
-                minimum=1,
-                maximum=10_000,
-            ),
-        ),
-        JsonProperty("task_id", _ID),
-        JsonProperty("task_goal", _TASK_GOAL),
-        JsonProperty("rationale", _TEXT),
-        JsonProperty(
-            "change_class",
-            _enum_schema(tuple(item.value for item in PlanChangeClass)),
-        ),
-        JsonProperty(
-            "expected_mutation",
-            _enum_schema(tuple(item.value for item in ExpectedMutationClass)),
-        ),
-        JsonProperty(
-            "resources",
-            JsonSchema(
-                JsonType.ARRAY,
-                items=_RESOURCE,
-                max_items=MAX_PLAN_RESOURCES,
-            ),
-        ),
-        JsonProperty(
-            "implementation_steps",
-            JsonSchema(
-                JsonType.ARRAY,
-                items=_STEP,
-                max_items=MAX_PLAN_STEPS,
-            ),
-        ),
-        JsonProperty(
-            "required_capabilities",
-            JsonSchema(
-                JsonType.ARRAY,
-                items=_CAPABILITY,
-                max_items=len(CapabilityName),
-            ),
-        ),
-        JsonProperty("preconditions", _STRING_LIST),
-        JsonProperty("risks", _STRING_LIST),
-        JsonProperty("unknowns", _STRING_LIST),
-        JsonProperty(
-            "verification_steps",
-            JsonSchema(
-                JsonType.ARRAY,
-                items=_VERIFICATION,
-                max_items=MAX_PLAN_VERIFICATIONS,
-            ),
-        ),
-        JsonProperty(
-            "acceptance_criteria",
-            JsonSchema(
-                JsonType.ARRAY,
-                items=_CRITERION,
-                max_items=MAX_PLAN_CRITERIA,
-            ),
-        ),
-        JsonProperty(
-            "provenance_ids",
-            JsonSchema(
-                JsonType.ARRAY,
-                items=_ID,
-                max_items=MAX_PLAN_PROVENANCE_IDS,
-            ),
-        ),
-        JsonProperty(
-            "metadata_requests",
-            JsonSchema(
-                JsonType.ARRAY,
-                items=_METADATA_REQUEST,
-                max_items=1,
-            ),
-            required=False,
-        ),
-        JsonProperty(
-            "broad_change_justification",
-            _TEXT,
-            required=False,
-        ),
-    ),
-    max_properties=19,
-)
 
-PLANNER_OUTPUT_SCHEMA = JsonSchema(
-    JsonType.OBJECT,
-    properties=(
-        JsonProperty(
-            "decision",
-            _enum_schema(
-                (
-                    PlanningDecision.PLAN.value,
-                    PlanningDecision.NEEDS_HUMAN.value,
-                    PlanningDecision.UNSUPPORTED.value,
-                    _DOCUMENTATION_DECISION,
-                )
+
+def _verification_schema(verification_kind: JsonSchema) -> JsonSchema:
+    return JsonSchema(
+        JsonType.OBJECT,
+        properties=(
+            JsonProperty("verification_id", _ID),
+            JsonProperty("kind", verification_kind),
+            JsonProperty("summary", _TEXT),
+            JsonProperty(
+                "resource_ids",
+                JsonSchema(
+                    JsonType.ARRAY,
+                    items=_ID,
+                    max_items=MAX_PLAN_RESOURCES,
+                ),
+            ),
+            JsonProperty(
+                "criterion_ids",
+                JsonSchema(
+                    JsonType.ARRAY,
+                    items=_ID,
+                    max_items=MAX_PLAN_CRITERIA,
+                ),
+            ),
+            JsonProperty("capability", _CAPABILITY, required=False),
+        ),
+        max_properties=6,
+    )
+
+
+def _criterion_schema(verification_kind: JsonSchema) -> JsonSchema:
+    return JsonSchema(
+        JsonType.OBJECT,
+        properties=(
+            JsonProperty("criterion_id", _ID),
+            JsonProperty("requirement", _TEXT),
+            JsonProperty("verification_kind", verification_kind),
+        ),
+        max_properties=3,
+    )
+
+
+def _plan_schema(verification_kind: JsonSchema) -> JsonSchema:
+    verification = _verification_schema(verification_kind)
+    criterion = _criterion_schema(verification_kind)
+    return JsonSchema(
+        JsonType.OBJECT,
+        properties=(
+            JsonProperty(
+                "schema_version",
+                JsonSchema(
+                    JsonType.INTEGER,
+                    minimum=PLAN_SCHEMA_VERSION,
+                    maximum=PLAN_SCHEMA_VERSION,
+                ),
+            ),
+            JsonProperty("plan_id", _ID),
+            JsonProperty(
+                "revision",
+                JsonSchema(
+                    JsonType.INTEGER,
+                    minimum=1,
+                    maximum=10_000,
+                ),
+            ),
+            JsonProperty("task_id", _ID),
+            JsonProperty("task_goal", _TASK_GOAL),
+            JsonProperty("rationale", _TEXT),
+            JsonProperty(
+                "change_class",
+                _enum_schema(tuple(item.value for item in PlanChangeClass)),
+            ),
+            JsonProperty(
+                "expected_mutation",
+                _enum_schema(tuple(item.value for item in ExpectedMutationClass)),
+            ),
+            JsonProperty(
+                "resources",
+                JsonSchema(
+                    JsonType.ARRAY,
+                    items=_RESOURCE,
+                    max_items=MAX_PLAN_RESOURCES,
+                ),
+            ),
+            JsonProperty(
+                "implementation_steps",
+                JsonSchema(
+                    JsonType.ARRAY,
+                    items=_STEP,
+                    max_items=MAX_PLAN_STEPS,
+                ),
+            ),
+            JsonProperty(
+                "required_capabilities",
+                JsonSchema(
+                    JsonType.ARRAY,
+                    items=_CAPABILITY,
+                    max_items=len(CapabilityName),
+                ),
+            ),
+            JsonProperty("preconditions", _STRING_LIST),
+            JsonProperty("risks", _STRING_LIST),
+            JsonProperty("unknowns", _STRING_LIST),
+            JsonProperty(
+                "verification_steps",
+                JsonSchema(
+                    JsonType.ARRAY,
+                    items=verification,
+                    max_items=MAX_PLAN_VERIFICATIONS,
+                ),
+            ),
+            JsonProperty(
+                "acceptance_criteria",
+                JsonSchema(
+                    JsonType.ARRAY,
+                    items=criterion,
+                    max_items=MAX_PLAN_CRITERIA,
+                ),
+            ),
+            JsonProperty(
+                "provenance_ids",
+                JsonSchema(
+                    JsonType.ARRAY,
+                    items=_ID,
+                    max_items=MAX_PLAN_PROVENANCE_IDS,
+                ),
+            ),
+            JsonProperty(
+                "metadata_requests",
+                JsonSchema(
+                    JsonType.ARRAY,
+                    items=_METADATA_REQUEST,
+                    max_items=1,
+                ),
+                required=False,
+            ),
+            JsonProperty(
+                "broad_change_justification",
+                _TEXT,
+                required=False,
             ),
         ),
-        JsonProperty("reason", _TEXT),
-        JsonProperty("plan", _PLAN, required=False),
-        JsonProperty(
-            "documentation_request",
-            _DOCUMENTATION_REQUEST,
-            required=False,
+        max_properties=19,
+    )
+
+
+def _output_schema(plan: JsonSchema) -> JsonSchema:
+    return JsonSchema(
+        JsonType.OBJECT,
+        properties=(
+            JsonProperty(
+                "decision",
+                _enum_schema(
+                    (
+                        PlanningDecision.PLAN.value,
+                        PlanningDecision.NEEDS_HUMAN.value,
+                        PlanningDecision.UNSUPPORTED.value,
+                        _DOCUMENTATION_DECISION,
+                    )
+                ),
+            ),
+            JsonProperty("reason", _TEXT),
+            JsonProperty("plan", plan, required=False),
+            JsonProperty(
+                "documentation_request",
+                _DOCUMENTATION_REQUEST,
+                required=False,
+            ),
         ),
-    ),
-    max_properties=4,
-)
+        max_properties=4,
+    )
+
+
+PLANNER_OUTPUT_SCHEMA = _output_schema(_plan_schema(_MODEL_VERIFICATION_KIND))
+PLANNER_PARSE_SCHEMA = _output_schema(_plan_schema(_PARSE_VERIFICATION_KIND))
 
 
 def planner_output_schema() -> JsonSchema:
     return PLANNER_OUTPUT_SCHEMA
+
+
+def planner_parse_schema() -> JsonSchema:
+    return PLANNER_PARSE_SCHEMA
