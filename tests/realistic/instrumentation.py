@@ -20,6 +20,11 @@ _SAFE_STAGE_REASON_PREFIXES = (
     ("initial implementation patch is outside", "authoring-path-boundary"),
     ("source patch expected_sha256 is stale or fabricated", "authoring-sha-boundary"),
     ("required semantic capabilities are unavailable", "capability-unavailable"),
+    (
+        "code-only executor does not support implementation capabilities",
+        "executor-implementation-capability",
+    ),
+    ("code-only executor does not support extension source edits", "executor-extension-source"),
     ("code-only executor does not support", "executor-capability"),
     ("code-only executor requires", "executor-contract"),
     ("executor ", "executor-contract"),
