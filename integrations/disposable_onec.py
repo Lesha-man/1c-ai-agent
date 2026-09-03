@@ -498,17 +498,13 @@ class _CopyBudget:
         local_cancel: threading.Event,
     ) -> _CopyBudget:
         timeout_deadline = (
-            None
-            if controls.timeout_seconds is None
-            else monotonic() + controls.timeout_seconds
+            None if controls.timeout_seconds is None else monotonic() + controls.timeout_seconds
         )
         return cls(controls, timeout_deadline, local_cancel)
 
     def check(self) -> None:
         cancellation = self.controls.cancellation
-        if self.local_cancel.is_set() or (
-            cancellation is not None and cancellation.is_cancelled
-        ):
+        if self.local_cancel.is_set() or (cancellation is not None and cancellation.is_cancelled):
             raise asyncio.CancelledError("baseline clone copy was cancelled")
         if self.timeout_deadline is not None and monotonic() >= self.timeout_deadline:
             raise TimeoutError("baseline clone copy exhausted its operation timeout")

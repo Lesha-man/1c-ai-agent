@@ -74,9 +74,7 @@ def _ensure_repair_budget(
             state = replace(
                 state,
                 evidence=tuple(
-                    refreshed
-                    if evidence.evidence_id == item.evidence_id
-                    else evidence
+                    refreshed if evidence.evidence_id == item.evidence_id else evidence
                     for evidence in state.evidence
                     if evidence.source != _TIME_BUDGET_YIELD_SOURCE
                 ),

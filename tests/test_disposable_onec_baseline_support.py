@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import asyncio
 import shutil
+import threading
 from pathlib import Path
 
 import pytest
@@ -89,15 +91,16 @@ async def test_baseline_clone_forwards_operation_timeout_to_copy(
     baseline = _baseline(tmp_path)
     runner = _Runner()
     environment = DisposableOneCEnvironment(settings, runner=runner)
-    observed: list[float | None] = []
+    observed: list[tuple[float | None, bool]] = []
 
     def observed_copy(
         source: Path,
         destination: Path,
         *,
-        timeout_seconds: float | None = None,
+        controls: OperationControls,
+        local_cancel: threading.Event,
     ) -> None:
-        observed.append(timeout_seconds)
+        observed.append((controls.timeout_seconds, local_cancel.is_set()))
         shutil.copytree(source, destination, symlinks=False)
 
     monkeypatch.setattr(disposable_onec_module, "_copy_tree_fast", observed_copy)
@@ -108,7 +111,49 @@ async def test_baseline_clone_forwards_operation_timeout_to_copy(
     )
 
     assert created is True
-    assert observed == [17.5]
+    assert observed == [(17.5, False)]
+
+
+@pytest.mark.asyncio
+async def test_baseline_clone_cancellation_waits_for_copy_before_cleanup(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    settings = _settings(tmp_path)
+    baseline = _baseline(tmp_path)
+    environment = DisposableOneCEnvironment(settings, runner=_Runner())
+    entered = threading.Event()
+    stopped = threading.Event()
+
+    def blocking_copy(
+        source: Path,
+        destination: Path,
+        *,
+        controls: OperationControls,
+        local_cancel: threading.Event,
+    ) -> None:
+        del source, destination, controls
+        entered.set()
+        while not local_cancel.wait(0.01):
+            pass
+        stopped.set()
+        raise asyncio.CancelledError("copy cancelled")
+
+    monkeypatch.setattr(disposable_onec_module, "_copy_tree_fast", blocking_copy)
+    task = asyncio.create_task(
+        environment.clone_from_baseline(
+            baseline,
+            OperationControls(timeout_seconds=30),
+        )
+    )
+
+    assert await asyncio.to_thread(entered.wait, 1.0)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    assert stopped.is_set()
+    assert not settings.run_root.exists()
 
 
 @pytest.mark.asyncio

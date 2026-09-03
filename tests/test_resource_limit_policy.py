@@ -216,7 +216,10 @@ async def test_graceful_repair_time_limit_refreshes_durable_time_budget_on_resum
     assert yielded.state.status is TaskStatus.NEEDS_HUMAN
     assert refreshed.started_at == "2026-09-01T00:10:02Z"
     assert refreshed.started_epoch_seconds >= original.started_epoch_seconds
-    assert sum(item.source == "agent.orchestrator.repair-budget" for item in refreshed_state.evidence) == 1
+    assert (
+        sum(item.source == "agent.orchestrator.repair-budget" for item in refreshed_state.evidence)
+        == 1
+    )
     assert not any(
         item.source == "agent.orchestrator.repair-time-budget-yield"
         for item in refreshed_state.evidence
