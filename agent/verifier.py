@@ -46,6 +46,7 @@ from .state import (
 )
 
 _MAX_SUMMARY = 1800
+_UNKNOWN_ENTERPRISE_SCENARIO = "unknown Enterprise acceptance scenario"
 _NON_MUTATING_FAILURES = frozenset(
     {
         FailureKind.INVALID_INPUT,
@@ -132,12 +133,12 @@ class AcceptanceVerifier:
             raise TaskStateError("acceptance verification requires an attempt")
         assertions = assertions or {}
         form_intent = validate_form_plan(plan)
-        if form_intent is not None:
-            enterprise_scenario = managed_form_test_scenario_id(form_intent.request)
-        elif plan.change_class is PlanChangeClass.CODE_ONLY:
-            enterprise_scenario = CODE_ONLY_SMOKE_SCENARIO_ID
-        else:
-            enterprise_scenario = None
+        enterprise_scenario = (
+            None if form_intent is None else managed_form_test_scenario_id(form_intent.request)
+        )
+        code_only_smoke_fallback = (
+            form_intent is None and plan.change_class is PlanChangeClass.CODE_ONLY
+        )
 
         by_criterion: dict[str, list[VerificationStep]] = {}
         for step in plan.verification_steps:
@@ -178,6 +179,7 @@ class AcceptanceVerifier:
                             now=now,
                             assertion=assertions.get(step.verification_id),
                             enterprise_scenario=enterprise_scenario,
+                            code_only_smoke_fallback=code_only_smoke_fallback,
                             controls=controls,
                         )
                         step_cache[step.verification_id] = step_result
@@ -245,6 +247,7 @@ class AcceptanceVerifier:
         now: str,
         assertion: VerificationAssertion | None,
         enterprise_scenario: TestScenarioId | None,
+        code_only_smoke_fallback: bool,
         controls: OperationControls,
     ) -> tuple[CriterionVerificationResult, TaskState]:
         if step.kind in {VerificationKind.SOURCE, VerificationKind.STATIC}:
@@ -316,10 +319,17 @@ class AcceptanceVerifier:
             if not _capability_available(self._tools, CapabilityName.RUN_TEST):
                 return self._unsupported(state, step, criterion_id, criterion_revision, now)
             scenario = enterprise_scenario or TestScenarioId(step.verification_id)
+            test_result = await self._tools.run_test(scenario, controls)
+            if (
+                enterprise_scenario is None
+                and code_only_smoke_fallback
+                and _is_unknown_enterprise_scenario(test_result)
+            ):
+                scenario = CODE_ONLY_SMOKE_SCENARIO_ID
+                test_result = await self._tools.run_test(scenario, controls)
             expected_scope = OperationScope.partial(
                 (ResourceRef(ResourceKind.TEST_SCENARIO, scenario.value),)
             )
-            test_result = await self._tools.run_test(scenario, controls)
             return self._from_operation(
                 state,
                 step,
@@ -556,6 +566,18 @@ class AcceptanceVerifier:
 def _capability_available(tools: OneCTools, name: CapabilityName) -> bool:
     item = tools.capabilities().get(name)
     return item is not None and item.available
+
+
+def _is_unknown_enterprise_scenario(result: OperationResult[Any]) -> bool:
+    failure = result.failure
+    return (
+        result.operation is CapabilityName.RUN_TEST
+        and result.status is OperationStatus.FAILED
+        and failure is not None
+        and failure.kind is FailureKind.INVALID_INPUT
+        and failure.mutation_state is ToolMutationState.NOT_MUTATED
+        and failure.message == _UNKNOWN_ENTERPRISE_SCENARIO
+    )
 
 
 def _record_verification_operation(
