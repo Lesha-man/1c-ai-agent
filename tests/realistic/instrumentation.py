@@ -97,47 +97,52 @@ def _safe_stage_outcome(result: Any) -> str:
     return f"{decision}:{reason_class}:model-{failure_kind}"
 
 
-def _record_stage_result(
-    telemetry: DiscoveryTelemetry,
-    stage: str,
-    result: Any,
-    *,
-    task_id: str,
-) -> None:
-    outcome = _safe_stage_outcome(result)
+def _stage_outcomes(telemetry: DiscoveryTelemetry, stage: str) -> list[str]:
     if stage == "authoring":
-        telemetry.authoring_outcomes.append(outcome)
-    elif stage == "executor":
-        telemetry.executor_outcomes.append(outcome)
-    elif stage == "orchestrator":
-        telemetry.orchestrator_outcomes.append(outcome)
-    else:
-        raise ValueError("unsupported realistic diagnostic stage")
-    print(
-        f"Realistic stage result: task={task_id} stage={stage} outcome={outcome}",
-        flush=True,
-    )
+        return telemetry.authoring_outcomes
+    if stage == "executor":
+        return telemetry.executor_outcomes
+    if stage == "orchestrator":
+        return telemetry.orchestrator_outcomes
+    raise ValueError("unsupported realistic diagnostic stage")
 
 
-def _record_stage_exception(
+def _instrument_stage_method(
     telemetry: DiscoveryTelemetry,
+    owner: Any,
+    attribute: str,
     stage: str,
     *,
     task_id: str,
 ) -> None:
-    outcome = "raised:exception:model-none"
-    if stage == "authoring":
-        telemetry.authoring_outcomes.append(outcome)
-    elif stage == "executor":
-        telemetry.executor_outcomes.append(outcome)
-    elif stage == "orchestrator":
-        telemetry.orchestrator_outcomes.append(outcome)
-    else:
-        raise ValueError("unsupported realistic diagnostic stage")
-    print(
-        f"Realistic stage result: task={task_id} stage={stage} outcome={outcome}",
-        flush=True,
-    )
+    original = getattr(owner, attribute, None) if owner is not None else None
+    if not callable(original):
+        print(
+            f"Realistic stage instrumentation: task={task_id} stage={stage} unavailable",
+            flush=True,
+        )
+        return
+
+    async def observed(*args: Any, **kwargs: Any) -> Any:
+        try:
+            result = await original(*args, **kwargs)
+        except BaseException:
+            outcome = "raised:exception:model-none"
+            _stage_outcomes(telemetry, stage).append(outcome)
+            print(
+                f"Realistic stage result: task={task_id} stage={stage} outcome={outcome}",
+                flush=True,
+            )
+            raise
+        outcome = _safe_stage_outcome(result)
+        _stage_outcomes(telemetry, stage).append(outcome)
+        print(
+            f"Realistic stage result: task={task_id} stage={stage} outcome={outcome}",
+            flush=True,
+        )
+        return result
+
+    setattr(owner, attribute, observed)
 
 
 def instrument_realistic_discovery(session: LocalRuntimeSession) -> DiscoveryTelemetry:
@@ -171,47 +176,29 @@ def instrument_realistic_discovery(session: LocalRuntimeSession) -> DiscoveryTel
     cast(Any, planner).plan = observed_plan
 
     authoring = getattr(session.runner, "_authoring", None)
-    original_author = getattr(authoring, "author", None)
     orchestrator = getattr(session.runner, "_orchestrator", None)
-    original_orchestrator = getattr(orchestrator, "run", None)
     executor = getattr(orchestrator, "_executor", None)
-    original_executor = getattr(executor, "execute", None)
-    if not all(
-        callable(item)
-        for item in (original_author, original_executor, original_orchestrator)
-    ):
-        raise TypeError("realistic benchmark session does not expose executable agent stages")
-
-    async def observed_author(*args: Any, **kwargs: Any) -> Any:
-        try:
-            result = await original_author(*args, **kwargs)
-        except BaseException:
-            _record_stage_exception(telemetry, "authoring", task_id=task_id)
-            raise
-        _record_stage_result(telemetry, "authoring", result, task_id=task_id)
-        return result
-
-    async def observed_executor(*args: Any, **kwargs: Any) -> Any:
-        try:
-            result = await original_executor(*args, **kwargs)
-        except BaseException:
-            _record_stage_exception(telemetry, "executor", task_id=task_id)
-            raise
-        _record_stage_result(telemetry, "executor", result, task_id=task_id)
-        return result
-
-    async def observed_orchestrator(*args: Any, **kwargs: Any) -> Any:
-        try:
-            result = await original_orchestrator(*args, **kwargs)
-        except BaseException:
-            _record_stage_exception(telemetry, "orchestrator", task_id=task_id)
-            raise
-        _record_stage_result(telemetry, "orchestrator", result, task_id=task_id)
-        return result
-
-    cast(Any, authoring).author = observed_author
-    cast(Any, executor).execute = observed_executor
-    cast(Any, orchestrator).run = observed_orchestrator
+    _instrument_stage_method(
+        telemetry,
+        authoring,
+        "author",
+        "authoring",
+        task_id=task_id,
+    )
+    _instrument_stage_method(
+        telemetry,
+        executor,
+        "execute",
+        "executor",
+        task_id=task_id,
+    )
+    _instrument_stage_method(
+        telemetry,
+        orchestrator,
+        "run",
+        "orchestrator",
+        task_id=task_id,
+    )
     return telemetry
 
 

@@ -111,3 +111,41 @@ async def test_realistic_instrumentation_records_authoring_executor_and_orchestr
     assert "stage=executor" in output
     assert "stage=orchestrator" in output
     assert "hidden detail" not in output
+
+
+@pytest.mark.asyncio
+async def test_realistic_stage_instrumentation_never_blocks_missing_private_executor(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    class Planner:
+        async def plan(self, *_args: Any, **_kwargs: Any) -> Any:
+            raise AssertionError("planner is not exercised by this diagnostic regression")
+
+    class Authoring:
+        async def author(self, *_args: Any, **_kwargs: Any) -> Any:
+            return _result("succeeded", "authoring completed")
+
+    class Orchestrator:
+        async def run(self, *_args: Any, **_kwargs: Any) -> Any:
+            return _result("blocked", "attempt budget exhausted")
+
+    authoring = Authoring()
+    orchestrator = Orchestrator()
+    session = SimpleNamespace(
+        task_id="realistic-stage-missing-executor",
+        runner=SimpleNamespace(
+            _planner=Planner(),
+            _authoring=authoring,
+            _orchestrator=orchestrator,
+        ),
+    )
+
+    telemetry = instrument_realistic_discovery(cast(Any, session))
+    await cast(Any, authoring).author()
+    await cast(Any, orchestrator).run()
+
+    assert telemetry.authoring_outcomes == ["succeeded:other-78401dcbee54:model-none"]
+    assert telemetry.executor_outcomes == []
+    assert telemetry.orchestrator_outcomes == ["blocked:attempt-budget:model-none"]
+    output = capsys.readouterr().out
+    assert "stage=executor unavailable" in output
