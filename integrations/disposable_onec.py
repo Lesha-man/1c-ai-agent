@@ -7,9 +7,12 @@ import os
 import shutil
 import stat
 import subprocess
+import threading
 from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
+from time import monotonic, sleep
 from typing import Protocol
 from uuid import uuid4
 
@@ -31,6 +34,7 @@ _READY_MARKER = ".onec-ai-ready"
 _READY_LEGACY_VALUE = "onec-ai-disposable-test-ready-v1\n"
 _READY_PREFIX = "onec-ai-disposable-test-ready-v2:"
 _REPARSE_POINT = 0x400
+_COPY_CHUNK_BYTES = 8 * 1024 * 1024
 
 
 class DisposableOneCError(RuntimeError):
@@ -188,14 +192,28 @@ class DisposableOneCEnvironment:
             raise DisposableOneCError("trusted baseline 1Cv8.1CD must be a real file")
 
         self.settings.evidence_root.mkdir(parents=True, exist_ok=True)
+        copy_cancel = threading.Event()
         try:
             run.mkdir()
             (run / _MARKER).write_text(_MARKER_VALUE, encoding="ascii")
-            _copy_tree_fast(
-                baseline,
-                self.infobase_path,
-                timeout_seconds=controls.timeout_seconds,
+            copy_task = asyncio.create_task(
+                asyncio.to_thread(
+                    _copy_tree_fast,
+                    baseline,
+                    self.infobase_path,
+                    controls=controls,
+                    local_cancel=copy_cancel,
+                )
             )
+            try:
+                await asyncio.shield(copy_task)
+            except asyncio.CancelledError:
+                copy_cancel.set()
+                try:
+                    await asyncio.shield(copy_task)
+                except (asyncio.CancelledError, OSError, TimeoutError):
+                    pass
+                raise
             copied = self.infobase_path / "1Cv8.1CD"
             if not copied.is_file() or copied.is_symlink():
                 raise DisposableOneCError("baseline clone did not materialize 1Cv8.1CD")
@@ -467,17 +485,59 @@ class DisposableOneCEnvironment:
         shutil.rmtree(run)
 
 
+@dataclass(frozen=True, slots=True)
+class _CopyBudget:
+    controls: OperationControls
+    timeout_deadline: float | None
+    local_cancel: threading.Event
+
+    @classmethod
+    def start(
+        cls,
+        controls: OperationControls,
+        local_cancel: threading.Event,
+    ) -> _CopyBudget:
+        timeout_deadline = (
+            None
+            if controls.timeout_seconds is None
+            else monotonic() + controls.timeout_seconds
+        )
+        return cls(controls, timeout_deadline, local_cancel)
+
+    def check(self) -> None:
+        cancellation = self.controls.cancellation
+        if self.local_cancel.is_set() or (
+            cancellation is not None and cancellation.is_cancelled
+        ):
+            raise asyncio.CancelledError("baseline clone copy was cancelled")
+        if self.timeout_deadline is not None and monotonic() >= self.timeout_deadline:
+            raise TimeoutError("baseline clone copy exhausted its operation timeout")
+        deadline = self.controls.deadline
+        if deadline is not None and datetime.now(deadline.tzinfo) >= deadline:
+            raise TimeoutError("baseline clone copy exhausted its operation deadline")
+
+
 def _copy_tree_fast(
     source: Path,
     destination: Path,
     *,
-    timeout_seconds: float | None = None,
+    controls: OperationControls,
+    local_cancel: threading.Event,
 ) -> None:
+    budget = _CopyBudget.start(controls, local_cancel)
+    budget.check()
     robocopy = shutil.which("robocopy") if os.name == "nt" else None
     if robocopy is None:
-        shutil.copytree(source, destination, symlinks=False)
+        shutil.copytree(
+            source,
+            destination,
+            symlinks=False,
+            copy_function=lambda src, dst: _copy_file_cooperative(src, dst, budget),
+        )
+        budget.check()
         return
-    completed = subprocess.run(
+
+    process = subprocess.Popen(
         (
             robocopy,
             str(source),
@@ -494,13 +554,41 @@ def _copy_tree_fast(
             "/NJS",
             "/NP",
         ),
-        capture_output=True,
-        text=True,
-        check=False,
-        timeout=timeout_seconds,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
     )
-    if completed.returncode > 7:
-        raise OSError(f"robocopy failed with exit code {completed.returncode}")
+    try:
+        while True:
+            budget.check()
+            returncode = process.poll()
+            if returncode is not None:
+                break
+            sleep(0.05)
+    except BaseException:
+        if process.poll() is None:
+            process.terminate()
+            try:
+                process.wait(timeout=2.0)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait(timeout=2.0)
+        raise
+    if returncode > 7:
+        raise OSError(f"robocopy failed with exit code {returncode}")
+
+
+def _copy_file_cooperative(source: str, destination: str, budget: _CopyBudget) -> str:
+    budget.check()
+    with open(source, "rb") as incoming, open(destination, "wb") as outgoing:
+        while True:
+            budget.check()
+            chunk = incoming.read(_COPY_CHUNK_BYTES)
+            if not chunk:
+                break
+            outgoing.write(chunk)
+    shutil.copystat(source, destination)
+    budget.check()
+    return destination
 
 
 def _validate_tree_without_links(root: Path) -> None:
