@@ -188,7 +188,7 @@ def _plan(
     path: str = "CommonModules/Calculation/Ext/Module.bsl",
     enterprise: bool = True,
 ) -> dict[str, object]:
-    verification = "enterprise" if enterprise else "static"
+    verification = "enterprise" if enterprise else "designer"
     verification_cap = "run_test" if enterprise else "check_configuration"
     return {
         "decision": "plan",
