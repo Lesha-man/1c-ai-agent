@@ -30,6 +30,7 @@ _GIT_SHA = re.compile(r"^[0-9a-f]{40}$")
 _CATALOG_ROOT = re.compile(r"^Catalogs/(?P<name>[^/]+)\.xml$")
 _CODE_ROOTS = ("agent", "tools", "integrations", "tests", "scripts")
 _TRUSTED_POLICY_DIR = ".trusted-policy"
+_TASK_WALL_BUDGET_PREFIX = "realistic task end-to-end wall-time budget exhausted"
 _SAFE_FAILURE_PREFIXES = (
     ("attempt budget exhausted", "attempt-budget"),
     ("repair loop time budget exhausted", "repair-time-budget"),
@@ -44,6 +45,7 @@ _SAFE_FAILURE_PREFIXES = (
     ("independent test object dump is unavailable", "independent-dump-unavailable"),
     ("task test infobase is unavailable", "independent-test-unavailable"),
     ("independent verifier failed", "independent-verifier-failed"),
+    (_TASK_WALL_BUDGET_PREFIX, "task-wall-budget"),
     ("task wall-time budget exhausted", "task-wall-budget"),
     ("owned cleanup failed", "cleanup-failed"),
     ("product final report failed", "final-report-failed"),
@@ -365,11 +367,20 @@ def _failure_reason_class(reason: str) -> str:
 def _print_failure_diagnostics(base_record: Any) -> None:
     reasons = tuple(str(item) for item in getattr(base_record, "failure_reasons", ()))
     classes = tuple(dict.fromkeys(_failure_reason_class(item) for item in reasons))
+    snapshot_unavailable = any(
+        item.strip().casefold().startswith(
+            _TASK_WALL_BUDGET_PREFIX + " before workspace snapshot"
+        )
+        for item in reasons
+    )
+    if snapshot_unavailable:
+        classes = tuple(item for item in classes if item != "source-files-missing")
     category = str(getattr(base_record, "failure_category", "unknown"))
     print(
         "Luna canary diagnostics: "
         f"failure_category={category} failure_reason_count={len(reasons)} "
-        f"reason_classes={','.join(classes) if classes else 'none'}",
+        f"reason_classes={','.join(classes) if classes else 'none'} "
+        f"snapshot_available={str(not snapshot_unavailable).lower()}",
         flush=True,
     )
 
@@ -505,6 +516,9 @@ async def _run(args: argparse.Namespace) -> int:
         f"loads={base_record.load_operations} checks={base_record.designer_operations} "
         f"updates={base_record.database_update_operations} "
         f"enterprise={base_record.enterprise_operations} "
+        f"load_seconds={base_record.load_seconds:.3f} "
+        f"check_seconds={base_record.designer_seconds:.3f} "
+        f"enterprise_seconds={base_record.enterprise_seconds:.3f} "
         f"cleanup={str(cleaned).lower()} source_clean={str(source_clean).lower()} "
         f"wall_seconds={base_record.wall_seconds:.3f}",
         flush=True,
