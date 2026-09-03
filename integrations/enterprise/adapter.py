@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import os
 from collections.abc import Callable
+from dataclasses import replace
 from pathlib import Path
+from time import perf_counter
 from typing import cast
 
 from tools.onec import (
@@ -123,15 +125,28 @@ class EnterpriseAcceptanceAdapter(EnterpriseSurface):
         if controls.cancellation is not None and controls.cancellation.is_cancelled:
             return cancelled(scope, 0.0, "Enterprise acceptance cancelled before execution")
 
+        started = perf_counter()
         preparation = await self.prepare_runtime(controls)
-        result = (
-            preparation
-            if preparation is not None
-            else await self._backend.run(
-                selected,
-                effective_controls(controls, selected.timeout_seconds),
-            )
-        )
+        preparation_seconds = max(0.0, perf_counter() - started)
+        if preparation is not None:
+            result = preparation
+        else:
+            remaining_controls = _remaining_controls(controls, preparation_seconds)
+            if remaining_controls is None:
+                result = EnterpriseBackendResult(
+                    EnterpriseOutcome.TIMEOUT,
+                    preparation_seconds,
+                    "Enterprise runtime preparation exhausted the operation time bound",
+                )
+            else:
+                scenario_result = await self._backend.run(
+                    selected,
+                    effective_controls(remaining_controls, selected.timeout_seconds),
+                )
+                result = replace(
+                    scenario_result,
+                    duration_seconds=preparation_seconds + scenario_result.duration_seconds,
+                )
         invalid = validate_backend_result(selected, result)
         if invalid is not None:
             return self._invalid_backend_result(selected, result, scope, invalid)
@@ -288,3 +303,19 @@ class EnterpriseAcceptanceAdapter(EnterpriseSurface):
             duration=result.duration_seconds,
             diagnostics=diagnostics,
         )
+
+
+def _remaining_controls(
+    controls: OperationControls,
+    elapsed_seconds: float,
+) -> OperationControls | None:
+    if controls.timeout_seconds is None:
+        return controls
+    remaining = controls.timeout_seconds - max(0.0, elapsed_seconds)
+    if remaining <= 0:
+        return None
+    return OperationControls(
+        timeout_seconds=remaining,
+        deadline=controls.deadline,
+        cancellation=controls.cancellation,
+    )
