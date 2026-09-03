@@ -18,22 +18,7 @@ from tests.test_acceptance_retry import (
     _success_test,
 )
 from tools.acceptance_scenarios import CODE_ONLY_SMOKE_SCENARIO_ID
-from tools.onec import (
-    CapabilityName,
-    FailureKind,
-    MutationState,
-    OneCTools,
-    OperationControls,
-    OperationFailure,
-    OperationResult,
-    OperationScope,
-    OperationStatus,
-    ResourceKind,
-    ResourceRef,
-    Retryability,
-    TestObservation,
-    TestScenarioId,
-)
+from tools.onec import OneCTools, OperationControls, OperationResult, TestObservation, TestScenarioId
 from tools.workspace import Workspace
 
 
@@ -53,7 +38,7 @@ def _state_for_plan(plan: Plan) -> TaskState:
 
 
 @pytest.mark.asyncio
-async def test_code_only_verifier_falls_back_only_after_unknown_model_scenario() -> None:
+async def test_code_only_verifier_uses_repository_owned_smoke_directly() -> None:
     _, base = _enterprise_state_and_plan()
     enterprise = base.verification_steps[-1]
     invented = TestScenarioId("model-invented-scenario")
@@ -80,23 +65,7 @@ async def test_code_only_verifier_falls_back_only_after_unknown_model_scenario()
             del controls
             self.calls.append("run_test")
             self.scenarios.append(scenario)
-            if scenario == CODE_ONLY_SMOKE_SCENARIO_ID:
-                return _success_test()
-            scope = OperationScope.partial(
-                (ResourceRef(ResourceKind.TEST_SCENARIO, scenario.value),)
-            )
-            return OperationResult(
-                operation=CapabilityName.RUN_TEST,
-                status=OperationStatus.FAILED,
-                duration_seconds=0.0,
-                scope=scope,
-                failure=OperationFailure(
-                    FailureKind.INVALID_INPUT,
-                    "unknown Enterprise acceptance scenario",
-                    Retryability.NEVER,
-                    MutationState.NOT_MUTATED,
-                ),
-            )
+            return _success_test(scenario.value)
 
     tools = RecordingTools()
     execution = await CodeExecutor(cast(OneCTools, tools), cast(Workspace, workspace)).execute(
@@ -113,11 +82,11 @@ async def test_code_only_verifier_falls_back_only_after_unknown_model_scenario()
     )
 
     assert report.completed
-    assert tools.scenarios == [invented, CODE_ONLY_SMOKE_SCENARIO_ID]
+    assert tools.scenarios == [CODE_ONLY_SMOKE_SCENARIO_ID]
 
 
 @pytest.mark.asyncio
-async def test_code_only_verifier_preserves_registered_model_scenario() -> None:
+async def test_code_only_verifier_does_not_treat_verification_id_as_scenario_registry() -> None:
     _, base = _enterprise_state_and_plan()
     enterprise = base.verification_steps[-1]
     registered = TestScenarioId("registered-code-scenario")
@@ -136,7 +105,7 @@ async def test_code_only_verifier_preserves_registered_model_scenario() -> None:
             super().__init__(
                 workspace,
                 [_success_check(), _success_check()],
-                [_success_test(registered.value)],
+                [_success_test(CODE_ONLY_SMOKE_SCENARIO_ID.value)],
             )
             self.scenarios: list[TestScenarioId] = []
 
@@ -163,4 +132,4 @@ async def test_code_only_verifier_preserves_registered_model_scenario() -> None:
     )
 
     assert report.completed
-    assert tools.scenarios == [registered]
+    assert tools.scenarios == [CODE_ONLY_SMOKE_SCENARIO_ID]
