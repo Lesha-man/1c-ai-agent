@@ -84,7 +84,11 @@ def parse_planning_output(
         follow_up_evidence=follow_up_evidence,
         metadata_manifest=metadata_manifest,
     )
-    validate_plan_semantics(plan, capability_effects)
+    validate_plan_semantics(
+        plan,
+        capability_effects,
+        allow_required_source_static=False,
+    )
     validate_form_plan(plan)
 
     if ambiguous:
