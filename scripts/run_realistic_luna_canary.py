@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import hashlib
 import os
 import re
 import shutil
@@ -29,6 +30,25 @@ _GIT_SHA = re.compile(r"^[0-9a-f]{40}$")
 _CATALOG_ROOT = re.compile(r"^Catalogs/(?P<name>[^/]+)\.xml$")
 _CODE_ROOTS = ("agent", "tools", "integrations", "tests", "scripts")
 _TRUSTED_POLICY_DIR = ".trusted-policy"
+_SAFE_FAILURE_PREFIXES = (
+    ("attempt budget exhausted", "attempt-budget"),
+    ("repair loop time budget exhausted", "repair-time-budget"),
+    ("repair model-turn budget exhausted", "repair-model-budget"),
+    ("verification-only rerun budget exhausted", "verification-rerun-budget"),
+    ("runtime cycle budget exhausted", "runtime-cycle-budget"),
+    ("source differs from private oracle", "source-oracle-mismatch"),
+    ("source files missing", "source-files-missing"),
+    ("unexpected source files", "unexpected-source-files"),
+    ("independent test object differs from private oracle", "test-oracle-mismatch"),
+    ("independent test object dump failed", "independent-dump-failed"),
+    ("independent test object dump is unavailable", "independent-dump-unavailable"),
+    ("task test infobase is unavailable", "independent-test-unavailable"),
+    ("independent verifier failed", "independent-verifier-failed"),
+    ("task wall-time budget exhausted", "task-wall-budget"),
+    ("owned cleanup failed", "cleanup-failed"),
+    ("product final report failed", "final-report-failed"),
+    ("product plan report", "plan-report-failed"),
+)
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -334,6 +354,26 @@ def _localized_code_execution_passes(record: Any, *, write_text_confirmed: int) 
     )
 
 
+def _failure_reason_class(reason: str) -> str:
+    lowered = reason.strip().casefold()
+    for prefix, category in _SAFE_FAILURE_PREFIXES:
+        if lowered.startswith(prefix):
+            return category
+    return "other-" + hashlib.sha256(reason.encode("utf-8", errors="replace")).hexdigest()[:12]
+
+
+def _print_failure_diagnostics(base_record: Any) -> None:
+    reasons = tuple(str(item) for item in getattr(base_record, "failure_reasons", ()))
+    classes = tuple(dict.fromkeys(_failure_reason_class(item) for item in reasons))
+    category = str(getattr(base_record, "failure_category", "unknown"))
+    print(
+        "Luna canary diagnostics: "
+        f"failure_category={category} failure_reason_count={len(reasons)} "
+        f"reason_classes={','.join(classes) if classes else 'none'}",
+        flush=True,
+    )
+
+
 async def _run(args: argparse.Namespace) -> int:
     sys.dont_write_bytecode = True
 
@@ -469,6 +509,8 @@ async def _run(args: argparse.Namespace) -> int:
         f"wall_seconds={base_record.wall_seconds:.3f}",
         flush=True,
     )
+    if not base_record.verified_pass:
+        _print_failure_diagnostics(base_record)
 
     succeeded = (
         base_record.verified_pass
