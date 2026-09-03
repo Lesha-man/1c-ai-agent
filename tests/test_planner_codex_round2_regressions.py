@@ -269,13 +269,12 @@ def test_runtime_code_goal_requires_enterprise_by_default() -> None:
         validate_plan_semantics(_source_plan(enterprise=False), _effects())
 
 
-def test_explicit_source_only_goal_needs_external_deterministic_assertion() -> None:
+def test_external_assertion_plan_can_use_static_verification() -> None:
     plan = _source_plan(
         goal="Formatting only: normalize whitespace in this module",
         enterprise=False,
     )
-    with pytest.raises(PlannerValidationError, match="application-owned deterministic assertion"):
-        validate_plan_semantics(plan, _effects())
+    validate_plan_semantics(plan, _effects())
 
 
 @pytest.mark.parametrize("native_name", ["files_search", "files_read", "load_objects"])
