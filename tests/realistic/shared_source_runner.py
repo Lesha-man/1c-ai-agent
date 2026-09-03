@@ -197,7 +197,9 @@ def _cleanup_shared_session(session: LocalRuntimeSession, seed: _SeedMutation) -
     try:
         session.workspace.rollback_task()
         baseline = session.store.load_manifest().baseline
-        quick_match = getattr(session.workspace, "quick_snapshot_matches", lambda _value: None)(baseline)
+        quick_match = getattr(session.workspace, "quick_snapshot_matches", lambda _value: None)(
+            baseline
+        )
         if quick_match is not True:
             ok = False
     except Exception:  # noqa: BLE001
@@ -583,7 +585,9 @@ async def _execute_task_session(
         current: dict[str, str] = {}
         workspace_snapshot_error = f"{legacy._TASK_BUDGET_REASON} before workspace snapshot"
     else:
-        current, workspace_snapshot_error = legacy._snapshot_workspace(workspace_root, content_paths)
+        current, workspace_snapshot_error = legacy._snapshot_workspace(
+            workspace_root, content_paths
+        )
     exact = legacy._compare_snapshots(pristine, current)
 
     if deadline.exhausted():
@@ -608,9 +612,7 @@ async def _execute_task_session(
             _phase_completed(task_id, "independent-verification", started)
         except TimeoutError:
             independent_passed = False
-            independent_reason = (
-                f"{legacy._TASK_BUDGET_REASON} during independent verification"
-            )
+            independent_reason = f"{legacy._TASK_BUDGET_REASON} during independent verification"
         except Exception as exc:  # noqa: BLE001
             independent_passed = False
             independent_reason = f"independent verifier failed: {type(exc).__name__}"
@@ -625,7 +627,9 @@ async def _execute_task_session(
         protection_error = f"protected repository changed during task: {type(exc).__name__}"
     verification_seconds = max(0.0, perf_counter() - verification_started)
 
-    product_completed = result.state.status is legacy.TaskStatus.COMPLETED and not result.runtime_blocked
+    product_completed = (
+        result.state.status is legacy.TaskStatus.COMPLETED and not result.runtime_blocked
+    )
     logical_verified = (
         product_completed
         and exact.exact
