@@ -812,7 +812,16 @@ def _plan_cites_initial_resource_evidence(
     if not isinstance(decoded, dict):
         return False
     plan = decoded.get("plan")
-    if not isinstance(plan, dict):
+    if not isinstance(plan, dict) or plan.get("change_class") != PlanChangeClass.CODE_ONLY.value:
+        return False
+    criteria = plan.get("acceptance_criteria")
+    if not isinstance(criteria, list):
+        return False
+    if any(
+        isinstance(criterion, dict)
+        and criterion.get("verification_kind") == "enterprise"
+        for criterion in criteria
+    ):
         return False
     resources = plan.get("resources")
     if not isinstance(resources, list):
