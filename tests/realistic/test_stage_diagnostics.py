@@ -55,6 +55,25 @@ def test_realistic_stage_outcome_classifies_pre_write_capability_block() -> None
     assert "hidden detail" not in outcome
 
 
+def test_realistic_stage_outcome_splits_executor_capability_boundaries() -> None:
+    implementation = _safe_stage_outcome(
+        _result(
+            "blocked",
+            "code-only executor does not support implementation capabilities: read_text",
+        )
+    )
+    extension = _safe_stage_outcome(
+        _result(
+            "blocked",
+            "code-only executor does not support extension source edits",
+        )
+    )
+
+    assert implementation == "blocked:executor-implementation-capability:model-none"
+    assert extension == "blocked:executor-extension-source:model-none"
+    assert "read_text" not in implementation
+
+
 @pytest.mark.asyncio
 async def test_realistic_instrumentation_records_authoring_executor_and_orchestrator(
     capsys: pytest.CaptureFixture[str],
