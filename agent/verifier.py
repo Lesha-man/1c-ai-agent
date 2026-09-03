@@ -7,6 +7,7 @@ from dataclasses import dataclass, replace
 from enum import StrEnum
 from typing import Any
 
+from tools.acceptance_scenarios import CODE_ONLY_SMOKE_SCENARIO_ID
 from tools.forms import managed_form_test_scenario_id
 from tools.onec import (
     DEFAULT_CONTROLS,
@@ -25,7 +26,7 @@ from tools.onec import (
 from tools.onec import MutationState as ToolMutationState
 
 from ._executor_validate import validate_plan_identity
-from ._planner_types import Plan, VerificationStep
+from ._planner_types import Plan, PlanChangeClass, VerificationStep
 from .form_intent import validate_form_plan
 from .state import (
     MAX_EVIDENCE_SUMMARY_CHARS,
@@ -131,9 +132,12 @@ class AcceptanceVerifier:
             raise TaskStateError("acceptance verification requires an attempt")
         assertions = assertions or {}
         form_intent = validate_form_plan(plan)
-        enterprise_scenario = (
-            None if form_intent is None else managed_form_test_scenario_id(form_intent.request)
-        )
+        if form_intent is not None:
+            enterprise_scenario = managed_form_test_scenario_id(form_intent.request)
+        elif plan.change_class is PlanChangeClass.CODE_ONLY:
+            enterprise_scenario = CODE_ONLY_SMOKE_SCENARIO_ID
+        else:
+            enterprise_scenario = None
 
         by_criterion: dict[str, list[VerificationStep]] = {}
         for step in plan.verification_steps:
