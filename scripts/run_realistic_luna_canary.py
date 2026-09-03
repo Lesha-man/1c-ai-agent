@@ -303,6 +303,18 @@ def _select_luna_task(tasks: tuple[dict[str, Any], ...]) -> dict[str, Any]:
     return task
 
 
+def _localized_code_execution_passes(record: Any) -> bool:
+    """Require the real code-only execution chain without metadata-only round trips."""
+
+    return (
+        int(getattr(record, "load_operations", 0)) >= 1
+        and int(getattr(record, "enterprise_operations", 0)) >= 1
+        and int(getattr(record, "dump_operations", 0)) == 0
+        and int(getattr(record, "database_update_operations", 0)) == 0
+        and int(getattr(record, "full_configuration_round_trips", 0)) == 0
+    )
+
+
 async def _run(args: argparse.Namespace) -> int:
     sys.dont_write_bytecode = True
 
@@ -428,6 +440,7 @@ async def _run(args: argparse.Namespace) -> int:
         f"provider_confirmed={confirmed} dumps={base_record.dump_operations} "
         f"loads={base_record.load_operations} checks={base_record.designer_operations} "
         f"updates={base_record.database_update_operations} "
+        f"enterprise={base_record.enterprise_operations} "
         f"cleanup={str(cleaned).lower()} source_clean={str(source_clean).lower()} "
         f"wall_seconds={base_record.wall_seconds:.3f}",
         flush=True,
@@ -439,10 +452,7 @@ async def _run(args: argparse.Namespace) -> int:
         and 1 <= dispatched <= CANARY_MAX_MODEL_TURNS
         and confirmed == dispatched
         and ledger.prevented_calls == 0
-        and base_record.dump_operations >= 1
-        and base_record.load_operations >= 1
-        and base_record.designer_operations >= 1
-        and base_record.database_update_operations >= 1
+        and _localized_code_execution_passes(base_record)
         and cleaned
         and source_clean
         and commit == args.product_commit.strip().casefold()

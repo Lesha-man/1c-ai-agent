@@ -25,6 +25,7 @@ from scripts.run_realistic_luna_canary import (
     CANARY_OUTPUT_ALLOWANCE_PER_CALL,
     CANARY_REASONING_EFFORT,
     CANARY_TASK_SECONDS,
+    _localized_code_execution_passes,
     _provider_result_is_confirmed,
     _select_catalog,
     _select_luna_task,
@@ -112,6 +113,29 @@ def test_luna_canary_is_a_cheaper_task_on_the_terra_task_pack() -> None:
     assert selected_terms
     assert selected_terms[0] == CANARY_MARKER
     assert not discovery_engine._supports_exact_metadata_attribute_anchor(request)
+
+
+def test_luna_canary_requires_code_execution_not_metadata_round_trips() -> None:
+    valid = SimpleNamespace(
+        load_operations=1,
+        enterprise_operations=1,
+        dump_operations=0,
+        database_update_operations=0,
+        full_configuration_round_trips=0,
+    )
+    assert _localized_code_execution_passes(valid)
+    assert not _localized_code_execution_passes(
+        SimpleNamespace(**{**vars(valid), "load_operations": 0})
+    )
+    assert not _localized_code_execution_passes(
+        SimpleNamespace(**{**vars(valid), "enterprise_operations": 0})
+    )
+    assert not _localized_code_execution_passes(
+        SimpleNamespace(**{**vars(valid), "dump_operations": 1})
+    )
+    assert not _localized_code_execution_passes(
+        SimpleNamespace(**{**vars(valid), "database_update_operations": 1})
+    )
 
 
 def test_luna_canary_keeps_simple_catalog_selector_only_for_native_probe(tmp_path: Path) -> None:
@@ -293,9 +317,13 @@ def test_luna_canary_trailblazes_terra_pre_model_path() -> None:
         "store=True",
         "_relocate_trusted_policy_checkout()",
         "_restore_trusted_policy_checkout(relocation)",
+        "_localized_code_execution_passes(base_record)",
+        "base_record.enterprise_operations",
     ):
         assert required in script
 
+    assert "base_record.dump_operations >= 1" not in script
+    assert "base_record.database_update_operations >= 1" not in script
     assert "warm_realistic_source_search(args.source_checkout, cf_sha256)" in terra_script
     assert "run_realistic_benchmark(" in terra_script
     assert "github.event.pull_request.number == 68" in smoke

@@ -64,7 +64,8 @@ async def test_initial_authoring_returns_hash_bound_authorized_edit_from_compact
 
     assert result.decision is InitialAuthoringDecision.SUCCEEDED
     assert result.edits[0].path == PATH
-    assert result.edits[0].expected_sha256 == hashlib.sha256(ORIGINAL).hexdigest()
+    expected_sha256 = hashlib.sha256(ORIGINAL).hexdigest()
+    assert result.edits[0].expected_sha256 == expected_sha256
     assert result.edits[0].content == UPDATED
     request = model.received_requests[0]
     state_segment = next(
@@ -74,7 +75,7 @@ async def test_initial_authoring_returns_hash_bound_authorized_edit_from_compact
     assert payload["authorized_sources"] == [
         {
             "path": PATH.value,
-            "sha256": hashlib.sha256(ORIGINAL).hexdigest(),
+            "sha256": expected_sha256,
             "content": ORIGINAL.decode("utf-8"),
         }
     ]
@@ -86,6 +87,12 @@ async def test_initial_authoring_returns_hash_bound_authorized_edit_from_compact
     patch_item = cast(dict[str, object], patches["items"])
     patch_properties = cast(dict[str, object], patch_item["properties"])
     assert "content" not in patch_properties
+    path_schema = cast(dict[str, object], patch_properties["path"])
+    sha_schema = cast(dict[str, object], patch_properties["expected_sha256"])
+    assert path_schema["enum"] == [PATH.value]
+    assert sha_schema["enum"] == [expected_sha256]
+    assert sha_schema["minLength"] == 64
+    assert sha_schema["maxLength"] == 64
     operations = cast(dict[str, object], patch_properties["operations"])
     assert operations["maxItems"] == 12
     assert request.budget.max_structured_output_chars == 65_536

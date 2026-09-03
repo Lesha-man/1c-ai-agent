@@ -22,12 +22,14 @@ from tools.model import (
 )
 from tools.onec import SourcePath
 from tools.source_patch import (
+    MAX_OLD_FRAGMENT_CHARS,
+    MAX_PATCH_OPERATIONS,
+    MAX_REPLACEMENT_CHARS,
     MAX_SOURCE_PATCHES,
     SourcePatch,
     SourcePatchError,
     materialize_source_patch,
     parse_source_patch,
-    source_patch_schema,
 )
 from tools.workspace import Workspace, WorkspaceError, WorkspacePath
 
@@ -108,16 +110,18 @@ class InitialEditAuthor:
                         (
                             "Return the smallest exact-fragment patches for the validated plan. "
                             "Patch only the supplied authorized BSL paths and bind each patch to "
-                            "the supplied current expected_sha256. Every old_fragment must normally "
-                            "be an exact, non-empty, unique fragment of that current source. The "
-                            'only exception is old_fragment="" as the sole operation when the '
-                            "supplied current source is empty; use that SHA-bound form only to "
-                            "initialize that empty authorized file. Preserve unrelated code and "
-                            "formatting by returning only localized operations, not complete "
-                            "replacement files. For insertion into non-empty source, replace a "
-                            "unique anchor with that same anchor plus the inserted text. Do not "
-                            "invent files, paths, verification results, tool results, or "
-                            "capabilities. Return at least one material non-noop patch."
+                            "the supplied current expected_sha256. The output schema allowlists "
+                            "those exact current paths and SHA-256 values; copy them literally. "
+                            "Every old_fragment must normally be an exact, non-empty, unique "
+                            "fragment of that current source. The only exception is "
+                            'old_fragment="" as the sole operation when the supplied current '
+                            "source is empty; use that SHA-bound form only to initialize that "
+                            "empty authorized file. Preserve unrelated code and formatting by "
+                            "returning only localized operations, not complete replacement files. "
+                            "For insertion into non-empty source, replace a unique anchor with "
+                            "that same anchor plus the inserted text. Do not invent files, paths, "
+                            "verification results, tool results, or capabilities. Return at least "
+                            "one material non-noop patch."
                         ),
                     ),
                     ContextSegment(
@@ -133,7 +137,7 @@ class InitialEditAuthor:
                         provenance="durable task goal",
                     ),
                 ),
-                output_schema=_patches_schema(),
+                output_schema=_patches_schema(sources),
                 budget=ContextBudget(
                     max_total_chars=64_000,
                     max_segment_chars=50_000,
@@ -353,7 +357,53 @@ def _materialize_patches(
     return tuple(edits)
 
 
-def _patches_schema() -> JsonSchema:
+def _patches_schema(sources: tuple[_CurrentSource, ...]) -> JsonSchema:
+    allowed_paths = tuple(dict.fromkeys(item.path.value for item in sources))
+    allowed_sha256 = tuple(dict.fromkeys(item.sha256 for item in sources))
+    operation = JsonSchema(
+        JsonType.OBJECT,
+        properties=(
+            JsonProperty(
+                "old_fragment",
+                JsonSchema(JsonType.STRING, max_length=MAX_OLD_FRAGMENT_CHARS),
+            ),
+            JsonProperty(
+                "replacement",
+                JsonSchema(JsonType.STRING, max_length=MAX_REPLACEMENT_CHARS),
+            ),
+        ),
+    )
+    patch = JsonSchema(
+        JsonType.OBJECT,
+        properties=(
+            JsonProperty(
+                "path",
+                JsonSchema(
+                    JsonType.STRING,
+                    enum_values=allowed_paths,
+                    min_length=1,
+                    max_length=1024,
+                ),
+            ),
+            JsonProperty(
+                "expected_sha256",
+                JsonSchema(
+                    JsonType.STRING,
+                    enum_values=allowed_sha256,
+                    min_length=64,
+                    max_length=64,
+                ),
+            ),
+            JsonProperty(
+                "operations",
+                JsonSchema(
+                    JsonType.ARRAY,
+                    items=operation,
+                    max_items=MAX_PATCH_OPERATIONS,
+                ),
+            ),
+        ),
+    )
     return JsonSchema(
         JsonType.OBJECT,
         properties=(
@@ -361,7 +411,7 @@ def _patches_schema() -> JsonSchema:
                 "patches",
                 JsonSchema(
                     JsonType.ARRAY,
-                    items=source_patch_schema(),
+                    items=patch,
                     max_items=MAX_SOURCE_PATCHES,
                 ),
             ),
