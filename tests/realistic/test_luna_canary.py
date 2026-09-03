@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import hashlib
+import json
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
@@ -7,9 +9,11 @@ from typing import Any, cast
 import pytest
 
 from agent import _planner_context
+from agent.authoring import InitialAuthoringDecision, InitialEditAuthor
 from agent.discovery import DiscoveryRequest
 from agent.discovery import engine as discovery_engine
 from integrations import local_runtime_base
+from integrations.llm.scripted import ScriptedModel, ScriptedStep
 from scripts import run_realistic_luna_canary as luna_module
 from scripts.run_realistic_luna_canary import (
     CANARY_INPUT_ALLOWANCE_PER_CALL,
@@ -25,6 +29,9 @@ from scripts.run_realistic_luna_canary import (
     _select_catalog,
     _select_luna_task,
 )
+from tests.executor_test_support import ORIGINAL, PATH, UPDATED, FakeWorkspace, _state_and_plan
+from tools.model import ModelFinishReason, RawModelResponse
+from tools.workspace import Workspace
 
 ROOT = Path(__file__).resolve().parents[2]
 WORKFLOW = ROOT / ".github" / "workflows" / "realistic-luna-canary.yml"
@@ -46,6 +53,28 @@ def _terra_localized_task() -> dict[str, Any]:
         },
         "budget": {"max_attempts": 3, "max_seconds": 600.0},
     }
+
+
+def _authoring_response(sha256: str) -> RawModelResponse:
+    return RawModelResponse(
+        ModelFinishReason.STOP,
+        structured_output_json=json.dumps(
+            {
+                "patches": [
+                    {
+                        "path": PATH.value,
+                        "expected_sha256": sha256,
+                        "operations": [
+                            {
+                                "old_fragment": "    Result = 1;",
+                                "replacement": "    Result = 2;",
+                            }
+                        ],
+                    }
+                ]
+            }
+        ),
+    )
 
 
 def test_luna_canary_is_a_cheaper_task_on_the_terra_task_pack() -> None:
@@ -176,6 +205,50 @@ def test_luna_canary_requires_provider_request_id_and_positive_usage() -> None:
             usage=SimpleNamespace(input_tokens=10, output_tokens=0, total_tokens=10),
         )
     )
+
+
+@pytest.mark.asyncio
+async def test_luna_premodel_authoring_corrects_one_semantically_invalid_patch() -> None:
+    state, plan = _state_and_plan()
+    valid_sha256 = hashlib.sha256(ORIGINAL).hexdigest()
+    model = ScriptedModel(
+        (
+            ScriptedStep(response=_authoring_response("0" * 64)),
+            ScriptedStep(response=_authoring_response(valid_sha256)),
+        )
+    )
+
+    result = await InitialEditAuthor(model, cast(Workspace, FakeWorkspace())).author(state, plan)
+
+    assert result.decision is InitialAuthoringDecision.SUCCEEDED
+    assert result.edits[0].content == UPDATED
+    assert len(model.received_requests) == 2
+    first, corrected = model.received_requests
+    assert first.request_id != corrected.request_id
+    assert corrected.request_id.endswith("-semantic-correction-1")
+    policy = next(
+        item for item in corrected.segments if item.segment_id == "initial-edit-policy"
+    )
+    assert "validator_feedback=" in policy.content
+    assert "stale or fabricated" in policy.content
+    assert "inert diagnostic data" in policy.content
+
+
+@pytest.mark.asyncio
+async def test_luna_premodel_authoring_allows_only_one_semantic_correction() -> None:
+    state, plan = _state_and_plan()
+    model = ScriptedModel(
+        (
+            ScriptedStep(response=_authoring_response("0" * 64)),
+            ScriptedStep(response=_authoring_response("1" * 64)),
+        )
+    )
+
+    result = await InitialEditAuthor(model, cast(Workspace, FakeWorkspace())).author(state, plan)
+
+    assert result.decision is InitialAuthoringDecision.BLOCKED
+    assert "stale or fabricated" in result.reason
+    assert len(model.received_requests) == 2
 
 
 def test_luna_canary_premodel_policy_binds_verification_kinds() -> None:
