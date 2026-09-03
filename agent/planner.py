@@ -569,6 +569,7 @@ class Planner:
                     and turn < self._budget.max_model_turns
                     and (
                         any(item.resource_refs for item in follow_up)
+                        or _plan_cites_initial_resource_evidence(payload, initial_evidence_ids)
                         or _direct_metadata_repair_has_initial_resource_evidence(
                             payload,
                             discovery,
@@ -796,6 +797,38 @@ def _with_semantic_validation_feedback(request: ModelRequest, reason: str) -> Mo
         for segment in request.segments
     )
     return replace(request, segments=segments)
+
+
+def _plan_cites_initial_resource_evidence(
+    payload: str,
+    initial_evidence_ids: frozenset[str],
+) -> bool:
+    if not initial_evidence_ids:
+        return False
+    try:
+        decoded = json.loads(payload)
+    except json.JSONDecodeError:
+        return False
+    if not isinstance(decoded, dict):
+        return False
+    plan = decoded.get("plan")
+    if not isinstance(plan, dict):
+        return False
+    resources = plan.get("resources")
+    if not isinstance(resources, list):
+        return False
+    for resource in resources:
+        if not isinstance(resource, dict):
+            continue
+        evidence_ids = resource.get("evidence_ids")
+        if not isinstance(evidence_ids, list):
+            continue
+        if any(
+            isinstance(evidence_id, str) and evidence_id in initial_evidence_ids
+            for evidence_id in evidence_ids
+        ):
+            return True
+    return False
 
 
 def _direct_metadata_repair_has_initial_resource_evidence(
