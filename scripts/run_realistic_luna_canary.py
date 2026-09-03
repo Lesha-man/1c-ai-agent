@@ -541,7 +541,7 @@ def _load_prepared_inputs(
     except (UnicodeError, json.JSONDecodeError) as exc:
         raise RuntimeError("Luna prepared state is invalid JSON") from exc
     if not isinstance(payload, dict):
-        raise RuntimeError("Luna prepared state must be an object")
+        raise TypeError("Luna prepared state must be an object")
     if (
         payload.get("schema_version") != _PREPARED_SCHEMA_VERSION
         or payload.get("product_commit") != commit
@@ -554,7 +554,7 @@ def _load_prepared_inputs(
     content_paths_raw = payload.get("content_paths")
     pristine_raw = payload.get("pristine")
     if not isinstance(task_raw, dict):
-        raise RuntimeError("Luna prepared task is invalid")
+        raise TypeError("Luna prepared task is invalid")
     if (
         not isinstance(content_paths_raw, list)
         or len(content_paths_raw) < 5

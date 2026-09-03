@@ -32,7 +32,7 @@ def test_luna_canary_selects_localized_task_from_terra_pack_and_forces_code_sear
             "before": 'Сообщить("Простой текст");',
             "after": 'Сообщить("Простой текст [BenchmarkBroken]");',
         },
-        "budget": {"max_attempts": 3, "max_seconds": 600.0},
+        "budget": {"max_attempts": 3, "max_seconds": 840.0},
     }
     terra_metadata = {
         "task_id": "rt-05-metadata",
@@ -41,7 +41,7 @@ def test_luna_canary_selects_localized_task_from_terra_pack_and_forces_code_sear
         "target_path": "Catalogs/Test.xml",
         "allowed_paths": ["Catalogs/Test.xml"],
         "mutation": {"before": "A", "after": "B"},
-        "budget": {"max_attempts": 3, "max_seconds": 600.0},
+        "budget": {"max_attempts": 3, "max_seconds": 840.0},
     }
 
     task = cast(
@@ -56,7 +56,7 @@ def test_luna_canary_selects_localized_task_from_terra_pack_and_forces_code_sear
     assert task["task_id"] == "realistic-luna-localized-canary"
     assert task["target_path"] == terra_localized["target_path"]
     assert task["allowed_paths"] == terra_localized["allowed_paths"]
-    assert task["budget"] == {"max_attempts": 1, "max_seconds": 600.0}
+    assert task["budget"] == {"max_attempts": 1, "max_seconds": 840.0}
     assert "[BenchmarkLunaBroken]" in cast(dict[str, str], task["mutation"])["after"]
     assert "[BenchmarkBroken]" in cast(dict[str, str], terra_localized["mutation"])["after"]
     assert selected_terms

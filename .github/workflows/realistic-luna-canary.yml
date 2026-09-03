@@ -78,6 +78,7 @@ jobs:
               ".\tests\test_onec_mcp_fast_initial_index.py",
               ".\tests\test_openai_schema_projection.py",
               ".\tests\realistic\test_luna_canary.py",
+              ".\tests\realistic\test_luna_canary_path.py",
               ".\tests\realistic\test_native_dump_probe.py",
               ".\tests\realistic\test_private_tasks.py"
           )
@@ -95,6 +96,7 @@ jobs:
               .\tests\test_onec_mcp_fast_initial_index.py `
               .\tests\test_openai_schema_projection.py `
               .\tests\realistic\test_luna_canary.py `
+              .\tests\realistic\test_luna_canary_path.py `
               .\tests\realistic\test_native_dump_probe.py `
               .\tests\realistic\test_private_tasks.py -q
           if ($LASTEXITCODE -ne 0) { throw "Luna canary pre-model test gate failed." }
