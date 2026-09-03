@@ -57,7 +57,11 @@ _CAPABILITY = _enum_schema(
     max_length=128,
 )
 _VERIFICATION_KIND = _enum_schema(
-    tuple(item.value for item in VerificationKind if item is not VerificationKind.CUSTOM)
+    (
+        VerificationKind.DESIGNER.value,
+        VerificationKind.DATABASE.value,
+        VerificationKind.ENTERPRISE.value,
+    )
 )
 _STRING_LIST = JsonSchema(
     JsonType.ARRAY,
