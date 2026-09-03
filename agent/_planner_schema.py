@@ -92,7 +92,7 @@ _STEP = JsonSchema(
         JsonProperty("step_id", _ID),
         JsonProperty(
             "kind",
-            _enum_schema(tuple(item.value for item in PlanStepKind)),
+            _enum_schema((PlanStepKind.IMPLEMENTATION.value,)),
         ),
         JsonProperty("summary", _TEXT),
         JsonProperty(
