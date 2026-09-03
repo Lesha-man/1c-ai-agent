@@ -69,8 +69,7 @@ def _multi_source_state_and_plan() -> tuple[TaskState, Plan]:
         for step in plan.implementation_steps
     )
     verification_steps = tuple(
-        replace(step, resource_ids=("source", "source-other"))
-        for step in plan.verification_steps
+        replace(step, resource_ids=("source", "source-other")) for step in plan.verification_steps
     )
     return state, replace(
         plan,
