@@ -115,10 +115,38 @@ async def test_initial_metadata_repair_requires_visible_resource_evidence() -> N
 
 
 @pytest.mark.asyncio
-async def test_direct_code_semantic_failure_does_not_use_metadata_repair_path() -> None:
+async def test_direct_code_semantic_failure_gets_initial_evidence_repair_turn() -> None:
     state = _state()
     tools, _ = _tools()
-    model = ScriptedModel((ScriptedStep(response=_response(_plan(state, enterprise=False))),))
+    model = ScriptedModel(
+        (
+            ScriptedStep(response=_response(_plan(state, enterprise=False))),
+            ScriptedStep(response=_response(_plan(state, enterprise=True))),
+        )
+    )
+
+    result = await Planner(model, tools).plan(state, _bundle(state), now=NOW)
+
+    assert result.decision is PlanningDecision.PLAN
+    assert result.state.status is TaskStatus.EXECUTING
+    assert result.model_turns == 2
+    assert result.follow_up_calls == 0
+    assert len(model.received_requests) == 2
+    policy = next(
+        segment
+        for segment in model.received_requests[1].segments
+        if segment.segment_id == "planner-policy"
+    )
+    assert "semantic validator feedback" in policy.content
+    assert "Enterprise" in policy.content
+
+
+@pytest.mark.asyncio
+async def test_direct_code_semantic_repair_requires_cited_initial_evidence() -> None:
+    state = _state()
+    tools, _ = _tools()
+    invalid = _plan(state, evidence="unknown-evidence", enterprise=False)
+    model = ScriptedModel((ScriptedStep(response=_response(invalid)),))
 
     result = await Planner(model, tools).plan(state, _bundle(state), now=NOW)
 
@@ -126,3 +154,4 @@ async def test_direct_code_semantic_failure_does_not_use_metadata_repair_path() 
     assert result.state.status is TaskStatus.BLOCKED
     assert result.model_turns == 1
     assert len(model.received_requests) == 1
+    assert "unknown evidence" in result.reason
