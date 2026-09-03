@@ -569,7 +569,7 @@ class Planner:
                     and turn < self._budget.max_model_turns
                     and (
                         any(item.resource_refs for item in follow_up)
-                        or _direct_metadata_repair_has_initial_resource_evidence(
+                        or _direct_initial_repair_has_resource_evidence(
                             payload,
                             discovery,
                             self._budget,
@@ -798,7 +798,7 @@ def _with_semantic_validation_feedback(request: ModelRequest, reason: str) -> Mo
     return replace(request, segments=segments)
 
 
-def _direct_metadata_repair_has_initial_resource_evidence(
+def _direct_initial_repair_has_resource_evidence(
     payload: str,
     discovery: DiscoveryBundle,
     budget: PlannerBudget,
@@ -812,13 +812,42 @@ def _direct_metadata_repair_has_initial_resource_evidence(
     plan = decoded.get("plan")
     if not isinstance(plan, dict):
         return False
-    if plan.get("change_class") != PlanChangeClass.METADATA.value:
+    resources = plan.get("resources")
+    if not isinstance(resources, list):
+        return False
+
+    change_class = plan.get("change_class")
+    if change_class == PlanChangeClass.CODE_ONLY.value:
+        visible_sources = {
+            (snippet.snippet_id, snippet.source_path.value)
+            for snippet in discovery.snippets[: budget.max_initial_evidence_segments]
+            if snippet.source_path is not None
+        }
+        mutating_sources: list[dict[str, object]] = []
+        for resource in resources:
+            if not isinstance(resource, dict) or resource.get("mutating") is not True:
+                continue
+            if resource.get("kind") != PlannedResourceKind.SOURCE_PATH.value:
+                return False
+            mutating_sources.append(resource)
+        if not mutating_sources:
+            return False
+        for resource in mutating_sources:
+            reference = resource.get("reference")
+            evidence_ids = resource.get("evidence_ids")
+            if not isinstance(reference, str) or not isinstance(evidence_ids, list):
+                return False
+            if not any(
+                isinstance(evidence_id, str) and (evidence_id, reference) in visible_sources
+                for evidence_id in evidence_ids
+            ):
+                return False
+        return True
+
+    if change_class != PlanChangeClass.METADATA.value:
         return False
     metadata_requests = plan.get("metadata_requests")
     if not isinstance(metadata_requests, list) or len(metadata_requests) != 1:
-        return False
-    resources = plan.get("resources")
-    if not isinstance(resources, list):
         return False
     if not any(
         isinstance(resource, dict)
