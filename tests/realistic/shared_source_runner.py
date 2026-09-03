@@ -498,6 +498,26 @@ async def _prepare_task_environment(
         )
     deadline.require_remaining("seed UpdateDBCfg")
 
+    enterprise = session.enterprise
+    if enterprise is None:
+        raise RealisticTaskPackError("Enterprise acceptance adapter is unavailable")
+    started = _phase_started(task_id, "enterprise-runtime-preparation")
+    enterprise_controls = deadline.operation_controls(
+        base_controls,
+        "Enterprise runtime preparation",
+    )
+    prepared = await enterprise.prepare_runtime(enterprise_controls)
+    _phase_completed(task_id, "enterprise-runtime-preparation", started)
+    if prepared is not None:
+        if deadline.exhausted():
+            raise RealisticTaskPackError(
+                f"{legacy._TASK_BUDGET_REASON} during Enterprise runtime preparation"
+            )
+        raise RealisticTaskPackError(
+            "Enterprise runtime preparation failed " f"({prepared.outcome.value})"
+        )
+    deadline.require_remaining("Enterprise runtime preparation")
+
 
 async def _execute_task_session(
     task: Mapping[str, Any],
