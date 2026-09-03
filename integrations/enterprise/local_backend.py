@@ -74,6 +74,30 @@ class LocalCc1cWebTestBackend:
             return "repository Enterprise web-test bootstrap script is unavailable"
         return None
 
+    async def prepare_runtime(
+        self,
+        controls: OperationControls,
+    ) -> EnterpriseBackendResult | None:
+        """Prepare pinned run-owned web-test dependencies under the caller operation budget."""
+
+        if not isinstance(controls, OperationControls):
+            raise TypeError("Enterprise runtime preparation controls must be OperationControls")
+        started = perf_counter()
+        unavailable = self.availability_reason()
+        if unavailable is not None:
+            return EnterpriseBackendResult(EnterpriseOutcome.UNAVAILABLE, 0.0, unavailable)
+        if controls.cancellation is not None and controls.cancellation.is_cancelled:
+            return EnterpriseBackendResult(
+                EnterpriseOutcome.CANCELLED,
+                0.0,
+                "Enterprise runtime preparation cancelled before execution",
+            )
+        async with self._lock:
+            unavailable = self.availability_reason()
+            if unavailable is not None:
+                return EnterpriseBackendResult(EnterpriseOutcome.UNAVAILABLE, 0.0, unavailable)
+            return await self._ensure_prepared(controls, started)
+
     async def run(
         self,
         scenario: AcceptanceScenario,

@@ -90,9 +90,7 @@ def _safe_stage_outcome(result: Any) -> str:
     reason_class = _safe_stage_reason(getattr(result, "reason", None))
     failure = getattr(result, "model_failure", None)
     failure_kind = (
-        _safe_stage_token(getattr(failure, "kind", None))
-        if failure is not None
-        else "none"
+        _safe_stage_token(getattr(failure, "kind", None)) if failure is not None else "none"
     )
     return f"{decision}:{reason_class}:model-{failure_kind}"
 
