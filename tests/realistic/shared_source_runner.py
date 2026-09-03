@@ -13,14 +13,36 @@ from typing import Any, cast
 from agent.change_policy import ChangeMode
 from integrations.local_runtime import LocalRuntimeSession, create_new_local_session
 from integrations.local_runtime_config import LocalRuntimeConfig
-from integrations.onec_cli import OneCCliAdapter, OneCCliSettings, configuration_check_profile_for_source_origin
-from tests.golden.paid_budget import PaidBudgetLedger, PaidModelBudget, activate_paid_budget
+from integrations.onec_cli import (
+    OneCCliAdapter,
+    OneCCliSettings,
+    configuration_check_profile_for_source_origin,
+)
+from tests.golden.paid_budget import (
+    PaidBudgetLedger,
+    PaidModelBudget,
+    activate_paid_budget,
+)
 from tests.golden.protection import ProtectedRepositorySnapshot
-from tools.onec import CapabilityName, ConfigurationTarget, OperationScope, OperationStatus, ResourceRef, SourcePath
+from tools.onec import (
+    CapabilityName,
+    ConfigurationTarget,
+    OperationScope,
+    OperationStatus,
+    ResourceRef,
+    SourcePath,
+)
 
 from . import runner as legacy
 from .instrumentation import DiscoveryTelemetry, instrument_realistic_discovery
-from .private_tasks import PrivateSourceIndex, RealisticTaskPackError, compare_snapshot, derive_tasks, prepare_source, snapshot_tree
+from .private_tasks import (
+    PrivateSourceIndex,
+    RealisticTaskPackError,
+    compare_snapshot,
+    derive_tasks,
+    prepare_source,
+    snapshot_tree,
+)
 from .verification import configuration_target, verify_task_infobase
 
 
@@ -514,7 +536,7 @@ async def _prepare_task_environment(
                 f"{legacy._TASK_BUDGET_REASON} during Enterprise runtime preparation"
             )
         raise RealisticTaskPackError(
-            "Enterprise runtime preparation failed " f"({prepared.outcome.value})"
+            f"Enterprise runtime preparation failed ({prepared.outcome.value})"
         )
     deadline.require_remaining("Enterprise runtime preparation")
 
