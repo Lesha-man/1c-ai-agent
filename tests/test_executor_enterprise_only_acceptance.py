@@ -33,12 +33,8 @@ async def test_code_executor_keeps_designer_check_for_enterprise_only_plan() -> 
     )
     plan = replace(
         base_plan,
-        task_goal=(
-            "When the user runs the flow, the changed module preserves expected behavior"
-        ),
-        rationale=(
-            "Apply the bounded source edit, load it, and verify the user-visible behavior."
-        ),
+        task_goal=("When the user runs the flow, the changed module preserves expected behavior"),
+        rationale=("Apply the bounded source edit, load it, and verify the user-visible behavior."),
         required_capabilities=(
             CapabilityName.WRITE_TEXT,
             CapabilityName.LOAD_CHANGES,
