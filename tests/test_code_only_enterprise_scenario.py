@@ -18,7 +18,13 @@ from tests.test_acceptance_retry import (
     _success_test,
 )
 from tools.acceptance_scenarios import CODE_ONLY_SMOKE_SCENARIO_ID
-from tools.onec import OneCTools, OperationControls, OperationResult, TestObservation, TestScenarioId
+from tools.onec import (
+    OneCTools,
+    OperationControls,
+    OperationResult,
+    TestObservation,
+    TestScenarioId,
+)
 from tools.workspace import Workspace
 
 
