@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from typing import cast
 
 import pytest
 
@@ -81,6 +82,48 @@ async def test_resource_bound_semantic_failure_gets_one_repair_turn() -> None:
     allowed_ids = {item["evidence_id"] for item in evidence_contract["allowed_evidence"]}
     assert "followup-call-1" in allowed_ids
     assert all("validation-feedback" not in evidence_id for evidence_id in allowed_ids)
+
+
+@pytest.mark.asyncio
+async def test_code_only_executor_incompatible_capability_gets_one_repair_turn() -> None:
+    state = _state()
+    tools, raw = _tools()
+    invalid = _plan(state)
+    invalid_plan = cast(dict[str, object], invalid["plan"])
+    invalid_steps = cast(list[dict[str, object]], invalid_plan["implementation_steps"])
+    invalid_steps.insert(
+        0,
+        {
+            "step_id": "read-before-edit",
+            "kind": "implementation",
+            "summary": "Read the already discovered source again before editing.",
+            "resource_ids": ["r1"],
+            "capabilities": [CapabilityName.READ_TEXT.value],
+            "depends_on": [],
+            "mutates": False,
+        },
+    )
+    model = ScriptedModel(
+        (
+            ScriptedStep(response=_response(invalid)),
+            ScriptedStep(response=_response(_plan(state))),
+        )
+    )
+
+    result = await Planner(model, tools).plan(state, _bundle(state), now=NOW)
+
+    assert result.decision is PlanningDecision.PLAN
+    assert result.state.status is TaskStatus.EXECUTING
+    assert result.model_turns == 2
+    assert result.follow_up_calls == 0
+    assert raw.mutations == []
+    repair_request = model.received_requests[1]
+    policy = next(
+        segment for segment in repair_request.segments if segment.segment_id == "planner-policy"
+    )
+    assert "semantic validator feedback" in policy.content
+    assert "code-only implementation steps may use only write_text and load_changes" in policy.content
+    assert "read_text" in policy.content
 
 
 @pytest.mark.asyncio
