@@ -818,8 +818,7 @@ def _plan_cites_initial_resource_evidence(
     if not isinstance(criteria, list):
         return False
     if any(
-        isinstance(criterion, dict)
-        and criterion.get("verification_kind") == "enterprise"
+        isinstance(criterion, dict) and criterion.get("verification_kind") == "enterprise"
         for criterion in criteria
     ):
         return False
