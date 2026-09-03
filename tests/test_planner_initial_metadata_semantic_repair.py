@@ -14,7 +14,7 @@ from integrations.llm import ScriptedModel, ScriptedStep
 from tests import test_metadata_planner as metadata_planner
 from tests.test_planner import NOW, _bundle, _plan, _response, _state, _tools
 from tools.metadata import MetadataTools
-from tools.onec import OneCTools
+from tools.onec import CapabilityName, OneCTools
 
 
 @pytest.mark.asyncio
@@ -64,19 +64,13 @@ async def test_initial_metadata_evidence_gets_one_semantic_repair_turn() -> None
 
 
 @pytest.mark.asyncio
-async def test_metadata_capability_set_can_be_repaired_from_initial_evidence() -> None:
+async def test_metadata_capability_summary_is_derived_from_executable_steps() -> None:
     state = metadata_planner._state()
-    invalid = deepcopy(metadata_planner._payload(state))
-    plan = cast(dict[str, object], invalid["plan"])
+    payload = deepcopy(metadata_planner._payload(state))
+    plan = cast(dict[str, object], payload["plan"])
     required = cast(list[str], plan["required_capabilities"])
     required.remove("update_database")
-    corrected = metadata_planner._payload(state)
-    model = ScriptedModel(
-        (
-            ScriptedStep(response=_response(invalid)),
-            ScriptedStep(response=_response(corrected)),
-        )
-    )
+    model = ScriptedModel((ScriptedStep(response=_response(payload)),))
 
     result = await Planner(
         model,
@@ -86,20 +80,16 @@ async def test_metadata_capability_set_can_be_repaired_from_initial_evidence() -
 
     assert result.decision is PlanningDecision.PLAN
     assert result.state.status is TaskStatus.EXECUTING
-    assert result.model_turns == 2
+    assert result.model_turns == 1
     assert result.follow_up_calls == 0
-    assert len(model.received_requests) == 2
-
-    policy = next(
-        segment
-        for segment in model.received_requests[1].segments
-        if segment.segment_id == "planner-policy"
+    assert len(model.received_requests) == 1
+    assert result.plan is not None
+    assert result.plan.required_capabilities == (
+        CapabilityName.DUMP_OBJECTS,
+        CapabilityName.LOAD_CHANGES,
+        CapabilityName.CHECK_CONFIGURATION,
+        CapabilityName.UPDATE_DATABASE,
     )
-    assert (
-        "required_capabilities must exactly match capabilities used by plan steps" in policy.content
-    )
-    assert "required_capabilities must contain exactly dump_objects" in policy.content
-    assert "update_database, with no extras or omissions" in policy.content
 
 
 @pytest.mark.asyncio

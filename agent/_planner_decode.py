@@ -135,11 +135,11 @@ def _derived_required_capabilities(
             seen.add(capability)
             result.append(capability)
     for verification in verification_steps:
-        capability = verification.capability
-        if capability is None or capability in seen:
+        verification_capability = verification.capability
+        if verification_capability is None or verification_capability in seen:
             continue
-        seen.add(capability)
-        result.append(capability)
+        seen.add(verification_capability)
+        result.append(verification_capability)
     return tuple(result)
 
 
