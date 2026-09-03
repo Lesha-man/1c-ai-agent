@@ -98,6 +98,8 @@ def test_private_source_derives_five_distinct_task_families(tmp_path: Path) -> N
         "rt-05-metadata",
         "rt-06-ambiguous",
     ]
+    assert {task["budget"]["max_attempts"] for task in tasks} == {3}
+    assert {task["budget"]["max_seconds"] for task in tasks} == {840.0}
     metadata = next(task for task in tasks if task["family"] == "metadata")
     assert "<Name>" not in metadata["mutation"]["before"]
     assert "BenchmarkBroken" in metadata["mutation"]["after"]

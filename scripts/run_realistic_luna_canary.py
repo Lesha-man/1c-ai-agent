@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import hashlib
+import json
 import os
 import re
 import shutil
@@ -14,7 +15,7 @@ from typing import Any, cast
 
 CANARY_MODEL = "gpt-5.6-luna"
 CANARY_REASONING_EFFORT = "low"
-CANARY_TASK_SECONDS = 600.0
+CANARY_TASK_SECONDS = 840.0
 CANARY_MAX_MODEL_TURNS = 5
 CANARY_MAX_INPUT_TOKENS = 1_250_000
 CANARY_MAX_OUTPUT_TOKENS = 80_000
@@ -26,6 +27,9 @@ CANARY_TASK_ID = "realistic-luna-localized-canary"
 ROOT = Path(__file__).resolve().parents[1]
 _SOURCE_PROFILE_ENV = "ONEC_REALISTIC_SOURCE_PROFILE"
 _SOURCE_CF_SHA256_ENV = "ONEC_REALISTIC_CF_SHA256"
+_PREPARED_SHA256_ENV = "LUNA_CANARY_TASK_PREPARED_SHA256"
+_PREPARED_SCHEMA_VERSION = 1
+_MAX_PREPARED_BYTES = 16 * 1024 * 1024
 _GIT_SHA = re.compile(r"^[0-9a-f]{40}$")
 _CATALOG_ROOT = re.compile(r"^Catalogs/(?P<name>[^/]+)\.xml$")
 _CODE_ROOTS = ("agent", "tools", "integrations", "tests", "scripts")
@@ -65,6 +69,9 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--baseline-infobase", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--product-commit", required=True)
+    preparation = parser.add_mutually_exclusive_group()
+    preparation.add_argument("--prepare-output", type=Path)
+    preparation.add_argument("--prepared-input", type=Path)
     return parser
 
 
@@ -151,6 +158,39 @@ def _restore_trusted_policy_checkout(relocation: tuple[Path, Path] | None) -> No
         raise RuntimeError("trusted Luna policy checkout reappeared before restoration")
     destination.rename(source)
     print("Luna trusted policy isolation: state=restored", flush=True)
+
+
+def _run_owned_prepared_path(path: Path, *, must_exist: bool) -> Path:
+    run_root_raw = os.environ.get("LUNA_CANARY_ROOT", "").strip()
+    runner_temp_raw = os.environ.get("RUNNER_TEMP", "").strip()
+    if not run_root_raw or not runner_temp_raw:
+        raise RuntimeError("Luna prepared state requires run-owned temp roots")
+    run_root = Path(run_root_raw).resolve(strict=True)
+    runner_temp = Path(runner_temp_raw).resolve(strict=True)
+    try:
+        run_root.relative_to(runner_temp)
+    except ValueError as exc:
+        raise RuntimeError("Luna canary root is outside runner temp") from exc
+
+    target = path.resolve(strict=must_exist)
+    try:
+        target.relative_to(run_root)
+    except ValueError as exc:
+        raise RuntimeError("Luna prepared state is outside the canary root") from exc
+    if target == run_root:
+        raise RuntimeError("Luna prepared state must be a file below the canary root")
+    if must_exist:
+        if target.is_symlink() or not target.is_file():
+            raise RuntimeError("Luna prepared state is not a real file")
+    else:
+        if target.exists() or target.is_symlink():
+            raise RuntimeError("refusing to reuse Luna prepared state")
+        parent = target.parent.resolve(strict=True)
+        try:
+            parent.relative_to(run_root)
+        except ValueError as exc:
+            raise RuntimeError("Luna prepared state parent escaped the canary root") from exc
+    return target
 
 
 def _attest_product_commit(expected_commit: str) -> str:
@@ -272,6 +312,38 @@ def _instrument_write_text(session: Any, mutation_counters: dict[str, int]) -> N
     semantic_tools.write_text = observed_write
 
 
+def _safe_operation_outcome(result: Any) -> str:
+    status = getattr(getattr(result, "status", None), "value", None)
+    if status not in {"succeeded", "failed", "unavailable", "cancelled", "unknown"}:
+        status = "unknown"
+    failure_kind = getattr(getattr(getattr(result, "failure", None), "kind", None), "value", None)
+    if isinstance(failure_kind, str) and re.fullmatch(r"[a-z_]+", failure_kind):
+        return f"{status}:{failure_kind}"
+    return status
+
+
+def _instrument_enterprise(session: Any, enterprise_outcomes: list[str]) -> None:
+    semantic_tools = session.recovery._tools
+    original_run_test = semantic_tools.run_test
+
+    async def observed_run_test(*args: Any, **kwargs: Any) -> Any:
+        try:
+            result = await original_run_test(*args, **kwargs)
+        except TimeoutError:
+            enterprise_outcomes.append("raised:timeout")
+            raise
+        except asyncio.CancelledError:
+            enterprise_outcomes.append("raised:cancelled")
+            raise
+        except BaseException:
+            enterprise_outcomes.append("raised:exception")
+            raise
+        enterprise_outcomes.append(_safe_operation_outcome(result))
+        return result
+
+    semantic_tools.run_test = observed_run_test
+
+
 def _instrument_canary_runtime(
     session: Any,
     task_id: str,
@@ -279,12 +351,14 @@ def _instrument_canary_runtime(
     provider_counters: dict[str, int],
     discovery_counters: dict[str, int],
     mutation_counters: dict[str, int],
+    enterprise_outcomes: list[str],
     base_instrument: Any,
 ) -> None:
     from tests.realistic import shared_source_runner as shared
 
     _enable_canary_response_storage(session)
     _instrument_write_text(session, mutation_counters)
+    _instrument_enterprise(session, enterprise_outcomes)
 
     discovery_tools = session.runner._discovery._tools
     original_search = discovery_tools.search_code
@@ -364,7 +438,7 @@ def _failure_reason_class(reason: str) -> str:
     return "other-" + hashlib.sha256(reason.encode("utf-8", errors="replace")).hexdigest()[:12]
 
 
-def _print_failure_diagnostics(base_record: Any) -> None:
+def _print_failure_diagnostics(base_record: Any, *, enterprise_outcomes: list[str]) -> None:
     reasons = tuple(str(item) for item in getattr(base_record, "failure_reasons", ()))
     classes = tuple(dict.fromkeys(_failure_reason_class(item) for item in reasons))
     snapshot_unavailable = any(
@@ -374,13 +448,196 @@ def _print_failure_diagnostics(base_record: Any) -> None:
     if snapshot_unavailable:
         classes = tuple(item for item in classes if item != "source-files-missing")
     category = str(getattr(base_record, "failure_category", "unknown"))
+    enterprise = ",".join(enterprise_outcomes) if enterprise_outcomes else "not-observed"
     print(
         "Luna canary diagnostics: "
         f"failure_category={category} failure_reason_count={len(reasons)} "
         f"reason_classes={','.join(classes) if classes else 'none'} "
-        f"snapshot_available={str(not snapshot_unavailable).lower()}",
+        f"snapshot_available={str(not snapshot_unavailable).lower()} "
+        f"enterprise_outcome={enterprise}",
         flush=True,
     )
+
+
+async def _derive_luna_inputs(
+    source_checkout: Path,
+    cf_sha256: str,
+) -> tuple[Any, dict[str, Any], tuple[str, ...], dict[str, str]]:
+    from tests.realistic import shared_source_runner as shared
+    from tests.realistic.private_tasks import derive_tasks, prepare_source, snapshot_tree
+    from tests.realistic.source_search_warmup import warm_realistic_source_search
+
+    # Keep the same expensive pre-model path as Terra, but allow the workflow to execute
+    # it before the paid broker exists. A fallback direct invocation still derives here.
+    await warm_realistic_source_search(source_checkout, cf_sha256)
+
+    started = shared._phase_started("benchmark", "source-index")
+    source = prepare_source(source_checkout)
+    shared._phase_completed("benchmark", "source-index", started)
+
+    started = shared._phase_started("benchmark", "derive-tasks")
+    terra_tasks = derive_tasks(source)
+    shared._phase_completed("benchmark", "derive-tasks", started)
+    task = _select_luna_task(terra_tasks)
+    content_paths = tuple(str(item["target_path"]) for item in terra_tasks)
+
+    started = shared._phase_started("benchmark", "pristine-snapshot")
+    pristine = snapshot_tree(source, content_paths=content_paths)
+    shared._phase_completed("benchmark", "pristine-snapshot", started)
+    return source, task, content_paths, pristine
+
+
+def _write_prepared_inputs(
+    path: Path,
+    *,
+    commit: str,
+    profile: str,
+    cf_sha256: str,
+    task: dict[str, Any],
+    content_paths: tuple[str, ...],
+    pristine: dict[str, str],
+) -> None:
+    target = _run_owned_prepared_path(path, must_exist=False)
+    payload = {
+        "schema_version": _PREPARED_SCHEMA_VERSION,
+        "product_commit": commit,
+        "source_profile": profile,
+        "source_cf_sha256": cf_sha256,
+        "task": task,
+        "content_paths": list(content_paths),
+        "pristine": pristine,
+    }
+    encoded = (
+        json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")) + "\n"
+    ).encode("utf-8")
+    if len(encoded) > _MAX_PREPARED_BYTES:
+        raise RuntimeError("Luna prepared state exceeds the bounded size")
+    with target.open("xb") as stream:
+        stream.write(encoded)
+        stream.flush()
+        os.fsync(stream.fileno())
+
+
+def _load_prepared_inputs(
+    path: Path,
+    *,
+    commit: str,
+    profile: str,
+    cf_sha256: str,
+) -> tuple[dict[str, Any], tuple[str, ...], dict[str, str]]:
+    target = _run_owned_prepared_path(path, must_exist=True)
+    data = target.read_bytes()
+    if not data or len(data) > _MAX_PREPARED_BYTES:
+        raise RuntimeError("Luna prepared state has an invalid size")
+    expected_sha256 = os.environ.get(_PREPARED_SHA256_ENV, "").strip().casefold()
+    if len(expected_sha256) != 64 or any(
+        char not in "0123456789abcdef" for char in expected_sha256
+    ):
+        raise RuntimeError("Luna prepared state SHA-256 binding is unavailable")
+    if hashlib.sha256(data).hexdigest() != expected_sha256:
+        raise RuntimeError("Luna prepared state changed after pre-model preparation")
+    try:
+        payload = json.loads(data.decode("utf-8"))
+    except (UnicodeError, json.JSONDecodeError) as exc:
+        raise RuntimeError("Luna prepared state is invalid JSON") from exc
+    if not isinstance(payload, dict):
+        raise RuntimeError("Luna prepared state must be an object")
+    if (
+        payload.get("schema_version") != _PREPARED_SCHEMA_VERSION
+        or payload.get("product_commit") != commit
+        or payload.get("source_profile") != profile
+        or payload.get("source_cf_sha256") != cf_sha256
+    ):
+        raise RuntimeError("Luna prepared state identity binding does not match this run")
+
+    task_raw = payload.get("task")
+    content_paths_raw = payload.get("content_paths")
+    pristine_raw = payload.get("pristine")
+    if not isinstance(task_raw, dict):
+        raise RuntimeError("Luna prepared task is invalid")
+    if (
+        not isinstance(content_paths_raw, list)
+        or len(content_paths_raw) < 5
+        or any(not isinstance(item, str) or not item for item in content_paths_raw)
+    ):
+        raise RuntimeError("Luna prepared content paths are invalid")
+    content_paths = tuple(cast(str, item) for item in content_paths_raw)
+    if len(set(content_paths)) != len(content_paths):
+        raise RuntimeError("Luna prepared content paths contain duplicates")
+    if not isinstance(pristine_raw, dict) or not pristine_raw:
+        raise RuntimeError("Luna prepared source snapshot is invalid")
+    if any(
+        not isinstance(key, str) or not isinstance(value, str)
+        for key, value in pristine_raw.items()
+    ):
+        raise RuntimeError("Luna prepared source snapshot contains invalid entries")
+    pristine = cast(dict[str, str], pristine_raw)
+
+    task = cast(dict[str, Any], task_raw)
+    budget = task.get("budget")
+    mutation = task.get("mutation")
+    target_path = task.get("target_path")
+    allowed_paths = task.get("allowed_paths")
+    if task.get("task_id") != CANARY_TASK_ID or task.get("family") != "localized-bug":
+        raise RuntimeError("Luna prepared task identity is invalid")
+    if (
+        not isinstance(budget, dict)
+        or budget.get("max_attempts") != 1
+        or isinstance(budget.get("max_seconds"), bool)
+        or not isinstance(budget.get("max_seconds"), (int, float))
+        or float(cast(int | float, budget["max_seconds"])) != CANARY_TASK_SECONDS
+    ):
+        raise RuntimeError("Luna prepared task budget is invalid")
+    if (
+        not isinstance(target_path, str)
+        or target_path not in content_paths
+        or target_path not in pristine
+        or not pristine[target_path].startswith("sha256:")
+    ):
+        raise RuntimeError("Luna prepared task target is invalid")
+    if (
+        not isinstance(allowed_paths, list)
+        or target_path not in allowed_paths
+        or any(not isinstance(item, str) or not item for item in allowed_paths)
+    ):
+        raise RuntimeError("Luna prepared task allowed paths are invalid")
+    if (
+        not isinstance(mutation, dict)
+        or not isinstance(mutation.get("before"), str)
+        or not mutation.get("before")
+        or not isinstance(mutation.get("after"), str)
+        or f"[{CANARY_MARKER}]" not in cast(str, mutation.get("after"))
+    ):
+        raise RuntimeError("Luna prepared task mutation is invalid")
+    for content_path in content_paths:
+        value = pristine.get(content_path)
+        if not isinstance(value, str) or not value.startswith("sha256:"):
+            raise RuntimeError("Luna prepared task target snapshot is not content-bound")
+    return deepcopy(task), content_paths, dict(pristine)
+
+
+async def _prepare_pre_model(args: argparse.Namespace) -> int:
+    commit = _attest_product_commit(args.product_commit)
+    profile, cf_sha256 = _trusted_source_identity()
+    _source, task, content_paths, pristine = await _derive_luna_inputs(
+        args.source_checkout,
+        cf_sha256,
+    )
+    _write_prepared_inputs(
+        cast(Path, args.prepare_output),
+        commit=commit,
+        profile=profile,
+        cf_sha256=cf_sha256,
+        task=task,
+        content_paths=content_paths,
+        pristine=pristine,
+    )
+    print(
+        "Luna pre-model preparation: "
+        f"state=ready source_files={len(pristine)} task_count={len(content_paths)}",
+        flush=True,
+    )
+    return 0
 
 
 async def _run(args: argparse.Namespace) -> int:
@@ -393,35 +650,29 @@ async def _run(args: argparse.Namespace) -> int:
     from tests.golden.paid_budget import PaidBudgetLedger, PaidModelBudget
     from tests.golden.protection import snapshot_protected_repository
     from tests.realistic import shared_source_runner as shared
-    from tests.realistic.private_tasks import (
-        compare_snapshot,
-        derive_tasks,
-        prepare_source,
-        snapshot_tree,
-    )
-    from tests.realistic.source_search_warmup import warm_realistic_source_search
+    from tests.realistic.private_tasks import compare_snapshot, prepare_source
 
     commit = _attest_product_commit(args.product_commit)
     profile, cf_sha256 = _trusted_source_identity()
 
-    # This is intentionally the same expensive pre-model path as Terra. Luna is the
-    # cheaper trailblazer: if owner-CF indexing/task derivation regresses, this canary
-    # must fail before we spend a Terra call.
-    await warm_realistic_source_search(args.source_checkout, cf_sha256)
-
-    started = shared._phase_started("benchmark", "source-index")
-    source = prepare_source(args.source_checkout)
-    shared._phase_completed("benchmark", "source-index", started)
-
-    started = shared._phase_started("benchmark", "derive-tasks")
-    terra_tasks = derive_tasks(source)
-    shared._phase_completed("benchmark", "derive-tasks", started)
-    task = _select_luna_task(terra_tasks)
-    content_paths = tuple(str(item["target_path"]) for item in terra_tasks)
-
-    started = shared._phase_started("benchmark", "pristine-snapshot")
-    pristine = snapshot_tree(source, content_paths=content_paths)
-    shared._phase_completed("benchmark", "pristine-snapshot", started)
+    if args.prepared_input is None:
+        source, task, content_paths, pristine = await _derive_luna_inputs(
+            args.source_checkout,
+            cf_sha256,
+        )
+    else:
+        started = shared._phase_started("benchmark", "source-index")
+        source = prepare_source(args.source_checkout)
+        shared._phase_completed("benchmark", "source-index", started)
+        task, content_paths, pristine = _load_prepared_inputs(
+            args.prepared_input,
+            commit=commit,
+            profile=profile,
+            cf_sha256=cf_sha256,
+        )
+        if not compare_snapshot(pristine, source.root).exact:
+            raise RuntimeError("Luna source changed after pre-model preparation")
+        print("Luna pre-model preparation: state=reused", flush=True)
 
     output = args.output.resolve()
     output.mkdir(parents=True, exist_ok=False)
@@ -470,6 +721,7 @@ async def _run(args: argparse.Namespace) -> int:
     provider_counters: dict[str, int] = {}
     discovery_counters: dict[str, int] = {}
     mutation_counters: dict[str, int] = {}
+    enterprise_outcomes: list[str] = []
     original_instrument = shared._instrument_runtime
 
     def instrument(session: Any, task_id: str) -> None:
@@ -479,6 +731,7 @@ async def _run(args: argparse.Namespace) -> int:
             provider_counters=provider_counters,
             discovery_counters=discovery_counters,
             mutation_counters=mutation_counters,
+            enterprise_outcomes=enterprise_outcomes,
             base_instrument=original_instrument,
         )
 
@@ -504,6 +757,7 @@ async def _run(args: argparse.Namespace) -> int:
     searches = discovery_counters.get("search_code", 0)
     write_text_calls = mutation_counters.get("write_text_calls", 0)
     write_text_confirmed = mutation_counters.get("write_text_confirmed", 0)
+    enterprise_outcome = ",".join(enterprise_outcomes) if enterprise_outcomes else "not-observed"
     base_record = record.base
     print(
         "Luna canary result: "
@@ -513,7 +767,7 @@ async def _run(args: argparse.Namespace) -> int:
         f"write_text_confirmed={write_text_confirmed} dumps={base_record.dump_operations} "
         f"loads={base_record.load_operations} checks={base_record.designer_operations} "
         f"updates={base_record.database_update_operations} "
-        f"enterprise={base_record.enterprise_operations} "
+        f"enterprise={base_record.enterprise_operations} enterprise_outcome={enterprise_outcome} "
         f"load_seconds={base_record.load_seconds:.3f} "
         f"check_seconds={base_record.designer_seconds:.3f} "
         f"enterprise_seconds={base_record.enterprise_seconds:.3f} "
@@ -522,7 +776,7 @@ async def _run(args: argparse.Namespace) -> int:
         flush=True,
     )
     if not base_record.verified_pass:
-        _print_failure_diagnostics(base_record)
+        _print_failure_diagnostics(base_record, enterprise_outcomes=enterprise_outcomes)
 
     succeeded = (
         base_record.verified_pass
@@ -543,6 +797,8 @@ async def _run(args: argparse.Namespace) -> int:
 
 def main() -> int:
     args = _parser().parse_args()
+    if args.prepare_output is not None:
+        return asyncio.run(_prepare_pre_model(args))
     relocation = _relocate_trusted_policy_checkout()
     try:
         return asyncio.run(_run(args))

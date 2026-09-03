@@ -25,6 +25,7 @@ from scripts.run_realistic_luna_canary import (
     CANARY_OUTPUT_ALLOWANCE_PER_CALL,
     CANARY_REASONING_EFFORT,
     CANARY_TASK_SECONDS,
+    _instrument_enterprise,
     _instrument_write_text,
     _localized_code_execution_passes,
     _provider_result_is_confirmed,
@@ -53,7 +54,7 @@ def _terra_localized_task() -> dict[str, Any]:
             "before": 'Сообщить("Работает");',
             "after": 'Сообщить("Работает [BenchmarkBroken]");',
         },
-        "budget": {"max_attempts": 3, "max_seconds": 600.0},
+        "budget": {"max_attempts": 3, "max_seconds": 840.0},
     }
 
 
@@ -95,7 +96,7 @@ def test_luna_canary_is_a_cheaper_task_on_the_terra_task_pack() -> None:
                 "target_path": "Catalogs/Test.xml",
                 "allowed_paths": ["Catalogs/Test.xml"],
                 "mutation": {"before": "A", "after": "B"},
-                "budget": {"max_attempts": 3, "max_seconds": 600.0},
+                "budget": {"max_attempts": 3, "max_seconds": 840.0},
             },
             terra,
         )
@@ -106,14 +107,14 @@ def test_luna_canary_is_a_cheaper_task_on_the_terra_task_pack() -> None:
 
     assert CANARY_MODEL == "gpt-5.6-luna"
     assert CANARY_REASONING_EFFORT == "low"
-    assert CANARY_TASK_SECONDS == 600.0
+    assert CANARY_TASK_SECONDS == 840.0
     assert CANARY_MAX_MODEL_TURNS == 5
     assert CANARY_MAX_INPUT_TOKENS >= CANARY_MAX_MODEL_TURNS * CANARY_INPUT_ALLOWANCE_PER_CALL
     assert CANARY_MAX_OUTPUT_TOKENS >= CANARY_MAX_MODEL_TURNS * CANARY_OUTPUT_ALLOWANCE_PER_CALL
     assert task["family"] == "localized-bug"
     assert task["target_path"] == terra["target_path"]
     assert task["allowed_paths"] == terra["allowed_paths"]
-    assert task["budget"] == {"max_attempts": 1, "max_seconds": 600.0}
+    assert task["budget"] == {"max_attempts": 1, "max_seconds": 840.0}
     assert f"[{CANARY_MARKER}]" in cast(dict[str, str], task["mutation"])["after"]
     assert "[BenchmarkBroken]" in cast(dict[str, str], terra["mutation"])["after"]
     assert selected_terms
@@ -174,6 +175,34 @@ async def test_luna_canary_counts_only_succeeded_production_write_text() -> None
     assert first.succeeded
     assert not second.succeeded
     assert counters == {"write_text_calls": 2, "write_text_confirmed": 1}
+
+
+@pytest.mark.asyncio
+async def test_luna_canary_records_safe_enterprise_outcome_taxonomy() -> None:
+    class FakeSemanticTools:
+        def __init__(self) -> None:
+            self.results = iter(
+                (
+                    SimpleNamespace(status=SimpleNamespace(value="succeeded"), failure=None),
+                    SimpleNamespace(
+                        status=SimpleNamespace(value="failed"),
+                        failure=SimpleNamespace(kind=SimpleNamespace(value="acceptance_test")),
+                    ),
+                )
+            )
+
+        async def run_test(self, *_args: Any, **_kwargs: Any) -> Any:
+            return next(self.results)
+
+    tools = FakeSemanticTools()
+    session = SimpleNamespace(recovery=SimpleNamespace(_tools=tools))
+    outcomes: list[str] = []
+
+    _instrument_enterprise(session, outcomes)
+    await tools.run_test(None)
+    await tools.run_test(None)
+
+    assert outcomes == ["succeeded", "failed:acceptance_test"]
 
 
 def test_luna_canary_keeps_simple_catalog_selector_only_for_native_probe(tmp_path: Path) -> None:
@@ -387,17 +416,31 @@ def test_luna_canary_trailblazes_terra_pre_model_path() -> None:
     assert '$env:PAID_PROXY_MAX_MODEL_TURNS = "5"' in workflow
     assert '$env:PAID_PROXY_MAX_INPUT_TOKENS = "1250000"' in workflow
     assert '$env:PAID_PROXY_MAX_OUTPUT_TOKENS = "80000"' in workflow
+    assert '$env:PAID_PROXY_MAX_LIFETIME_SECONDS = "960"' in workflow
+    assert "operation_timeout_seconds = 180" in workflow
     assert ".trusted-policy\\scripts\\ci\\paid_model_budget_proxy.py" in workflow
     assert "$env:OPENAI_API_KEY = $brokerToken" in workflow
     assert "$env:OPENAI_PROXY_URL = $null" in workflow
     assert "smoke-private-cf-source.ps1" in workflow
     assert "Run native dump probe before model use" in workflow
+    assert "Prepare Luna task before paid broker" in workflow
+    assert ".\\tests\\realistic\\test_private_tasks.py" in workflow
+    assert "--prepare-output $taskPreparation" in workflow
+    assert "--prepared-input $env:LUNA_CANARY_TASK_PREPARED" in workflow
+    assert "LUNA_CANARY_TASK_PREPARED_SHA256" in workflow
+    assert workflow.index("Prepare Luna task before paid broker") < workflow.index(
+        "Checkout trusted broker policy"
+    )
+    assert workflow.index("Prepare Luna task before paid broker") < workflow.index(
+        "$broker = Start-Process"
+    )
 
     for required in (
-        "warm_realistic_source_search(args.source_checkout, cf_sha256)",
-        "source = prepare_source(args.source_checkout)",
+        "warm_realistic_source_search(source_checkout, cf_sha256)",
+        "source = prepare_source(source_checkout)",
         "terra_tasks = derive_tasks(source)",
         "pristine = snapshot_tree(source, content_paths=content_paths)",
+        "_load_prepared_inputs(",
         "await shared._run_task(",
         "search_code",
         "source=terra-task-pack",
@@ -405,8 +448,10 @@ def test_luna_canary_trailblazes_terra_pre_model_path() -> None:
         "_relocate_trusted_policy_checkout()",
         "_restore_trusted_policy_checkout(relocation)",
         "_instrument_write_text(session, mutation_counters)",
+        "_instrument_enterprise(session, enterprise_outcomes)",
         "write_text_confirmed=write_text_confirmed",
         "base_record.enterprise_operations",
+        "enterprise_outcome=",
     ):
         assert required in script
 
