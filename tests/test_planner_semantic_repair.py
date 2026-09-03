@@ -88,7 +88,7 @@ async def test_resource_bound_semantic_failure_gets_one_repair_turn() -> None:
 async def test_code_only_executor_incompatible_capability_gets_one_repair_turn() -> None:
     state = _state()
     tools, raw = _tools()
-    invalid = _plan(state)
+    invalid = _resolved_plan(state, enterprise=True)
     invalid_plan = cast(dict[str, object], invalid["plan"])
     invalid_steps = cast(list[dict[str, object]], invalid_plan["implementation_steps"])
     invalid_steps.insert(
@@ -105,24 +105,32 @@ async def test_code_only_executor_incompatible_capability_gets_one_repair_turn()
     )
     model = ScriptedModel(
         (
+            _search_step(),
             ScriptedStep(response=_response(invalid)),
-            ScriptedStep(response=_response(_plan(state))),
+            ScriptedStep(response=_response(_resolved_plan(state, enterprise=True))),
         )
     )
 
-    result = await Planner(model, tools).plan(state, _bundle(state), now=NOW)
+    result = await Planner(model, tools).plan(
+        state,
+        _bundle(state, ambiguous=True),
+        now=NOW,
+    )
 
     assert result.decision is PlanningDecision.PLAN
     assert result.state.status is TaskStatus.EXECUTING
-    assert result.model_turns == 2
-    assert result.follow_up_calls == 0
+    assert result.model_turns == 3
+    assert result.follow_up_calls == 1
+    assert raw.searches == ["Resolved"]
     assert raw.mutations == []
-    repair_request = model.received_requests[1]
+    repair_request = model.received_requests[2]
     policy = next(
         segment for segment in repair_request.segments if segment.segment_id == "planner-policy"
     )
     assert "semantic validator feedback" in policy.content
-    assert "code-only implementation steps may use only write_text and load_changes" in policy.content
+    assert (
+        "code-only implementation steps may use only write_text and load_changes" in policy.content
+    )
     assert "read_text" in policy.content
 
 
