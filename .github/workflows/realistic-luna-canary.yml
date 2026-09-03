@@ -65,22 +65,30 @@ jobs:
               ".\integrations\cow_workspace.py",
               ".\integrations\cow_initial_baseline.py",
               ".\integrations\cow_runtime_tools.py",
+              ".\integrations\enterprise\adapter.py",
+              ".\integrations\enterprise\local_backend.py",
               ".\integrations\local_runtime_base.py",
               ".\integrations\llm\openai\adapter.py",
               ".\integrations\onec_mcp\indexed_transport.py",
               ".\integrations\onec_mcp\transport.py",
               ".\scripts\run_realistic_luna_canary.py",
               ".\scripts\run_realistic_native_dump_probe.py",
+              ".\tests\integration\test_enterprise_runtime_preparation.py",
               ".\tests\integration\test_onec_mcp_process_cleanup.py",
+              ".\tests\test_cow_runtime_tools.py",
               ".\tests\test_cow_workspace.py",
               ".\tests\test_discovery_exact_metadata_anchor.py",
               ".\tests\test_metadata_support_policy.py",
               ".\tests\test_onec_mcp_fast_initial_index.py",
               ".\tests\test_openai_schema_projection.py",
+              ".\tests\realistic\instrumentation.py",
+              ".\tests\realistic\shared_source_runner.py",
+              ".\tests\realistic\test_localized_task_contract.py",
               ".\tests\realistic\test_luna_canary.py",
               ".\tests\realistic\test_luna_canary_path.py",
               ".\tests\realistic\test_native_dump_probe.py",
-              ".\tests\realistic\test_private_tasks.py"
+              ".\tests\realistic\test_private_tasks.py",
+              ".\tests\realistic\test_stage_diagnostics.py"
           )
           python -m ruff check @files
           if ($LASTEXITCODE -ne 0) { throw "Luna canary ruff check failed." }
@@ -89,16 +97,20 @@ jobs:
           python -m mypy @files
           if ($LASTEXITCODE -ne 0) { throw "Luna canary mypy check failed." }
           python -m pytest `
+              .\tests\integration\test_enterprise_runtime_preparation.py `
               .\tests\integration\test_onec_mcp_process_cleanup.py `
+              .\tests\test_cow_runtime_tools.py `
               .\tests\test_cow_workspace.py `
               .\tests\test_discovery_exact_metadata_anchor.py `
               .\tests\test_metadata_support_policy.py `
               .\tests\test_onec_mcp_fast_initial_index.py `
               .\tests\test_openai_schema_projection.py `
+              .\tests\realistic\test_localized_task_contract.py `
               .\tests\realistic\test_luna_canary.py `
               .\tests\realistic\test_luna_canary_path.py `
               .\tests\realistic\test_native_dump_probe.py `
-              .\tests\realistic\test_private_tasks.py -q
+              .\tests\realistic\test_private_tasks.py `
+              .\tests\realistic\test_stage_diagnostics.py -q
           if ($LASTEXITCODE -ne 0) { throw "Luna canary pre-model test gate failed." }
 
       - name: Probe OpenAI proxy without provider credential
