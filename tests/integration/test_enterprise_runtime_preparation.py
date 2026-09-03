@@ -75,6 +75,58 @@ async def test_enterprise_runtime_preparation_uses_outer_operation_budget(
 
 
 @pytest.mark.asyncio
+async def test_enterprise_runtime_preparation_consumes_outer_operation_budget(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    clock = iter((10.0, 80.0))
+    monkeypatch.setattr(
+        "integrations.enterprise.adapter.perf_counter",
+        lambda: next(clock),
+    )
+    item = _scenario()
+    backend = _PreparableBackend()
+    adapter = EnterpriseAcceptanceAdapter((item,), backend, evidence_root=tmp_path)
+
+    result = await adapter.run_test(
+        item.scenario_id,
+        OperationControls(timeout_seconds=180.0),
+    )
+
+    assert backend.prepare_timeouts == [180.0]
+    assert backend.run_timeouts == [110.0]
+    assert result.status is OperationStatus.FAILED
+    assert result.duration_seconds == pytest.approx(70.1)
+
+
+@pytest.mark.asyncio
+async def test_enterprise_runtime_preparation_exhausts_outer_operation_budget(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    clock = iter((10.0, 191.0))
+    monkeypatch.setattr(
+        "integrations.enterprise.adapter.perf_counter",
+        lambda: next(clock),
+    )
+    item = _scenario()
+    backend = _PreparableBackend()
+    adapter = EnterpriseAcceptanceAdapter((item,), backend, evidence_root=tmp_path)
+
+    result = await adapter.run_test(
+        item.scenario_id,
+        OperationControls(timeout_seconds=180.0),
+    )
+
+    assert backend.prepare_timeouts == [180.0]
+    assert backend.run_timeouts == []
+    assert result.status is OperationStatus.FAILED
+    assert result.failure is not None
+    assert result.failure.kind is FailureKind.TIMEOUT
+    assert result.duration_seconds == pytest.approx(181.0)
+
+
+@pytest.mark.asyncio
 async def test_enterprise_runtime_preparation_failure_stops_before_scenario(
     tmp_path: Path,
 ) -> None:
