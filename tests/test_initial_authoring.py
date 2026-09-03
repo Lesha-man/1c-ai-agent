@@ -116,20 +116,15 @@ async def test_initial_authoring_routes_form_plan_without_model_authored_source_
 
 
 @pytest.mark.asyncio
-async def test_initial_authoring_rejects_stale_or_fabricated_hash_after_one_correction() -> None:
+async def test_initial_authoring_rejects_stale_or_fabricated_hash_at_schema_boundary() -> None:
     state, plan = _state_and_plan()
-    model = ScriptedModel(
-        (
-            ScriptedStep(response=_response(sha256="0" * 64)),
-            ScriptedStep(response=_response(sha256="1" * 64)),
-        )
-    )
+    model = ScriptedModel((ScriptedStep(response=_response(sha256="0" * 64)),))
 
     result = await InitialEditAuthor(model, cast(Workspace, FakeWorkspace())).author(state, plan)
 
     assert result.decision is InitialAuthoringDecision.BLOCKED
     assert "stale or fabricated" in result.reason
-    assert len(model.received_requests) == 2
+    assert len(model.received_requests) == 1
 
 
 @pytest.mark.asyncio

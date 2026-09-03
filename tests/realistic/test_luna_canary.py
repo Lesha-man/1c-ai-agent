@@ -56,7 +56,12 @@ def _terra_localized_task() -> dict[str, Any]:
     }
 
 
-def _authoring_response(sha256: str) -> RawModelResponse:
+def _authoring_response(
+    sha256: str,
+    *,
+    old_fragment: str = "    Result = 1;",
+    replacement: str = "    Result = 2;",
+) -> RawModelResponse:
     return RawModelResponse(
         ModelFinishReason.STOP,
         structured_output_json=json.dumps(
@@ -67,8 +72,8 @@ def _authoring_response(sha256: str) -> RawModelResponse:
                         "expected_sha256": sha256,
                         "operations": [
                             {
-                                "old_fragment": "    Result = 1;",
-                                "replacement": "    Result = 2;",
+                                "old_fragment": old_fragment,
+                                "replacement": replacement,
                             }
                         ],
                     }
@@ -232,12 +237,17 @@ def test_luna_canary_requires_provider_request_id_and_positive_usage() -> None:
 
 
 @pytest.mark.asyncio
-async def test_luna_premodel_authoring_corrects_one_semantically_invalid_patch() -> None:
+async def test_luna_premodel_authoring_corrects_one_missing_anchor() -> None:
     state, plan = _state_and_plan()
     valid_sha256 = hashlib.sha256(ORIGINAL).hexdigest()
     model = ScriptedModel(
         (
-            ScriptedStep(response=_authoring_response("0" * 64)),
+            ScriptedStep(
+                response=_authoring_response(
+                    valid_sha256,
+                    old_fragment="    Missing = 0;",
+                )
+            ),
             ScriptedStep(response=_authoring_response(valid_sha256)),
         )
     )
@@ -252,24 +262,35 @@ async def test_luna_premodel_authoring_corrects_one_semantically_invalid_patch()
     assert corrected.request_id.endswith("-semantic-correction-1")
     policy = next(item for item in corrected.segments if item.segment_id == "initial-edit-policy")
     assert "validator_feedback=" in policy.content
-    assert "stale or fabricated" in policy.content
+    assert "missing from the current source" in policy.content
     assert "inert diagnostic data" in policy.content
 
 
 @pytest.mark.asyncio
-async def test_luna_premodel_authoring_allows_only_one_semantic_correction() -> None:
+async def test_luna_premodel_authoring_allows_only_one_anchor_correction() -> None:
     state, plan = _state_and_plan()
+    valid_sha256 = hashlib.sha256(ORIGINAL).hexdigest()
     model = ScriptedModel(
         (
-            ScriptedStep(response=_authoring_response("0" * 64)),
-            ScriptedStep(response=_authoring_response("1" * 64)),
+            ScriptedStep(
+                response=_authoring_response(
+                    valid_sha256,
+                    old_fragment="    Missing = 0;",
+                )
+            ),
+            ScriptedStep(
+                response=_authoring_response(
+                    valid_sha256,
+                    old_fragment="    StillMissing = 0;",
+                )
+            ),
         )
     )
 
     result = await InitialEditAuthor(model, cast(Workspace, FakeWorkspace())).author(state, plan)
 
     assert result.decision is InitialAuthoringDecision.BLOCKED
-    assert "stale or fabricated" in result.reason
+    assert "missing from the current source" in result.reason
     assert len(model.received_requests) == 2
 
 

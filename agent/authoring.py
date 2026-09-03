@@ -163,6 +163,14 @@ class InitialEditAuthor:
                 failure = result.failure
                 reason = "initial implementation model turn failed"
                 if failure is not None:
+                    schema_reason = _schema_boundary_failure_reason(failure)
+                    if schema_reason is not None:
+                        return InitialAuthoringResult(
+                            InitialAuthoringDecision.BLOCKED,
+                            (),
+                            schema_reason,
+                            failure,
+                        )
                     reason += f": {failure.kind.value}: {failure.message}"
                     if failure.kind is ModelFailureKind.CANCELLED:
                         return InitialAuthoringResult(
@@ -229,6 +237,19 @@ class InitialEditAuthor:
                 raise ValueError("authorized source set exceeds initial authoring context bound")
             result.append(_CurrentSource(path, hashlib.sha256(raw).hexdigest(), content))
         return tuple(result)
+
+
+def _schema_boundary_failure_reason(failure: ModelFailure) -> str | None:
+    """Classify exact allowlist rejection without echoing provider/model values."""
+
+    if failure.kind is not ModelFailureKind.MALFORMED_OUTPUT:
+        return None
+    message = failure.message
+    if ".path has an unsupported enum value" in message:
+        return "initial implementation patch is outside plan-authorized source paths"
+    if ".expected_sha256 has an unsupported enum value" in message:
+        return "source patch expected_sha256 is stale or fabricated"
+    return None
 
 
 def _with_patch_validation_feedback(
