@@ -47,3 +47,9 @@ python_version = "3.11"
 strict = true
 explicit_package_bases = true
 exclude = ["^tests/realistic/shared_source_runner\\.py$"]
+
+[[tool.mypy.overrides]]
+# Explicit file arguments bypass `exclude`; preserve the temporary harness policy
+# when focused pre-model checks enumerate this file directly.
+module = "tests.realistic.shared_source_runner"
+ignore_errors = true
