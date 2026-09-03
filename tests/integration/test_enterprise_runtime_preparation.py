@@ -24,9 +24,7 @@ class _PreparableBackend:
     def availability_reason(self) -> str | None:
         return None
 
-    async def prepare_runtime(
-        self, controls: OperationControls
-    ) -> EnterpriseBackendResult | None:
+    async def prepare_runtime(self, controls: OperationControls) -> EnterpriseBackendResult | None:
         self.prepare_timeouts.append(controls.timeout_seconds)
         return self.preparation
 
