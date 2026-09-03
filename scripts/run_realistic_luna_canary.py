@@ -234,17 +234,35 @@ def _enable_canary_response_storage(session: Any) -> None:
     print("Luna provider storage: store=true", flush=True)
 
 
+def _instrument_write_text(session: Any, mutation_counters: dict[str, int]) -> None:
+    semantic_tools = session.recovery._tools
+    original_write = semantic_tools.write_text
+
+    async def observed_write(*args: Any, **kwargs: Any) -> Any:
+        mutation_counters["write_text_calls"] = mutation_counters.get("write_text_calls", 0) + 1
+        result = await original_write(*args, **kwargs)
+        if bool(getattr(result, "succeeded", False)):
+            mutation_counters["write_text_confirmed"] = (
+                mutation_counters.get("write_text_confirmed", 0) + 1
+            )
+        return result
+
+    semantic_tools.write_text = observed_write
+
+
 def _instrument_canary_runtime(
     session: Any,
     task_id: str,
     *,
     provider_counters: dict[str, int],
     discovery_counters: dict[str, int],
+    mutation_counters: dict[str, int],
     base_instrument: Any,
 ) -> None:
     from tests.realistic import shared_source_runner as shared
 
     _enable_canary_response_storage(session)
+    _instrument_write_text(session, mutation_counters)
 
     discovery_tools = session.runner._discovery._tools
     original_search = discovery_tools.search_code
@@ -303,11 +321,12 @@ def _select_luna_task(tasks: tuple[dict[str, Any], ...]) -> dict[str, Any]:
     return task
 
 
-def _localized_code_execution_passes(record: Any) -> bool:
+def _localized_code_execution_passes(record: Any, *, write_text_confirmed: int) -> bool:
     """Require the real code-only execution chain without metadata-only round trips."""
 
     return (
-        int(getattr(record, "load_operations", 0)) >= 1
+        write_text_confirmed >= 1
+        and int(getattr(record, "load_operations", 0)) >= 1
         and int(getattr(record, "enterprise_operations", 0)) >= 1
         and int(getattr(record, "dump_operations", 0)) == 0
         and int(getattr(record, "database_update_operations", 0)) == 0
@@ -401,6 +420,7 @@ async def _run(args: argparse.Namespace) -> int:
     )
     provider_counters: dict[str, int] = {}
     discovery_counters: dict[str, int] = {}
+    mutation_counters: dict[str, int] = {}
     original_instrument = shared._instrument_runtime
 
     def instrument(session: Any, task_id: str) -> None:
@@ -409,6 +429,7 @@ async def _run(args: argparse.Namespace) -> int:
             task_id,
             provider_counters=provider_counters,
             discovery_counters=discovery_counters,
+            mutation_counters=mutation_counters,
             base_instrument=original_instrument,
         )
 
@@ -432,12 +453,15 @@ async def _run(args: argparse.Namespace) -> int:
     dispatched = ledger.dispatched_calls
     confirmed = provider_counters.get("confirmed", 0)
     searches = discovery_counters.get("search_code", 0)
+    write_text_calls = mutation_counters.get("write_text_calls", 0)
+    write_text_confirmed = mutation_counters.get("write_text_confirmed", 0)
     base_record = record.base
     print(
         "Luna canary result: "
         f"terminal={base_record.terminal_state} verified={str(base_record.verified_pass).lower()} "
         f"search_code_calls={searches} model_calls={dispatched} "
-        f"provider_confirmed={confirmed} dumps={base_record.dump_operations} "
+        f"provider_confirmed={confirmed} write_text_calls={write_text_calls} "
+        f"write_text_confirmed={write_text_confirmed} dumps={base_record.dump_operations} "
         f"loads={base_record.load_operations} checks={base_record.designer_operations} "
         f"updates={base_record.database_update_operations} "
         f"enterprise={base_record.enterprise_operations} "
@@ -452,7 +476,10 @@ async def _run(args: argparse.Namespace) -> int:
         and 1 <= dispatched <= CANARY_MAX_MODEL_TURNS
         and confirmed == dispatched
         and ledger.prevented_calls == 0
-        and _localized_code_execution_passes(base_record)
+        and _localized_code_execution_passes(
+            base_record,
+            write_text_confirmed=write_text_confirmed,
+        )
         and cleaned
         and source_clean
         and commit == args.product_commit.strip().casefold()

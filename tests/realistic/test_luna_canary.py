@@ -25,6 +25,7 @@ from scripts.run_realistic_luna_canary import (
     CANARY_OUTPUT_ALLOWANCE_PER_CALL,
     CANARY_REASONING_EFFORT,
     CANARY_TASK_SECONDS,
+    _instrument_write_text,
     _localized_code_execution_passes,
     _provider_result_is_confirmed,
     _select_catalog,
@@ -128,19 +129,51 @@ def test_luna_canary_requires_code_execution_not_metadata_round_trips() -> None:
         database_update_operations=0,
         full_configuration_round_trips=0,
     )
-    assert _localized_code_execution_passes(valid)
+    assert _localized_code_execution_passes(valid, write_text_confirmed=1)
+    assert not _localized_code_execution_passes(valid, write_text_confirmed=0)
     assert not _localized_code_execution_passes(
-        SimpleNamespace(**{**vars(valid), "load_operations": 0})
+        SimpleNamespace(**{**vars(valid), "load_operations": 0}),
+        write_text_confirmed=1,
     )
     assert not _localized_code_execution_passes(
-        SimpleNamespace(**{**vars(valid), "enterprise_operations": 0})
+        SimpleNamespace(**{**vars(valid), "enterprise_operations": 0}),
+        write_text_confirmed=1,
     )
     assert not _localized_code_execution_passes(
-        SimpleNamespace(**{**vars(valid), "dump_operations": 1})
+        SimpleNamespace(**{**vars(valid), "dump_operations": 1}),
+        write_text_confirmed=1,
     )
     assert not _localized_code_execution_passes(
-        SimpleNamespace(**{**vars(valid), "database_update_operations": 1})
+        SimpleNamespace(**{**vars(valid), "database_update_operations": 1}),
+        write_text_confirmed=1,
     )
+
+
+@pytest.mark.asyncio
+async def test_luna_canary_counts_only_succeeded_production_write_text() -> None:
+    class FakeSemanticTools:
+        def __init__(self) -> None:
+            self.results = iter(
+                (
+                    SimpleNamespace(succeeded=True),
+                    SimpleNamespace(succeeded=False),
+                )
+            )
+
+        async def write_text(self, *_args: Any, **_kwargs: Any) -> Any:
+            return next(self.results)
+
+    tools = FakeSemanticTools()
+    session = SimpleNamespace(recovery=SimpleNamespace(_tools=tools))
+    counters: dict[str, int] = {}
+
+    _instrument_write_text(session, counters)
+    first = await tools.write_text(None, "first")
+    second = await tools.write_text(None, "second")
+
+    assert first.succeeded
+    assert not second.succeeded
+    assert counters == {"write_text_calls": 2, "write_text_confirmed": 1}
 
 
 def test_luna_canary_keeps_simple_catalog_selector_only_for_native_probe(tmp_path: Path) -> None:
@@ -371,7 +404,8 @@ def test_luna_canary_trailblazes_terra_pre_model_path() -> None:
         "store=True",
         "_relocate_trusted_policy_checkout()",
         "_restore_trusted_policy_checkout(relocation)",
-        "_localized_code_execution_passes(base_record)",
+        "_instrument_write_text(session, mutation_counters)",
+        "write_text_confirmed=write_text_confirmed",
         "base_record.enterprise_operations",
     ):
         assert required in script
