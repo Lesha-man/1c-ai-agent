@@ -26,6 +26,7 @@ from .onec_mcp.source_layout import metadata_object_folder, metadata_root_source
 from .runtime_tools import ProductOneCTools
 
 _Stop = tuple[OperationStatus, FailureKind, Retryability, str]
+_UTF8_BOM = b"\xef\xbb\xbf"
 
 
 def _cow_mutation_roots(target: ConfigurationTarget) -> tuple[WorkspacePath, WorkspacePath]:
@@ -37,6 +38,26 @@ def _cow_mutation_roots(target: ConfigurationTarget) -> tuple[WorkspacePath, Wor
         WorkspacePath(metadata_root_source_path(root_target).value),
         WorkspacePath(f"{folder}/{target.name}"),
     )
+
+
+def _preserve_source_text_format(content: str, before: bytes) -> str:
+    """Keep source representation stable when the semantic editor returns normalized text."""
+
+    has_bom = before.startswith(_UTF8_BOM)
+    source = before[len(_UTF8_BOM) :] if has_bom else before
+    text = content.removeprefix("\ufeff")
+
+    crlf = source.count(b"\r\n")
+    bare_lf = source.count(b"\n") - crlf
+    bare_cr = source.count(b"\r") - crlf
+    if crlf and bare_lf == 0 and bare_cr == 0:
+        text = text.replace("\r\n", "\n").replace("\r", "\n").replace("\n", "\r\n")
+    elif bare_lf and crlf == 0 and bare_cr == 0:
+        text = text.replace("\r\n", "\n").replace("\r", "\n")
+    elif bare_cr and crlf == 0 and bare_lf == 0:
+        text = text.replace("\r\n", "\n").replace("\n", "\r")
+
+    return ("\ufeff" if has_bom else "") + text
 
 
 class _BudgetStopped(RuntimeError):
@@ -90,7 +111,29 @@ class _OperationBudget:
 
 
 class CopyOnWriteProductOneCTools(ProductOneCTools):
-    """Product tools that establish COW originals before external source dumps."""
+    """Product tools that preserve COW originals around source mutations and dumps."""
+
+    async def write_text(
+        self,
+        path: SourcePath,
+        content: str,
+        controls: OperationControls = DEFAULT_CONTROLS,
+    ) -> OperationResult[None]:
+        cancellation = controls.cancellation
+        if cancellation is not None and cancellation.is_cancelled:
+            return await super().write_text(path, content, controls)
+
+        logical = WorkspacePath(path.value)
+        try:
+            before = self._workspace.read_bytes(logical)
+        except (OSError, WorkspaceError, KeyError):
+            # Preserve ProductOneCTools' audited unavailable/unsafe failure semantics.
+            return await super().write_text(path, content, controls)
+        return await super().write_text(
+            path,
+            _preserve_source_text_format(content, before),
+            controls,
+        )
 
     async def dump_objects(
         self,

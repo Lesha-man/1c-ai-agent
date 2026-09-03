@@ -100,6 +100,41 @@ class _CountingCancellation:
 
 
 @pytest.mark.asyncio
+async def test_cow_write_preserves_utf8_bom_and_crlf_source_format(tmp_path: Path) -> None:
+    source = tmp_path / "source"
+    target = source / "CommonModules" / "Calculation" / "Ext" / "Module.bsl"
+    target.parent.mkdir(parents=True)
+    original = (
+        b"\xef\xbb\xbfProcedure Calculation()\r\n"
+        b"    Result = 1;\r\n"
+        b"EndProcedure\r\n"
+    )
+    target.write_bytes(original)
+    workspace = CopyOnWriteFilesystemWorkspace(source, state_root=tmp_path / "state")
+    delegate = _DumpTools()
+    tools = CopyOnWriteProductOneCTools(
+        mcp=cast(OneCTools, delegate),
+        cli=cast(OneCTools, object()),
+        workspace=workspace,
+    )
+    path = SourcePath("CommonModules/Calculation/Ext/Module.bsl")
+    updated = "Procedure Calculation()\n    Result = 2;\nEndProcedure\n"
+
+    try:
+        workspace.create_task_baseline()
+        result = await tools.write_text(path, updated)
+
+        assert result.succeeded
+        assert workspace.read_bytes(WorkspacePath(path.value)) == (
+            b"\xef\xbb\xbfProcedure Calculation()\r\n"
+            b"    Result = 2;\r\n"
+            b"EndProcedure\r\n"
+        )
+    finally:
+        workspace.cleanup()
+
+
+@pytest.mark.asyncio
 async def test_cow_dump_prepares_root_xml_as_path_and_descendants_as_root() -> None:
     workspace = _RecordingWorkspace()
     mcp = _DumpTools()
