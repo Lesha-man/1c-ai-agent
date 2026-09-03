@@ -345,7 +345,7 @@ def _localized_bug_candidate(path: str, text: str) -> dict[str, Any] | None:
             before = match.group(0)
             if text.count(before) != 1:
                 continue
-            after = before[:-1] + ' [BenchmarkBroken]"'
+            after = before[:-1] + '[BenchmarkBroken]"'
             return _task(
                 "rt-01-localized",
                 "localized-bug",
