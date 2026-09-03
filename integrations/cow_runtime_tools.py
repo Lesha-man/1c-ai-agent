@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from time import perf_counter
 
@@ -159,7 +159,8 @@ class CopyOnWriteProductOneCTools(ProductOneCTools):
                     Retryability.NEVER,
                     "workspace COW preparation failed before external source dump",
                 )
-        return await super().dump_objects(targets, scope, budget.controls)
+        result = await super().dump_objects(targets, scope, budget.controls)
+        return replace(result, duration_seconds=max(0.0, perf_counter() - started))
 
 
 def _cow_prepare_failure(
