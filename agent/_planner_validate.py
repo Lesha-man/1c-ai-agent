@@ -227,6 +227,11 @@ def _validate_verification(plan: Plan) -> None:
             "code change without explicit source-only intent requires "
             "a required Enterprise acceptance criterion"
         )
+    if required_kinds.intersection({VerificationKind.SOURCE, VerificationKind.STATIC}):
+        raise PlannerValidationError(
+            "required source/static acceptance needs an application-owned deterministic "
+            "assertion that the standard planner runtime does not provide"
+        )
 
 
 def _validate_verification_capability(
