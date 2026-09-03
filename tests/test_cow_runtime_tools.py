@@ -104,11 +104,7 @@ async def test_cow_write_preserves_utf8_bom_and_crlf_source_format(tmp_path: Pat
     source = tmp_path / "source"
     target = source / "CommonModules" / "Calculation" / "Ext" / "Module.bsl"
     target.parent.mkdir(parents=True)
-    original = (
-        b"\xef\xbb\xbfProcedure Calculation()\r\n"
-        b"    Result = 1;\r\n"
-        b"EndProcedure\r\n"
-    )
+    original = b"\xef\xbb\xbfProcedure Calculation()\r\n    Result = 1;\r\nEndProcedure\r\n"
     target.write_bytes(original)
     workspace = CopyOnWriteFilesystemWorkspace(source, state_root=tmp_path / "state")
     delegate = _DumpTools()
@@ -126,9 +122,7 @@ async def test_cow_write_preserves_utf8_bom_and_crlf_source_format(tmp_path: Pat
 
         assert result.succeeded
         assert workspace.read_bytes(WorkspacePath(path.value)) == (
-            b"\xef\xbb\xbfProcedure Calculation()\r\n"
-            b"    Result = 2;\r\n"
-            b"EndProcedure\r\n"
+            b"\xef\xbb\xbfProcedure Calculation()\r\n    Result = 2;\r\nEndProcedure\r\n"
         )
     finally:
         workspace.cleanup()
