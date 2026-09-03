@@ -4,6 +4,7 @@ from typing import cast
 
 import pytest
 
+from agent._orchestrator_budget import _ensure_repair_budget
 from agent._orchestrator_stop import _RepairStopMixin
 from agent._orchestrator_types import OrchestrationDecision
 from agent._planner_context import build_planner_request
@@ -187,6 +188,39 @@ async def test_graceful_repair_limit_yields_without_turning_task_terminal() -> N
     assert result.state.failure is None
     assert result.state.blocker is not None
     assert result.state.blocker.kind is BlockerKind.RESOURCE_LIMIT
+
+
+@pytest.mark.asyncio
+async def test_graceful_repair_time_limit_refreshes_durable_time_budget_on_resume() -> None:
+    state, original = _ensure_repair_budget(
+        _verifying_state(),
+        max_model_turns=3,
+        max_loop_seconds=600.0,
+        now=NOW,
+    )
+    with resource_limit_mode(ResourceLimitMode.GRACEFUL):
+        yielded = await _StopHarness()._fail(
+            state,
+            "repair loop time budget exhausted after verification",
+            now="2026-09-01T00:10:01Z",
+            report=None,
+        )
+
+    refreshed_state, refreshed = _ensure_repair_budget(
+        yielded.state,
+        max_model_turns=3,
+        max_loop_seconds=600.0,
+        now="2026-09-01T00:10:02Z",
+    )
+
+    assert yielded.state.status is TaskStatus.NEEDS_HUMAN
+    assert refreshed.started_at == "2026-09-01T00:10:02Z"
+    assert refreshed.started_epoch_seconds >= original.started_epoch_seconds
+    assert sum(item.source == "agent.orchestrator.repair-budget" for item in refreshed_state.evidence) == 1
+    assert not any(
+        item.source == "agent.orchestrator.repair-time-budget-yield"
+        for item in refreshed_state.evidence
+    )
 
 
 def test_cli_softens_only_known_outer_resource_limit_blocks() -> None:
