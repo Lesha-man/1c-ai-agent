@@ -163,6 +163,14 @@ def test_enterprise_bootstrap_pins_server_2016_compatible_playwright() -> None:
     assert "playwright_lock = $PlaywrightVersion" in script
     assert "playwright@latest" not in script
 
+    install = script.index("& $nodeExe $playwrightCli install chromium")
+    restore = script.index("# Dependency installation is allowed to differ in node_modules")
+    assert install < restore
+    assert 'Join-Path $webTestSource "package.json"' in script[restore:]
+    assert 'Join-Path $webTestSource "package-lock.json"' in script[restore:]
+    assert 'Join-Path $webTestRoot "package.json"' in script[restore:]
+    assert 'Join-Path $webTestRoot "package-lock.json"' in script[restore:]
+
 
 def test_native_dump_probe_runs_before_paid_broker_and_never_runs_session() -> None:
     workflow = WORKFLOW.read_text(encoding="utf-8")
