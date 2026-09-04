@@ -296,7 +296,7 @@ jobs:
               provider = "openai"
               model = "gpt-5.6-luna"
               api_key_env = "OPENAI_API_KEY"
-              reasoning_effort = "high"
+              reasoning_effort = "low"
               source_origin = "owner-real-cf"
               source_revision = "owner-real-cf-canary"
               max_attempts = 1
@@ -470,7 +470,7 @@ jobs:
           PAID_PROXY_OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
           OPENAI_PROXY_URL: ${{ secrets.OPENAI_PROXY_URL }}
           PAID_PROXY_OPENAI_MODEL: gpt-5.6-luna
-          PAID_PROXY_OPENAI_REASONING_EFFORT: high
+          PAID_PROXY_OPENAI_REASONING_EFFORT: low
         run: |
           $ErrorActionPreference = "Stop"
           $prepared = Get-Content -LiteralPath $env:LUNA_CANARY_MANIFEST -Raw | ConvertFrom-Json
