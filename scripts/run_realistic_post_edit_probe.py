@@ -96,7 +96,7 @@ async def _run(args: argparse.Namespace) -> int:
     commit = _attest_product_commit(args.product_commit)
     profile, cf_sha256 = _trusted_source_identity()
     source = prepare_source(args.source_checkout)
-    task, content_paths, pristine = _load_prepared_inputs(
+    task, _content_paths, pristine = _load_prepared_inputs(
         args.prepared_input,
         commit=commit,
         profile=profile,
@@ -194,7 +194,10 @@ async def _run(args: argparse.Namespace) -> int:
             raise RuntimeError("post-edit probe target is not UTF-8 source") from exc
         repaired = _exact_marker_repair(current_text)
 
-        controls = deadline.operation_controls(config.runtime_controls.operation, "exact source write")
+        controls = deadline.operation_controls(
+            config.runtime_controls.operation,
+            "exact source write",
+        )
         written = await tools.write_text(path, repaired, controls)
         if written.status is not OperationStatus.SUCCEEDED:
             raise RuntimeError(
@@ -202,7 +205,10 @@ async def _run(args: argparse.Namespace) -> int:
                 f"({_safe_operation_outcome(written)})"
             )
 
-        controls = deadline.operation_controls(config.runtime_controls.operation, "partial code load")
+        controls = deadline.operation_controls(
+            config.runtime_controls.operation,
+            "partial code load",
+        )
         loaded = await tools.load_changes((path,), scope, controls)
         if loaded.status is not OperationStatus.SUCCEEDED:
             raise RuntimeError(
@@ -210,7 +216,10 @@ async def _run(args: argparse.Namespace) -> int:
                 f"({_safe_operation_outcome(loaded)})"
             )
 
-        controls = deadline.operation_controls(config.runtime_controls.operation, "Designer check")
+        controls = deadline.operation_controls(
+            config.runtime_controls.operation,
+            "Designer check",
+        )
         checked = await tools.check_configuration(controls)
         if checked.status is not OperationStatus.SUCCEEDED:
             raise RuntimeError(
@@ -218,7 +227,10 @@ async def _run(args: argparse.Namespace) -> int:
                 f"({_safe_operation_outcome(checked)})"
             )
 
-        controls = deadline.operation_controls(config.runtime_controls.operation, "pre-update Enterprise")
+        controls = deadline.operation_controls(
+            config.runtime_controls.operation,
+            "pre-update Enterprise",
+        )
         pre_update = await tools.run_test(CODE_ONLY_SMOKE_SCENARIO_ID, controls)
         _print_enterprise_result("pre-update", pre_update, backend_outcomes)
         if pre_update.status is OperationStatus.SUCCEEDED:
