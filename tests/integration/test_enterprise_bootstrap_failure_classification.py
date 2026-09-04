@@ -9,10 +9,7 @@ def test_bootstrap_failure_classes_pinned_download_without_echoing_output() -> N
     outcome = TreeProcessOutcome(
         started=True,
         exit_code=1,
-        stderr=(
-            "Repository pinned HTTPS download failed with exit code 1\n"
-            f"private detail: {secret}"
-        ),
+        stderr=f"Repository pinned HTTPS download failed with exit code 1\nprivate detail: {secret}",
     )
 
     classes = _bootstrap_failure_classes(outcome)
