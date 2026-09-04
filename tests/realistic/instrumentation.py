@@ -105,7 +105,7 @@ def _safe_stage_outcome(result: Any) -> str:
 
 
 def _normalize_logical_text(text: str) -> str:
-    return text.replace("\r\n", "\n").replace("\r", "\n")
+    return text.removeprefix("\ufeff").replace("\r\n", "\n").replace("\r", "\n")
 
 
 def _classify_luna_write_proposal(before: str, proposed: str) -> str:
