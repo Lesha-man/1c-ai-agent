@@ -14,7 +14,7 @@ permissions:
 jobs:
   canary:
     runs-on: [self-hosted, Windows, X64, onec, integration]
-    timeout-minutes: 30
+    timeout-minutes: 35
     env:
       ONEC_BIN: 'C:\Program Files\1cv8\8.3.27.1644\bin'
       PRIVATE_CF_PROFILE: owner-real-cf
@@ -59,6 +59,7 @@ jobs:
           $ErrorActionPreference = "Stop"
           $files = @(
               ".\agent\authoring.py",
+              ".\agent\retry.py",
               ".\agent\discovery\engine.py",
               ".\agent\discovery\resolution_paths.py",
               ".\integrations\cc_1c_skills\support_policy.py",
@@ -83,6 +84,7 @@ jobs:
               ".\tests\test_metadata_support_policy.py",
               ".\tests\test_onec_mcp_fast_initial_index.py",
               ".\tests\test_openai_schema_projection.py",
+              ".\tests\test_verification_only_attempt_budget.py",
               ".\tests\realistic\instrumentation.py",
               ".\tests\realistic\shared_source_runner.py",
               ".\tests\realistic\test_localized_task_contract.py",
@@ -108,6 +110,7 @@ jobs:
               .\tests\test_metadata_support_policy.py `
               .\tests\test_onec_mcp_fast_initial_index.py `
               .\tests\test_openai_schema_projection.py `
+              .\tests\test_verification_only_attempt_budget.py `
               .\tests\realistic\test_localized_task_contract.py `
               .\tests\realistic\test_luna_canary.py `
               .\tests\realistic\test_luna_canary_path.py `
@@ -297,7 +300,7 @@ jobs:
               provider = "openai"
               model = "gpt-5.6-luna"
               api_key_env = "OPENAI_API_KEY"
-              reasoning_effort = "low"
+              reasoning_effort = "high"
               source_origin = "owner-real-cf"
               source_revision = "owner-real-cf-canary"
               max_attempts = 1
@@ -505,7 +508,7 @@ jobs:
           PAID_PROXY_OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
           OPENAI_PROXY_URL: ${{ secrets.OPENAI_PROXY_URL }}
           PAID_PROXY_OPENAI_MODEL: gpt-5.6-luna
-          PAID_PROXY_OPENAI_REASONING_EFFORT: low
+          PAID_PROXY_OPENAI_REASONING_EFFORT: high
         run: |
           $ErrorActionPreference = "Stop"
           $prepared = Get-Content -LiteralPath $env:LUNA_CANARY_MANIFEST -Raw | ConvertFrom-Json

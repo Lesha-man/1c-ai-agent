@@ -20,7 +20,7 @@ from tools.model import (
     ModelGateway,
     ModelRequest,
 )
-from tools.onec import FailureKind, Retryability, SourcePath
+from tools.onec import CapabilityName, FailureKind, Retryability, SourcePath
 from tools.workspace import Workspace, WorkspaceError, WorkspacePath
 
 from ._executor_types import SourceEdit
@@ -30,7 +30,13 @@ from ._repair_documentation import (
     RepairDocumentationPort,
     current_repair_operation_controls,
 )
-from .state import MutationState, TaskState, ToolOutcome, ToolOutcomeStatus
+from .state import (
+    MutationState,
+    TaskState,
+    ToolOutcome,
+    ToolOutcomeStatus,
+    VerificationKind,
+)
 from .verifier import VerificationOutcome, VerificationReport
 
 _MAX_CONTEXT = 24_000
@@ -50,6 +56,9 @@ _REPAIR_POLICY = (
 )
 _SOURCE_CORRECTABLE_VERIFICATION_FAILURES = frozenset(
     {FailureKind.CONFIGURATION_CHECK, FailureKind.ACCEPTANCE_TEST}
+)
+_SAFE_VERIFICATION_ONLY_RUNTIME_FAILURES = frozenset(
+    {FailureKind.PLATFORM_STARTUP, FailureKind.TOOL_STARTUP}
 )
 
 
@@ -137,7 +146,9 @@ class RetryController:
                 "required verification is explicitly blocked",
                 signature,
             )
-        if len(state.attempts) >= state.max_attempts:
+        safe_verification_only = _safe_verification_only_runtime_failure(state, plan, report)
+        attempts_exhausted = len(state.attempts) >= state.max_attempts
+        if attempts_exhausted and safe_verification_only is None:
             return _stop(CorrectiveDecision.EXHAUSTED, "attempt budget exhausted", signature)
         if has_unresolved_unknown_mutation(state):
             return _stop(
@@ -192,7 +203,7 @@ class RetryController:
                 signature,
             )
         non_correctable = _non_correctable_verification_failure(state)
-        if non_correctable is not None:
+        if non_correctable is not None and safe_verification_only is None:
             kind = (
                 "unknown"
                 if non_correctable.failure_kind is None
@@ -328,11 +339,28 @@ class RetryController:
         try:
             payload = json.loads(result.structured_output_json)
             action = _parse_action(payload, signature)
-            _validate_action(action, context, plan, report)
+            _validate_action(
+                action,
+                context,
+                plan,
+                report,
+                allow_safe_verification_only=safe_verification_only is not None,
+            )
         except (TypeError, ValueError, KeyError) as exc:
             return _stop(
                 CorrectiveDecision.BLOCKED,
                 f"invalid corrective model decision: {exc}",
+                signature,
+                model_turn_consumed=True,
+            )
+        if (
+            attempts_exhausted
+            and action.decision is CorrectiveDecision.RETRY
+            and not action.verification_only
+        ):
+            return _stop(
+                CorrectiveDecision.EXHAUSTED,
+                "attempt budget exhausted",
                 signature,
                 model_turn_consumed=True,
             )
@@ -399,6 +427,47 @@ def _metadata_runtime_failure_outcome(state: TaskState) -> ToolOutcome | None:
         ):
             return outcome
     return None
+
+
+def _safe_verification_only_runtime_failure(
+    state: TaskState,
+    plan: Plan,
+    report: VerificationReport,
+) -> ToolOutcome | None:
+    if not state.attempts:
+        return None
+    failed_criteria = {
+        item.criterion_id
+        for item in report.results
+        if item.outcome is VerificationOutcome.FAILED
+    }
+    if not failed_criteria:
+        return None
+    criterion_kinds = {
+        item.criterion_id: item.verification_kind for item in plan.acceptance_criteria
+    }
+    if any(
+        criterion_kinds.get(criterion_id) is not VerificationKind.ENTERPRISE
+        for criterion_id in failed_criteria
+    ):
+        return None
+
+    verification_failures = tuple(
+        outcome
+        for outcome in state.attempts[-1].tool_outcomes
+        if ":verify:" in outcome.operation_id and outcome.status is ToolOutcomeStatus.FAILED
+    )
+    if not verification_failures:
+        return None
+    if any(
+        outcome.capability is not CapabilityName.RUN_TEST
+        or outcome.failure_kind not in _SAFE_VERIFICATION_ONLY_RUNTIME_FAILURES
+        or outcome.retryability is not Retryability.SAFE
+        or outcome.mutation_state not in {MutationState.NOT_RUN, MutationState.KNOWN_FAILED}
+        for outcome in verification_failures
+    ):
+        return None
+    return verification_failures[-1]
 
 
 def _non_correctable_verification_failure(state: TaskState) -> ToolOutcome | None:
@@ -622,6 +691,8 @@ def _validate_action(
     context: CorrectiveContext,
     plan: Plan,
     report: VerificationReport,
+    *,
+    allow_safe_verification_only: bool = False,
 ) -> None:
     if not set(action.evidence_ids).issubset(context.evidence_ids):
         raise ValueError("corrective decision references evidence outside bounded context")
@@ -646,8 +717,10 @@ def _validate_action(
             raise ValueError("retry requires material edits or justified verification-only rerun")
         if action.edits and action.verification_only:
             raise ValueError("retry cannot mix edits with verification_only")
-        if action.verification_only and any(
-            item.outcome is VerificationOutcome.FAILED for item in report.results
+        if (
+            action.verification_only
+            and any(item.outcome is VerificationOutcome.FAILED for item in report.results)
+            and not allow_safe_verification_only
         ):
             raise ValueError("deterministic failed criterion cannot use verification-only retry")
         for edit in action.edits:
