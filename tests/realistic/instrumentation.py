@@ -200,7 +200,7 @@ def _instrument_write_proposal(
         )
         return await original(path, content, *args, **kwargs)
 
-    tools.write_text = observed
+    cast(Any, tools).write_text = observed
 
 
 def _instrument_enterprise_backend(
@@ -225,7 +225,7 @@ def _instrument_enterprise_backend(
         )
         return result
 
-    backend.run = observed
+    cast(Any, backend).run = observed
 
 
 def instrument_realistic_discovery(session: LocalRuntimeSession) -> DiscoveryTelemetry:
