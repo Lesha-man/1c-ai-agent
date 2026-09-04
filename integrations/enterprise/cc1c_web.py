@@ -126,10 +126,9 @@ class Cc1cWebTestBackend:
             )
 
         self._runtime_restore_required = True
-        if (
-            not harden_run_owned_web_runtime(self._settings.runtime_root)
-            or not select_run_owned_full_chromium_headless(self._settings.runtime_root)
-        ):
+        if not harden_run_owned_web_runtime(
+            self._settings.runtime_root
+        ) or not select_run_owned_full_chromium_headless(self._settings.runtime_root):
             return await self._finish(
                 EnterpriseBackendResult(
                     outcome=EnterpriseOutcome.PROTOCOL_ERROR,

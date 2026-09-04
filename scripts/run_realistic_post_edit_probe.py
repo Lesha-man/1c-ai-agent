@@ -13,6 +13,7 @@ from scripts.run_realistic_luna_canary import (
     CANARY_MODEL,
     CANARY_REASONING_EFFORT,
     _attest_product_commit,
+    _failure_reason_class,
     _load_prepared_inputs,
     _safe_operation_outcome,
     _trusted_source_identity,
@@ -76,7 +77,7 @@ async def _run(args: argparse.Namespace) -> int:
     from tests.realistic import runner as legacy
     from tests.realistic import shared_source_runner as shared
     from tests.realistic.private_tasks import compare_snapshot, prepare_source
-    from tests.realistic.verification import configuration_target
+    from tests.realistic.verification import configuration_target, verify_task_infobase
     from tools.acceptance_scenarios import CODE_ONLY_SMOKE_SCENARIO_ID
     from tools.onec import OperationScope, OperationStatus, ResourceRef, SourcePath
     from tools.workspace import WorkspacePath
@@ -129,6 +130,7 @@ async def _run(args: argparse.Namespace) -> int:
     os.environ[_PROBE_API_KEY_ENV] = "unused-post-edit-probe-key"
     seed: Any | None = None
     session: Any | None = None
+    session_closed = False
     close_error: str | None = None
     cleanup_ok = False
     source_clean = False
@@ -136,6 +138,8 @@ async def _run(args: argparse.Namespace) -> int:
     pre_update_retry: Any | None = None
     update_result: Any | None = None
     post_update: Any | None = None
+    independent_passed = False
+    independent_reason: str | None = None
     exit_code = 1
     try:
         seed = shared._seed_shared_source(source.root, task)
@@ -207,6 +211,34 @@ async def _run(args: argparse.Namespace) -> int:
         pre_update = await tools.run_test(CODE_ONLY_SMOKE_SCENARIO_ID, controls)
         _print_enterprise_result("pre-update", pre_update)
         if pre_update.status is OperationStatus.SUCCEEDED:
+            close_error = await legacy._close_session(session)
+            session_closed = True
+            if close_error is not None:
+                raise RuntimeError("post-edit probe product session close failed")
+
+            remaining = deadline.require_remaining("independent verification")
+            verification_config = config.with_overrides(
+                operation_timeout_seconds=min(config.operation_timeout_seconds, remaining)
+            )
+            verifier_root = output / "independent-verifier"
+            verifier_root.mkdir()
+            independent_passed, independent_reason = await verify_task_infobase(
+                verification_config,
+                session,
+                verifier_root,
+                pristine,
+                target_path,
+                target,
+            )
+            print(
+                "Luna post-edit independent verifier: "
+                f"passed={str(independent_passed).lower()} "
+                f"reason_class={_failure_reason_class(independent_reason) if independent_reason else 'none'} "
+                "model_invocations=0",
+                flush=True,
+            )
+            if not independent_passed:
+                raise RuntimeError("post-edit independent verifier rejected repaired TEST")
             exit_code = 0
         else:
             controls = deadline.operation_controls(
@@ -248,7 +280,7 @@ async def _run(args: argparse.Namespace) -> int:
             # Any first-run pre-update failure must block paid model use for diagnosis.
             exit_code = 1
     finally:
-        if session is not None:
+        if session is not None and not session_closed:
             close_error = await legacy._close_session(session)
         if session is not None and seed is not None:
             cleanup_ok = shared._cleanup_shared_session(session, seed)
@@ -267,11 +299,13 @@ async def _run(args: argparse.Namespace) -> int:
     retry = "not-run" if pre_update_retry is None else _safe_operation_outcome(pre_update_retry)
     update = "not-run" if update_result is None else _safe_operation_outcome(update_result)
     post = "not-run" if post_update is None else _safe_operation_outcome(post_update)
+    independent = "passed" if independent_passed else "not-passed"
     print(
         "Luna post-edit probe result: "
         f"pre_update={pre} pre_update_retry={retry} update={update} post_update={post} "
-        f"cleanup={str(cleanup_ok).lower()} source_clean={str(source_clean).lower()} "
-        f"close_error={close_error or 'none'} model_invocations=0",
+        f"independent={independent} cleanup={str(cleanup_ok).lower()} "
+        f"source_clean={str(source_clean).lower()} close_error={close_error or 'none'} "
+        "model_invocations=0",
         flush=True,
     )
     if not cleanup_ok or not source_clean or close_error is not None:

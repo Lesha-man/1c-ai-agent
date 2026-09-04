@@ -51,24 +51,69 @@ async def verify_task_infobase(
     )
     controls = config.runtime_controls.operation
     scope = OperationScope.partial((ResourceRef.from_target(target),))
+    phase = "capability-probe"
+    failed = False
     try:
+        print(
+            "Realistic independent verifier: phase=capability-probe state=started",
+            flush=True,
+        )
         manifest = await mcp.probe_capabilities(controls)
         capability = manifest.get(CapabilityName.DUMP_OBJECTS)
-        if capability is None or not capability.available:
+        available = capability is not None and capability.available
+        print(
+            "Realistic independent verifier: phase=capability-probe state=completed "
+            f"available={str(available).lower()}",
+            flush=True,
+        )
+        if not available:
             return False, "independent TEST object dump is unavailable"
+
+        phase = "dump-object"
+        print("Realistic independent verifier: phase=dump-object state=started", flush=True)
         dumped = await mcp.dump_objects((target,), scope, controls)
+        print(
+            "Realistic independent verifier: phase=dump-object state=completed "
+            f"status={dumped.status.value}",
+            flush=True,
+        )
         if dumped.status is not OperationStatus.SUCCEEDED:
             return False, "independent TEST object dump failed"
+
+        phase = "oracle-compare"
         expected_object = object_projection(pristine, target_path)
         hashed_paths = tuple(
             path for path, value in expected_object.items() if value.startswith("sha256:")
         )
         actual = snapshot_tree(dump_root, content_paths=hashed_paths)
-        if not object_projection_matches(pristine, actual, target_path):
+        matched = object_projection_matches(pristine, actual, target_path)
+        print(
+            "Realistic independent verifier: phase=oracle-compare state=completed "
+            f"matched={str(matched).lower()}",
+            flush=True,
+        )
+        if not matched:
             return False, TEST_ORACLE_MISMATCH_REASON
         return True, None
+    except Exception as exc:  # noqa: BLE001
+        failed = True
+        print(
+            "Realistic independent verifier error: "
+            f"phase={phase} class={type(exc).__name__}",
+            flush=True,
+        )
+        raise
     finally:
-        await mcp.close()
+        try:
+            await mcp.close()
+        except Exception as exc:  # noqa: BLE001
+            print(
+                "Realistic independent verifier error: "
+                f"phase=close class={type(exc).__name__}",
+                flush=True,
+            )
+            if not failed:
+                raise
 
 
 def configuration_target(source_root: Path, target_path: str) -> ConfigurationTarget:
