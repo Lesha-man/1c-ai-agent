@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import shutil
 from pathlib import Path
 from types import SimpleNamespace
 from typing import cast
@@ -81,12 +82,8 @@ async def test_owned_apache_shutdown_retries_while_exact_process_is_still_exitin
                 )
             return TreeProcessOutcome(started=True, exit_code=0)
 
-    async def no_sleep(_seconds: float) -> None:
-        return None
-
     runner = DelayedStopRunner()
-    monkeypatch.setattr(lifecycle_module.shutil, "which", lambda _name: "powershell.exe")
-    monkeypatch.setattr(lifecycle_module.asyncio, "sleep", no_sleep)
+    monkeypatch.setattr(shutil, "which", lambda _name: "powershell.exe")
 
     assert await lifecycle_module.stop_apache(
         settings,
