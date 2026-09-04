@@ -80,6 +80,15 @@ _METADATA_FAILURE_SIGNATURES = (
     ("different semantic type", "semantic_type_mismatch"),
     ("changed existing metadata outside", "unexpected_structural_delta"),
 )
+_ENTERPRISE_FAILURE_SIGNATURES = (
+    ("api-ms-win-core-apiquery-l2-1-0.dll", "windows-apiquery-dll"),
+    ("host system is missing dependencies", "host-dependencies"),
+    ("executable doesn't exist", "browser-executable"),
+    ("browser executable", "browser-executable"),
+    ("target page, context or browser has been closed", "browser-closed"),
+    ("browser has been closed", "browser-closed"),
+    ("failed to launch", "browser-launch"),
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -101,6 +110,12 @@ class SafeMetadataClassification:
     validation_output: bool
 
 
+@dataclass(frozen=True, slots=True)
+class SafeEnterpriseClassification:
+    failure_signature: str
+    diagnostic_present: bool
+
+
 def _mark_stage(stage: str) -> None:
     global _CURRENT_STAGE
     _CURRENT_STAGE = stage
@@ -109,7 +124,9 @@ def _mark_stage(stage: str) -> None:
 
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="Probe production dump and metadata-authoring preflight before paid model use."
+        description=(
+            "Probe production dump, metadata authoring, and Enterprise startup before paid model use."
+        )
     )
     parser.add_argument("--config", type=Path, required=True)
     parser.add_argument("--source-checkout", type=Path, required=True)
@@ -215,6 +232,34 @@ def _safe_metadata_classification(result: Any) -> SafeMetadataClassification:
     )
 
 
+def _safe_enterprise_classification(result: Any) -> SafeEnterpriseClassification:
+    texts: list[str] = []
+    failure = getattr(result, "failure", None)
+    message = getattr(failure, "message", None)
+    if isinstance(message, str):
+        texts.append(message)
+    diagnostics = getattr(result, "diagnostics", ())
+    for diagnostic in diagnostics:
+        for value in (
+            getattr(diagnostic, "message", None),
+            getattr(diagnostic, "raw_excerpt", None),
+        ):
+            if isinstance(value, str):
+                texts.append(value)
+    joined = " | ".join(texts).casefold()
+    signature = "none"
+    for needle, label in _ENTERPRISE_FAILURE_SIGNATURES:
+        if needle in joined:
+            signature = label
+            break
+    if signature == "none" and joined:
+        signature = "other-" + hashlib.sha256(joined.encode("utf-8")).hexdigest()[:12]
+    return SafeEnterpriseClassification(
+        failure_signature=signature,
+        diagnostic_present=bool(diagnostics),
+    )
+
+
 async def _run(args: argparse.Namespace) -> int:
     from agent.change_policy import ChangeMode
     from integrations.local_runtime import create_new_local_session
@@ -222,6 +267,7 @@ async def _run(args: argparse.Namespace) -> int:
     from integrations.onec_cli import ConfigurationCheckProfile
     from tests.realistic.private_tasks import prepare_source
     from tests.realistic.source_search_warmup import warm_realistic_source_search
+    from tools.acceptance_scenarios import CODE_ONLY_SMOKE_SCENARIO_ID
     from tools.metadata import (
         AddAttributeRequest,
         MetadataAttributeDefinition,
@@ -287,6 +333,7 @@ async def _run(args: argparse.Namespace) -> int:
     session = None
     result = None
     metadata_result = None
+    enterprise_result = None
     close_error: str | None = None
     rollback_error: str | None = None
     cleanup_error: str | None = None
@@ -295,7 +342,10 @@ async def _run(args: argparse.Namespace) -> int:
         session = create_new_local_session(
             config,
             task_id="realistic-native-dump-probe",
-            goal="Native dump and metadata authoring diagnostic only; no model invocation is allowed.",
+            goal=(
+                "Native dump, metadata authoring, and Enterprise startup diagnostic only; "
+                "no model invocation is allowed."
+            ),
             now="2026-09-01T00:00:00Z",
         )
         controls = OperationControls(timeout_seconds=_PROBE_TIMEOUT_SECONDS)
@@ -326,6 +376,21 @@ async def _run(args: argparse.Namespace) -> int:
                 ),
                 controls,
             )
+        if metadata_result is not None and metadata_result.succeeded:
+            enterprise = session.enterprise
+            if enterprise is None:
+                raise RuntimeError("production runtime has no Enterprise acceptance adapter")
+            _mark_stage("enterprise-runtime-preparation")
+            prepared = await enterprise.prepare_runtime(controls)
+            if prepared is not None:
+                print(
+                    "Luna Enterprise pre-model preparation: "
+                    f"outcome={prepared.outcome.value}",
+                    flush=True,
+                )
+                raise RuntimeError("Enterprise runtime preparation failed before paid model use")
+            _mark_stage("enterprise-web-client")
+            enterprise_result = await enterprise.run_test(CODE_ONLY_SMOKE_SCENARIO_ID, controls)
     finally:
         if session is not None:
             _mark_stage("cleanup")
@@ -390,6 +455,18 @@ async def _run(args: argparse.Namespace) -> int:
             f"duration_seconds={metadata_result.duration_seconds:.3f}",
             flush=True,
         )
+    if enterprise_result is not None:
+        enterprise_classification = _safe_enterprise_classification(enterprise_result)
+        enterprise_failure = enterprise_result.failure
+        enterprise_kind = "none" if enterprise_failure is None else enterprise_failure.kind.value
+        print(
+            "Luna Enterprise pre-model probe: "
+            f"status={enterprise_result.status.value} failure={enterprise_kind} "
+            f"failure_signature={enterprise_classification.failure_signature} "
+            f"diagnostic_present={str(enterprise_classification.diagnostic_present).lower()} "
+            f"duration_seconds={enterprise_result.duration_seconds:.3f}",
+            flush=True,
+        )
     for label, value in (
         ("close_error", close_error),
         ("rollback_error", rollback_error),
@@ -402,6 +479,8 @@ async def _run(args: argparse.Namespace) -> int:
         result.succeeded
         and metadata_result is not None
         and metadata_result.succeeded
+        and enterprise_result is not None
+        and enterprise_result.succeeded
         and close_error is None
         and rollback_error is None
         and cleanup_error is None
