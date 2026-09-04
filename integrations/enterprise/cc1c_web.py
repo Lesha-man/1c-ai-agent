@@ -7,6 +7,7 @@ from time import perf_counter
 
 from tools.onec import MutationState, OperationControls
 
+from ._cc1c_browser_mode import select_run_owned_full_chromium_headless
 from ._cc1c_evidence import capture_failure_screenshot
 from ._cc1c_execution import normalize_web_execution
 from ._cc1c_lifecycle import (
@@ -125,7 +126,10 @@ class Cc1cWebTestBackend:
             )
 
         self._runtime_restore_required = True
-        if not harden_run_owned_web_runtime(self._settings.runtime_root):
+        if (
+            not harden_run_owned_web_runtime(self._settings.runtime_root)
+            or not select_run_owned_full_chromium_headless(self._settings.runtime_root)
+        ):
             return await self._finish(
                 EnterpriseBackendResult(
                     outcome=EnterpriseOutcome.PROTOCOL_ERROR,
