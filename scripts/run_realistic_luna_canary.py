@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any, cast
 
 CANARY_MODEL = "gpt-5.6-luna"
-CANARY_REASONING_EFFORT = "high"
+CANARY_REASONING_EFFORT = "low"
 CANARY_TASK_SECONDS = 840.0
 CANARY_MAX_MODEL_TURNS = 5
 CANARY_MAX_INPUT_TOKENS = 1_250_000
@@ -198,8 +198,6 @@ def _attest_product_commit(expected_commit: str) -> str:
     if _GIT_SHA.fullmatch(expected) is None:
         raise SystemExit("product commit must be a full lowercase Git SHA")
 
-    # Prevent this diagnostic process from recreating bytecode between cleanup and the
-    # strict provenance check. The checker itself remains unchanged and fail-closed.
     sys.dont_write_bytecode = True
     _clean_generated_python_bytecode()
 
@@ -253,8 +251,6 @@ def _catalog_complexity(source: Any, name: str) -> tuple[bool, int, int]:
 
 
 def _select_catalog(source: Any) -> tuple[str, str]:
-    """Keep the old simple-Catalog selector only for the unpaid native dump probe."""
-
     candidates: list[tuple[int, int, str, str, str]] = []
     for entry in source.metadata:
         match = _CATALOG_ROOT.fullmatch(entry.relative)
@@ -418,8 +414,6 @@ def _select_luna_task(tasks: tuple[dict[str, Any], ...]) -> dict[str, Any]:
 
 
 def _localized_code_execution_passes(record: Any, *, write_text_confirmed: int) -> bool:
-    """Require the real code-only execution chain without metadata-only round trips."""
-
     return (
         write_text_confirmed >= 1
         and int(getattr(record, "load_operations", 0)) >= 1
@@ -467,8 +461,6 @@ async def _derive_luna_inputs(
     from tests.realistic.private_tasks import derive_tasks, prepare_source, snapshot_tree
     from tests.realistic.source_search_warmup import warm_realistic_source_search
 
-    # Keep the same expensive pre-model path as Terra, but allow the workflow to execute
-    # it before the paid broker exists. A fallback direct invocation still derives here.
     await warm_realistic_source_search(source_checkout, cf_sha256)
 
     started = shared._phase_started("benchmark", "source-index")
