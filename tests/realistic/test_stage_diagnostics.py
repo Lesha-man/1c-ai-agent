@@ -76,7 +76,9 @@ def test_realistic_stage_outcome_splits_executor_capability_boundaries() -> None
 
 
 def test_realistic_write_proposal_classifies_exact_marker_removal_across_newlines() -> None:
-    before = 'Процедура Тест()\r\n    Сообщить("Привет[BenchmarkLunaBroken]");\r\nКонецПроцедуры\r\n'
+    before = (
+        'Процедура Тест()\r\n    Сообщить("Привет[BenchmarkLunaBroken]");\r\nКонецПроцедуры\r\n'
+    )
     proposed = 'Процедура Тест()\n    Сообщить("Привет");\nКонецПроцедуры\n'
 
     assert _classify_luna_write_proposal(before, proposed) == "exact-marker-removal"
@@ -89,10 +91,7 @@ def test_realistic_write_proposal_detects_other_changes_without_echoing_content(
         _classify_luna_write_proposal(before, 'Сообщить("Другое");\n')
         == "marker-removed-with-other-changes"
     )
-    assert (
-        _classify_luna_write_proposal(before, before)
-        == "marker-still-present"
-    )
+    assert _classify_luna_write_proposal(before, before) == "marker-still-present"
 
 
 @pytest.mark.asyncio
