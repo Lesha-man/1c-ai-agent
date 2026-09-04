@@ -20,6 +20,11 @@ from tools.onec import (
 from .private_tasks import RealisticTaskPackError, snapshot_tree
 
 TEST_ORACLE_MISMATCH_REASON = "independent TEST object differs from private oracle"
+_CHILD_METADATA_KINDS = {
+    "Forms": "Form",
+    "Commands": "Command",
+    "Templates": "Template",
+}
 
 
 async def verify_task_infobase(
@@ -50,7 +55,9 @@ async def verify_task_infobase(
         )
     )
     controls = config.runtime_controls.operation
-    scope = OperationScope.partial((ResourceRef.from_target(target),))
+    dump_target = _verification_dump_target(target_path, target)
+    scope = OperationScope.partial((ResourceRef.from_target(dump_target),))
+    scope_kind = "child" if dump_target.child_path else "top-level"
     phase = "capability-probe"
     failed = False
     try:
@@ -70,37 +77,42 @@ async def verify_task_infobase(
             return False, "independent TEST object dump is unavailable"
 
         phase = "dump-object"
-        print("Realistic independent verifier: phase=dump-object state=started", flush=True)
-        dumped = await mcp.dump_objects((target,), scope, controls)
+        print(
+            "Realistic independent verifier: phase=dump-object state=started "
+            f"scope={scope_kind}",
+            flush=True,
+        )
+        dumped = await mcp.dump_objects((dump_target,), scope, controls)
         print(
             "Realistic independent verifier: phase=dump-object state=completed "
-            f"status={dumped.status.value}",
+            f"scope={scope_kind} status={dumped.status.value}",
             flush=True,
         )
         if dumped.status is not OperationStatus.SUCCEEDED:
             return False, "independent TEST object dump failed"
 
         phase = "oracle-compare"
-        expected_object = object_projection(pristine, target_path)
-        actual_object = _snapshot_object_projection(
+        expected_scope = verification_projection(pristine, target_path)
+        actual_scope = _snapshot_verification_projection(
             dump_root,
-            expected_object,
+            expected_scope,
             target_path,
         )
         hashed_paths = tuple(
-            path for path, value in expected_object.items() if value.startswith("sha256:")
+            path for path, value in expected_scope.items() if value.startswith("sha256:")
         )
         hashed_present = sum(
-            path in actual_object and actual_object[path].startswith("sha256:")
+            path in actual_scope and actual_scope[path].startswith("sha256:")
             for path in hashed_paths
         )
-        shape_matched = set(expected_object) == set(actual_object)
-        matched = expected_object == actual_object
+        shape_matched = set(expected_scope) == set(actual_scope)
+        matched = expected_scope == actual_scope
         print(
             "Realistic independent verifier: phase=oracle-compare state=completed "
-            f"expected_files={len(expected_object)} actual_files={len(actual_object)} "
-            f"hashed_expected={len(hashed_paths)} hashed_present={hashed_present} "
-            f"shape_matched={str(shape_matched).lower()} matched={str(matched).lower()}",
+            f"scope={scope_kind} expected_files={len(expected_scope)} "
+            f"actual_files={len(actual_scope)} hashed_expected={len(hashed_paths)} "
+            f"hashed_present={hashed_present} shape_matched={str(shape_matched).lower()} "
+            f"matched={str(matched).lower()}",
             flush=True,
         )
         if not matched:
@@ -125,22 +137,43 @@ async def verify_task_infobase(
                 raise
 
 
-def _snapshot_object_projection(
+def _verification_dump_target(
+    target_path: str,
+    target: ConfigurationTarget,
+) -> ConfigurationTarget:
+    normalized = SourcePath(target_path).value
+    directory, name = _object_identity(normalized)
+    if target.child_path or target.name != name:
+        raise RealisticTaskPackError("verification target does not match task source identity")
+    parts = normalized.split("/")
+    if len(parts) < 4:
+        return target
+    child_kind = _CHILD_METADATA_KINDS.get(parts[2])
+    if child_kind is None:
+        return target
+    child_name = parts[3].removesuffix(".xml")
+    if not child_name or "." in child_name:
+        raise RealisticTaskPackError("verification child metadata identity is invalid")
+    del directory
+    return ConfigurationTarget(target.object_type, target.name, (child_kind, child_name))
+
+
+def _snapshot_verification_projection(
     root: Path,
-    expected_object: Mapping[str, str],
+    expected_scope: Mapping[str, str],
     target_path: str,
 ) -> dict[str, str]:
     shape = snapshot_tree(root)
-    shape_projection = _object_projection_or_empty(shape, target_path)
+    shape_projection = _verification_projection_or_empty(shape, target_path)
     hashed_present = tuple(
         path
-        for path, value in expected_object.items()
+        for path, value in expected_scope.items()
         if value.startswith("sha256:") and path in shape_projection
     )
     if not hashed_present:
         return shape_projection
     snapshot = snapshot_tree(root, content_paths=hashed_present)
-    return _object_projection_or_empty(snapshot, target_path)
+    return _verification_projection_or_empty(snapshot, target_path)
 
 
 def configuration_target(source_root: Path, target_path: str) -> ConfigurationTarget:
@@ -173,6 +206,57 @@ def configuration_target(source_root: Path, target_path: str) -> ConfigurationTa
     if not object_type or declared_name != name:
         raise RealisticTaskPackError("task metadata identity does not match its source path")
     return ConfigurationTarget(object_type, name)
+
+
+def verification_projection_matches(
+    expected: Mapping[str, str],
+    actual: Mapping[str, str],
+    target_path: str,
+) -> bool:
+    try:
+        return verification_projection(expected, target_path) == verification_projection(
+            actual,
+            target_path,
+        )
+    except RealisticTaskPackError:
+        return False
+
+
+def verification_projection(
+    snapshot: Mapping[str, str],
+    target_path: str,
+) -> dict[str, str]:
+    normalized = SourcePath(target_path).value
+    result = _verification_projection_or_empty(snapshot, normalized)
+    if normalized not in result:
+        raise RealisticTaskPackError("verification target is absent from source snapshot")
+    return result
+
+
+def _verification_projection_or_empty(
+    snapshot: Mapping[str, str],
+    target_path: str,
+) -> dict[str, str]:
+    normalized = SourcePath(target_path).value
+    directory, name = _object_identity(normalized)
+    metadata_path = f"{directory}/{name}.xml"
+    if normalized == metadata_path:
+        return {metadata_path: snapshot[metadata_path]} if metadata_path in snapshot else {}
+
+    parts = normalized.split("/")
+    if len(parts) >= 4 and parts[2] in _CHILD_METADATA_KINDS:
+        child_name = parts[3].removesuffix(".xml")
+        child_root = f"{directory}/{name}/{parts[2]}/{child_name}"
+        child_metadata = child_root + ".xml"
+        child_subtree = child_root + "/"
+        return {
+            path: digest
+            for path, digest in snapshot.items()
+            if path == child_metadata or path.startswith(child_subtree)
+        }
+
+    relevant = {metadata_path, normalized}
+    return {path: digest for path, digest in snapshot.items() if path in relevant}
 
 
 def object_projection_matches(
@@ -236,5 +320,7 @@ __all__ = [
     "configuration_target",
     "object_projection",
     "object_projection_matches",
+    "verification_projection",
+    "verification_projection_matches",
     "verify_task_infobase",
 ]

@@ -4,11 +4,15 @@ import hashlib
 from pathlib import Path
 
 from tests.realistic.verification import (
-    _snapshot_object_projection,
+    _snapshot_verification_projection,
+    _verification_dump_target,
     configuration_target,
     object_projection,
     object_projection_matches,
+    verification_projection,
+    verification_projection_matches,
 )
+from tools.onec import ConfigurationTarget
 
 
 def _snapshot_value(data: bytes) -> str:
@@ -36,6 +40,28 @@ def test_configuration_target_is_bound_to_trusted_metadata_identity(tmp_path: Pa
     )
 
     assert target.reference == "Catalog.Items"
+
+
+def test_nested_form_uses_canonical_child_dump_target() -> None:
+    parent = ConfigurationTarget("Catalog", "Items")
+
+    target = _verification_dump_target(
+        "Catalogs/Items/Forms/ItemForm/Ext/Form/Module.bsl",
+        parent,
+    )
+
+    assert target.reference == "Catalog.Items.Form.ItemForm"
+
+
+def test_direct_module_keeps_top_level_dump_target() -> None:
+    parent = ConfigurationTarget("Catalog", "Items")
+
+    target = _verification_dump_target(
+        "Catalogs/Items/Ext/ObjectModule.bsl",
+        parent,
+    )
+
+    assert target == parent
 
 
 def test_stale_test_object_cannot_match_private_oracle() -> None:
@@ -74,6 +100,56 @@ def test_missing_test_object_is_an_oracle_mismatch() -> None:
     )
 
 
+def test_direct_verification_projection_excludes_sibling_children() -> None:
+    target_path = "Catalogs/Items/Ext/ObjectModule.bsl"
+    snapshot = {
+        "Catalogs/Items.xml": "metadata",
+        target_path: "fixed",
+        "Catalogs/Items/Forms/ItemForm.xml": "form-metadata",
+        "Catalogs/Items/Forms/ItemForm/Ext/Form.xml": "form",
+        "Catalogs/Items/Forms/ItemForm/Ext/Form/Module.bsl": "form-module",
+    }
+
+    assert verification_projection(snapshot, target_path) == {
+        "Catalogs/Items.xml": "metadata",
+        target_path: "fixed",
+    }
+
+
+def test_child_verification_projection_is_exact_child_subtree() -> None:
+    target_path = "Catalogs/Items/Forms/ItemForm/Ext/Form/Module.bsl"
+    snapshot = {
+        "Catalogs/Items.xml": "parent-metadata",
+        "Catalogs/Items/Ext/ObjectModule.bsl": "parent-module",
+        "Catalogs/Items/Forms/ItemForm.xml": "form-metadata",
+        "Catalogs/Items/Forms/ItemForm/Ext/Form.xml": "form",
+        target_path: "fixed",
+        "Catalogs/Items/Forms/OtherForm.xml": "other-metadata",
+        "Catalogs/Items/Forms/OtherForm/Ext/Form.xml": "other-form",
+    }
+
+    assert verification_projection(snapshot, target_path) == {
+        "Catalogs/Items/Forms/ItemForm.xml": "form-metadata",
+        "Catalogs/Items/Forms/ItemForm/Ext/Form.xml": "form",
+        target_path: "fixed",
+    }
+
+
+def test_child_verification_projection_rejects_missing_target() -> None:
+    target_path = "Catalogs/Items/Forms/ItemForm/Ext/Form/Module.bsl"
+    expected = {
+        "Catalogs/Items/Forms/ItemForm.xml": "form-metadata",
+        "Catalogs/Items/Forms/ItemForm/Ext/Form.xml": "form",
+        target_path: "fixed",
+    }
+    actual = {
+        "Catalogs/Items/Forms/ItemForm.xml": "form-metadata",
+        "Catalogs/Items/Forms/ItemForm/Ext/Form.xml": "form",
+    }
+
+    assert not verification_projection_matches(expected, actual, target_path)
+
+
 def test_dump_projection_missing_hashed_target_is_clean_mismatch(tmp_path: Path) -> None:
     dump_root = tmp_path / "dump"
     metadata = dump_root / "Catalogs" / "Items.xml"
@@ -86,11 +162,12 @@ def test_dump_projection_missing_hashed_target_is_clean_mismatch(tmp_path: Path)
         "Catalogs/Items.xml": f"size:{len(metadata_bytes)}",
         target_path: _snapshot_value(b"fixed"),
     }
+    expected_scope = verification_projection(expected, target_path)
 
-    actual = _snapshot_object_projection(dump_root, expected, target_path)
+    actual = _snapshot_verification_projection(dump_root, expected_scope, target_path)
 
     assert target_path not in actual
-    assert not object_projection_matches(expected, actual, target_path)
+    assert not verification_projection_matches(expected_scope, actual, target_path)
 
 
 def test_dump_projection_hashes_present_expected_target(tmp_path: Path) -> None:
@@ -109,10 +186,11 @@ def test_dump_projection_hashes_present_expected_target(tmp_path: Path) -> None:
         "Catalogs/Items.xml": f"size:{len(metadata_bytes)}",
         target_path: _snapshot_value(module_bytes),
     }
+    expected_scope = verification_projection(expected, target_path)
 
-    actual = _snapshot_object_projection(dump_root, expected, target_path)
+    actual = _snapshot_verification_projection(dump_root, expected_scope, target_path)
 
-    assert actual == expected
+    assert actual == expected_scope
 
 
 def test_independent_verifier_avoids_redundant_full_designer_check() -> None:
