@@ -437,9 +437,7 @@ def _safe_verification_only_runtime_failure(
     if not state.attempts:
         return None
     failed_criteria = {
-        item.criterion_id
-        for item in report.results
-        if item.outcome is VerificationOutcome.FAILED
+        item.criterion_id for item in report.results if item.outcome is VerificationOutcome.FAILED
     }
     if not failed_criteria:
         return None

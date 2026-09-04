@@ -44,9 +44,7 @@ def _safe_tool_startup_test(
     scenario: str = "enterprise-check",
 ) -> OperationResult[TestObservation]:
     scenario_id = TestScenarioId(scenario)
-    scope = OperationScope.partial(
-        (ResourceRef(ResourceKind.TEST_SCENARIO, scenario_id.value),)
-    )
+    scope = OperationScope.partial((ResourceRef(ResourceKind.TEST_SCENARIO, scenario_id.value),))
     return OperationResult(
         CapabilityName.RUN_TEST,
         OperationStatus.FAILED,
@@ -98,8 +96,7 @@ async def test_verification_only_rerun_has_separate_budget_from_execution_attemp
     assert tools.calls.count("run_test") == 2
     assert model.calls == 1
     assert any(
-        item.source == "agent.orchestrator.verification-rerun"
-        for item in result.state.evidence
+        item.source == "agent.orchestrator.verification-rerun" for item in result.state.evidence
     )
 
 
