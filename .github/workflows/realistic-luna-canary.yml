@@ -73,6 +73,7 @@ jobs:
               ".\integrations\onec_mcp\transport.py",
               ".\scripts\run_realistic_luna_canary.py",
               ".\scripts\run_realistic_native_dump_probe.py",
+              ".\tests\integration\test_enterprise_diagnostics.py",
               ".\tests\integration\test_enterprise_runtime_preparation.py",
               ".\tests\integration\test_onec_mcp_process_cleanup.py",
               ".\tests\test_cow_runtime_tools.py",
@@ -97,6 +98,7 @@ jobs:
           python -m mypy @files
           if ($LASTEXITCODE -ne 0) { throw "Luna canary mypy check failed." }
           python -m pytest `
+              .\tests\integration\test_enterprise_diagnostics.py `
               .\tests\integration\test_enterprise_runtime_preparation.py `
               .\tests\integration\test_onec_mcp_process_cleanup.py `
               .\tests\test_cow_runtime_tools.py `
