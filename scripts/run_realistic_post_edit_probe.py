@@ -3,7 +3,6 @@ from __future__ import annotations
 import argparse
 import asyncio
 import os
-import re
 import sys
 from dataclasses import replace
 from pathlib import Path
@@ -22,7 +21,6 @@ from scripts.run_realistic_native_dump_probe import _safe_enterprise_classificat
 
 _PROBE_API_KEY_ENV = "ONEC_REALISTIC_POST_EDIT_PROBE_API_KEY"
 _PROBE_TASK_ID = "realistic-luna-post-edit-probe"
-_SAFE_BACKEND_OUTCOME = re.compile(r"^[a-z][a-z0-9_-]{0,63}$")
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -48,21 +46,11 @@ def _exact_marker_repair(content: str) -> str:
     return content.replace(marker, "", 1)
 
 
-def _backend_outcome(value: object) -> str:
-    token = getattr(value, "value", value)
-    if isinstance(token, str):
-        normalized = token.strip().casefold()
-        if _SAFE_BACKEND_OUTCOME.fullmatch(normalized) is not None:
-            return normalized
-    return "unknown"
-
-
-def _print_enterprise_result(label: str, result: Any, backend_outcomes: list[str]) -> None:
+def _print_enterprise_result(label: str, result: Any) -> None:
     classification = _safe_enterprise_classification(result)
-    backend = backend_outcomes[-1] if backend_outcomes else "not-observed"
     print(
         "Luna post-edit Enterprise probe: "
-        f"phase={label} operation={_safe_operation_outcome(result)} backend={backend} "
+        f"phase={label} operation={_safe_operation_outcome(result)} "
         f"failure_signature={classification.failure_signature} "
         f"process_status_present={str(classification.process_status_present).lower()} "
         f"process_exit_code={classification.process_exit_code} "
@@ -148,7 +136,6 @@ async def _run(args: argparse.Namespace) -> int:
     pre_update_retry: Any | None = None
     update_result: Any | None = None
     post_update: Any | None = None
-    backend_outcomes: list[str] = []
     exit_code = 1
     try:
         seed = shared._seed_shared_source(source.root, task)
@@ -170,20 +157,8 @@ async def _run(args: argparse.Namespace) -> int:
             deadline,
             _PROBE_TASK_ID,
         )
-
-        enterprise = session.enterprise
-        if enterprise is None:
+        if session.enterprise is None:
             raise RuntimeError("post-edit probe has no Enterprise acceptance adapter")
-        backend = getattr(enterprise, "_backend", None)
-        original_backend_run = getattr(backend, "run", None)
-        if callable(original_backend_run):
-
-            async def observed_backend(*call_args: Any, **call_kwargs: Any) -> Any:
-                result = await original_backend_run(*call_args, **call_kwargs)
-                backend_outcomes.append(_backend_outcome(getattr(result, "outcome", None)))
-                return result
-
-            backend.run = observed_backend
 
         tools = cast(Any, session.recovery)._tools
         path = SourcePath(target_path)
@@ -230,7 +205,7 @@ async def _run(args: argparse.Namespace) -> int:
             "pre-update Enterprise",
         )
         pre_update = await tools.run_test(CODE_ONLY_SMOKE_SCENARIO_ID, controls)
-        _print_enterprise_result("pre-update", pre_update, backend_outcomes)
+        _print_enterprise_result("pre-update", pre_update)
         if pre_update.status is OperationStatus.SUCCEEDED:
             exit_code = 0
         else:
@@ -239,7 +214,7 @@ async def _run(args: argparse.Namespace) -> int:
                 "pre-update Enterprise retry",
             )
             pre_update_retry = await tools.run_test(CODE_ONLY_SMOKE_SCENARIO_ID, controls)
-            _print_enterprise_result("pre-update-retry", pre_update_retry, backend_outcomes)
+            _print_enterprise_result("pre-update-retry", pre_update_retry)
             if pre_update_retry.status is not OperationStatus.SUCCEEDED:
                 cli = OneCCliAdapter(
                     OneCCliSettings(
@@ -269,7 +244,7 @@ async def _run(args: argparse.Namespace) -> int:
                         "post-update Enterprise",
                     )
                     post_update = await tools.run_test(CODE_ONLY_SMOKE_SCENARIO_ID, controls)
-                    _print_enterprise_result("post-update", post_update, backend_outcomes)
+                    _print_enterprise_result("post-update", post_update)
             # Any first-run pre-update failure must block paid model use for diagnosis.
             exit_code = 1
     finally:
