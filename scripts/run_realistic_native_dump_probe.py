@@ -58,6 +58,7 @@ _SAFE_MCP_CODES = frozenset(
     }
 )
 _STEP = re.compile(r"(?:^|[;| ])step=([A-Za-z0-9_-]{1,64})(?:$|[;| ])")
+_PROCESS_EXIT = re.compile(r"(?:^|\s)exit_code=(-?[0-9]+|none)(?:\s|$)")
 _PROTOCOL_SIGNATURES = (
     ("successful dump_objects returned no source files", "no_source_files"),
     ("dump_objects response must contain dumpedPaths array", "missing_dumped_paths"),
@@ -82,12 +83,26 @@ _METADATA_FAILURE_SIGNATURES = (
 )
 _ENTERPRISE_FAILURE_SIGNATURES = (
     ("api-ms-win-core-apiquery-l2-1-0.dll", "windows-apiquery-dll"),
+    ("status_dll_not_found", "windows-dll-status"),
+    ("0xc0000135", "windows-dll-status"),
+    ("err_module_not_found", "node-module-not-found"),
+    ("cannot find package", "node-package-not-found"),
+    ("cannot find module", "node-module-not-found"),
+    ("spawn enoent", "spawn-enoent"),
+    ("spawn eacces", "spawn-eacces"),
+    ("spawn eperm", "spawn-eperm"),
+    ("spawn einval", "spawn-einval"),
+    ("spawn unknown", "spawn-unknown"),
+    ("targetclosederror", "browser-closed"),
+    ("target page, context or browser has been closed", "browser-closed"),
+    ("browser has been closed", "browser-closed"),
     ("host system is missing dependencies", "host-dependencies"),
     ("executable doesn't exist", "browser-executable"),
     ("browser executable", "browser-executable"),
-    ("target page, context or browser has been closed", "browser-closed"),
-    ("browser has been closed", "browser-closed"),
     ("failed to launch", "browser-launch"),
+    ("browsertype.launchpersistentcontext", "browser-launch-persistent"),
+    ("browsertype.launch", "browser-launch"),
+    ("protocol error", "browser-protocol"),
 )
 
 
@@ -114,6 +129,9 @@ class SafeMetadataClassification:
 class SafeEnterpriseClassification:
     failure_signature: str
     diagnostic_present: bool
+    process_status_present: bool
+    process_exit_code: str
+    stderr_present: bool
 
 
 def _mark_stage(stage: str) -> None:
@@ -234,18 +252,27 @@ def _safe_metadata_classification(result: Any) -> SafeMetadataClassification:
 
 def _safe_enterprise_classification(result: Any) -> SafeEnterpriseClassification:
     texts: list[str] = []
+    diagnostics = getattr(result, "diagnostics", ())
+    process_status_present = False
+    process_exit_code = "unavailable"
+    stderr_present = False
+    for diagnostic in diagnostics:
+        code = getattr(diagnostic, "code", None)
+        message = getattr(diagnostic, "message", None)
+        raw_excerpt = getattr(diagnostic, "raw_excerpt", None)
+        if code == "enterprise.process-status" and isinstance(message, str):
+            process_status_present = True
+            exit_match = _PROCESS_EXIT.search(message)
+            if exit_match is not None:
+                process_exit_code = exit_match.group(1)
+            stderr_present = "stderr_present=true" in message.casefold()
+        for value in (message, raw_excerpt):
+            if isinstance(value, str):
+                texts.append(value)
     failure = getattr(result, "failure", None)
     message = getattr(failure, "message", None)
     if isinstance(message, str):
         texts.append(message)
-    diagnostics = getattr(result, "diagnostics", ())
-    for diagnostic in diagnostics:
-        for value in (
-            getattr(diagnostic, "message", None),
-            getattr(diagnostic, "raw_excerpt", None),
-        ):
-            if isinstance(value, str):
-                texts.append(value)
     joined = " | ".join(texts).casefold()
     signature = "none"
     for needle, label in _ENTERPRISE_FAILURE_SIGNATURES:
@@ -257,6 +284,9 @@ def _safe_enterprise_classification(result: Any) -> SafeEnterpriseClassification
     return SafeEnterpriseClassification(
         failure_signature=signature,
         diagnostic_present=bool(diagnostics),
+        process_status_present=process_status_present,
+        process_exit_code=process_exit_code,
+        stderr_present=stderr_present,
     )
 
 
@@ -463,6 +493,9 @@ async def _run(args: argparse.Namespace) -> int:
             f"status={enterprise_result.status.value} failure={enterprise_kind} "
             f"failure_signature={enterprise_classification.failure_signature} "
             f"diagnostic_present={str(enterprise_classification.diagnostic_present).lower()} "
+            f"process_status_present={str(enterprise_classification.process_status_present).lower()} "
+            f"process_exit_code={enterprise_classification.process_exit_code} "
+            f"stderr_present={str(enterprise_classification.stderr_present).lower()} "
             f"duration_seconds={enterprise_result.duration_seconds:.3f}",
             flush=True,
         )
