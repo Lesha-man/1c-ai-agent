@@ -106,7 +106,7 @@ def test_luna_canary_is_a_cheaper_task_on_the_terra_task_pack() -> None:
     selected_terms = discovery_engine._selected_search_terms(request)
 
     assert CANARY_MODEL == "gpt-5.6-luna"
-    assert CANARY_REASONING_EFFORT == "low"
+    assert CANARY_REASONING_EFFORT == "high"
     assert CANARY_TASK_SECONDS == 840.0
     assert CANARY_MAX_MODEL_TURNS == 5
     assert CANARY_MAX_INPUT_TOKENS >= CANARY_MAX_MODEL_TURNS * CANARY_INPUT_ALLOWANCE_PER_CALL
@@ -412,7 +412,7 @@ def test_luna_canary_trailblazes_terra_pre_model_path() -> None:
 
     assert "PYTHONDONTWRITEBYTECODE: '1'" in workflow
     assert "PAID_PROXY_OPENAI_MODEL: gpt-5.6-luna" in workflow
-    assert "PAID_PROXY_OPENAI_REASONING_EFFORT: low" in workflow
+    assert "PAID_PROXY_OPENAI_REASONING_EFFORT: high" in workflow
     assert '$env:PAID_PROXY_MAX_MODEL_TURNS = "5"' in workflow
     assert '$env:PAID_PROXY_MAX_INPUT_TOKENS = "1250000"' in workflow
     assert '$env:PAID_PROXY_MAX_OUTPUT_TOKENS = "80000"' in workflow
