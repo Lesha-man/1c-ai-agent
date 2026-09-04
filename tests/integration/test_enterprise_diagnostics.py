@@ -34,7 +34,7 @@ class _Backend:
         pass
 
 
-def test_process_terminal_preserves_bounded_native_output() -> None:
+def test_process_terminal_preserves_safe_native_process_status() -> None:
     result = process_terminal(
         EnterpriseOutcome.PUBLICATION_ERROR,
         0.0,
@@ -48,8 +48,14 @@ def test_process_terminal_preserves_bounded_native_output() -> None:
     )
 
     assert result.diagnostics
-    assert "native stdout" in result.diagnostics[0].raw_excerpt
-    assert "native stderr" in result.diagnostics[0].raw_excerpt
+    diagnostic = result.diagnostics[0]
+    assert diagnostic.code == "enterprise.process-status"
+    assert "exit_code=1" in diagnostic.message
+    assert "stdout_present=true" in diagnostic.message
+    assert "stderr_present=true" in diagnostic.message
+    assert diagnostic.raw_excerpt == ""
+    assert "native stdout" not in diagnostic.message
+    assert "native stderr" not in diagnostic.message
 
 
 @pytest.mark.asyncio
