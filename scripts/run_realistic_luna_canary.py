@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any, cast
 
 CANARY_MODEL = "gpt-5.6-luna"
-CANARY_REASONING_EFFORT = "high"
+CANARY_REASONING_EFFORT = "low"
 CANARY_TASK_SECONDS = 840.0
 CANARY_MAX_MODEL_TURNS = 5
 CANARY_MAX_INPUT_TOKENS = 1_250_000
