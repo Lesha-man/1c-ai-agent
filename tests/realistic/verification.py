@@ -78,8 +78,7 @@ async def verify_task_infobase(
 
         phase = "dump-object"
         print(
-            "Realistic independent verifier: phase=dump-object state=started "
-            f"scope={scope_kind}",
+            f"Realistic independent verifier: phase=dump-object state=started scope={scope_kind}",
             flush=True,
         )
         dumped = await mcp.dump_objects((dump_target,), scope, controls)
