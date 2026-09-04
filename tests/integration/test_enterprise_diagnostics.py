@@ -90,7 +90,7 @@ def test_protocol_browser_failure_logs_raw_process_output(
 
     output = capsys.readouterr().out
     assert result.outcome is EnterpriseOutcome.BROWSER_ERROR
-    assert "outcome=browser_error code=enterprise.process-output" in output
+    assert "outcome=browser-error code=enterprise.process-output" in output
     assert "Enterprise process diagnostic raw begin" in output
     assert "Error: net::ERR_CONNECTION_REFUSED" in output
     assert "Enterprise process diagnostic raw end" in output
