@@ -145,6 +145,7 @@ async def _run(args: argparse.Namespace) -> int:
     cleanup_ok = False
     source_clean = False
     pre_update: Any | None = None
+    pre_update_retry: Any | None = None
     update_result: Any | None = None
     post_update: Any | None = None
     backend_outcomes: list[str] = []
@@ -201,8 +202,7 @@ async def _run(args: argparse.Namespace) -> int:
         written = await tools.write_text(path, repaired, controls)
         if written.status is not OperationStatus.SUCCEEDED:
             raise RuntimeError(
-                "post-edit probe exact source write failed "
-                f"({_safe_operation_outcome(written)})"
+                f"post-edit probe exact source write failed ({_safe_operation_outcome(written)})"
             )
 
         controls = deadline.operation_controls(
@@ -212,8 +212,7 @@ async def _run(args: argparse.Namespace) -> int:
         loaded = await tools.load_changes((path,), scope, controls)
         if loaded.status is not OperationStatus.SUCCEEDED:
             raise RuntimeError(
-                "post-edit probe partial code load failed "
-                f"({_safe_operation_outcome(loaded)})"
+                f"post-edit probe partial code load failed ({_safe_operation_outcome(loaded)})"
             )
 
         controls = deadline.operation_controls(
@@ -223,8 +222,7 @@ async def _run(args: argparse.Namespace) -> int:
         checked = await tools.check_configuration(controls)
         if checked.status is not OperationStatus.SUCCEEDED:
             raise RuntimeError(
-                "post-edit probe Designer check failed "
-                f"({_safe_operation_outcome(checked)})"
+                f"post-edit probe Designer check failed ({_safe_operation_outcome(checked)})"
             )
 
         controls = deadline.operation_controls(
@@ -236,36 +234,43 @@ async def _run(args: argparse.Namespace) -> int:
         if pre_update.status is OperationStatus.SUCCEEDED:
             exit_code = 0
         else:
-            cli = OneCCliAdapter(
-                OneCCliSettings(
-                    infobase_path=session.environment.infobase_path,
-                    evidence_root=session.paths.evidence_root / "post-edit-update",
-                    executable=session.environment.settings.onec_executable,
-                    disposable_test_infobase=True,
-                    configuration_check_profile=configuration_check_profile_for_source_origin(
-                        config.source_origin
-                    ),
-                )
-            )
             controls = deadline.operation_controls(
                 config.runtime_controls.operation,
-                "post-edit UpdateDBCfg",
+                "pre-update Enterprise retry",
             )
-            update_result = await cli.update_database(controls)
-            print(
-                "Luna post-edit UpdateDBCfg probe: "
-                f"operation={_safe_operation_outcome(update_result)} "
-                f"duration_seconds={update_result.duration_seconds:.3f}",
-                flush=True,
-            )
-            if update_result.status is OperationStatus.SUCCEEDED:
+            pre_update_retry = await tools.run_test(CODE_ONLY_SMOKE_SCENARIO_ID, controls)
+            _print_enterprise_result("pre-update-retry", pre_update_retry, backend_outcomes)
+            if pre_update_retry.status is not OperationStatus.SUCCEEDED:
+                cli = OneCCliAdapter(
+                    OneCCliSettings(
+                        infobase_path=session.environment.infobase_path,
+                        evidence_root=session.paths.evidence_root / "post-edit-update",
+                        executable=session.environment.settings.onec_executable,
+                        disposable_test_infobase=True,
+                        configuration_check_profile=configuration_check_profile_for_source_origin(
+                            config.source_origin
+                        ),
+                    )
+                )
                 controls = deadline.operation_controls(
                     config.runtime_controls.operation,
-                    "post-update Enterprise",
+                    "post-edit UpdateDBCfg",
                 )
-                post_update = await tools.run_test(CODE_ONLY_SMOKE_SCENARIO_ID, controls)
-                _print_enterprise_result("post-update", post_update, backend_outcomes)
-            # A pre-update failure must block the paid canary even if UpdateDBCfg repairs it.
+                update_result = await cli.update_database(controls)
+                print(
+                    "Luna post-edit UpdateDBCfg probe: "
+                    f"operation={_safe_operation_outcome(update_result)} "
+                    f"duration_seconds={update_result.duration_seconds:.3f}",
+                    flush=True,
+                )
+                if update_result.status is OperationStatus.SUCCEEDED:
+                    controls = deadline.operation_controls(
+                        config.runtime_controls.operation,
+                        "post-update Enterprise",
+                    )
+                    post_update = await tools.run_test(CODE_ONLY_SMOKE_SCENARIO_ID, controls)
+                    _print_enterprise_result("post-update", post_update, backend_outcomes)
+            # Any first-run pre-update failure must block paid model use for diagnosis.
             exit_code = 1
     finally:
         if session is not None:
@@ -284,11 +289,12 @@ async def _run(args: argparse.Namespace) -> int:
             os.environ[_PROBE_API_KEY_ENV] = previous_key
 
     pre = "not-run" if pre_update is None else _safe_operation_outcome(pre_update)
+    retry = "not-run" if pre_update_retry is None else _safe_operation_outcome(pre_update_retry)
     update = "not-run" if update_result is None else _safe_operation_outcome(update_result)
     post = "not-run" if post_update is None else _safe_operation_outcome(post_update)
     print(
         "Luna post-edit probe result: "
-        f"pre_update={pre} update={update} post_update={post} "
+        f"pre_update={pre} pre_update_retry={retry} update={update} post_update={post} "
         f"cleanup={str(cleanup_ok).lower()} source_clean={str(source_clean).lower()} "
         f"close_error={close_error or 'none'} model_invocations=0",
         flush=True,
