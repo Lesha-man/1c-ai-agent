@@ -7,6 +7,7 @@ import pytest
 
 from tests.realistic.instrumentation import (
     _classify_luna_write_proposal,
+    _safe_enterprise_process_status,
     _safe_stage_outcome,
     instrument_realistic_discovery,
 )
@@ -101,6 +102,27 @@ def test_realistic_write_proposal_detects_other_changes_without_echoing_content(
         == "marker-removed-with-other-changes"
     )
     assert _classify_luna_write_proposal(before, before) == "marker-still-present"
+
+
+def test_realistic_enterprise_process_status_uses_only_public_status_fields() -> None:
+    secret = "DO-NOT-ECHO-ENTERPRISE-STDERR"
+    result = SimpleNamespace(
+        diagnostics=(
+            SimpleNamespace(
+                code="enterprise.process-status",
+                message=(
+                    "started=true exit_code=23 timed_out=false cancelled=false "
+                    "termination_confirmed=true stdout_present=false stderr_present=true"
+                ),
+                raw_excerpt=secret,
+            ),
+        )
+    )
+
+    status = _safe_enterprise_process_status(result)
+
+    assert status == (True, "23", True)
+    assert secret not in repr(status)
 
 
 @pytest.mark.asyncio

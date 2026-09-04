@@ -14,6 +14,7 @@ from tools.onec import DEFAULT_CONTROLS, OperationControls
 from tools.workspace import WorkspacePath
 
 _SAFE_STAGE_TOKEN = re.compile(r"^[a-z][a-z0-9_-]{0,63}$")
+_PROCESS_EXIT = re.compile(r"(?:^|\s)exit_code=(-?[0-9]+|none)(?:\s|$)")
 _LUNA_MARKER = "[BenchmarkLunaBroken]"
 _SAFE_STAGE_REASON_PREFIXES = (
     ("initial authoring context unavailable", "authoring-context"),
@@ -121,6 +122,24 @@ def _classify_luna_write_proposal(before: str, proposed: str) -> str:
     return "marker-removed-with-other-changes"
 
 
+def _safe_enterprise_process_status(result: Any) -> tuple[bool, str, bool]:
+    process_status_present = False
+    process_exit_code = "unavailable"
+    stderr_present = False
+    for diagnostic in getattr(result, "diagnostics", ()):
+        code = getattr(diagnostic, "code", None)
+        message = getattr(diagnostic, "message", None)
+        if code != "enterprise.process-status" or not isinstance(message, str):
+            continue
+        process_status_present = True
+        match = _PROCESS_EXIT.search(message)
+        if match is not None:
+            process_exit_code = match.group(1)
+        stderr_present = "stderr_present=true" in message.casefold()
+        break
+    return process_status_present, process_exit_code, stderr_present
+
+
 def _stage_outcomes(telemetry: DiscoveryTelemetry, stage: str) -> list[str]:
     if stage == "authoring":
         return telemetry.authoring_outcomes
@@ -219,8 +238,17 @@ def _instrument_enterprise_backend(
         result = await original(*args, **kwargs)
         outcome = _safe_stage_token(getattr(result, "outcome", None))
         telemetry.enterprise_backend_outcomes.append(outcome)
+        process_status_present, process_exit_code, stderr_present = _safe_enterprise_process_status(
+            result
+        )
         print(
-            f"Realistic Enterprise backend result: task={task_id} outcome={outcome}",
+            "Realistic Enterprise backend result: "
+            f"task={task_id} outcome={outcome} "
+            f"process_status_present={str(process_status_present).lower()} "
+            f"process_exit_code={process_exit_code} "
+            f"stderr_present={str(stderr_present).lower()} "
+            f"execution_started={str(bool(getattr(result, 'execution_started', False))).lower()} "
+            f"cleanup_confirmed={str(bool(getattr(result, 'cleanup_confirmed', False))).lower()}",
             flush=True,
         )
         return result
