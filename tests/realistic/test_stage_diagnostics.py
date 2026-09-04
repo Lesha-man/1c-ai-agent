@@ -84,6 +84,15 @@ def test_realistic_write_proposal_classifies_exact_marker_removal_across_newline
     assert _classify_luna_write_proposal(before, proposed) == "exact-marker-removal"
 
 
+def test_realistic_write_proposal_ignores_utf8_bom_representation() -> None:
+    before = (
+        'Процедура Тест()\r\n    Сообщить("Привет[BenchmarkLunaBroken]");\r\nКонецПроцедуры\r\n'
+    )
+    proposed = '\ufeffПроцедура Тест()\n    Сообщить("Привет");\nКонецПроцедуры\n'
+
+    assert _classify_luna_write_proposal(before, proposed) == "exact-marker-removal"
+
+
 def test_realistic_write_proposal_detects_other_changes_without_echoing_content() -> None:
     before = 'Сообщить("Привет[BenchmarkLunaBroken]");\n'
 
