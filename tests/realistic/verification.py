@@ -82,38 +82,65 @@ async def verify_task_infobase(
 
         phase = "oracle-compare"
         expected_object = object_projection(pristine, target_path)
+        actual_object = _snapshot_object_projection(
+            dump_root,
+            expected_object,
+            target_path,
+        )
         hashed_paths = tuple(
             path for path, value in expected_object.items() if value.startswith("sha256:")
         )
-        actual = snapshot_tree(dump_root, content_paths=hashed_paths)
-        matched = object_projection_matches(pristine, actual, target_path)
+        hashed_present = sum(
+            path in actual_object and actual_object[path].startswith("sha256:")
+            for path in hashed_paths
+        )
+        shape_matched = set(expected_object) == set(actual_object)
+        matched = expected_object == actual_object
         print(
             "Realistic independent verifier: phase=oracle-compare state=completed "
-            f"matched={str(matched).lower()}",
+            f"expected_files={len(expected_object)} actual_files={len(actual_object)} "
+            f"hashed_expected={len(hashed_paths)} hashed_present={hashed_present} "
+            f"shape_matched={str(shape_matched).lower()} matched={str(matched).lower()}",
             flush=True,
         )
         if not matched:
             return False, TEST_ORACLE_MISMATCH_REASON
         return True, None
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         failed = True
         print(
-            "Realistic independent verifier error: "
-            f"phase={phase} class={type(exc).__name__}",
+            f"Realistic independent verifier error: phase={phase} class={type(exc).__name__}",
             flush=True,
         )
         raise
     finally:
         try:
             await mcp.close()
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             print(
-                "Realistic independent verifier error: "
-                f"phase=close class={type(exc).__name__}",
+                f"Realistic independent verifier error: phase=close class={type(exc).__name__}",
                 flush=True,
             )
             if not failed:
                 raise
+
+
+def _snapshot_object_projection(
+    root: Path,
+    expected_object: Mapping[str, str],
+    target_path: str,
+) -> dict[str, str]:
+    shape = snapshot_tree(root)
+    shape_projection = _object_projection_or_empty(shape, target_path)
+    hashed_present = tuple(
+        path
+        for path, value in expected_object.items()
+        if value.startswith("sha256:") and path in shape_projection
+    )
+    if not hashed_present:
+        return shape_projection
+    snapshot = snapshot_tree(root, content_paths=hashed_present)
+    return _object_projection_or_empty(snapshot, target_path)
 
 
 def configuration_target(source_root: Path, target_path: str) -> ConfigurationTarget:
@@ -160,19 +187,27 @@ def object_projection_matches(
 
 
 def object_projection(snapshot: Mapping[str, str], target_path: str) -> dict[str, str]:
-    directory, name = _object_identity(target_path)
-    metadata_path = f"{directory}/{name}.xml"
-    subtree = f"{directory}/{name}/"
-    result = {
-        path: digest
-        for path, digest in snapshot.items()
-        if path == metadata_path or path.startswith(subtree)
-    }
+    result = _object_projection_or_empty(snapshot, target_path)
     if not result:
+        directory, name = _object_identity(target_path)
         raise RealisticTaskPackError(
             f"metadata object is absent from source snapshot: {directory}/{name}"
         )
     return result
+
+
+def _object_projection_or_empty(
+    snapshot: Mapping[str, str],
+    target_path: str,
+) -> dict[str, str]:
+    directory, name = _object_identity(target_path)
+    metadata_path = f"{directory}/{name}.xml"
+    subtree = f"{directory}/{name}/"
+    return {
+        path: digest
+        for path, digest in snapshot.items()
+        if path == metadata_path or path.startswith(subtree)
+    }
 
 
 def _object_identity(target_path: str) -> tuple[str, str]:

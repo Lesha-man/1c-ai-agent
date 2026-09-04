@@ -1,12 +1,18 @@
 from __future__ import annotations
 
+import hashlib
 from pathlib import Path
 
 from tests.realistic.verification import (
+    _snapshot_object_projection,
     configuration_target,
     object_projection,
     object_projection_matches,
 )
+
+
+def _snapshot_value(data: bytes) -> str:
+    return f"sha256:{hashlib.sha256(data).hexdigest()}|size:{len(data)}"
 
 
 def test_configuration_target_is_bound_to_trusted_metadata_identity(tmp_path: Path) -> None:
@@ -66,6 +72,47 @@ def test_missing_test_object_is_an_oracle_mismatch() -> None:
         {"Documents/Order.xml": "unrelated"},
         "Catalogs/Items/Ext/ObjectModule.bsl",
     )
+
+
+def test_dump_projection_missing_hashed_target_is_clean_mismatch(tmp_path: Path) -> None:
+    dump_root = tmp_path / "dump"
+    metadata = dump_root / "Catalogs" / "Items.xml"
+    metadata.parent.mkdir(parents=True)
+    metadata_bytes = b"<MetaDataObject/>"
+    metadata.write_bytes(metadata_bytes)
+
+    target_path = "Catalogs/Items/Ext/ObjectModule.bsl"
+    expected = {
+        "Catalogs/Items.xml": f"size:{len(metadata_bytes)}",
+        target_path: _snapshot_value(b"fixed"),
+    }
+
+    actual = _snapshot_object_projection(dump_root, expected, target_path)
+
+    assert target_path not in actual
+    assert not object_projection_matches(expected, actual, target_path)
+
+
+def test_dump_projection_hashes_present_expected_target(tmp_path: Path) -> None:
+    dump_root = tmp_path / "dump"
+    metadata = dump_root / "Catalogs" / "Items.xml"
+    module = dump_root / "Catalogs" / "Items" / "Ext" / "ObjectModule.bsl"
+    module.parent.mkdir(parents=True)
+    metadata.parent.mkdir(parents=True, exist_ok=True)
+    metadata_bytes = b"<MetaDataObject/>"
+    module_bytes = b"fixed"
+    metadata.write_bytes(metadata_bytes)
+    module.write_bytes(module_bytes)
+
+    target_path = "Catalogs/Items/Ext/ObjectModule.bsl"
+    expected = {
+        "Catalogs/Items.xml": f"size:{len(metadata_bytes)}",
+        target_path: _snapshot_value(module_bytes),
+    }
+
+    actual = _snapshot_object_projection(dump_root, expected, target_path)
+
+    assert actual == expected
 
 
 def test_independent_verifier_avoids_redundant_full_designer_check() -> None:
