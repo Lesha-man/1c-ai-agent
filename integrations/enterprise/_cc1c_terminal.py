@@ -1,62 +1,88 @@
 from __future__ import annotations
 
-from time import perf_counter
-
-from tools.onec import Diagnostic, MutationState
+from tools.onec import Diagnostic, OperationControls
 
 from ._cc1c_process import TreeProcessOutcome
 from ._types import EnterpriseBackendResult, EnterpriseOutcome
 
-
-def process_diagnostics(
-    process: TreeProcessOutcome,
-    summary: str,
-) -> tuple[Diagnostic, ...]:
-    status = Diagnostic.bounded(
-        "enterprise.process-status",
-        (
-            f"started={str(process.started).lower()} "
-            f"exit_code={process.exit_code if process.exit_code is not None else 'none'} "
-            f"timed_out={str(process.timed_out).lower()} "
-            f"cancelled={str(process.cancelled).lower()} "
-            f"termination_confirmed={str(process.termination_confirmed).lower()} "
-            f"stdout_present={str(bool(process.stdout)).lower()} "
-            f"stderr_present={str(bool(process.stderr)).lower()}"
-        ),
-    )
-    parts: list[str] = []
-    if process.stdout:
-        parts.append(f"stdout:\n{process.stdout}")
-    if process.stderr:
-        parts.append(f"stderr:\n{process.stderr}")
-    if not parts:
-        return (status,)
-    return (
-        status,
-        Diagnostic.bounded(
-            "enterprise.process-output",
-            summary,
-            "\n".join(parts),
-        ),
-    )
+_DIAGNOSTIC_LOG_OUTCOMES = frozenset(
+    {
+        EnterpriseOutcome.BROWSER_ERROR,
+        EnterpriseOutcome.PROTOCOL_ERROR,
+    }
+)
 
 
 def process_terminal(
-    outcome: EnterpriseOutcome,
-    started: float,
-    summary: str,
-    process: TreeProcessOutcome,
     *,
-    execution_started: bool = False,
+    outcome: EnterpriseOutcome,
+    summary: str,
+    execution: TreeProcessOutcome,
+    controls: OperationControls,
+    cleanup_confirmed: bool,
 ) -> EnterpriseBackendResult:
-    if process.started and not process.termination_confirmed:
-        summary = f"{summary}; owned process termination could not be confirmed"
+    if outcome not in {
+        EnterpriseOutcome.TIMEOUT,
+        EnterpriseOutcome.CANCELLED,
+        EnterpriseOutcome.BROWSER_ERROR,
+        EnterpriseOutcome.PROTOCOL_ERROR,
+    }:
+        raise ValueError("unsupported process terminal outcome")
+    steps = ("scenario submitted",) if execution.started else ()
+    diagnostics = process_diagnostics(execution)
+    if outcome in _DIAGNOSTIC_LOG_OUTCOMES:
+        _print_process_diagnostics(outcome, diagnostics)
     return EnterpriseBackendResult(
-        outcome=outcome,
-        duration_seconds=max(0.0, perf_counter() - started),
-        summary=summary,
-        diagnostics=process_diagnostics(process, summary),
-        mutation_state=MutationState.NOT_MUTATED,
-        execution_started=execution_started,
-        cleanup_confirmed=process.termination_confirmed,
+        outcome,
+        0.0,
+        summary,
+        steps=steps,
+        mutation_state=controls.mutation_state,
+        execution_started=execution.started,
+        cleanup_confirmed=cleanup_confirmed,
+        diagnostics=diagnostics,
     )
+
+
+def process_diagnostics(
+    execution: TreeProcessOutcome,
+) -> tuple[Diagnostic, ...]:
+    status = (
+        f"started={str(execution.started).lower()}; "
+        f"exit_code={execution.exit_code}; "
+        f"timed_out={str(execution.timed_out).lower()}; "
+        f"cancelled={str(execution.cancelled).lower()}; "
+        f"termination_confirmed={str(execution.termination_confirmed).lower()}; "
+        f"stdout_present={str(bool(execution.stdout)).lower()}; "
+        f"stderr_present={str(bool(execution.stderr)).lower()}"
+    )
+    output = f"stdout:\n{execution.stdout}\n\nstderr:\n{execution.stderr}".strip()
+    diagnostics = [Diagnostic.bounded("enterprise.process-status", status)]
+    if execution.stdout or execution.stderr:
+        diagnostics.append(Diagnostic.bounded("enterprise.process-output", output))
+    return tuple(diagnostics)
+
+
+def _print_process_diagnostics(
+    outcome: EnterpriseOutcome,
+    diagnostics: tuple[Diagnostic, ...],
+) -> None:
+    for diagnostic in diagnostics:
+        print(
+            "Enterprise process diagnostic: "
+            f"outcome={outcome.value} code={diagnostic.code} "
+            f"truncated={str(diagnostic.truncated).lower()}",
+            flush=True,
+        )
+        if diagnostic.raw_excerpt:
+            print(
+                "Enterprise process diagnostic raw begin: "
+                f"code={diagnostic.code}\n"
+                f"{diagnostic.raw_excerpt}\n"
+                "Enterprise process diagnostic raw end: "
+                f"code={diagnostic.code}",
+                flush=True,
+            )
+
+
+__all__ = ["process_diagnostics", "process_terminal"]
