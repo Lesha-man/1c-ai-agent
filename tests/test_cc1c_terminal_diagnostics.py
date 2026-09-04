@@ -9,10 +9,11 @@ def test_browser_failure_process_diagnostics_print_bounded_raw_output(capsys) ->
     diagnostics = (
         Diagnostic.bounded(
             "enterprise.process-status",
-            "started=true; exit_code=1; stderr_present=true",
+            "started=true exit_code=1 stderr_present=true",
         ),
         Diagnostic.bounded(
             "enterprise.process-output",
+            "Enterprise web client/browser connection failed",
             "stdout:\n\nstderr:\nError: net::ERR_CONNECTION_REFUSED",
         ),
     )
@@ -28,7 +29,11 @@ def test_browser_failure_process_diagnostics_print_bounded_raw_output(capsys) ->
 
 
 def test_process_diagnostic_log_reports_existing_bounded_truncation(capsys) -> None:
-    diagnostic = Diagnostic.bounded("enterprise.process-output", "x" * (9 * 1024))
+    diagnostic = Diagnostic.bounded(
+        "enterprise.process-output",
+        "Enterprise web client/browser connection failed",
+        "x" * (9 * 1024),
+    )
     assert diagnostic.truncated
 
     _print_process_diagnostics(EnterpriseOutcome.PROTOCOL_ERROR, (diagnostic,))
@@ -36,4 +41,4 @@ def test_process_diagnostic_log_reports_existing_bounded_truncation(capsys) -> N
     output = capsys.readouterr().out
     assert "outcome=protocol_error" in output
     assert "truncated=true" in output
-    assert output.count("x") < 9 * 1024
+    assert 0 < output.count("x") < 9 * 1024
