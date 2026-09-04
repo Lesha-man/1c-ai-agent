@@ -11,8 +11,10 @@ from agent.state import TaskState
 from integrations.local_runtime import LocalRuntimeSession
 from tools.model import DEFAULT_MODEL_CONTROLS, ModelControls
 from tools.onec import DEFAULT_CONTROLS, OperationControls
+from tools.workspace import WorkspacePath
 
 _SAFE_STAGE_TOKEN = re.compile(r"^[a-z][a-z0-9_-]{0,63}$")
+_LUNA_MARKER = "[BenchmarkLunaBroken]"
 _SAFE_STAGE_REASON_PREFIXES = (
     ("initial authoring context unavailable", "authoring-context"),
     ("initial implementation model turn failed", "authoring-model-turn"),
@@ -57,6 +59,8 @@ class DiscoveryTelemetry:
     authoring_outcomes: list[str] = field(default_factory=list)
     executor_outcomes: list[str] = field(default_factory=list)
     orchestrator_outcomes: list[str] = field(default_factory=list)
+    write_proposal_outcomes: list[str] = field(default_factory=list)
+    enterprise_backend_outcomes: list[str] = field(default_factory=list)
 
     def record(self, discovery: DiscoveryBundle) -> None:
         self.planner_calls += 1
@@ -98,6 +102,23 @@ def _safe_stage_outcome(result: Any) -> str:
         _safe_stage_token(getattr(failure, "kind", None)) if failure is not None else "none"
     )
     return f"{decision}:{reason_class}:model-{failure_kind}"
+
+
+def _normalize_logical_text(text: str) -> str:
+    return text.replace("\r\n", "\n").replace("\r", "\n")
+
+
+def _classify_luna_write_proposal(before: str, proposed: str) -> str:
+    current = _normalize_logical_text(before)
+    candidate = _normalize_logical_text(proposed)
+    if current.count(_LUNA_MARKER) != 1:
+        return "marker-baseline-unavailable"
+    expected = current.replace(_LUNA_MARKER, "", 1)
+    if candidate == expected:
+        return "exact-marker-removal"
+    if _LUNA_MARKER in candidate:
+        return "marker-still-present"
+    return "marker-removed-with-other-changes"
 
 
 def _stage_outcomes(telemetry: DiscoveryTelemetry, stage: str) -> list[str]:
@@ -146,6 +167,65 @@ def _instrument_stage_method(
         return result
 
     setattr(owner, attribute, observed)
+
+
+def _instrument_write_proposal(
+    telemetry: DiscoveryTelemetry,
+    session: LocalRuntimeSession,
+    *,
+    task_id: str,
+) -> None:
+    recovery = getattr(session, "recovery", None)
+    tools = getattr(recovery, "_tools", None)
+    original = getattr(tools, "write_text", None)
+    workspace = getattr(session, "workspace", None)
+    read_bytes = getattr(workspace, "read_bytes", None)
+    if not callable(original) or not callable(read_bytes):
+        return
+
+    async def observed(path: Any, content: Any, *args: Any, **kwargs: Any) -> Any:
+        outcome = "unavailable"
+        path_value = getattr(path, "value", None)
+        if isinstance(path_value, str) and isinstance(content, str):
+            try:
+                before = read_bytes(WorkspacePath(path_value)).decode("utf-8-sig")
+            except (OSError, UnicodeError, ValueError):
+                pass
+            else:
+                outcome = _classify_luna_write_proposal(before, content)
+        telemetry.write_proposal_outcomes.append(outcome)
+        print(
+            f"Realistic write proposal: task={task_id} outcome={outcome}",
+            flush=True,
+        )
+        return await original(path, content, *args, **kwargs)
+
+    tools.write_text = observed
+
+
+def _instrument_enterprise_backend(
+    telemetry: DiscoveryTelemetry,
+    session: LocalRuntimeSession,
+    *,
+    task_id: str,
+) -> None:
+    enterprise = getattr(session, "enterprise", None)
+    backend = getattr(enterprise, "_backend", None)
+    original = getattr(backend, "run", None)
+    if not callable(original):
+        return
+
+    async def observed(*args: Any, **kwargs: Any) -> Any:
+        result = await original(*args, **kwargs)
+        outcome = _safe_stage_token(getattr(result, "outcome", None))
+        telemetry.enterprise_backend_outcomes.append(outcome)
+        print(
+            f"Realistic Enterprise backend result: task={task_id} outcome={outcome}",
+            flush=True,
+        )
+        return result
+
+    backend.run = observed
 
 
 def instrument_realistic_discovery(session: LocalRuntimeSession) -> DiscoveryTelemetry:
@@ -202,6 +282,8 @@ def instrument_realistic_discovery(session: LocalRuntimeSession) -> DiscoveryTel
         "orchestrator",
         task_id=task_id,
     )
+    _instrument_write_proposal(telemetry, session, task_id=task_id)
+    _instrument_enterprise_backend(telemetry, session, task_id=task_id)
     return telemetry
 
 
