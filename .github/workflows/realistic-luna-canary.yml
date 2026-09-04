@@ -72,6 +72,7 @@ jobs:
               ".\integrations\onec_mcp\indexed_transport.py",
               ".\integrations\onec_mcp\transport.py",
               ".\scripts\run_realistic_luna_canary.py",
+              ".\scripts\run_realistic_post_edit_probe.py",
               ".\scripts\run_realistic_native_dump_probe.py",
               ".\tests\integration\test_enterprise_diagnostics.py",
               ".\tests\integration\test_enterprise_runtime_preparation.py",
@@ -456,6 +457,40 @@ jobs:
               Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           "LUNA_CANARY_TASK_PREPARED_SHA256=$taskPreparationSha" | `
               Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - name: Run deterministic post-edit Enterprise probe before paid broker
+        shell: powershell
+        run: |
+          $ErrorActionPreference = "Stop"
+          $prepared = Get-Content -LiteralPath $env:LUNA_CANARY_MANIFEST -Raw | ConvertFrom-Json
+          if ([string]$prepared.profile -ne "owner-real-cf") {
+              throw "Luna post-edit probe prepared source profile is invalid."
+          }
+          $cfHash = ([string]$prepared.cf_sha256).ToLowerInvariant()
+          if ($cfHash -notmatch '^[0-9a-f]{64}$') {
+              throw "Luna post-edit probe prepared CF hash is invalid."
+          }
+          if (-not (Test-Path -LiteralPath $env:LUNA_CANARY_TASK_PREPARED -PathType Leaf)) {
+              throw "Luna post-edit probe prepared task state is unavailable."
+          }
+          try {
+              $env:ONEC_REALISTIC_SOURCE_PROFILE = [string]$prepared.profile
+              $env:ONEC_REALISTIC_CF_SHA256 = $cfHash
+              & python .\scripts\run_realistic_post_edit_probe.py `
+                  --config $env:LUNA_CANARY_CONFIG `
+                  --source-checkout ([string]$prepared.source_root) `
+                  --baseline-infobase ([string]$prepared.infobase_path) `
+                  --output (Join-Path $env:LUNA_CANARY_ROOT "post-edit-probe-output") `
+                  --product-commit $env:PRODUCT_SHA `
+                  --prepared-input $env:LUNA_CANARY_TASK_PREPARED
+              if ($LASTEXITCODE -ne 0) {
+                  throw "Luna deterministic post-edit probe failed before model use."
+              }
+          }
+          finally {
+              $env:ONEC_REALISTIC_SOURCE_PROFILE = $null
+              $env:ONEC_REALISTIC_CF_SHA256 = $null
+          }
 
       - name: Checkout trusted broker policy
         uses: actions/checkout@v4
