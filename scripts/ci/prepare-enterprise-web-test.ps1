@@ -11,6 +11,9 @@ $NodeVersion = "22.18.0"
 $NodeArchiveSha256 = "C95D8A7E1C99E669CC08C9F1176E068C1F50847C37908FCB8C35B62482366511"
 $ApacheBuild = "2.4.68-260617"
 $ApacheArchiveSha256 = "EAC38A9F8D21B6BA0817CD1576A3D291CC771AFD3C6A210D120BDEA6F4AA4AEB"
+$PlaywrightVersion = "1.56.1"
+$PlaywrightPackageIntegrity = "sha512-aFi5B0WovBHTEvpM3DzXTUaeN6eN0qWnTkKx4NQaH4Wvcmc153PdaY2UBdSYKaGYw+UyWXSVyxDUg5DoPEttjw=="
+$PlaywrightCorePackageIntegrity = "sha512-hutraynyn31F+Bifme+Ps9Vq59hKuUCz7H1kDOcBs+2oGguKkWTU50bBWrtz34OUWmIwpBTWDxaRPXrIXkgvmQ=="
 
 function Invoke-PinnedDownload {
     param(
@@ -39,6 +42,90 @@ function Invoke-PinnedDownload {
     if ($actual -ne $Sha256) {
         Remove-Item -LiteralPath $Destination -Force -ErrorAction SilentlyContinue
         throw "Pinned download checksum mismatch"
+    }
+}
+
+function Set-PinnedPlaywrightRuntime {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$WebTestRoot
+    )
+
+    $packageJson = Join-Path $WebTestRoot "package.json"
+    $packageLock = Join-Path $WebTestRoot "package-lock.json"
+    if (
+        -not (Test-Path -LiteralPath $packageJson -PathType Leaf) -or
+        -not (Test-Path -LiteralPath $packageLock -PathType Leaf)
+    ) {
+        throw "Pinned web-test package manifests are unavailable"
+    }
+
+    $env:ONEC_AI_PACKAGE_JSON = $packageJson
+    $env:ONEC_AI_PACKAGE_LOCK = $packageLock
+    $env:ONEC_AI_PLAYWRIGHT_VERSION = $PlaywrightVersion
+    $env:ONEC_AI_PLAYWRIGHT_INTEGRITY = $PlaywrightPackageIntegrity
+    $env:ONEC_AI_PLAYWRIGHT_CORE_INTEGRITY = $PlaywrightCorePackageIntegrity
+    try {
+        $pinScript = @'
+import json
+import os
+from pathlib import Path
+
+package_path = Path(os.environ["ONEC_AI_PACKAGE_JSON"])
+lock_path = Path(os.environ["ONEC_AI_PACKAGE_LOCK"])
+version = os.environ["ONEC_AI_PLAYWRIGHT_VERSION"]
+playwright_integrity = os.environ["ONEC_AI_PLAYWRIGHT_INTEGRITY"]
+core_integrity = os.environ["ONEC_AI_PLAYWRIGHT_CORE_INTEGRITY"]
+
+package = json.loads(package_path.read_text(encoding="utf-8"))
+lock = json.loads(lock_path.read_text(encoding="utf-8"))
+if package.get("dependencies", {}).get("playwright") != "^1.50.0":
+    raise SystemExit("unexpected upstream web-test Playwright dependency")
+if lock.get("lockfileVersion") != 3 or not isinstance(lock.get("packages"), dict):
+    raise SystemExit("unexpected upstream web-test lockfile shape")
+packages = lock["packages"]
+root = packages.get("")
+playwright = packages.get("node_modules/playwright")
+core = packages.get("node_modules/playwright-core")
+if not all(isinstance(item, dict) for item in (root, playwright, core)):
+    raise SystemExit("upstream web-test lockfile is missing Playwright packages")
+if root.get("dependencies", {}).get("playwright") != "^1.50.0":
+    raise SystemExit("unexpected upstream web-test root lock dependency")
+if playwright.get("version") != "1.58.2" or core.get("version") != "1.58.2":
+    raise SystemExit("unexpected upstream web-test resolved Playwright version")
+if playwright.get("dependencies", {}).get("playwright-core") != "1.58.2":
+    raise SystemExit("unexpected upstream Playwright core dependency")
+
+package["dependencies"]["playwright"] = version
+root["dependencies"]["playwright"] = version
+playwright["version"] = version
+playwright["resolved"] = f"https://registry.npmjs.org/playwright/-/playwright-{version}.tgz"
+playwright["integrity"] = playwright_integrity
+playwright["dependencies"]["playwright-core"] = version
+core["version"] = version
+core["resolved"] = f"https://registry.npmjs.org/playwright-core/-/playwright-core-{version}.tgz"
+core["integrity"] = core_integrity
+
+package_path.write_text(
+    json.dumps(package, ensure_ascii=False, indent=2) + "\n",
+    encoding="utf-8",
+)
+lock_path.write_text(
+    json.dumps(lock, ensure_ascii=False, indent=2) + "\n",
+    encoding="utf-8",
+)
+'@
+        $pinScript | python -
+        if ($LASTEXITCODE -ne 0) {
+            throw "Run-owned Playwright pinning failed with exit code $LASTEXITCODE"
+        }
+    }
+    finally {
+        $env:ONEC_AI_PACKAGE_JSON = $null
+        $env:ONEC_AI_PACKAGE_LOCK = $null
+        $env:ONEC_AI_PLAYWRIGHT_VERSION = $null
+        $env:ONEC_AI_PLAYWRIGHT_INTEGRITY = $null
+        $env:ONEC_AI_PLAYWRIGHT_CORE_INTEGRITY = $null
     }
 }
 
@@ -72,6 +159,7 @@ $webPublishRoot = Join-Path $runtimeRoot "web-publish"
 New-Item -ItemType Directory -Force -Path $webTestRoot, $webPublishRoot | Out-Null
 Copy-Item -Path (Join-Path $webTestSource "*") -Destination $webTestRoot -Recurse
 Copy-Item -Path (Join-Path $webPublishSource "*") -Destination $webPublishRoot -Recurse
+Set-PinnedPlaywrightRuntime -WebTestRoot $webTestRoot
 
 $nodeArchive = Join-Path $RunRoot "node-v$NodeVersion-win-x64.zip"
 $nodeExtract = Join-Path $RunRoot "node-extract"
@@ -151,5 +239,5 @@ if (-not (Test-Path -LiteralPath (Join-Path $browserRoot ".") -PathType Containe
     runtime_root = $runtimeRoot
     node_version = $NodeVersion
     apache_build = $ApacheBuild
-    playwright_lock = "1.58.2"
+    playwright_lock = $PlaywrightVersion
 } | ConvertTo-Json -Compress
