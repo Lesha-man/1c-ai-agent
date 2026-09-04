@@ -384,8 +384,7 @@ async def _run(args: argparse.Namespace) -> int:
             prepared = await enterprise.prepare_runtime(controls)
             if prepared is not None:
                 print(
-                    "Luna Enterprise pre-model preparation: "
-                    f"outcome={prepared.outcome.value}",
+                    f"Luna Enterprise pre-model preparation: outcome={prepared.outcome.value}",
                     flush=True,
                 )
                 raise RuntimeError("Enterprise runtime preparation failed before paid model use")
