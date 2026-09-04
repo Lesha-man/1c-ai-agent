@@ -12,14 +12,27 @@ def process_diagnostics(
     process: TreeProcessOutcome,
     summary: str,
 ) -> tuple[Diagnostic, ...]:
+    status = Diagnostic.bounded(
+        "enterprise.process-status",
+        (
+            f"started={str(process.started).lower()} "
+            f"exit_code={process.exit_code if process.exit_code is not None else 'none'} "
+            f"timed_out={str(process.timed_out).lower()} "
+            f"cancelled={str(process.cancelled).lower()} "
+            f"termination_confirmed={str(process.termination_confirmed).lower()} "
+            f"stdout_present={str(bool(process.stdout)).lower()} "
+            f"stderr_present={str(bool(process.stderr)).lower()}"
+        ),
+    )
     parts: list[str] = []
     if process.stdout:
         parts.append(f"stdout:\n{process.stdout}")
     if process.stderr:
         parts.append(f"stderr:\n{process.stderr}")
     if not parts:
-        return ()
+        return (status,)
     return (
+        status,
         Diagnostic.bounded(
             "enterprise.process-output",
             summary,
