@@ -6,6 +6,7 @@ from typing import Any, cast
 import pytest
 
 from tests.realistic.instrumentation import (
+    _classify_luna_write_proposal,
     _safe_stage_outcome,
     instrument_realistic_discovery,
 )
@@ -74,6 +75,26 @@ def test_realistic_stage_outcome_splits_executor_capability_boundaries() -> None
     assert "read_text" not in implementation
 
 
+def test_realistic_write_proposal_classifies_exact_marker_removal_across_newlines() -> None:
+    before = 'Процедура Тест()\r\n    Сообщить("Привет[BenchmarkLunaBroken]");\r\nКонецПроцедуры\r\n'
+    proposed = 'Процедура Тест()\n    Сообщить("Привет");\nКонецПроцедуры\n'
+
+    assert _classify_luna_write_proposal(before, proposed) == "exact-marker-removal"
+
+
+def test_realistic_write_proposal_detects_other_changes_without_echoing_content() -> None:
+    before = 'Сообщить("Привет[BenchmarkLunaBroken]");\n'
+
+    assert (
+        _classify_luna_write_proposal(before, 'Сообщить("Другое");\n')
+        == "marker-removed-with-other-changes"
+    )
+    assert (
+        _classify_luna_write_proposal(before, before)
+        == "marker-still-present"
+    )
+
+
 @pytest.mark.asyncio
 async def test_realistic_instrumentation_records_authoring_executor_and_orchestrator(
     capsys: pytest.CaptureFixture[str],
@@ -125,6 +146,8 @@ async def test_realistic_instrumentation_records_authoring_executor_and_orchestr
     assert telemetry.authoring_outcomes == ["succeeded:other-30e7ffa62b2e:model-none"]
     assert telemetry.executor_outcomes == ["blocked:capability-unavailable:model-none"]
     assert telemetry.orchestrator_outcomes == ["blocked:capability-unavailable:model-none"]
+    assert telemetry.write_proposal_outcomes == []
+    assert telemetry.enterprise_backend_outcomes == []
     output = capsys.readouterr().out
     assert "stage=authoring" in output
     assert "stage=executor" in output
