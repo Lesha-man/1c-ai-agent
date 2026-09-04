@@ -196,6 +196,18 @@ try {
         if ($LASTEXITCODE -ne 0) {
             throw "Playwright Chromium bootstrap failed with exit code $LASTEXITCODE"
         }
+        $installedPlaywright = Get-Content `
+            -LiteralPath (Join-Path $webTestRoot "node_modules\playwright\package.json") `
+            -Raw | ConvertFrom-Json
+        $installedCore = Get-Content `
+            -LiteralPath (Join-Path $webTestRoot "node_modules\playwright-core\package.json") `
+            -Raw | ConvertFrom-Json
+        if (
+            [string]$installedPlaywright.version -ne $PlaywrightVersion -or
+            [string]$installedCore.version -ne $PlaywrightVersion
+        ) {
+            throw "Pinned Playwright install did not produce the requested exact version"
+        }
     }
     finally {
         Pop-Location
@@ -205,6 +217,17 @@ finally {
     $env:PATH = $oldPath
     $env:PLAYWRIGHT_BROWSERS_PATH = $oldBrowserPath
 }
+
+# Dependency installation is allowed to differ in node_modules, but production safety attestation
+# requires the copied web-test source itself to remain byte-for-byte identical to pinned cc-1c-skills.
+Copy-Item `
+    -LiteralPath (Join-Path $webTestSource "package.json") `
+    -Destination (Join-Path $webTestRoot "package.json") `
+    -Force
+Copy-Item `
+    -LiteralPath (Join-Path $webTestSource "package-lock.json") `
+    -Destination (Join-Path $webTestRoot "package-lock.json") `
+    -Force
 
 $apacheArchive = Join-Path $RunRoot "httpd-$ApacheBuild-Win64-VS18.zip"
 $apacheExtract = Join-Path $RunRoot "apache-extract"
