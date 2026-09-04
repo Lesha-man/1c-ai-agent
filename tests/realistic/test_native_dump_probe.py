@@ -16,6 +16,7 @@ ROOT = Path(__file__).resolve().parents[2]
 WORKFLOW = ROOT / ".github" / "workflows" / "realistic-luna-canary.yml"
 SCRIPT = ROOT / "scripts" / "run_realistic_native_dump_probe.py"
 ENTERPRISE_PREPARE = ROOT / "scripts" / "ci" / "prepare-enterprise-web-test.ps1"
+ENTERPRISE_LIFECYCLE = ROOT / "integrations" / "enterprise" / "_cc1c_lifecycle.py"
 
 
 def _diagnostic(code: str, message: str, raw_excerpt: str = "") -> SimpleNamespace:
@@ -170,6 +171,16 @@ def test_enterprise_bootstrap_pins_server_2016_compatible_playwright() -> None:
     assert 'Join-Path $webTestSource "package-lock.json"' in script[restore:]
     assert 'Join-Path $webTestRoot "package.json"' in script[restore:]
     assert 'Join-Path $webTestRoot "package-lock.json"' in script[restore:]
+
+
+def test_enterprise_cleanup_retries_only_the_exact_owned_apache_path() -> None:
+    lifecycle = ENTERPRISE_LIFECYCLE.read_text(encoding="utf-8")
+
+    assert 'cleanup_env["ONEC_AI_OWNED_HTTPD"] = str(httpd)' in lifecycle
+    assert "[System.IO.Path]::GetFullPath($_.Path) -ieq $target" in lifecycle
+    assert "stop_deadline = perf_counter() + 10.0" in lifecycle
+    assert "if outcome.exit_code != 2:" in lifecycle
+    assert "apache-stop-timeout" in lifecycle
 
 
 def test_native_dump_probe_runs_before_paid_broker_and_never_runs_session() -> None:
