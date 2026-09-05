@@ -111,7 +111,7 @@ def test_managed_form_canary_rejects_tampered_semantic_reference() -> None:
 @pytest.mark.asyncio
 async def test_managed_form_instrumentation_resolves_runtime_wrappers() -> None:
     class FormTools:
-        async def add_bound_input_field(self, *_args: object, **_kwargs: object) -> object:
+        async def add_bound_input_field(self, *_args: object, **_kwargs: object) -> Any:
             return SimpleNamespace(succeeded=True, receipt=object())
 
     form_tools = FormTools()
