@@ -40,6 +40,7 @@ _METADATA_SCALAR_SIGNAL = re.compile(
     r")"
 )
 _MUTABLE_METADATA_ROOT_PREFIXES = ("Catalogs/", "Documents/")
+_FORM_OBJECT_DIRECTORIES = {"Catalog": "Catalogs", "Document": "Documents"}
 
 
 class DiscoveryEngine:
@@ -76,16 +77,28 @@ class DiscoveryEngine:
 
         quoted = _quoted_search_terms(request, search_terms)
         exact_matches: dict[str, tuple[SearchMatch, ...]] = {}
+        exact_reasons: dict[str, str] = {}
         cancelled = False
-        if _supports_exact_metadata_attribute_anchor(request):
+        for term in quoted:
+            matches, cancelled = await self._exact_form_matches(term, controls)
+            if cancelled:
+                break
+            if matches:
+                key = term.casefold()
+                exact_matches[key] = matches
+                exact_reasons[key] = "exact-form-root"
+        if not exact_matches and not cancelled and _supports_exact_metadata_attribute_anchor(request):
             for term in quoted:
                 matches, cancelled = await self._exact_metadata_matches(term, controls)
                 if cancelled:
                     break
                 if matches:
-                    exact_matches[term.casefold()] = matches
+                    key = term.casefold()
+                    exact_matches[key] = matches
+                    exact_reasons[key] = "exact-metadata-root"
         if len(exact_matches) != 1:
             exact_matches.clear()
+            exact_reasons.clear()
         exact_anchor = bool(exact_matches)
 
         budget_hits: set[tuple[str, int, str]] = set()
@@ -100,7 +113,7 @@ class DiscoveryEngine:
                     accumulate_search_hit(accumulators, term, match)
                     accumulator = accumulators[match.path.value]
                     accumulator.reasons.discard(f"search:{term}")
-                    accumulator.reasons.add(f"exact-metadata-root:{term}")
+                    accumulator.reasons.add(f"{exact_reasons[folded]}:{term}")
                 continue
             if exact_anchor and folded in quoted_keys:
                 continue
@@ -221,6 +234,26 @@ class DiscoveryEngine:
             tuple(sorted(truncation)),
         )
 
+    async def _exact_form_matches(
+        self,
+        term: str,
+        controls: OperationControls,
+    ) -> tuple[tuple[SearchMatch, ...], bool]:
+        path = _semantic_form_source_path(term)
+        if path is None:
+            return (), False
+        try:
+            read_text = self._tools.read_text
+        except AttributeError:
+            return (), False
+
+        result = await read_text(path, controls)
+        if result.status is OperationStatus.CANCELLED:
+            return (), True
+        if result.status is OperationStatus.SUCCEEDED and result.value is not None:
+            return (SearchMatch(path, term),), False
+        return (), False
+
     async def _exact_metadata_matches(
         self,
         term: str,
@@ -313,6 +346,38 @@ def _supports_exact_metadata_attribute_anchor(request: DiscoveryRequest) -> bool
         _METADATA_FIELD_SIGNAL.search(request.task_goal)
         and _METADATA_SCALAR_SIGNAL.search(request.task_goal)
     )
+
+
+def _semantic_form_source_path(term: str) -> SourcePath | None:
+    parts = term.split(".")
+    if len(parts) != 8:
+        return None
+    (
+        object_type,
+        object_name,
+        form_marker,
+        form_name,
+        control_marker,
+        control_name,
+        attribute_marker,
+        attribute_name,
+    ) = parts
+    directory = _FORM_OBJECT_DIRECTORIES.get(object_type)
+    if (
+        directory is None
+        or form_marker != "Form"
+        or control_marker != "InputField"
+        or attribute_marker != "Attribute"
+        or not object_name
+        or not form_name
+        or not control_name
+        or not attribute_name
+    ):
+        return None
+    try:
+        return SourcePath(f"{directory}/{object_name}/Forms/{form_name}/Ext/Form.xml")
+    except ValueError:
+        return None
 
 
 def _has_code_signal(term: str) -> bool:

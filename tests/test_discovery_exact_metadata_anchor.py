@@ -110,6 +110,45 @@ async def test_quoted_exact_metadata_root_anchors_supported_attribute_change() -
 
 
 @pytest.mark.asyncio
+async def test_quoted_semantic_form_resource_anchors_exact_form_source() -> None:
+    form_path = "Catalogs/GoldenItem/Forms/ItemForm/Ext/Form.xml"
+    semantic_reference = (
+        "Catalog.GoldenItem.Form.ItemForm.InputField.LunaCanaryField.Attribute.Description"
+    )
+    tools = _ExactAnchorTools({form_path: "<Form><Name>ItemForm</Name></Form>"})
+
+    bundle = await _engine(tools).discover(
+        DiscoveryRequest(
+            (
+                "В управляемой форме `ItemForm` объекта `Catalog.GoldenItem` отсутствует "
+                "поле ввода `LunaCanaryField`, связанное с существующим реквизитом "
+                "`Description`. Добавьте поле семантическим редактором формы. "
+                f"Точный целевой ресурс: `{semantic_reference}`."
+            ),
+            (
+                "управляемой",
+                "форме",
+                "ItemForm",
+                "объекта",
+                "Catalog.GoldenItem",
+                "отсутствует",
+                "поле",
+                "ввода",
+            ),
+        )
+    )
+
+    assert tools.search_calls == []
+    assert set(tools.read_calls) == {form_path}
+    assert len(bundle.candidates) == 1
+    candidate = bundle.candidates[0]
+    assert candidate.target is not None
+    assert candidate.target.reference == "Catalog.GoldenItem.Form.ItemForm"
+    assert f"exact-form-root:{semantic_reference}" in candidate.reasons
+    assert not any("multiple plausible resources" in item for item in bundle.unresolved_questions)
+
+
+@pytest.mark.asyncio
 async def test_exact_metadata_anchor_preserves_catalog_document_ambiguity() -> None:
     tools = _ExactAnchorTools(
         {
