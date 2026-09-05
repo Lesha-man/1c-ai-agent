@@ -527,7 +527,14 @@ def _build_effective_session(
     forms = PinnedFormEditor(
         workspace.root,
         config.skills_root,
-        AsyncOwnedProcessRunner(),
+        SupportedMetadataPolicyRunner(
+            AsyncOwnedProcessRunner(),
+            workspace.root,
+            allow_supported_direct_edit=lambda: _metadata_supported_direct_edit_allowed(
+                config,
+                workspace,
+            ),
+        ),
     )
     environment = DisposableOneCEnvironment(
         DisposableOneCSettings(
