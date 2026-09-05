@@ -73,7 +73,7 @@ def _instrument_platform_tools(tools: Any, counters: dict[str, int]) -> None:
             )
             try:
                 result = await _original(*args, **kwargs)
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:
                 print(
                     "Luna managed-form deterministic operation: "
                     f"name={_name} invocation={invocation} state=raised "
@@ -278,7 +278,7 @@ async def _run(args: argparse.Namespace) -> int:
         )
         if not independent_passed:
             raise RuntimeError("independent verifier rejected deterministic managed-form TEST")
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         print(
             "Luna managed-form probe diagnostic: "
             f"stage={stage} class={type(exc).__name__} message={_bounded_error_text(exc)} "
