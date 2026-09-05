@@ -141,9 +141,7 @@ def test_luna_enterprise_bootstrap_moves_between_sequential_run_roots(
     assert shared._reuse_luna_enterprise_bootstrap(paid_run)
     assert not cache.exists()
     assert _bootstrap_complete(paid_run)
-    copied_sentinel = (
-        paid_run / "enterprise-runtime" / "web-test" / "cache-sentinel.txt"
-    )
+    copied_sentinel = paid_run / "enterprise-runtime" / "web-test" / "cache-sentinel.txt"
     assert copied_sentinel.read_text(encoding="utf-8") == "pinned-runtime"
     assert not shared._reuse_luna_enterprise_bootstrap(paid_run)
 
