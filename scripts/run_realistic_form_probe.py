@@ -32,6 +32,11 @@ def _parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _bounded_error_text(value: object, *, limit: int = 512) -> str:
+    text = " ".join(str(value).split())
+    return text[:limit] if text else "none"
+
+
 def _forbid_model_calls(session: Any) -> None:
     from tests.realistic import shared_source_runner as shared
 
@@ -60,7 +65,29 @@ def _instrument_platform_tools(tools: Any, counters: dict[str, int]) -> None:
             **kwargs: Any,
         ) -> Any:
             counters[_name] = counters.get(_name, 0) + 1
-            result = await _original(*args, **kwargs)
+            invocation = counters[_name]
+            print(
+                "Luna managed-form deterministic operation: "
+                f"name={_name} invocation={invocation} state=started",
+                flush=True,
+            )
+            try:
+                result = await _original(*args, **kwargs)
+            except Exception as exc:  # noqa: BLE001
+                print(
+                    "Luna managed-form deterministic operation: "
+                    f"name={_name} invocation={invocation} state=raised "
+                    f"class={type(exc).__name__} message={_bounded_error_text(exc)}",
+                    flush=True,
+                )
+                raise
+            status = getattr(getattr(result, "status", None), "value", "unknown")
+            print(
+                "Luna managed-form deterministic operation: "
+                f"name={_name} invocation={invocation} state=completed "
+                f"status={status} succeeded={str(bool(getattr(result, 'succeeded', False))).lower()}",
+                flush=True,
+            )
             if _name == "run_test":
                 counters["run_test_succeeded"] = counters.get("run_test_succeeded", 0) + int(
                     bool(getattr(result, "succeeded", False))
@@ -140,8 +167,10 @@ async def _run(args: argparse.Namespace) -> int:
     execution_ok = False
     verification_ok = False
     counters: dict[str, int] = {}
+    stage = "seed-shared-source"
     try:
         seed = shared._seed_shared_source(source.root, task)
+        stage = "create-session"
         session = create_new_local_session(
             config,
             task_id=_PROBE_TASK_ID,
@@ -152,6 +181,7 @@ async def _run(args: argparse.Namespace) -> int:
             now=legacy.utc_now(),
         )
         _forbid_model_calls(session)
+        stage = "prepare-task-environment"
         await shared._prepare_task_environment(
             session,
             config,
@@ -167,12 +197,14 @@ async def _run(args: argparse.Namespace) -> int:
         if executor is None:
             raise RuntimeError("managed-form probe has no production FormExecutor")
 
+        stage = "build-form-plan"
         now = legacy.utc_now()
         state, plan = build_form_plan(task, now=now)
         controls = deadline.operation_controls(
             config.runtime_controls.operation,
             "semantic managed-form execution",
         )
+        stage = "execute-form-plan"
         execution = await executor.execute(
             state,
             plan,
@@ -190,6 +222,7 @@ async def _run(args: argparse.Namespace) -> int:
         if not execution_ok:
             raise RuntimeError("production FormExecutor rejected deterministic managed-form task")
 
+        stage = "acceptance-verification"
         controls = deadline.operation_controls(
             config.runtime_controls.operation,
             "managed-form acceptance verification",
@@ -215,11 +248,13 @@ async def _run(args: argparse.Namespace) -> int:
         if counters.get("dump_objects", 0) < 2 or counters.get("load_changes", 0) < 1:
             raise RuntimeError("managed-form deterministic execution missed dump/load lifecycle")
 
+        stage = "close-product-session"
         close_error = await legacy._close_session(session)
         session_closed = True
         if close_error is not None:
             raise RuntimeError("managed-form probe product session close failed")
 
+        stage = "independent-verification"
         remaining = deadline.require_remaining("independent managed-form verification")
         verification_config = config.with_overrides(
             operation_timeout_seconds=min(config.operation_timeout_seconds, remaining)
@@ -243,6 +278,17 @@ async def _run(args: argparse.Namespace) -> int:
         )
         if not independent_passed:
             raise RuntimeError("independent verifier rejected deterministic managed-form TEST")
+    except Exception as exc:  # noqa: BLE001
+        print(
+            "Luna managed-form probe diagnostic: "
+            f"stage={stage} class={type(exc).__name__} message={_bounded_error_text(exc)} "
+            f"dumps={counters.get('dump_objects', 0)} loads={counters.get('load_changes', 0)} "
+            f"checks={counters.get('check_configuration', 0)} "
+            f"updates={counters.get('update_database', 0)} enterprise={counters.get('run_test', 0)} "
+            "model_invocations=0",
+            flush=True,
+        )
+        raise
     finally:
         if session is not None and not session_closed:
             close_error = await legacy._close_session(session)
@@ -286,7 +332,8 @@ def main() -> int:
         return asyncio.run(_run(_parser().parse_args()))
     except Exception as exc:  # noqa: BLE001
         print(
-            f"Luna managed-form probe error: class={type(exc).__name__} model_invocations=0",
+            "Luna managed-form probe error: "
+            f"class={type(exc).__name__} message={_bounded_error_text(exc)} model_invocations=0",
             flush=True,
         )
         return 1
