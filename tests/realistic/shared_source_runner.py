@@ -123,10 +123,7 @@ def _export_luna_enterprise_bootstrap(run_root: Path) -> bool:
     components = _luna_bootstrap_components(owned_run_root)
     if cache.exists() or cache.is_symlink():
         raise RuntimeError("Luna Enterprise bootstrap cache already exists")
-    staging = (
-        canary_root
-        / f".{_LUNA_ENTERPRISE_BOOTSTRAP_CACHE}.staging-{uuid.uuid4().hex}"
-    )
+    staging = canary_root / f".{_LUNA_ENTERPRISE_BOOTSTRAP_CACHE}.staging-{uuid.uuid4().hex}"
     staging.mkdir()
     for component in components:
         component.replace(staging / component.name)
@@ -303,8 +300,7 @@ def _cleanup_shared_session(session: LocalRuntimeSession, seed: _SeedMutation) -
             _export_luna_enterprise_bootstrap(session.environment.settings.run_root)
     except (OSError, RuntimeError) as exc:
         print(
-            "Luna Enterprise bootstrap cache: "
-            f"state=export-failed class={type(exc).__name__}",
+            f"Luna Enterprise bootstrap cache: state=export-failed class={type(exc).__name__}",
             flush=True,
         )
         ok = False
@@ -644,13 +640,9 @@ async def _prepare_task_environment(
     deadline.require_remaining("seed UpdateDBCfg")
 
     try:
-        reused_enterprise = _reuse_luna_enterprise_bootstrap(
-            session.environment.settings.run_root
-        )
+        reused_enterprise = _reuse_luna_enterprise_bootstrap(session.environment.settings.run_root)
     except (OSError, RuntimeError) as exc:
-        raise RealisticTaskPackError(
-            "Luna Enterprise bootstrap cache reuse failed"
-        ) from exc
+        raise RealisticTaskPackError("Luna Enterprise bootstrap cache reuse failed") from exc
     if reused_enterprise:
         deadline.require_remaining("Enterprise runtime reuse")
 
