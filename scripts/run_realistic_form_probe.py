@@ -229,9 +229,12 @@ async def _run(args: argparse.Namespace) -> int:
             controls=controls,
         )
         execution_ok = execution.decision.value == "succeeded"
+        retryability = getattr(execution.retryability, "value", "none")
         print(
             "Luna managed-form deterministic execution: "
             f"decision={execution.decision.value} state={execution.state.status.value} "
+            f"rolled_back={str(execution.rolled_back).lower()} retryability={retryability} "
+            f"reason={_bounded_error_text(execution.reason)} "
             f"control={request.control_name} model_invocations=0",
             flush=True,
         )
