@@ -148,6 +148,23 @@ def _result_failure_class(result: Any) -> str:
     return status_value if isinstance(status_value, str) and status_value else "unknown"
 
 
+def _bounded_log_text(value: Any, *, limit: int = 512) -> str:
+    text = " ".join(str(value or "").split())
+    return text[:limit] if text else "none"
+
+
+def _result_failure_detail(result: Any) -> str:
+    failure = getattr(result, "failure", None)
+    message = _bounded_log_text(getattr(failure, "message", None))
+    diagnostics: list[str] = []
+    for diagnostic in tuple(getattr(result, "diagnostics", ()))[:2]:
+        code = _bounded_log_text(getattr(diagnostic, "code", None), limit=128)
+        detail = _bounded_log_text(getattr(diagnostic, "message", None))
+        diagnostics.append(f"{code}:{detail}")
+    diagnostic_text = " | ".join(diagnostics) if diagnostics else "none"
+    return f"failure={message} diagnostics={diagnostic_text}"
+
+
 def _task_from_augmented_form(
     *,
     target_path: str,
@@ -220,6 +237,7 @@ async def prepare_form_canary_task(
     started = perf_counter()
     attempted = 0
     rejections: Counter[str] = Counter()
+    reported_failures: set[str] = set()
     for _sort_key, target_path, request in scan.candidates:
         remaining = timeout_seconds - (perf_counter() - started)
         if remaining <= 0:
@@ -235,7 +253,17 @@ async def prepare_form_canary_task(
             continue
         first = await editor.add_bound_input_field(request, controls)
         if first.status is not OperationStatus.SUCCEEDED:
-            rejections[f"first-edit:{_result_failure_class(first)}"] += 1
+            failure_class = _result_failure_class(first)
+            rejections[f"first-edit:{failure_class}"] += 1
+            failure_detail = _result_failure_detail(first)
+            if failure_detail not in reported_failures and len(reported_failures) < 3:
+                reported_failures.add(failure_detail)
+                print(
+                    "Luna managed-form candidate diagnostic: "
+                    f"object={request.target.reference} form={request.form_name} "
+                    f"kind={failure_class} {failure_detail}",
+                    flush=True,
+                )
             try:
                 form_path.write_bytes(original)
             except OSError:
