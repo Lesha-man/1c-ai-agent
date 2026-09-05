@@ -1,11 +1,14 @@
 from __future__ import annotations
 
+from pathlib import Path
 from types import SimpleNamespace
+from typing import Any, cast
 
 import pytest
 
 from agent.planner import PlanChangeClass
 from scripts.run_realistic_form_canary import _form_execution_passes
+from tests.realistic import luna_form_task
 from tests.realistic.luna_form_task import (
     FORM_CANARY_CONTROL,
     FORM_CANARY_SECONDS,
@@ -37,6 +40,47 @@ def _task() -> dict[str, object]:
             "resource_reference": reference,
         },
     }
+
+
+def test_managed_form_candidate_scan_caches_parent_default_resolution(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[tuple[Path, str, str]] = []
+
+    def resolve_default(
+        object_path: Path,
+        *,
+        object_type: str,
+        object_name: str,
+    ) -> str | None:
+        calls.append((object_path, object_type, object_name))
+        return "ObjectForm"
+
+    monkeypatch.setattr(luna_form_task, "_explicit_default_form", resolve_default)
+    source = SimpleNamespace(
+        root=tmp_path,
+        files=(
+            SimpleNamespace(
+                relative="Catalogs/GoldenItem/Forms/ObjectForm/Ext/Form.xml",
+                size=128,
+            ),
+            SimpleNamespace(
+                relative="Catalogs/GoldenItem/Forms/OtherForm/Ext/Form.xml",
+                size=64,
+            ),
+        ),
+    )
+
+    scan = luna_form_task._candidate_requests(cast(Any, source))
+
+    assert scan.form_files == 2
+    assert scan.parent_objects == 1
+    assert scan.explicit_defaults == 1
+    assert len(scan.candidates) == 1
+    assert scan.candidates[0][1] == "Catalogs/GoldenItem/Forms/ObjectForm/Ext/Form.xml"
+    assert len(calls) == 1
+    assert calls[0][1:] == ("Catalog", "GoldenItem")
 
 
 def test_managed_form_canary_builds_semantic_non_write_text_plan() -> None:
