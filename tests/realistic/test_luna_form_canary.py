@@ -18,8 +18,7 @@ from tools.onec import CapabilityName
 
 def _task() -> dict[str, object]:
     reference = (
-        "Catalog.GoldenItem.Form.ObjectForm.InputField."
-        f"{FORM_CANARY_CONTROL}.Attribute.Description"
+        f"Catalog.GoldenItem.Form.ObjectForm.InputField.{FORM_CANARY_CONTROL}.Attribute.Description"
     )
     return {
         "task_id": FORM_CANARY_TASK_ID,
@@ -47,7 +46,7 @@ def test_managed_form_canary_builds_semantic_non_write_text_plan() -> None:
 
     assert request.control_name == FORM_CANARY_CONTROL
     assert plan.change_class is PlanChangeClass.FORM
-    assert state.plan_id == plan.plan_id
+    assert state.plan_revisions[-1].plan_id == plan.plan_id
     assert all(
         CapabilityName.WRITE_TEXT not in step.capabilities for step in plan.implementation_steps
     )

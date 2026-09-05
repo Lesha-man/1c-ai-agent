@@ -14,7 +14,6 @@ from typing import Any, cast
 from scripts import run_realistic_luna_canary as localized
 from tests.realistic.luna_form_task import (
     FORM_CANARY_SECONDS,
-    FORM_CANARY_TASK_ID,
     form_request_from_task,
     prepare_form_canary_task,
 )
@@ -208,13 +207,16 @@ def _instrument_form_edit(session: Any, counters: dict[str, int]) -> None:
     executor = getattr(session.runner._orchestrator, "_form_executor", None)
     form_tools = getattr(executor, "_form_tools", None)
     original = getattr(form_tools, "add_bound_input_field", None)
-    if not callable(original):
-        raise RuntimeError("Luna managed-form canary has no production semantic form editor")
+    if form_tools is None or not callable(original):
+        raise TypeError("Luna managed-form canary has no production semantic form editor")
 
     async def observed(*args: Any, **kwargs: Any) -> Any:
         counters["form_edit_calls"] = counters.get("form_edit_calls", 0) + 1
         result = await original(*args, **kwargs)
-        if bool(getattr(result, "succeeded", False)) and getattr(result, "receipt", None) is not None:
+        if (
+            bool(getattr(result, "succeeded", False))
+            and getattr(result, "receipt", None) is not None
+        ):
             counters["form_edit_confirmed"] = counters.get("form_edit_confirmed", 0) + 1
         return result
 

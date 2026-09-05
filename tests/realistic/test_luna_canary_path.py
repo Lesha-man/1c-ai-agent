@@ -15,6 +15,7 @@ from tests.realistic import shared_source_runner as shared
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "scripts" / "run_realistic_luna_canary.py"
 POST_EDIT_PROBE = ROOT / "scripts" / "run_realistic_post_edit_probe.py"
+FORM_PROBE = ROOT / "scripts" / "run_realistic_form_probe.py"
 WORKFLOW = ROOT / ".github" / "workflows" / "realistic-luna-canary.yml"
 
 
@@ -101,19 +102,19 @@ def test_post_edit_probe_applies_only_exact_marker_removal() -> None:
     assert repaired == '\ufeffСообщить("Текст");\r\n'
 
 
-def test_post_edit_probe_is_unpaid_and_gates_broker_checkout() -> None:
-    probe = POST_EDIT_PROBE.read_text(encoding="utf-8")
+def test_managed_form_probe_is_unpaid_and_gates_broker_checkout() -> None:
+    probe = FORM_PROBE.read_text(encoding="utf-8")
     workflow = WORKFLOW.read_text(encoding="utf-8")
-    step = "Run deterministic post-edit Enterprise probe before paid broker"
+    step = "Run deterministic managed-form Enterprise probe before paid broker"
 
     assert "session.run(" not in probe
     assert "model_invocations=0" in probe
-    assert "post-edit UpdateDBCfg" in probe
-    assert "post-update Enterprise" in probe
+    assert "managed-form deterministic execution did not run UpdateDBCfg" in probe
+    assert "managed-form Enterprise field-usability verification failed" in probe
     assert step in workflow
-    assert workflow.index("Prepare Luna task before paid broker") < workflow.index(step)
+    assert workflow.index("Prepare managed-form Luna task before paid broker") < workflow.index(step)
     assert workflow.index(step) < workflow.index("Checkout trusted broker policy")
-    assert "run_realistic_post_edit_probe.py" in workflow
+    assert "run_realistic_form_probe.py" in workflow
 
 
 def test_luna_enterprise_bootstrap_moves_between_sequential_run_roots(

@@ -193,7 +193,7 @@ def test_native_dump_probe_runs_before_paid_broker_and_never_runs_session() -> N
         "Checkout trusted broker policy"
     )
     assert workflow.index("Run native dump probe before model use") < workflow.index(
-        "Run one real localized code task with Luna"
+        "Run one real managed-form task with Luna"
     )
     assert "session.run(" not in script
     assert "unused-native-dump-probe-key" in script

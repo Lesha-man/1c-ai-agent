@@ -85,7 +85,9 @@ def _explicit_default_form(
     return form_name
 
 
-def _candidate_requests(source: PrivateSourceIndex) -> tuple[tuple[int, str, AddBoundInputFieldRequest], ...]:
+def _candidate_requests(
+    source: PrivateSourceIndex,
+) -> tuple[tuple[int, str, AddBoundInputFieldRequest], ...]:
     candidates: list[tuple[int, str, AddBoundInputFieldRequest]] = []
     for entry in source.files:
         match = _FORM_PATH.fullmatch(entry.relative)
@@ -98,11 +100,14 @@ def _candidate_requests(source: PrivateSourceIndex) -> tuple[tuple[int, str, Add
         object_path = source.root / directory / f"{object_name}.xml"
         if not object_path.is_file():
             continue
-        if _explicit_default_form(
-            object_path,
-            object_type=object_type,
-            object_name=object_name,
-        ) != form_name:
+        if (
+            _explicit_default_form(
+                object_path,
+                object_type=object_type,
+                object_name=object_name,
+            )
+            != form_name
+        ):
             continue
         try:
             request = AddBoundInputFieldRequest(
@@ -134,7 +139,10 @@ def _task_from_augmented_form(
     after_bytes = after.encode("utf-8")
     if not before or not after or before == after:
         raise RealisticTaskPackError("managed-form canary augmentation did not change Form.xml")
-    if augmented.count(before_bytes) != 1 or augmented.replace(before_bytes, after_bytes, 1) != original:
+    if (
+        augmented.count(before_bytes) != 1
+        or augmented.replace(before_bytes, after_bytes, 1) != original
+    ):
         raise RealisticTaskPackError("managed-form canary cannot be seeded byte-exactly")
     reference = semantic_form_reference(request)
     return {
@@ -182,7 +190,10 @@ async def prepare_form_canary_task(
         analysis = await editor.analyze_form(request, controls)
         if analysis.status is not OperationStatus.SUCCEEDED or analysis.analysis is None:
             continue
-        if any(item.name.casefold() == request.control_name.casefold() for item in analysis.analysis.controls):
+        if any(
+            item.name.casefold() == request.control_name.casefold()
+            for item in analysis.analysis.controls
+        ):
             continue
         first = await editor.add_bound_input_field(request, controls)
         if first.status is not OperationStatus.SUCCEEDED:

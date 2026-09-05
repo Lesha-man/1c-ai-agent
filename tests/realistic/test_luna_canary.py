@@ -423,15 +423,15 @@ def test_luna_canary_trailblazes_terra_pre_model_path() -> None:
     assert "$env:OPENAI_PROXY_URL = $null" in workflow
     assert "smoke-private-cf-source.ps1" in workflow
     assert "Run native dump probe before model use" in workflow
-    assert "Prepare Luna task before paid broker" in workflow
+    assert "Prepare managed-form Luna task before paid broker" in workflow
     assert ".\\tests\\realistic\\test_private_tasks.py" in workflow
     assert "--prepare-output $taskPreparation" in workflow
     assert "--prepared-input $env:LUNA_CANARY_TASK_PREPARED" in workflow
     assert "LUNA_CANARY_TASK_PREPARED_SHA256" in workflow
-    assert workflow.index("Prepare Luna task before paid broker") < workflow.index(
+    assert workflow.index("Prepare managed-form Luna task before paid broker") < workflow.index(
         "Checkout trusted broker policy"
     )
-    assert workflow.index("Prepare Luna task before paid broker") < workflow.index(
+    assert workflow.index("Prepare managed-form Luna task before paid broker") < workflow.index(
         "$broker = Start-Process"
     )
 

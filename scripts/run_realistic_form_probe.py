@@ -36,6 +36,7 @@ def _forbid_model_calls(session: Any) -> None:
     from tests.realistic import shared_source_runner as shared
 
     for model in shared._provider_models(session):
+
         async def forbidden(*_args: Any, **_kwargs: Any) -> Any:
             raise RuntimeError("deterministic managed-form probe must not invoke a model")
 
@@ -82,12 +83,12 @@ async def _run(args: argparse.Namespace) -> int:
     from tests.realistic import shared_source_runner as shared
     from tests.realistic.private_tasks import compare_snapshot, prepare_source
     from tests.realistic.verification import configuration_target, verify_task_infobase
-    from tools.onec import OneCTools, OperationStatus
+    from tools.onec import OneCTools
 
     commit = localized._attest_product_commit(args.product_commit)
     profile, cf_sha256 = localized._trusted_source_identity()
     source = prepare_source(args.source_checkout)
-    task, content_paths, pristine = form_canary._load_prepared_inputs(
+    task, _content_paths, pristine = form_canary._load_prepared_inputs(
         args.prepared_input,
         commit=commit,
         profile=profile,
