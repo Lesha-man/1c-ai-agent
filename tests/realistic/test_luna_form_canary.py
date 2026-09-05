@@ -7,7 +7,7 @@ from typing import Any, cast
 import pytest
 
 from agent.planner import PlanChangeClass
-from scripts.run_realistic_form_canary import _form_execution_passes
+from scripts.run_realistic_form_canary import _form_execution_passes, _instrument_form_edit
 from tests.realistic import luna_form_task
 from tests.realistic.luna_form_task import (
     FORM_CANARY_CONTROL,
@@ -106,6 +106,26 @@ def test_managed_form_canary_rejects_tampered_semantic_reference() -> None:
 
     with pytest.raises(ValueError, match="resource reference"):
         form_request_from_task(task)
+
+
+@pytest.mark.asyncio
+async def test_managed_form_instrumentation_resolves_runtime_wrappers() -> None:
+    class FormTools:
+        async def add_bound_input_field(self, *_args: object, **_kwargs: object) -> object:
+            return SimpleNamespace(succeeded=True, receipt=object())
+
+    form_tools = FormTools()
+    executor = SimpleNamespace(_form_tools=form_tools)
+    repair = SimpleNamespace(_form_executor=executor)
+    wrapped = SimpleNamespace(_inner=SimpleNamespace(_inner=repair))
+    session = SimpleNamespace(runner=SimpleNamespace(_orchestrator=wrapped))
+    counters: dict[str, int] = {}
+
+    _instrument_form_edit(session, counters)
+    result = await form_tools.add_bound_input_field()
+
+    assert result.succeeded is True
+    assert counters == {"form_edit_calls": 1, "form_edit_confirmed": 1}
 
 
 def test_managed_form_gate_requires_semantic_edit_and_real_lifecycle() -> None:

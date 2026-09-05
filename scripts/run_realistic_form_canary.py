@@ -203,12 +203,25 @@ def _load_prepared_inputs(
     return deepcopy(task), content_paths, dict(pristine)
 
 
+def _production_form_tools(orchestrator: Any) -> Any:
+    current = orchestrator
+    seen: set[int] = set()
+    while current is not None:
+        identity = id(current)
+        if identity in seen:
+            break
+        seen.add(identity)
+        executor = getattr(current, "_form_executor", None)
+        form_tools = getattr(executor, "_form_tools", None)
+        if form_tools is not None and callable(getattr(form_tools, "add_bound_input_field", None)):
+            return form_tools
+        current = getattr(current, "_inner", None)
+    raise TypeError("Luna managed-form canary has no production semantic form editor")
+
+
 def _instrument_form_edit(session: Any, counters: dict[str, int]) -> None:
-    executor = getattr(session.runner._orchestrator, "_form_executor", None)
-    form_tools = getattr(executor, "_form_tools", None)
-    original = getattr(form_tools, "add_bound_input_field", None)
-    if form_tools is None or not callable(original):
-        raise TypeError("Luna managed-form canary has no production semantic form editor")
+    form_tools = _production_form_tools(session.runner._orchestrator)
+    original = form_tools.add_bound_input_field
 
     async def observed(*args: Any, **kwargs: Any) -> Any:
         counters["form_edit_calls"] = counters.get("form_edit_calls", 0) + 1
