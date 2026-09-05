@@ -87,7 +87,11 @@ class DiscoveryEngine:
                 key = term.casefold()
                 exact_matches[key] = matches
                 exact_reasons[key] = "exact-form-root"
-        if not exact_matches and not cancelled and _supports_exact_metadata_attribute_anchor(request):
+        if (
+            not exact_matches
+            and not cancelled
+            and _supports_exact_metadata_attribute_anchor(request)
+        ):
             for term in quoted:
                 matches, cancelled = await self._exact_metadata_matches(term, controls)
                 if cancelled:
