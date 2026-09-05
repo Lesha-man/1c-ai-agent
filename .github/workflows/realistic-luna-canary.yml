@@ -59,19 +59,25 @@ jobs:
           $ErrorActionPreference = "Stop"
           $files = @(
               ".\agent\authoring.py",
+              ".\agent\form_executor.py",
+              ".\agent\form_intent.py",
               ".\agent\retry.py",
               ".\agent\discovery\engine.py",
               ".\agent\discovery\resolution_paths.py",
+              ".\integrations\cc_1c_skills\forms.py",
               ".\integrations\cc_1c_skills\support_policy.py",
               ".\integrations\cow_workspace.py",
               ".\integrations\cow_initial_baseline.py",
               ".\integrations\cow_runtime_tools.py",
               ".\integrations\enterprise\adapter.py",
+              ".\integrations\enterprise\form_scenarios.py",
               ".\integrations\enterprise\local_backend.py",
               ".\integrations\local_runtime_base.py",
               ".\integrations\llm\openai\adapter.py",
               ".\integrations\onec_mcp\indexed_transport.py",
               ".\integrations\onec_mcp\transport.py",
+              ".\scripts\run_realistic_form_canary.py",
+              ".\scripts\run_realistic_form_probe.py",
               ".\scripts\run_realistic_luna_canary.py",
               ".\scripts\run_realistic_post_edit_probe.py",
               ".\scripts\run_realistic_native_dump_probe.py",
@@ -81,18 +87,23 @@ jobs:
               ".\tests\test_cow_runtime_tools.py",
               ".\tests\test_cow_workspace.py",
               ".\tests\test_discovery_exact_metadata_anchor.py",
+              ".\tests\test_form_executor.py",
+              ".\tests\test_form_second_codex_regressions.py",
               ".\tests\test_metadata_support_policy.py",
               ".\tests\test_onec_mcp_fast_initial_index.py",
               ".\tests\test_openai_schema_projection.py",
               ".\tests\test_verification_only_attempt_budget.py",
               ".\tests\realistic\instrumentation.py",
+              ".\tests\realistic\luna_form_task.py",
               ".\tests\realistic\shared_source_runner.py",
               ".\tests\realistic\test_localized_task_contract.py",
               ".\tests\realistic\test_luna_canary.py",
               ".\tests\realistic\test_luna_canary_path.py",
+              ".\tests\realistic\test_luna_form_canary.py",
               ".\tests\realistic\test_native_dump_probe.py",
               ".\tests\realistic\test_private_tasks.py",
-              ".\tests\realistic\test_stage_diagnostics.py"
+              ".\tests\realistic\test_stage_diagnostics.py",
+              ".\tools\forms.py"
           )
           python -m ruff check @files
           if ($LASTEXITCODE -ne 0) { throw "Luna canary ruff check failed." }
@@ -107,6 +118,8 @@ jobs:
               .\tests\test_cow_runtime_tools.py `
               .\tests\test_cow_workspace.py `
               .\tests\test_discovery_exact_metadata_anchor.py `
+              .\tests\test_form_executor.py `
+              .\tests\test_form_second_codex_regressions.py `
               .\tests\test_metadata_support_policy.py `
               .\tests\test_onec_mcp_fast_initial_index.py `
               .\tests\test_openai_schema_projection.py `
@@ -114,6 +127,7 @@ jobs:
               .\tests\realistic\test_localized_task_contract.py `
               .\tests\realistic\test_luna_canary.py `
               .\tests\realistic\test_luna_canary_path.py `
+              .\tests\realistic\test_luna_form_canary.py `
               .\tests\realistic\test_native_dump_probe.py `
               .\tests\realistic\test_private_tasks.py `
               .\tests\realistic\test_stage_diagnostics.py -q
@@ -416,23 +430,23 @@ jobs:
               throw "Luna native dump probe failed before model use."
           }
 
-      - name: Prepare Luna task before paid broker
+      - name: Prepare managed-form Luna task before paid broker
         shell: powershell
         run: |
           $ErrorActionPreference = "Stop"
           $prepared = Get-Content -LiteralPath $env:LUNA_CANARY_MANIFEST -Raw | ConvertFrom-Json
           if ([string]$prepared.profile -ne "owner-real-cf") {
-              throw "Luna pre-model task preparation source profile is invalid."
+              throw "Luna pre-model managed-form preparation source profile is invalid."
           }
           $cfHash = ([string]$prepared.cf_sha256).ToLowerInvariant()
           if ($cfHash -notmatch '^[0-9a-f]{64}$') {
-              throw "Luna pre-model task preparation CF hash is invalid."
+              throw "Luna pre-model managed-form preparation CF hash is invalid."
           }
           $taskPreparation = Join-Path $env:LUNA_CANARY_ROOT "luna-task-prepared.json"
           try {
               $env:ONEC_REALISTIC_SOURCE_PROFILE = [string]$prepared.profile
               $env:ONEC_REALISTIC_CF_SHA256 = $cfHash
-              & python .\scripts\run_realistic_luna_canary.py `
+              & python .\scripts\run_realistic_form_canary.py `
                   --config $env:LUNA_CANARY_CONFIG `
                   --source-checkout ([string]$prepared.source_root) `
                   --baseline-infobase ([string]$prepared.infobase_path) `
@@ -440,7 +454,7 @@ jobs:
                   --product-commit $env:PRODUCT_SHA `
                   --prepare-output $taskPreparation
               if ($LASTEXITCODE -ne 0) {
-                  throw "Luna pre-model task preparation failed."
+                  throw "Luna pre-model managed-form task preparation failed."
               }
           }
           finally {
@@ -448,46 +462,46 @@ jobs:
               $env:ONEC_REALISTIC_CF_SHA256 = $null
           }
           if (-not (Test-Path -LiteralPath $taskPreparation -PathType Leaf)) {
-              throw "Luna pre-model task preparation did not produce state."
+              throw "Luna pre-model managed-form preparation did not produce state."
           }
           $taskPreparationSha = (
               Get-FileHash -LiteralPath $taskPreparation -Algorithm SHA256
           ).Hash.ToLowerInvariant()
           if ($taskPreparationSha -notmatch '^[0-9a-f]{64}$') {
-              throw "Luna pre-model task preparation SHA-256 is invalid."
+              throw "Luna pre-model managed-form preparation SHA-256 is invalid."
           }
           "LUNA_CANARY_TASK_PREPARED=$taskPreparation" | `
               Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           "LUNA_CANARY_TASK_PREPARED_SHA256=$taskPreparationSha" | `
               Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
-      - name: Run deterministic post-edit Enterprise probe before paid broker
+      - name: Run deterministic managed-form Enterprise probe before paid broker
         shell: powershell
         run: |
           $ErrorActionPreference = "Stop"
           $prepared = Get-Content -LiteralPath $env:LUNA_CANARY_MANIFEST -Raw | ConvertFrom-Json
           if ([string]$prepared.profile -ne "owner-real-cf") {
-              throw "Luna post-edit probe prepared source profile is invalid."
+              throw "Luna managed-form probe prepared source profile is invalid."
           }
           $cfHash = ([string]$prepared.cf_sha256).ToLowerInvariant()
           if ($cfHash -notmatch '^[0-9a-f]{64}$') {
-              throw "Luna post-edit probe prepared CF hash is invalid."
+              throw "Luna managed-form probe prepared CF hash is invalid."
           }
           if (-not (Test-Path -LiteralPath $env:LUNA_CANARY_TASK_PREPARED -PathType Leaf)) {
-              throw "Luna post-edit probe prepared task state is unavailable."
+              throw "Luna managed-form probe prepared task state is unavailable."
           }
           try {
               $env:ONEC_REALISTIC_SOURCE_PROFILE = [string]$prepared.profile
               $env:ONEC_REALISTIC_CF_SHA256 = $cfHash
-              & python .\scripts\run_realistic_post_edit_probe.py `
+              & python .\scripts\run_realistic_form_probe.py `
                   --config $env:LUNA_CANARY_CONFIG `
                   --source-checkout ([string]$prepared.source_root) `
                   --baseline-infobase ([string]$prepared.infobase_path) `
-                  --output (Join-Path $env:LUNA_CANARY_ROOT "post-edit-probe-output") `
+                  --output (Join-Path $env:LUNA_CANARY_ROOT "managed-form-probe-output") `
                   --product-commit $env:PRODUCT_SHA `
                   --prepared-input $env:LUNA_CANARY_TASK_PREPARED
               if ($LASTEXITCODE -ne 0) {
-                  throw "Luna deterministic post-edit probe failed before model use."
+                  throw "Luna deterministic managed-form probe failed before model use."
               }
           }
           finally {
@@ -502,7 +516,7 @@ jobs:
           path: .trusted-policy
           persist-credentials: false
 
-      - name: Run one real localized code task with Luna
+      - name: Run one real managed-form task with Luna
         shell: powershell
         env:
           PAID_PROXY_OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
@@ -546,8 +560,6 @@ jobs:
               }
               $broker = Start-Process -FilePath "python" -ArgumentList @($brokerScript) -PassThru
 
-              # The real provider credential and upstream proxy are inherited only by the
-              # trusted broker process. The candidate receives a random loopback token.
               $env:PAID_PROXY_OPENAI_API_KEY = $null
               $env:OPENAI_PROXY_URL = $null
 
@@ -575,7 +587,7 @@ jobs:
               $env:ONEC_REALISTIC_SOURCE_PROFILE = [string]$prepared.profile
               $env:ONEC_REALISTIC_CF_SHA256 = $cfHash
 
-              & python .\scripts\run_realistic_luna_canary.py `
+              & python .\scripts\run_realistic_form_canary.py `
                   --config $env:LUNA_CANARY_CONFIG `
                   --source-checkout ([string]$prepared.source_root) `
                   --baseline-infobase ([string]$prepared.infobase_path) `
@@ -583,7 +595,7 @@ jobs:
                   --product-commit $env:PRODUCT_SHA `
                   --prepared-input $env:LUNA_CANARY_TASK_PREPARED
               if ($LASTEXITCODE -ne 0) {
-                  throw "Luna localized-code canary failed."
+                  throw "Luna managed-form canary failed."
               }
           }
           finally {

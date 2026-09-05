@@ -1,0 +1,95 @@
+from __future__ import annotations
+
+from types import SimpleNamespace
+
+import pytest
+
+from agent.planner import PlanChangeClass
+from scripts.run_realistic_form_canary import _form_execution_passes
+from tests.realistic.luna_form_task import (
+    FORM_CANARY_CONTROL,
+    FORM_CANARY_SECONDS,
+    FORM_CANARY_TASK_ID,
+    build_form_plan,
+    form_request_from_task,
+)
+from tools.onec import CapabilityName
+
+
+def _task() -> dict[str, object]:
+    reference = (
+        "Catalog.GoldenItem.Form.ObjectForm.InputField."
+        f"{FORM_CANARY_CONTROL}.Attribute.Description"
+    )
+    return {
+        "task_id": FORM_CANARY_TASK_ID,
+        "family": "form",
+        "request": "Add the exact managed-form field.",
+        "target_path": "Catalogs/GoldenItem/Forms/ObjectForm/Ext/Form.xml",
+        "allowed_paths": ["Catalogs/GoldenItem/Forms/ObjectForm/Ext/Form.xml"],
+        "mutation": {"before": f"<Form>{FORM_CANARY_CONTROL}</Form>", "after": "<Form />"},
+        "budget": {"max_attempts": 1, "max_seconds": FORM_CANARY_SECONDS},
+        "form": {
+            "object_type": "Catalog",
+            "object_name": "GoldenItem",
+            "form_name": "ObjectForm",
+            "control_name": FORM_CANARY_CONTROL,
+            "attribute_name": "Description",
+            "resource_reference": reference,
+        },
+    }
+
+
+def test_managed_form_canary_builds_semantic_non_write_text_plan() -> None:
+    task = _task()
+    request = form_request_from_task(task)
+    state, plan = build_form_plan(task, now="2026-09-05T00:00:00+00:00")
+
+    assert request.control_name == FORM_CANARY_CONTROL
+    assert plan.change_class is PlanChangeClass.FORM
+    assert state.plan_id == plan.plan_id
+    assert all(
+        CapabilityName.WRITE_TEXT not in step.capabilities for step in plan.implementation_steps
+    )
+    assert CapabilityName.UPDATE_DATABASE not in plan.required_capabilities
+    assert any(step.capability is CapabilityName.RUN_TEST for step in plan.verification_steps)
+
+
+def test_managed_form_canary_rejects_tampered_semantic_reference() -> None:
+    task = _task()
+    form = task["form"]
+    assert isinstance(form, dict)
+    form["resource_reference"] = "Catalog.GoldenItem.Form.OtherForm"
+
+    with pytest.raises(ValueError, match="resource reference"):
+        form_request_from_task(task)
+
+
+def test_managed_form_gate_requires_semantic_edit_and_real_lifecycle() -> None:
+    record = SimpleNamespace(
+        dump_operations=2,
+        load_operations=1,
+        designer_operations=1,
+        database_update_operations=1,
+        enterprise_operations=1,
+        full_configuration_round_trips=0,
+    )
+
+    assert _form_execution_passes(
+        record,
+        form_edit_confirmed=1,
+        write_text_calls=0,
+        enterprise_outcomes=["succeeded"],
+    )
+    assert not _form_execution_passes(
+        record,
+        form_edit_confirmed=0,
+        write_text_calls=0,
+        enterprise_outcomes=["succeeded"],
+    )
+    assert not _form_execution_passes(
+        record,
+        form_edit_confirmed=1,
+        write_text_calls=1,
+        enterprise_outcomes=["succeeded"],
+    )
