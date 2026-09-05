@@ -23,6 +23,7 @@ from agent.planner import (
 )
 from agent.state import AcceptanceCriterion, TaskState, TaskStatus, VerificationKind
 from integrations.cc_1c_skills.forms import PinnedFormEditor
+from integrations.cc_1c_skills.support_policy import SupportedMetadataPolicyRunner
 from integrations.onec_cli import AsyncOwnedProcessRunner
 from tools.forms import AddBoundInputFieldRequest
 from tools.onec import CapabilityName, ConfigurationTarget, OperationControls, OperationStatus
@@ -221,7 +222,15 @@ async def prepare_form_canary_task(
     terra_tasks: tuple[dict[str, Any], ...],
     timeout_seconds: float,
 ) -> tuple[PrivateSourceIndex, dict[str, Any], tuple[str, ...], dict[str, str]]:
-    editor = PinnedFormEditor(source.root, skills_root, AsyncOwnedProcessRunner())
+    editor = PinnedFormEditor(
+        source.root,
+        skills_root,
+        SupportedMetadataPolicyRunner(
+            AsyncOwnedProcessRunner(),
+            source.root,
+            allow_supported_direct_edit=lambda: True,
+        ),
+    )
     scan = _candidate_requests(source)
     print(
         "Luna managed-form candidate scan: "
