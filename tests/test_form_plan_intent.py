@@ -96,6 +96,18 @@ def test_planner_policy_exposes_semantic_form_encoding_and_safety_rules() -> Non
     assert "never pre-authorize update_database" in _SYSTEM_POLICY
 
 
+def test_planner_policy_keeps_form_semantic_correction_out_of_metadata_contract() -> None:
+    assert (
+        'Semantic-correction guidance for "metadata corrections" applies only to '
+        "change_class=metadata, never to change_class=form."
+    ) in _SYSTEM_POLICY
+    assert (
+        "For a form correction, required_capabilities must contain exactly dump_objects, "
+        "load_changes, check_configuration, and run_test"
+    ) in _SYSTEM_POLICY
+    assert "update_database must not be included" in _SYSTEM_POLICY
+
+
 def test_semantic_form_reference_round_trips_to_typed_request() -> None:
     resource = _resource(_valid_reference())
 
