@@ -112,7 +112,9 @@ def test_managed_form_probe_is_unpaid_and_gates_broker_checkout() -> None:
     assert "managed-form deterministic execution did not run UpdateDBCfg" in probe
     assert "managed-form Enterprise field-usability verification failed" in probe
     assert step in workflow
-    assert workflow.index("Prepare managed-form Luna task before paid broker") < workflow.index(step)
+    assert workflow.index("Prepare managed-form Luna task before paid broker") < workflow.index(
+        step
+    )
     assert workflow.index(step) < workflow.index("Checkout trusted broker policy")
     assert "run_realistic_form_probe.py" in workflow
 
