@@ -11,6 +11,10 @@ from time import perf_counter
 from typing import Any, cast
 
 from agent.change_policy import ChangeMode
+from integrations.enterprise.local_backend import (
+    _BOOTSTRAP_MARKER_NAME,
+    _bootstrap_complete,
+)
 from integrations.local_runtime import LocalRuntimeSession, create_new_local_session
 from integrations.local_runtime_config import LocalRuntimeConfig
 from integrations.onec_cli import (
@@ -45,12 +49,118 @@ from .private_tasks import (
 )
 from .verification import configuration_target, verify_task_infobase
 
+_LUNA_CANARY_ROOT_ENV = "LUNA_CANARY_ROOT"
+_LUNA_ENTERPRISE_BOOTSTRAP_CACHE = "enterprise-bootstrap-cache"
+_LUNA_ENTERPRISE_BOOTSTRAP_COMPONENTS = (
+    "cc-1c-skills",
+    "enterprise-runtime",
+    _BOOTSTRAP_MARKER_NAME,
+)
+
 
 @dataclass(frozen=True, slots=True)
 class _SeedMutation:
     target: Path
     original: bytes
     seeded_snapshot: str
+
+
+def _luna_enterprise_cache_paths() -> tuple[Path, Path] | None:
+    raw_canary_root = os.environ.get(_LUNA_CANARY_ROOT_ENV, "").strip()
+    if not raw_canary_root:
+        return None
+    raw_runner_temp = os.environ.get("RUNNER_TEMP", "").strip()
+    if not raw_runner_temp:
+        raise RuntimeError("Luna Enterprise bootstrap cache requires runner temp")
+    canary_root = Path(raw_canary_root).resolve(strict=True)
+    runner_temp = Path(raw_runner_temp).resolve(strict=True)
+    if canary_root == runner_temp:
+        raise RuntimeError("Luna canary root must be below runner temp")
+    try:
+        canary_root.relative_to(runner_temp)
+    except ValueError as exc:
+        raise RuntimeError("Luna canary root is outside runner temp") from exc
+    return canary_root, canary_root / _LUNA_ENTERPRISE_BOOTSTRAP_CACHE
+
+
+def _luna_session_run_root(run_root: Path, canary_root: Path) -> Path:
+    resolved = run_root.resolve(strict=True)
+    if resolved == canary_root:
+        raise RuntimeError("Luna Enterprise session root must be below canary root")
+    try:
+        resolved.relative_to(canary_root)
+    except ValueError as exc:
+        raise RuntimeError("Luna Enterprise session root escaped the canary root") from exc
+    return resolved
+
+
+def _luna_bootstrap_components(root: Path) -> tuple[Path, ...]:
+    if not _bootstrap_complete(root):
+        raise RuntimeError("Luna Enterprise bootstrap is incomplete")
+    components: list[Path] = []
+    for name in _LUNA_ENTERPRISE_BOOTSTRAP_COMPONENTS:
+        component = root / name
+        resolved = component.resolve(strict=True)
+        if resolved.parent != root:
+            raise RuntimeError("Luna Enterprise bootstrap component escaped its owned root")
+        if name == _BOOTSTRAP_MARKER_NAME:
+            if not component.is_file():
+                raise RuntimeError("Luna Enterprise bootstrap marker is invalid")
+        elif not component.is_dir():
+            raise RuntimeError("Luna Enterprise bootstrap component is invalid")
+        components.append(component)
+    return tuple(components)
+
+
+def _export_luna_enterprise_bootstrap(run_root: Path) -> bool:
+    cache_paths = _luna_enterprise_cache_paths()
+    if cache_paths is None:
+        return False
+    canary_root, cache = cache_paths
+    owned_run_root = _luna_session_run_root(run_root, canary_root)
+    if not _bootstrap_complete(owned_run_root):
+        return False
+    components = _luna_bootstrap_components(owned_run_root)
+    if cache.exists() or cache.is_symlink():
+        raise RuntimeError("Luna Enterprise bootstrap cache already exists")
+    staging = (
+        canary_root
+        / f".{_LUNA_ENTERPRISE_BOOTSTRAP_CACHE}.staging-{uuid.uuid4().hex}"
+    )
+    staging.mkdir()
+    for component in components:
+        component.replace(staging / component.name)
+    if not _bootstrap_complete(staging):
+        raise RuntimeError("Luna Enterprise bootstrap staging cache is incomplete")
+    staging.replace(cache)
+    print("Luna Enterprise bootstrap cache: state=exported", flush=True)
+    return True
+
+
+def _reuse_luna_enterprise_bootstrap(run_root: Path) -> bool:
+    cache_paths = _luna_enterprise_cache_paths()
+    if cache_paths is None:
+        return False
+    canary_root, cache = cache_paths
+    if not cache.exists() and not cache.is_symlink():
+        return False
+    if cache.is_symlink() or not cache.is_dir():
+        raise RuntimeError("Luna Enterprise bootstrap cache is not a real directory")
+    if not _bootstrap_complete(cache):
+        raise RuntimeError("Luna Enterprise bootstrap cache is incomplete")
+    cached_components = _luna_bootstrap_components(cache)
+    owned_run_root = _luna_session_run_root(run_root, canary_root)
+    for name in _LUNA_ENTERPRISE_BOOTSTRAP_COMPONENTS:
+        destination = owned_run_root / name
+        if destination.exists() or destination.is_symlink():
+            raise RuntimeError("Luna Enterprise bootstrap destination already exists")
+    for component in cached_components:
+        component.replace(owned_run_root / component.name)
+    cache.rmdir()
+    if not _bootstrap_complete(owned_run_root):
+        raise RuntimeError("Luna Enterprise bootstrap reuse produced incomplete state")
+    print("Luna Enterprise bootstrap cache: state=reused", flush=True)
+    return True
 
 
 def _phase_started(task_id: str, phase: str) -> float:
@@ -188,6 +298,17 @@ def _instrument_runtime(session: LocalRuntimeSession, task_id: str) -> None:
 
 def _cleanup_shared_session(session: LocalRuntimeSession, seed: _SeedMutation) -> bool:
     ok = True
+    try:
+        if session.environment.settings.run_root.exists():
+            _export_luna_enterprise_bootstrap(session.environment.settings.run_root)
+    except (OSError, RuntimeError) as exc:
+        print(
+            "Luna Enterprise bootstrap cache: "
+            f"state=export-failed class={type(exc).__name__}",
+            flush=True,
+        )
+        ok = False
+
     try:
         if session.environment.settings.run_root.exists():
             session.environment.cleanup()
@@ -521,6 +642,17 @@ async def _prepare_task_environment(
             f"seeded benchmark TEST failed UpdateDBCfg ({legacy._operation_failure_details(updated)})"
         )
     deadline.require_remaining("seed UpdateDBCfg")
+
+    try:
+        reused_enterprise = _reuse_luna_enterprise_bootstrap(
+            session.environment.settings.run_root
+        )
+    except (OSError, RuntimeError) as exc:
+        raise RealisticTaskPackError(
+            "Luna Enterprise bootstrap cache reuse failed"
+        ) from exc
+    if reused_enterprise:
+        deadline.require_remaining("Enterprise runtime reuse")
 
     enterprise = session.enterprise
     if enterprise is None:

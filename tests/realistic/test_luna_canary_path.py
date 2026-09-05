@@ -4,9 +4,13 @@ import importlib.util
 from pathlib import Path
 from typing import Any, cast
 
+import pytest
+
 from agent.discovery import DiscoveryRequest
 from agent.discovery import engine as discovery_engine
 from integrations import local_runtime_base
+from integrations.enterprise.local_backend import _bootstrap_complete
+from tests.realistic import shared_source_runner as shared
 
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "scripts" / "run_realistic_luna_canary.py"
@@ -24,6 +28,24 @@ def _load_module(path: Path, name: str) -> Any:
 
 def _load_script() -> Any:
     return _load_module(SCRIPT, "realistic_luna_canary_script")
+
+
+def _write_enterprise_bootstrap(run_root: Path) -> None:
+    (run_root / "cc-1c-skills").mkdir(parents=True)
+    runtime = run_root / "enterprise-runtime"
+    (runtime / "web-test").mkdir(parents=True)
+    (runtime / "web-publish").mkdir()
+    node = runtime / "node"
+    node.mkdir()
+    (node / "node.exe").write_bytes(b"node")
+    (runtime / "playwright-browsers").mkdir()
+    apache = runtime / "apache-seed" / "bin"
+    apache.mkdir(parents=True)
+    (apache / "httpd.exe").write_bytes(b"httpd")
+    (run_root / ".onec-ai-enterprise-bootstrap").write_text(
+        "onec-ai-enterprise-bootstrap-v1\n",
+        encoding="utf-8",
+    )
 
 
 def test_luna_canary_selects_localized_task_from_terra_pack_and_forces_code_search() -> None:
@@ -92,3 +114,72 @@ def test_post_edit_probe_is_unpaid_and_gates_broker_checkout() -> None:
     assert workflow.index("Prepare Luna task before paid broker") < workflow.index(step)
     assert workflow.index(step) < workflow.index("Checkout trusted broker policy")
     assert "run_realistic_post_edit_probe.py" in workflow
+
+
+def test_luna_enterprise_bootstrap_moves_between_sequential_run_roots(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    runner_temp = tmp_path / "runner-temp"
+    canary_root = runner_temp / "canary"
+    source_run = canary_root / "post-edit-run"
+    paid_run = canary_root / "paid-run"
+    source_run.mkdir(parents=True)
+    paid_run.mkdir()
+    _write_enterprise_bootstrap(source_run)
+    sentinel = source_run / "enterprise-runtime" / "web-test" / "cache-sentinel.txt"
+    sentinel.write_text("pinned-runtime", encoding="utf-8")
+    monkeypatch.setenv("RUNNER_TEMP", str(runner_temp))
+    monkeypatch.setenv("LUNA_CANARY_ROOT", str(canary_root))
+
+    assert _bootstrap_complete(source_run)
+    assert shared._export_luna_enterprise_bootstrap(source_run)
+    cache = canary_root / "enterprise-bootstrap-cache"
+    assert not _bootstrap_complete(source_run)
+    assert _bootstrap_complete(cache)
+
+    assert shared._reuse_luna_enterprise_bootstrap(paid_run)
+    assert not cache.exists()
+    assert _bootstrap_complete(paid_run)
+    copied_sentinel = (
+        paid_run / "enterprise-runtime" / "web-test" / "cache-sentinel.txt"
+    )
+    assert copied_sentinel.read_text(encoding="utf-8") == "pinned-runtime"
+    assert not shared._reuse_luna_enterprise_bootstrap(paid_run)
+
+
+def test_luna_enterprise_bootstrap_rejects_cache_outside_runner_temp(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    runner_temp = tmp_path / "runner-temp"
+    canary_root = tmp_path / "outside-canary"
+    run_root = canary_root / "run"
+    runner_temp.mkdir()
+    run_root.mkdir(parents=True)
+    _write_enterprise_bootstrap(run_root)
+    monkeypatch.setenv("RUNNER_TEMP", str(runner_temp))
+    monkeypatch.setenv("LUNA_CANARY_ROOT", str(canary_root))
+
+    with pytest.raises(RuntimeError, match="outside runner temp"):
+        shared._export_luna_enterprise_bootstrap(run_root)
+
+
+def test_luna_enterprise_bootstrap_rejects_partial_cache_before_touching_destination(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    runner_temp = tmp_path / "runner-temp"
+    canary_root = runner_temp / "canary"
+    cache = canary_root / "enterprise-bootstrap-cache"
+    paid_run = canary_root / "paid-run"
+    cache.mkdir(parents=True)
+    (cache / "cc-1c-skills").mkdir()
+    paid_run.mkdir()
+    monkeypatch.setenv("RUNNER_TEMP", str(runner_temp))
+    monkeypatch.setenv("LUNA_CANARY_ROOT", str(canary_root))
+
+    with pytest.raises(RuntimeError, match="cache is incomplete"):
+        shared._reuse_luna_enterprise_bootstrap(paid_run)
+
+    assert tuple(paid_run.iterdir()) == ()
