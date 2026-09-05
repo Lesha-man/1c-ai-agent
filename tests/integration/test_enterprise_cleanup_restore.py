@@ -46,7 +46,7 @@ async def test_failed_runtime_restore_remains_unconfirmed_and_retries(
 
     monkeypatch.setattr(
         web_module,
-        "restore_run_owned_web_runtime",
+        "restore_pinned_runtime_state",
         restore_once_then_succeed,
     )
 

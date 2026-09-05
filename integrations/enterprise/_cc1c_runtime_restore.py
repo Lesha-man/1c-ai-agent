@@ -11,7 +11,7 @@ from ._cc1c_paths import (
     runtime_matches_pinned_source,
 )
 
-_TREE_SPECS = (
+_TREE_SPECS: tuple[tuple[Path, Path, frozenset[str]], ...] = (
     (Path(".claude/skills/web-test/scripts"), Path("web-test"), frozenset({"node_modules"})),
     (Path(".claude/skills/web-publish/scripts"), Path("web-publish"), frozenset()),
 )

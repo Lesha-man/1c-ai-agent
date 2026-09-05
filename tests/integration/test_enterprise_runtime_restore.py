@@ -77,9 +77,10 @@ def test_reusable_runtime_removes_generated_files_and_restores_all_pinned_script
     assert not runtime_matches_pinned_source(pinned, runtime)
     assert restore_pinned_runtime_state(runtime, pinned)
     assert runtime_matches_pinned_source(pinned, runtime)
-    assert runtime_session.read_bytes() == (
-        pinned / ".claude/skills/web-test/scripts/engine/core/session.mjs"
-    ).read_bytes()
+    assert (
+        runtime_session.read_bytes()
+        == (pinned / ".claude/skills/web-test/scripts/engine/core/session.mjs").read_bytes()
+    )
     assert runtime_run.read_bytes() == source_run.read_bytes()
     assert not generated.exists()
     assert node_module.read_text(encoding="utf-8") == '{"name":"playwright"}\n'
