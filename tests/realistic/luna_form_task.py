@@ -2,8 +2,11 @@ from __future__ import annotations
 
 import re
 import xml.etree.ElementTree as ET
+from collections import Counter
 from collections.abc import Mapping
+from dataclasses import dataclass
 from pathlib import Path
+from time import perf_counter
 from typing import Any, cast
 
 from agent._planner_state import apply_plan
@@ -34,6 +37,14 @@ _FORM_PATH = re.compile(
     r"^(?P<directory>Catalogs|Documents)/(?P<object>[^/]+)/Forms/(?P<form>[^/]+)/Ext/Form\.xml$"
 )
 _OBJECT_TYPES = {"Catalogs": ("Catalog", "Description"), "Documents": ("Document", "Date")}
+
+
+@dataclass(frozen=True, slots=True)
+class _CandidateScan:
+    candidates: tuple[tuple[int, str, AddBoundInputFieldRequest], ...]
+    form_files: int
+    parent_objects: int
+    explicit_defaults: int
 
 
 def _local(tag: str) -> str:
@@ -85,29 +96,27 @@ def _explicit_default_form(
     return form_name
 
 
-def _candidate_requests(
-    source: PrivateSourceIndex,
-) -> tuple[tuple[int, str, AddBoundInputFieldRequest], ...]:
+def _candidate_requests(source: PrivateSourceIndex) -> _CandidateScan:
     candidates: list[tuple[int, str, AddBoundInputFieldRequest]] = []
+    default_forms: dict[tuple[str, str], str | None] = {}
+    form_files = 0
     for entry in source.files:
         match = _FORM_PATH.fullmatch(entry.relative)
         if match is None or entry.size <= 0 or entry.size > _MAX_FORM_BYTES:
             continue
+        form_files += 1
         directory = match.group("directory")
         object_type, attribute = _OBJECT_TYPES[directory]
         object_name = match.group("object")
         form_name = match.group("form")
-        object_path = source.root / directory / f"{object_name}.xml"
-        if not object_path.is_file():
-            continue
-        if (
-            _explicit_default_form(
-                object_path,
+        key = (directory, object_name)
+        if key not in default_forms:
+            default_forms[key] = _explicit_default_form(
+                source.root / directory / f"{object_name}.xml",
                 object_type=object_type,
                 object_name=object_name,
             )
-            != form_name
-        ):
+        if default_forms[key] != form_name:
             continue
         try:
             request = AddBoundInputFieldRequest(
@@ -120,7 +129,23 @@ def _candidate_requests(
             continue
         preference = 0 if object_type == "Catalog" else 1
         candidates.append((preference * _MAX_FORM_BYTES + entry.size, entry.relative, request))
-    return tuple(sorted(candidates, key=lambda item: (item[0], item[1].casefold())))
+    return _CandidateScan(
+        tuple(sorted(candidates, key=lambda item: (item[0], item[1].casefold()))),
+        form_files,
+        len(default_forms),
+        sum(value is not None for value in default_forms.values()),
+    )
+
+
+def _result_failure_class(result: Any) -> str:
+    failure = getattr(result, "failure", None)
+    kind = getattr(failure, "kind", None)
+    value = getattr(kind, "value", None)
+    if isinstance(value, str) and value:
+        return value
+    status = getattr(result, "status", None)
+    status_value = getattr(status, "value", None)
+    return status_value if isinstance(status_value, str) and status_value else "unknown"
 
 
 def _task_from_augmented_form(
@@ -180,23 +205,37 @@ async def prepare_form_canary_task(
     timeout_seconds: float,
 ) -> tuple[PrivateSourceIndex, dict[str, Any], tuple[str, ...], dict[str, str]]:
     editor = PinnedFormEditor(source.root, skills_root, AsyncOwnedProcessRunner())
-    controls = OperationControls(timeout_seconds=timeout_seconds)
-    for _sort_key, target_path, request in _candidate_requests(source):
+    scan = _candidate_requests(source)
+    print(
+        "Luna managed-form candidate scan: "
+        f"form_files={scan.form_files} parent_objects={scan.parent_objects} "
+        f"explicit_defaults={scan.explicit_defaults} candidates={len(scan.candidates)}",
+        flush=True,
+    )
+    if not scan.candidates:
+        raise RealisticTaskPackError(
+            "owner CF has no eligible explicit default managed-form candidate"
+        )
+
+    started = perf_counter()
+    attempted = 0
+    rejections: Counter[str] = Counter()
+    for _sort_key, target_path, request in scan.candidates:
+        remaining = timeout_seconds - (perf_counter() - started)
+        if remaining <= 0:
+            rejections["budget-exhausted"] += len(scan.candidates) - attempted
+            break
+        attempted += 1
+        controls = OperationControls(timeout_seconds=remaining)
         form_path = source.root / target_path
         try:
             original = form_path.read_bytes()
         except OSError:
-            continue
-        analysis = await editor.analyze_form(request, controls)
-        if analysis.status is not OperationStatus.SUCCEEDED or analysis.analysis is None:
-            continue
-        if any(
-            item.name.casefold() == request.control_name.casefold()
-            for item in analysis.analysis.controls
-        ):
+            rejections["source-read"] += 1
             continue
         first = await editor.add_bound_input_field(request, controls)
         if first.status is not OperationStatus.SUCCEEDED:
+            rejections[f"first-edit:{_result_failure_class(first)}"] += 1
             try:
                 form_path.write_bytes(original)
             except OSError:
@@ -207,12 +246,23 @@ async def prepare_form_canary_task(
             form_path.write_bytes(original)
         except OSError as exc:
             raise RealisticTaskPackError("cannot restore managed-form canary candidate") from exc
-        second = await editor.add_bound_input_field(request, controls)
+
+        remaining = timeout_seconds - (perf_counter() - started)
+        if remaining <= 0:
+            form_path.write_bytes(original)
+            rejections["budget-exhausted"] += len(scan.candidates) - attempted + 1
+            break
+        second = await editor.add_bound_input_field(
+            request,
+            OperationControls(timeout_seconds=remaining),
+        )
         if second.status is not OperationStatus.SUCCEEDED:
+            rejections[f"repeat-edit:{_result_failure_class(second)}"] += 1
             form_path.write_bytes(original)
             continue
         repeated = form_path.read_bytes()
         if repeated != augmented:
+            rejections["non-deterministic-edit"] += 1
             form_path.write_bytes(original)
             continue
 
@@ -235,7 +285,16 @@ async def prepare_form_canary_task(
             flush=True,
         )
         return refreshed, task, content_paths, pristine
-    raise RealisticTaskPackError("owner CF does not expose a safe explicit default managed form")
+
+    classes = ",".join(f"{name}={rejections[name]}" for name in sorted(rejections)) or "none"
+    print(
+        "Luna managed-form candidate rejection: "
+        f"attempted={attempted} candidates={len(scan.candidates)} classes={classes}",
+        flush=True,
+    )
+    raise RealisticTaskPackError(
+        "owner CF explicit default managed forms did not yield a deterministic semantic edit"
+    )
 
 
 def form_request_from_task(task: Mapping[str, Any]) -> AddBoundInputFieldRequest:
