@@ -11,6 +11,7 @@ from integrations.enterprise import (
     EnterpriseAcceptanceAdapter,
 )
 from integrations.enterprise._types import EnterpriseBackendResult, EnterpriseOutcome
+from integrations.enterprise.local_backend import LocalCc1cWebTestBackend
 from tools.onec import FailureKind, OperationControls, OperationStatus
 from tools.onec import TestScenarioId as ScenarioId
 
@@ -150,3 +151,39 @@ async def test_enterprise_runtime_preparation_failure_stops_before_scenario(
     assert result.status is OperationStatus.FAILED
     assert result.failure is not None
     assert result.failure.kind is FailureKind.TIMEOUT
+
+
+@pytest.mark.asyncio
+async def test_cached_enterprise_preparation_creates_evidence_root_before_reuse(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    run_root = tmp_path / "run"
+    infobase = run_root / "infobase"
+    infobase.mkdir(parents=True)
+    (infobase / "1Cv8.1CD").write_bytes(b"db")
+    (run_root / ".onec-ai-disposable-test").write_text(
+        "onec-ai-disposable-test-v1\n",
+        encoding="utf-8",
+    )
+    evidence = tmp_path / "evidence" / "enterprise"
+    backend = LocalCc1cWebTestBackend(
+        run_root=run_root,
+        infobase_path=infobase,
+        evidence_root=evidence,
+        python_executable=tmp_path / "python.exe",
+        onec_bin=tmp_path / "onec-bin",
+        prepare_script=tmp_path / "prepare.ps1",
+    )
+    monkeypatch.setattr(
+        "integrations.enterprise.local_backend._bootstrap_complete",
+        lambda _run_root: True,
+    )
+
+    result = await backend._ensure_prepared(
+        OperationControls(timeout_seconds=30.0),
+        0.0,
+    )
+
+    assert result is None
+    assert evidence.is_dir()

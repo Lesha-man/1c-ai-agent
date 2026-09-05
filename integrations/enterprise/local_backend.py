@@ -195,6 +195,14 @@ class LocalCc1cWebTestBackend:
                 max(0.0, perf_counter() - started),
                 "Enterprise verification cannot attest the disposable TEST marker",
             )
+        try:
+            self._evidence_root.mkdir(parents=True, exist_ok=True)
+        except OSError:
+            return EnterpriseBackendResult(
+                EnterpriseOutcome.BROWSER_ERROR,
+                max(0.0, perf_counter() - started),
+                "Enterprise evidence directory could not be prepared safely",
+            )
         if _bootstrap_complete(self._run_root):
             return None
         try:
@@ -210,14 +218,6 @@ class LocalCc1cWebTestBackend:
                         "run-owned partial bootstrap state was retained for safe diagnosis",
                     ),
                 ),
-            )
-        try:
-            self._evidence_root.mkdir(parents=True, exist_ok=True)
-        except OSError:
-            return EnterpriseBackendResult(
-                EnterpriseOutcome.BROWSER_ERROR,
-                max(0.0, perf_counter() - started),
-                "Enterprise evidence directory could not be prepared safely",
             )
         powershell = shutil.which("powershell.exe")
         if powershell is None:
