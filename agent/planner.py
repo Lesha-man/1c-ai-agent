@@ -575,6 +575,11 @@ class Planner:
                             discovery,
                             self._budget,
                         )
+                        or _form_repair_has_initial_resource_evidence(
+                            payload,
+                            discovery,
+                            self._budget,
+                        )
                     )
                 ):
                     semantic_corrections += 1
@@ -785,9 +790,13 @@ def _with_semantic_validation_feedback(request: ModelRequest, reason: str) -> Mo
         "For metadata corrections, required_capabilities must contain exactly dump_objects, "
         "load_changes, check_configuration, and update_database, with no extras or omissions; "
         "implementation uses dump_objects then load_changes, Designer verification uses "
-        "check_configuration, and database verification uses update_database. Source and static "
-        "verification must remain non-mutating and use only no capability or check_configuration; "
-        "never use load_changes, update_database, or run_test for source/static verification. "
+        "check_configuration, and database verification uses update_database. For form "
+        "corrections, keep change_class=form and expected_mutation=configuration-change; "
+        "required_capabilities must contain exactly dump_objects, load_changes, "
+        "check_configuration, and run_test; use Designer and Enterprise verification and never "
+        "use update_database or write_text. Source and static verification must remain "
+        "non-mutating and use only no capability or check_configuration; never use load_changes, "
+        "update_database, or run_test for source/static verification. "
         f"validator_feedback={payload}"
     )
     segments = tuple(
@@ -870,6 +879,57 @@ def _direct_metadata_repair_has_initial_resource_evidence(
     return any(
         snippet.source_path is not None or snippet.target is not None
         for snippet in discovery.snippets[: budget.max_initial_evidence_segments]
+    )
+
+
+def _form_repair_has_initial_resource_evidence(
+    payload: str,
+    discovery: DiscoveryBundle,
+    budget: PlannerBudget,
+) -> bool:
+    try:
+        decoded = json.loads(payload)
+    except json.JSONDecodeError:
+        return False
+    if not isinstance(decoded, dict):
+        return False
+    plan = decoded.get("plan")
+    if not isinstance(plan, dict) or plan.get("change_class") != PlanChangeClass.FORM.value:
+        return False
+    resources = plan.get("resources")
+    if not isinstance(resources, list):
+        return False
+    mutating = [
+        resource
+        for resource in resources
+        if isinstance(resource, dict)
+        and resource.get("mutating") is True
+        and resource.get("kind") == PlannedResourceKind.CONFIGURATION_TARGET.value
+    ]
+    if len(mutating) != 1:
+        return False
+    reference = mutating[0].get("reference")
+    if not isinstance(reference, str):
+        return False
+    parts = reference.split(".")
+    if (
+        len(parts) != 8
+        or parts[2] != "Form"
+        or parts[4] != "InputField"
+        or parts[6] != "Attribute"
+    ):
+        return False
+    evidence_ids = mutating[0].get("evidence_ids")
+    if not isinstance(evidence_ids, list):
+        return False
+    visible_evidence = {
+        snippet.snippet_id
+        for snippet in discovery.snippets[: budget.max_initial_evidence_segments]
+        if snippet.source_path is not None or snippet.target is not None
+    }
+    return any(
+        isinstance(evidence_id, str) and evidence_id in visible_evidence
+        for evidence_id in evidence_ids
     )
 
 

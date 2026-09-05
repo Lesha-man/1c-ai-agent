@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from types import SimpleNamespace
 from typing import Any
 
@@ -12,17 +13,26 @@ from agent._planner_types import (
     PlanChangeClass,
     PlannedResource,
     PlannedResourceKind,
+    PlannerBudget,
     PlannerValidationError,
     PlanStep,
     PlanStepKind,
+)
+from agent.discovery import (
+    DISCOVERY_SCHEMA_VERSION,
+    DiscoveryBundle,
+    DiscoveryProvenance,
+    DiscoverySnippet,
+    DiscoverySourceKind,
 )
 from agent.form_intent import (
     parse_form_resource,
     semantic_form_reference,
     validate_form_plan,
 )
+from agent.planner import _form_repair_has_initial_resource_evidence
 from tools.forms import AddBoundInputFieldRequest
-from tools.onec import CapabilityName, ConfigurationTarget
+from tools.onec import CapabilityName, ConfigurationTarget, SourcePath
 
 
 def _resource(
@@ -86,6 +96,62 @@ def _plan(
     )
 
 
+def _form_discovery() -> DiscoveryBundle:
+    path = SourcePath("Catalogs/GoldenItem/Forms/ItemForm/Ext/Form.xml")
+    text = "managed form evidence"
+    snippet = DiscoverySnippet(
+        "form-evidence",
+        DiscoverySourceKind.SOURCE,
+        text,
+        DiscoveryProvenance(
+            "fixture",
+            "revision-1",
+            path.value,
+            sha256="a" * 64,
+            line_start=1,
+            line_end=1,
+        ),
+        "exact managed form",
+        path,
+        ConfigurationTarget("Catalog", "GoldenItem", ("Form", "ItemForm")),
+    )
+    return DiscoveryBundle(
+        DISCOVERY_SCHEMA_VERSION,
+        "Add the requested field to the managed form.",
+        ("GoldenItem",),
+        (),
+        (snippet,),
+        (),
+        (),
+        (),
+        len(text),
+        8,
+        False,
+        (),
+    )
+
+
+def _form_correction_payload(*, evidence_id: str = "form-evidence") -> str:
+    return json.dumps(
+        {
+            "decision": "plan",
+            "reason": "Use the exact discovered form.",
+            "plan": {
+                "change_class": "form",
+                "resources": [
+                    {
+                        "resource_id": "form",
+                        "kind": "configuration-target",
+                        "reference": _valid_reference(),
+                        "mutating": True,
+                        "evidence_ids": [evidence_id],
+                    }
+                ],
+            },
+        }
+    )
+
+
 def test_planner_policy_exposes_semantic_form_encoding_and_safety_rules() -> None:
     reference_syntax = "<type>.<object>.Form.<form>.InputField.<control>.Attribute.<attribute>"
 
@@ -106,6 +172,30 @@ def test_planner_policy_keeps_form_semantic_correction_out_of_metadata_contract(
         "load_changes, check_configuration, and run_test"
     ) in _SYSTEM_POLICY
     assert "update_database must not be included" in _SYSTEM_POLICY
+
+
+def test_form_semantic_correction_requires_visible_initial_form_evidence() -> None:
+    discovery = _form_discovery()
+    budget = PlannerBudget()
+
+    assert _form_repair_has_initial_resource_evidence(
+        _form_correction_payload(),
+        discovery,
+        budget,
+    )
+    assert not _form_repair_has_initial_resource_evidence(
+        _form_correction_payload(evidence_id="invented-evidence"),
+        discovery,
+        budget,
+    )
+
+    raw = json.loads(_form_correction_payload())
+    raw["plan"]["resources"][0]["kind"] = "source-path"
+    assert not _form_repair_has_initial_resource_evidence(
+        json.dumps(raw),
+        discovery,
+        budget,
+    )
 
 
 def test_semantic_form_reference_round_trips_to_typed_request() -> None:
