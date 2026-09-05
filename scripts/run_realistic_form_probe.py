@@ -37,6 +37,23 @@ def _bounded_error_text(value: object, *, limit: int = 512) -> str:
     return text[:limit] if text else "none"
 
 
+def _production_form_executor(orchestrator: Any) -> Any:
+    """Resolve the exact composed FormExecutor through transparent runtime wrappers."""
+
+    current = orchestrator
+    seen: set[int] = set()
+    while current is not None:
+        identity = id(current)
+        if identity in seen:
+            break
+        seen.add(identity)
+        executor = getattr(current, "_form_executor", None)
+        if executor is not None and callable(getattr(executor, "execute", None)):
+            return executor
+        current = getattr(current, "_inner", None)
+    raise RuntimeError("managed-form probe cannot resolve production FormExecutor")
+
+
 def _forbid_model_calls(session: Any) -> None:
     from tests.realistic import shared_source_runner as shared
 
@@ -193,9 +210,8 @@ async def _run(args: argparse.Namespace) -> int:
         )
         tools = cast(Any, session.recovery)._tools
         _instrument_platform_tools(tools, counters)
-        executor = getattr(session.runner._orchestrator, "_form_executor", None)
-        if executor is None:
-            raise RuntimeError("managed-form probe has no production FormExecutor")
+        stage = "resolve-form-executor"
+        executor = _production_form_executor(session.runner._orchestrator)
 
         stage = "build-form-plan"
         now = legacy.utc_now()

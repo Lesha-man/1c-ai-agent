@@ -119,6 +119,27 @@ def test_managed_form_probe_is_unpaid_and_gates_broker_checkout() -> None:
     assert "run_realistic_form_probe.py" in workflow
 
 
+def test_managed_form_probe_resolves_executor_through_runtime_wrapper() -> None:
+    probe = _load_module(FORM_PROBE, "realistic_form_probe_wiring")
+
+    class Executor:
+        async def execute(self) -> None:
+            return None
+
+    class Core:
+        def __init__(self, executor: Any) -> None:
+            self._form_executor = executor
+
+    class Wrapper:
+        def __init__(self, inner: Any) -> None:
+            self._inner = inner
+
+    executor = Executor()
+    wrapped = Wrapper(Wrapper(Core(executor)))
+
+    assert probe._production_form_executor(wrapped) is executor
+
+
 def test_luna_enterprise_bootstrap_moves_between_sequential_run_roots(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
