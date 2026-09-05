@@ -16,13 +16,13 @@ from ._cc1c_lifecycle import (
     publish,
     remaining_controls,
     remove_generated_web_test_artifacts,
-    restore_run_owned_web_runtime,
     stop_apache,
     wait_for_browser_exit,
 )
 from ._cc1c_paths import require_child, require_real_directory, require_real_file
 from ._cc1c_process import WindowsOwnedTreeRunner, _timeout_seconds
 from ._cc1c_protocol import _compile_scenario
+from ._cc1c_runtime_restore import restore_pinned_runtime_state
 from ._cc1c_source import Cc1cWebTestSettings, _port_available
 from ._cc1c_terminal import process_terminal
 from ._types import EnterpriseBackendResult, EnterpriseOutcome
@@ -238,7 +238,7 @@ class Cc1cWebTestBackend:
         artifact_clean = remove_generated_web_test_artifacts(self._web_test_dir)
 
         if self._runtime_restore_required:
-            runtime_clean = restore_run_owned_web_runtime(
+            runtime_clean = restore_pinned_runtime_state(
                 self._settings.runtime_root,
                 self._settings.cc_skills_root,
             )
