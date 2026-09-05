@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+import inspect
 import json
 from pathlib import Path
 
 import pytest
 
+from integrations import local_runtime_base
 from integrations.cc_1c_skills.support_policy import SupportedMetadataPolicyRunner
 from integrations.onec_cli.process import ProcessOutcome, ProcessRequest
 from tools.onec import OperationControls
@@ -112,3 +114,11 @@ async def test_policy_callback_failure_fails_closed(tmp_path: Path) -> None:
 
     assert inner.calls[0].cwd == original_cwd
     assert inner.policy_payloads == []
+
+
+def test_runtime_form_authoring_uses_supported_direct_edit_policy() -> None:
+    source = inspect.getsource(local_runtime_base._build_effective_session)
+    form_wiring = source.split("forms = PinnedFormEditor(", 1)[1].split("environment =", 1)[0]
+
+    assert "SupportedMetadataPolicyRunner(" in form_wiring
+    assert "_metadata_supported_direct_edit_allowed(" in form_wiring
