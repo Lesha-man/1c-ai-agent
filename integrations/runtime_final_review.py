@@ -6,7 +6,7 @@ from agent._final_review_documentation import DocumentationSupplier
 from agent._planner_documentation import PlannerDocumentationPort
 from agent._repair_documentation import current_repair_operation_controls
 from agent.change_policy import MutationTarget
-from agent.final_review_evidence_retry import EvidenceRetryFinalReviewer
+from agent.final_review_documentation import DocumentationFinalReviewer
 from agent.final_review_runtime import FinalReviewAcceptanceVerifier, FinalReviewGate
 from agent.orchestrator import RepairOrchestrator
 from tools.model import ModelGateway
@@ -77,7 +77,7 @@ def _attach(
         raise RuntimeFinalReviewError(
             "configured canonical verifier does not expose repository-owned semantic tools"
         )
-    reviewer = EvidenceRetryFinalReviewer(
+    reviewer = DocumentationFinalReviewer(
         model,
         cast(OneCTools, tools),
         documentation_supplier=_documentation_supplier(orchestrator),
