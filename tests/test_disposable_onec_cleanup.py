@@ -33,7 +33,7 @@ def _owned_environment(tmp_path: Path) -> DisposableOneCEnvironment:
 
 def _sharing_violation(path: Path) -> PermissionError:
     error = PermissionError(13, "sharing violation", str(path))
-    setattr(error, "winerror", disposable_onec._CLEANUP_SHARING_VIOLATION)
+    error.winerror = disposable_onec._CLEANUP_SHARING_VIOLATION
     return error
 
 
@@ -70,7 +70,7 @@ def test_cleanup_does_not_retry_other_permission_errors(
     environment = _owned_environment(tmp_path)
     run = environment.settings.run_root
     error = PermissionError(13, "access denied", str(run))
-    setattr(error, "winerror", 5)
+    error.winerror = 5
     calls = 0
 
     def denied_rmtree(_path: Path) -> None:
