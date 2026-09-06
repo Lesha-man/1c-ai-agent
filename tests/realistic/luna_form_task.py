@@ -32,7 +32,7 @@ from .private_tasks import PrivateSourceIndex, RealisticTaskPackError, prepare_s
 
 FORM_CANARY_TASK_ID = "realistic-luna-form-canary"
 FORM_CANARY_CONTROL = "LunaCanaryField"
-FORM_CANARY_SECONDS = 840.0
+FORM_CANARY_SECONDS = 960.0
 _MAX_FORM_BYTES = 512 * 1024
 _FORM_PATH = re.compile(
     r"^(?P<directory>Catalogs|Documents)/(?P<object>[^/]+)/Forms/(?P<form>[^/]+)/Ext/Form\.xml$"

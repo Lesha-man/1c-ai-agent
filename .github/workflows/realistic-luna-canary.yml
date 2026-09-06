@@ -546,9 +546,9 @@ jobs:
           try {
               $env:PAID_PROXY_TOKEN = $brokerToken
               $env:PAID_PROXY_READY_FILE = $readyFile
-              $env:PAID_PROXY_MAX_MODEL_TURNS = "5"
-              $env:PAID_PROXY_MAX_INPUT_TOKENS = "1250000"
-              $env:PAID_PROXY_MAX_OUTPUT_TOKENS = "80000"
+              $env:PAID_PROXY_MAX_MODEL_TURNS = "6"
+              $env:PAID_PROXY_MAX_INPUT_TOKENS = "1500000"
+              $env:PAID_PROXY_MAX_OUTPUT_TOKENS = "96000"
               $env:PAID_PROXY_INPUT_PER_CALL = "250000"
               $env:PAID_PROXY_OUTPUT_PER_CALL = "16000"
               $env:PAID_PROXY_MAX_LIFETIME_SECONDS = "960"

@@ -6,8 +6,20 @@ from typing import Any, cast
 
 import pytest
 
+from agent._final_review_documentation import MAX_REVIEW_FOLLOW_UP_CALLS
+from agent._planner_types import PlannerBudget
 from agent.planner import PlanChangeClass
-from scripts.run_realistic_form_canary import _form_execution_passes, _instrument_form_edit
+from scripts.run_realistic_form_canary import (
+    FORM_CANARY_MAX_INPUT_TOKENS,
+    FORM_CANARY_MAX_MODEL_TURNS,
+    FORM_CANARY_MAX_OUTPUT_TOKENS,
+    _form_execution_passes,
+    _instrument_form_edit,
+)
+from scripts.run_realistic_luna_canary import (
+    CANARY_INPUT_ALLOWANCE_PER_CALL,
+    CANARY_OUTPUT_ALLOWANCE_PER_CALL,
+)
 from tests.realistic import luna_form_task
 from tests.realistic.luna_form_task import (
     FORM_CANARY_CONTROL,
@@ -106,6 +118,33 @@ def test_managed_form_canary_rejects_tampered_semantic_reference() -> None:
 
     with pytest.raises(ValueError, match="resource reference"):
         form_request_from_task(task)
+
+
+def test_managed_form_paid_budget_covers_bounded_planning_and_final_review() -> None:
+    required_turns = PlannerBudget().max_model_turns + MAX_REVIEW_FOLLOW_UP_CALLS + 1
+    assert FORM_CANARY_MAX_MODEL_TURNS >= required_turns
+    assert FORM_CANARY_MAX_INPUT_TOKENS >= (
+        FORM_CANARY_MAX_MODEL_TURNS * CANARY_INPUT_ALLOWANCE_PER_CALL
+    )
+    assert FORM_CANARY_MAX_OUTPUT_TOKENS >= (
+        FORM_CANARY_MAX_MODEL_TURNS * CANARY_OUTPUT_ALLOWANCE_PER_CALL
+    )
+
+    workflow = (
+        Path(__file__).resolve().parents[2]
+        / ".github"
+        / "workflows"
+        / "realistic-luna-canary.yml"
+    ).read_text(encoding="utf-8")
+    assert (
+        f'$env:PAID_PROXY_MAX_MODEL_TURNS = "{FORM_CANARY_MAX_MODEL_TURNS}"' in workflow
+    )
+    assert (
+        f'$env:PAID_PROXY_MAX_INPUT_TOKENS = "{FORM_CANARY_MAX_INPUT_TOKENS}"' in workflow
+    )
+    assert (
+        f'$env:PAID_PROXY_MAX_OUTPUT_TOKENS = "{FORM_CANARY_MAX_OUTPUT_TOKENS}"' in workflow
+    )
 
 
 @pytest.mark.asyncio

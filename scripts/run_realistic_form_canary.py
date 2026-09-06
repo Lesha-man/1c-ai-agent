@@ -18,6 +18,9 @@ from tests.realistic.luna_form_task import (
     prepare_form_canary_task,
 )
 
+FORM_CANARY_MAX_MODEL_TURNS = 6
+FORM_CANARY_MAX_INPUT_TOKENS = 1_500_000
+FORM_CANARY_MAX_OUTPUT_TOKENS = 96_000
 _PREPARED_SCHEMA_VERSION = 2
 _MAX_PREPARED_BYTES = 16 * 1024 * 1024
 _PREPARED_SHA256_ENV = "LUNA_CANARY_TASK_PREPARED_SHA256"
@@ -365,9 +368,9 @@ async def _run(args: argparse.Namespace) -> int:
     )
     ledger = PaidBudgetLedger(
         PaidModelBudget(
-            localized.CANARY_MAX_MODEL_TURNS,
-            localized.CANARY_MAX_INPUT_TOKENS,
-            localized.CANARY_MAX_OUTPUT_TOKENS,
+            FORM_CANARY_MAX_MODEL_TURNS,
+            FORM_CANARY_MAX_INPUT_TOKENS,
+            FORM_CANARY_MAX_OUTPUT_TOKENS,
             localized.CANARY_INPUT_ALLOWANCE_PER_CALL,
             localized.CANARY_OUTPUT_ALLOWANCE_PER_CALL,
         )
@@ -438,7 +441,7 @@ async def _run(args: argparse.Namespace) -> int:
 
     succeeded = (
         base_record.verified_pass
-        and 1 <= dispatched <= localized.CANARY_MAX_MODEL_TURNS
+        and 1 <= dispatched <= FORM_CANARY_MAX_MODEL_TURNS
         and confirmed == dispatched
         and ledger.prevented_calls == 0
         and _form_execution_passes(
