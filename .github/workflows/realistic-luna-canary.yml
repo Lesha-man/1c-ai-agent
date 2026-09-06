@@ -14,7 +14,7 @@ permissions:
 jobs:
   canary:
     runs-on: [self-hosted, Windows, X64, onec, integration]
-    timeout-minutes: 35
+    timeout-minutes: 45
     env:
       ONEC_BIN: 'C:\Program Files\1cv8\8.3.27.1644\bin'
       PRIVATE_CF_PROFILE: owner-real-cf
