@@ -183,18 +183,10 @@ def test_enterprise_cleanup_retries_only_the_exact_owned_apache_path() -> None:
     assert "apache-stop-timeout" in lifecycle
 
 
-def test_native_dump_probe_runs_before_paid_broker_and_never_runs_session() -> None:
-    workflow = WORKFLOW.read_text(encoding="utf-8")
+def test_native_dump_probe_remains_unpaid_without_candidate_secret_workflow() -> None:
     script = SCRIPT.read_text(encoding="utf-8")
 
-    assert "Run native dump probe before model use" in workflow
-    assert "run_realistic_native_dump_probe.py" in workflow
-    assert workflow.index("Run native dump probe before model use") < workflow.index(
-        "Checkout trusted broker policy"
-    )
-    assert workflow.index("Run native dump probe before model use") < workflow.index(
-        "Run one real managed-form task with Luna"
-    )
+    assert not WORKFLOW.exists()
     assert "session.run(" not in script
     assert "unused-native-dump-probe-key" in script
     assert "rollback_task" in script

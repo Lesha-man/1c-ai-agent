@@ -102,21 +102,14 @@ def test_post_edit_probe_applies_only_exact_marker_removal() -> None:
     assert repaired == '\ufeffСообщить("Текст");\r\n'
 
 
-def test_managed_form_probe_is_unpaid_and_gates_broker_checkout() -> None:
+def test_managed_form_probe_is_unpaid_without_candidate_secret_workflow() -> None:
     probe = FORM_PROBE.read_text(encoding="utf-8")
-    workflow = WORKFLOW.read_text(encoding="utf-8")
-    step = "Run deterministic managed-form Enterprise probe before paid broker"
 
     assert "session.run(" not in probe
     assert "model_invocations=0" in probe
     assert "managed-form deterministic execution did not run UpdateDBCfg" in probe
     assert "managed-form Enterprise field-usability verification failed" in probe
-    assert step in workflow
-    assert workflow.index("Prepare managed-form Luna task before paid broker") < workflow.index(
-        step
-    )
-    assert workflow.index(step) < workflow.index("Checkout trusted broker policy")
-    assert "run_realistic_form_probe.py" in workflow
+    assert not WORKFLOW.exists()
 
 
 def test_managed_form_probe_resolves_executor_through_runtime_wrapper() -> None:

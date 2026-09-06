@@ -72,7 +72,7 @@ class DiscoveryEngine:
         accumulators: dict[str, CandidateAccumulator] = {}
 
         search_terms = _selected_search_terms(request)
-        if len(search_terms) < len(request.search_terms):
+        if _requested_search_terms_omitted(request, search_terms):
             truncation.add("search-term-budget")
 
         quoted = _quoted_search_terms(request, search_terms)
@@ -313,6 +313,14 @@ def _selected_search_terms(request: DiscoveryRequest) -> tuple[str, ...]:
             code_like.append(term)
     selected = (*explicit, *code_like)
     return selected or bounded
+
+
+def _requested_search_terms_omitted(
+    request: DiscoveryRequest,
+    selected: tuple[str, ...],
+) -> bool:
+    selected_keys = {term.casefold() for term in selected}
+    return any(term.casefold() not in selected_keys for term in request.search_terms)
 
 
 def _priority_goal_terms(goal: str) -> tuple[str, ...]:

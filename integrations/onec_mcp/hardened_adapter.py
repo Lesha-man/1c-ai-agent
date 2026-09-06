@@ -114,6 +114,8 @@ class OneCMcpTools(_SafeOneCMcpTools):
             try:
                 tools = await self._transport.list_tools(self._server_spec(server), shared_controls)
             except McpTransportError as exc:
+                if exc.kind is TransportFailureKind.TERMINATION_UNCONFIRMED:
+                    raise
                 if exc.kind not in _TRANSIENT_PROBE_FAILURES:
                     self._probed[server] = frozenset()
                 continue

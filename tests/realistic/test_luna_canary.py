@@ -405,35 +405,14 @@ def test_luna_canary_premodel_policy_binds_verification_kinds() -> None:
 
 
 def test_luna_canary_trailblazes_terra_pre_model_path() -> None:
-    workflow = WORKFLOW.read_text(encoding="utf-8")
     smoke = SMOKE_WORKFLOW.read_text(encoding="utf-8")
     script = SCRIPT.read_text(encoding="utf-8")
     terra_script = TERRA_SCRIPT.read_text(encoding="utf-8")
 
-    assert "PYTHONDONTWRITEBYTECODE: '1'" in workflow
-    assert "PAID_PROXY_OPENAI_MODEL: gpt-5.6-luna" in workflow
-    assert "PAID_PROXY_OPENAI_REASONING_EFFORT: low" in workflow
-    assert '$env:PAID_PROXY_MAX_MODEL_TURNS = "6"' in workflow
-    assert '$env:PAID_PROXY_MAX_INPUT_TOKENS = "1500000"' in workflow
-    assert '$env:PAID_PROXY_MAX_OUTPUT_TOKENS = "96000"' in workflow
-    assert '$env:PAID_PROXY_MAX_LIFETIME_SECONDS = "960"' in workflow
-    assert "operation_timeout_seconds = 180" in workflow
-    assert ".trusted-policy\\scripts\\ci\\paid_model_budget_proxy.py" in workflow
-    assert "$env:OPENAI_API_KEY = $brokerToken" in workflow
-    assert "$env:OPENAI_PROXY_URL = $null" in workflow
-    assert "smoke-private-cf-source.ps1" in workflow
-    assert "Run native dump probe before model use" in workflow
-    assert "Prepare managed-form Luna task before paid broker" in workflow
-    assert ".\\tests\\realistic\\test_private_tasks.py" in workflow
-    assert "--prepare-output $taskPreparation" in workflow
-    assert "--prepared-input $env:LUNA_CANARY_TASK_PREPARED" in workflow
-    assert "LUNA_CANARY_TASK_PREPARED_SHA256" in workflow
-    assert workflow.index("Prepare managed-form Luna task before paid broker") < workflow.index(
-        "Checkout trusted broker policy"
-    )
-    assert workflow.index("Prepare managed-form Luna task before paid broker") < workflow.index(
-        "$broker = Start-Process"
-    )
+    # The managed-form paid canary is no longer a #68 merge gate. Keep its
+    # deterministic scripts for historical/reproducible diagnostics, but do not
+    # expose a candidate-controlled workflow that later receives provider secrets.
+    assert not WORKFLOW.exists()
 
     for required in (
         "warm_realistic_source_search(source_checkout, cf_sha256)",

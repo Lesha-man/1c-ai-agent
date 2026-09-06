@@ -70,6 +70,7 @@ class TransportFailureKind(StrEnum):
     TIMEOUT = "timeout"
     CANCELLED = "cancelled"
     CRASH = "crash"
+    TERMINATION_UNCONFIRMED = "termination-unconfirmed"
     MISSING_TOOL = "missing-tool"
     CLOSED = "closed"
 
@@ -259,15 +260,17 @@ class SdkStdioTransport:
         return await _run_controlled(operation(), controls, started)
 
     async def close(self) -> None:
-        if self._closed:
+        if self._closed and not self._owners:
             return
         self._closed = True
         self._bind_loop()
         async with self._owners_lock:
             owners = tuple(self._owners.values())
-            self._owners.clear()
         for owner in owners:
             await self._stop_owner(owner)
+            async with self._owners_lock:
+                if self._owners.get(owner.server.server) is owner:
+                    self._owners.pop(owner.server.server, None)
 
     def _ensure_open(self) -> None:
         if self._closed:
@@ -320,7 +323,11 @@ class SdkStdioTransport:
             )
         owner_task = owner.task
         if owner_task is None or owner_task.done():
-            await self._reset_owner(server.server, owner)
+            await self._reset_owner(
+                server.server,
+                owner,
+                request_started=request_started[0],
+            )
             owner = await self._get_owner(server)
             if tool.value not in owner.names:
                 raise McpTransportError(
@@ -345,7 +352,11 @@ class SdkStdioTransport:
                 return_when=asyncio.FIRST_COMPLETED,
             )
         except asyncio.CancelledError:
-            await self._reset_owner(server.server, owner)
+            await self._reset_owner(
+                server.server,
+                owner,
+                request_started=request_started[0],
+            )
             raise
 
         if response not in done:
@@ -354,7 +365,11 @@ class SdkStdioTransport:
                 "MCP session stopped before the request completed",
                 request_started=request_started[0],
             )
-            await self._reset_owner(server.server, owner)
+            await self._reset_owner(
+                server.server,
+                owner,
+                request_started=request_started[0],
+            )
             raise error
 
         result = response.result()
@@ -364,8 +379,13 @@ class SdkStdioTransport:
                 TransportFailureKind.TIMEOUT,
                 TransportFailureKind.CANCELLED,
                 TransportFailureKind.CRASH,
+                TransportFailureKind.TERMINATION_UNCONFIRMED,
             }:
-                await self._reset_owner(server.server, owner)
+                await self._reset_owner(
+                    server.server,
+                    owner,
+                    request_started=result.error.request_started,
+                )
             raise result.error
         return owner.names, result.raw
 
@@ -378,9 +398,13 @@ class SdkStdioTransport:
                     "MCP transport is closed",
                 )
             owner = self._owners.get(server.server)
-            if owner is not None and (owner.server != server or owner.stopped.is_set()):
-                self._owners.pop(server.server, None)
+            owner_done = owner is not None and owner.task is not None and owner.task.done()
+            if owner is not None and (
+                owner.server != server or owner.stopped.is_set() or owner_done
+            ):
                 await self._stop_owner(owner)
+                if self._owners.get(server.server) is owner:
+                    self._owners.pop(server.server, None)
                 owner = None
             if owner is None:
                 owner = _SessionOwner(
@@ -412,24 +436,50 @@ class SdkStdioTransport:
             raise error
         return owner
 
-    async def _reset_owner(self, server: NativeServer, owner: _SessionOwner) -> None:
+    async def _reset_owner(
+        self,
+        server: NativeServer,
+        owner: _SessionOwner,
+        *,
+        request_started: bool = False,
+    ) -> None:
         async with self._owners_lock:
+            await self._stop_owner(owner, request_started=request_started)
             if self._owners.get(server) is owner:
                 self._owners.pop(server, None)
-            await self._stop_owner(owner)
 
-    async def _terminate_owned_process_tree(self, owner: _SessionOwner) -> None:
+    async def _terminate_owned_process_tree(
+        self,
+        owner: _SessionOwner,
+        *,
+        request_started: bool = False,
+    ) -> None:
         process = owner.sdk_process
         terminate = owner.sdk_terminator
-        owner.sdk_process = None
-        owner.sdk_terminator = None
         if process is None or not callable(terminate):
             return
-        with suppress(asyncio.CancelledError, Exception):
+        try:
             await terminate(process)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            raise McpTransportError(
+                TransportFailureKind.TERMINATION_UNCONFIRMED,
+                "MCP owned process-tree termination could not be confirmed",
+                request_started=request_started,
+            ) from exc
+        if owner.sdk_process is process:
+            owner.sdk_process = None
+        if owner.sdk_terminator is terminate:
+            owner.sdk_terminator = None
 
-    async def _stop_owner(self, owner: _SessionOwner) -> None:
-        await self._terminate_owned_process_tree(owner)
+    async def _stop_owner(
+        self,
+        owner: _SessionOwner,
+        *,
+        request_started: bool = False,
+    ) -> None:
+        await self._terminate_owned_process_tree(owner, request_started=request_started)
         task = owner.task
         if task is None:
             return
@@ -568,7 +618,10 @@ class SdkStdioTransport:
                         owner.startup_error = terminal
                         owner.ready.set()
         finally:
-            await self._terminate_owned_process_tree(owner)
+            await self._terminate_owned_process_tree(
+                owner,
+                request_started=active.request_started[0] if active is not None else False,
+            )
             if not owner.ready.is_set():
                 owner.startup_error = terminal or McpTransportError(
                     TransportFailureKind.CRASH,
@@ -705,6 +758,19 @@ def _effective_timeout(controls: OperationControls) -> float:
     return min(limits)
 
 
+async def _cancel_controlled_task(task: asyncio.Task[Any]) -> None:
+    task.cancel()
+    try:
+        await task
+    except asyncio.CancelledError:
+        return
+    except McpTransportError as exc:
+        if exc.kind is TransportFailureKind.TERMINATION_UNCONFIRMED:
+            raise
+    except Exception:  # noqa: BLE001
+        return
+
+
 async def _run_controlled(
     awaitable: Coroutine[Any, Any, T],
     controls: OperationControls,
@@ -723,9 +789,7 @@ async def _run_controlled(
     try:
         while True:
             if controls.cancellation is not None and controls.cancellation.is_cancelled:
-                task.cancel()
-                with suppress(asyncio.CancelledError, Exception):
-                    await task
+                await _cancel_controlled_task(task)
                 raise McpTransportError(
                     TransportFailureKind.CANCELLED,
                     "MCP operation was cancelled",
@@ -733,9 +797,7 @@ async def _run_controlled(
                 )
             remaining = timeout - (monotonic() - started_at)
             if remaining <= 0:
-                task.cancel()
-                with suppress(asyncio.CancelledError, Exception):
-                    await task
+                await _cancel_controlled_task(task)
                 raise McpTransportError(
                     TransportFailureKind.TIMEOUT,
                     "MCP operation exceeded its timeout/deadline",
@@ -745,9 +807,7 @@ async def _run_controlled(
             if done:
                 return await task
     except asyncio.CancelledError:
-        task.cancel()
-        with suppress(asyncio.CancelledError, Exception):
-            await task
+        await _cancel_controlled_task(task)
         raise
 
 

@@ -167,7 +167,7 @@ def test_managed_form_canary_rejects_tampered_semantic_reference() -> None:
         form_request_from_task(task)
 
 
-def test_managed_form_paid_budget_covers_bounded_planning_and_final_review() -> None:
+def test_managed_form_budget_contract_is_bounded_without_paid_candidate_workflow() -> None:
     required_turns = PlannerBudget().max_model_turns + MAX_REVIEW_FOLLOW_UP_CALLS + 1
     assert FORM_CANARY_MAX_MODEL_TURNS >= required_turns
     assert FORM_CANARY_MAX_INPUT_TOKENS >= (
@@ -179,10 +179,8 @@ def test_managed_form_paid_budget_covers_bounded_planning_and_final_review() -> 
 
     workflow = (
         Path(__file__).resolve().parents[2] / ".github" / "workflows" / "realistic-luna-canary.yml"
-    ).read_text(encoding="utf-8")
-    assert f'$env:PAID_PROXY_MAX_MODEL_TURNS = "{FORM_CANARY_MAX_MODEL_TURNS}"' in workflow
-    assert f'$env:PAID_PROXY_MAX_INPUT_TOKENS = "{FORM_CANARY_MAX_INPUT_TOKENS}"' in workflow
-    assert f'$env:PAID_PROXY_MAX_OUTPUT_TOKENS = "{FORM_CANARY_MAX_OUTPUT_TOKENS}"' in workflow
+    )
+    assert not workflow.exists()
 
 
 @pytest.mark.asyncio

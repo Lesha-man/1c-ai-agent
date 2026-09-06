@@ -265,7 +265,9 @@ class OneCMcpTools:
                 self._probed[server] = await self._transport.list_tools(
                     self._server_spec(server), controls
                 )
-            except McpTransportError:
+            except McpTransportError as exc:
+                if exc.kind is TransportFailureKind.TERMINATION_UNCONFIRMED:
+                    raise
                 self._probed[server] = frozenset()
         manifest = self.capabilities()
         items: list[Capability] = []
@@ -873,6 +875,9 @@ def _transport_failure(
     retry = Retryability.SAFE
     if exc.kind in {TransportFailureKind.PROTOCOL, TransportFailureKind.CRASH}:
         kind = FailureKind.INTERNAL
+    elif exc.kind is TransportFailureKind.TERMINATION_UNCONFIRMED:
+        kind = FailureKind.INTERNAL
+        retry = Retryability.AFTER_RECONCILIATION
     return OperationResult(
         capability,
         OperationStatus.FAILED,
