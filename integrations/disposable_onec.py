@@ -35,6 +35,9 @@ _READY_LEGACY_VALUE = "onec-ai-disposable-test-ready-v1\n"
 _READY_PREFIX = "onec-ai-disposable-test-ready-v2:"
 _REPARSE_POINT = 0x400
 _COPY_CHUNK_BYTES = 8 * 1024 * 1024
+_CLEANUP_SHARING_VIOLATION = 32
+_CLEANUP_RETRY_SECONDS = 2.0
+_CLEANUP_RETRY_SLEEP_SECONDS = 0.05
 
 
 class DisposableOneCError(RuntimeError):
@@ -482,7 +485,20 @@ class DisposableOneCEnvironment:
             return
         self._validate_owned_root()
         _validate_tree_without_links(run)
-        shutil.rmtree(run)
+        deadline = monotonic() + _CLEANUP_RETRY_SECONDS
+        while True:
+            try:
+                shutil.rmtree(run)
+                return
+            except PermissionError as exc:
+                if (
+                    getattr(exc, "winerror", None) != _CLEANUP_SHARING_VIOLATION
+                    or monotonic() >= deadline
+                ):
+                    raise
+                sleep(_CLEANUP_RETRY_SLEEP_SECONDS)
+                if not run.exists():
+                    return
 
 
 @dataclass(frozen=True, slots=True)

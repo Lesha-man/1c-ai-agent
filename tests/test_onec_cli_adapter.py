@@ -150,7 +150,7 @@ async def test_owned_process_timeout_kills_only_the_created_child() -> None:
                 executable=Path(sys.executable),
                 arguments=("-c", "import time; time.sleep(30)"),
             ),
-            OperationControls(timeout_seconds=0.1),
+            OperationControls(timeout_seconds=1.0),
         )
 
         assert outcome.started

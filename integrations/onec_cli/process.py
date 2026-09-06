@@ -4,7 +4,6 @@ import asyncio
 import codecs
 import contextlib
 import os
-import signal
 import sys
 import tempfile
 import time
@@ -50,9 +49,7 @@ class ProcessOutcome:
 
     def __post_init__(self) -> None:
         if not self.termination_confirmed and not (self.timed_out or self.cancelled):
-            raise ValueError(
-                "unconfirmed process termination requires timeout or cancellation"
-            )
+            raise ValueError("unconfirmed process termination requires timeout or cancellation")
 
 
 class ProcessRunner(Protocol):
@@ -150,17 +147,23 @@ class AsyncOwnedProcessRunner:
                     limit_seconds,
                 )
                 if early is not None:
-                    stdout, stderr, stdout_truncated, stderr_truncated, terminated = (
-                        await self._stop_owned(
-                            process,
-                            completion,
-                            launch,
-                            target_started=False,
-                        )
+                    (
+                        stdout,
+                        stderr,
+                        stdout_truncated,
+                        stderr_truncated,
+                        terminated,
+                    ) = await self._stop_owned(
+                        process,
+                        completion,
+                        launch,
+                        target_started=False,
                     )
                     if early == "startup-failed":
-                        detail = stderr.strip() or stdout.strip() or (
-                            "owned Windows process wrapper failed before target start"
+                        detail = (
+                            stderr.strip()
+                            or stdout.strip()
+                            or "owned Windows process wrapper failed before target start"
                         )
                         raise ProcessStartupError(detail)
                     return self._outcome(
@@ -179,13 +182,17 @@ class AsyncOwnedProcessRunner:
 
             while not completion.done():
                 if controls.cancellation is not None and controls.cancellation.is_cancelled:
-                    stdout, stderr, stdout_truncated, stderr_truncated, terminated = (
-                        await self._stop_owned(
-                            process,
-                            completion,
-                            launch,
-                            target_started=target_started,
-                        )
+                    (
+                        stdout,
+                        stderr,
+                        stdout_truncated,
+                        stderr_truncated,
+                        terminated,
+                    ) = await self._stop_owned(
+                        process,
+                        completion,
+                        launch,
+                        target_started=target_started,
                     )
                     return self._outcome(
                         started_at,
@@ -201,13 +208,17 @@ class AsyncOwnedProcessRunner:
 
                 remaining = limit_seconds - (perf_counter() - started_at)
                 if remaining <= 0:
-                    stdout, stderr, stdout_truncated, stderr_truncated, terminated = (
-                        await self._stop_owned(
-                            process,
-                            completion,
-                            launch,
-                            target_started=target_started,
-                        )
+                    (
+                        stdout,
+                        stderr,
+                        stdout_truncated,
+                        stderr_truncated,
+                        terminated,
+                    ) = await self._stop_owned(
+                        process,
+                        completion,
+                        launch,
+                        target_started=target_started,
                     )
                     return self._outcome(
                         started_at,
@@ -236,13 +247,17 @@ class AsyncOwnedProcessRunner:
                 stderr_truncated=stderr_truncated,
             )
         except asyncio.CancelledError:
-            stdout, stderr, stdout_truncated, stderr_truncated, terminated = (
-                await self._stop_owned_after_task_cancel(
-                    process,
-                    completion,
-                    launch,
-                    target_started=target_started,
-                )
+            (
+                stdout,
+                stderr,
+                stdout_truncated,
+                stderr_truncated,
+                terminated,
+            ) = await self._stop_owned_after_task_cancel(
+                process,
+                completion,
+                launch,
+                target_started=target_started,
             )
             return self._outcome(
                 started_at,
@@ -263,12 +278,8 @@ class AsyncOwnedProcessRunner:
         process: asyncio.subprocess.Process,
     ) -> tuple[int, str, str, bool, bool]:
         assert process.stdout is not None and process.stderr is not None
-        stdout_task = asyncio.create_task(
-            _capture_tail(process.stdout, self._capture_limit_chars)
-        )
-        stderr_task = asyncio.create_task(
-            _capture_tail(process.stderr, self._capture_limit_chars)
-        )
+        stdout_task = asyncio.create_task(_capture_tail(process.stdout, self._capture_limit_chars))
+        stderr_task = asyncio.create_task(_capture_tail(process.stderr, self._capture_limit_chars))
         try:
             exit_code = await process.wait()
             (stdout, stdout_truncated), (stderr, stderr_truncated) = await asyncio.gather(
@@ -483,7 +494,7 @@ def _kill_direct_process(process: asyncio.subprocess.Process) -> bool:
 async def _wait_posix_group_empty(pgid: int, poll_seconds: float) -> None:
     while True:
         try:
-            os.killpg(pgid, 0)
+            os.kill(-pgid, 0)
         except ProcessLookupError:
             return
         except OSError:
@@ -495,7 +506,7 @@ async def _wait_posix_group_empty(pgid: int, poll_seconds: float) -> None:
 
 def _terminate_posix_group(pgid: int, timeout_seconds: float) -> bool:
     try:
-        os.killpg(pgid, signal.SIGKILL)
+        os.kill(-pgid, 9)
     except ProcessLookupError:
         return True
     except OSError:
@@ -504,7 +515,7 @@ def _terminate_posix_group(pgid: int, timeout_seconds: float) -> bool:
     deadline = time.monotonic() + timeout_seconds
     while True:
         try:
-            os.killpg(pgid, 0)
+            os.kill(-pgid, 0)
         except ProcessLookupError:
             return True
         except OSError:
