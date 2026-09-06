@@ -33,7 +33,6 @@ from tests.realistic.luna_form_task import (
 )
 from tools.onec import CapabilityName
 
-
 NOW = "2026-09-05T00:00:00+00:00"
 
 
