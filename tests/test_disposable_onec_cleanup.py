@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-import integrations.disposable_onec as disposable_onec
+from integrations import disposable_onec
 from integrations.disposable_onec import DisposableOneCEnvironment, DisposableOneCSettings
 
 
@@ -33,7 +33,7 @@ def _owned_environment(tmp_path: Path) -> DisposableOneCEnvironment:
 
 def _sharing_violation(path: Path) -> PermissionError:
     error = PermissionError(13, "sharing violation", str(path))
-    error.winerror = disposable_onec._CLEANUP_SHARING_VIOLATION  # type: ignore[attr-defined]
+    setattr(error, "winerror", disposable_onec._CLEANUP_SHARING_VIOLATION)
     return error
 
 
@@ -54,7 +54,7 @@ def test_cleanup_retries_transient_windows_sharing_violation(
             raise _sharing_violation(path)
         real_rmtree(path)
 
-    monkeypatch.setattr(disposable_onec.shutil, "rmtree", flaky_rmtree)
+    monkeypatch.setattr(shutil, "rmtree", flaky_rmtree)
     monkeypatch.setattr(disposable_onec, "sleep", lambda _seconds: None)
 
     environment.cleanup()
@@ -70,7 +70,7 @@ def test_cleanup_does_not_retry_other_permission_errors(
     environment = _owned_environment(tmp_path)
     run = environment.settings.run_root
     error = PermissionError(13, "access denied", str(run))
-    error.winerror = 5  # type: ignore[attr-defined]
+    setattr(error, "winerror", 5)
     calls = 0
 
     def denied_rmtree(_path: Path) -> None:
@@ -78,7 +78,7 @@ def test_cleanup_does_not_retry_other_permission_errors(
         calls += 1
         raise error
 
-    monkeypatch.setattr(disposable_onec.shutil, "rmtree", denied_rmtree)
+    monkeypatch.setattr(shutil, "rmtree", denied_rmtree)
 
     with pytest.raises(PermissionError) as caught:
         environment.cleanup()

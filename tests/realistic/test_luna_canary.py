@@ -459,6 +459,6 @@ def test_luna_canary_trailblazes_terra_pre_model_path() -> None:
     assert "base_record.database_update_operations >= 1" not in script
     assert "warm_realistic_source_search(args.source_checkout, cf_sha256)" in terra_script
     assert "run_realistic_benchmark(" in terra_script
-    assert "github.event.pull_request.number == 68" in smoke
-    assert "uses: ./.github/workflows/realistic-luna-canary.yml" in smoke
-    assert "needs: realistic-luna-canary" in smoke
+    assert "github.event.pull_request.number == 68" not in smoke
+    assert "uses: ./.github/workflows/realistic-luna-canary.yml" not in smoke
+    assert "needs: realistic-luna-canary" not in smoke
