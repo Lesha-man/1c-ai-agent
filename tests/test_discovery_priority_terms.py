@@ -36,13 +36,13 @@ def test_plain_prose_terms_keep_the_existing_budgeted_order() -> None:
 
 def test_priority_term_displacing_requested_tail_is_reported_as_omission() -> None:
     request = DiscoveryRequest(
-        "Исправьте `PriorityMarker` без побочных изменений.",
-        ("первый", "второй", "третий"),
+        "Use PriorityMarker while preserving existing behavior.",
+        ("FirstMarker", "SecondMarker", "ThirdMarker"),
         budget=DiscoveryBudget(max_search_terms=3),
     )
 
     selected = _selected_search_terms(request)
 
-    assert selected == ("PriorityMarker", "первый", "второй")
+    assert selected == ("PriorityMarker", "FirstMarker", "SecondMarker")
     assert len(selected) == len(request.search_terms)
     assert _requested_search_terms_omitted(request, selected)

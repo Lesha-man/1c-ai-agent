@@ -462,7 +462,7 @@ class SdkStdioTransport:
             await terminate(process)
         except asyncio.CancelledError:
             raise
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             raise McpTransportError(
                 TransportFailureKind.TERMINATION_UNCONFIRMED,
                 "MCP owned process-tree termination could not be confirmed",

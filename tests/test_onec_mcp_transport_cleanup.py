@@ -13,8 +13,8 @@ from integrations.onec_mcp.transport import (
     SdkStdioTransport,
     TransportFailureKind,
     _OwnerCommand,
-    _SessionOwner,
     _run_controlled,
+    _SessionOwner,
 )
 from tools.onec import (
     CapabilityName,
