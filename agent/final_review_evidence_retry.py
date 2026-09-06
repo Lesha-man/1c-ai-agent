@@ -86,10 +86,10 @@ class EvidenceRetryFinalReviewer(DocumentationFinalReviewer):
 
         try:
             operation_controls = self._operation_controls_supplier(controls)
+            path = SourcePath(candidate.changed_resources[0])
         except (TypeError, ValueError):
             return first
 
-        path = SourcePath(candidate.changed_resources[0])
         try:
             read_result = await self._tools.read_text(path, operation_controls)
         except asyncio.CancelledError:
@@ -104,10 +104,10 @@ class EvidenceRetryFinalReviewer(DocumentationFinalReviewer):
         if snapshot.path != path:
             return first
 
-        evidence = _read_evidence(snapshot.path, snapshot.content, snapshot.sha256)
         try:
+            evidence = _read_evidence(snapshot.path, snapshot.content, snapshot.sha256)
             enriched = replace(candidate, evidence=(*candidate.evidence, evidence))
-        except (FinalReviewError, ValueError):
+        except (FinalReviewError, TypeError, ValueError):
             return first
 
         second = await super().review(
@@ -155,7 +155,7 @@ def _read_evidence(path: SourcePath, content: str, sha256: str | None) -> FinalR
     }
     encoded = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
     if len(encoded) > _MAX_AUTO_READ_EVIDENCE_CHARS:
-        excerpt_chars = (_MAX_AUTO_READ_EVIDENCE_CHARS - 1_000) // 2
+        excerpt_chars = 2_500
         payload = {
             "path": path.value,
             "sha256": digest,
@@ -164,13 +164,15 @@ def _read_evidence(path: SourcePath, content: str, sha256: str | None) -> FinalR
             "content_tail": content[-excerpt_chars:],
         }
         encoded = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    if len(encoded) > _MAX_AUTO_READ_EVIDENCE_CHARS:
+        raise FinalReviewError("automatic final-review read evidence exceeds its bound")
     evidence_id = "final-review-auto-read-" + hashlib.sha256(
         f"{path.value}\0{digest}".encode("utf-8")
     ).hexdigest()[:20]
     return FinalReviewEvidence(
         evidence_id,
         FinalReviewEvidenceKind.DISCOVERY,
-        encoded[:_MAX_AUTO_READ_EVIDENCE_CHARS],
+        encoded,
         f"OneCTools.read_text:{path.value}:post-block-evidence",
     )
 

@@ -18,6 +18,7 @@ from tools.model import (
     DEFAULT_MODEL_CONTROLS,
     ModelControls,
     ModelFinishReason,
+    ModelGateway,
     ModelRequest,
     ModelTurnResult,
     RawModelResponse,
@@ -86,7 +87,9 @@ class BlockThenPassModel:
             decision = "blocked"
             reason = "Visible bounded diff is insufficient to establish the form invariant."
         else:
-            visible = "\n".join(item.content for item in request.segments)
+            visible = "\n".join(
+                f"{item.content}\n{item.provenance or ''}" for item in request.segments
+            )
             assert "post-block-evidence" in visible
             assert "final-review-auto-read-" in visible
             decision = "pass"
@@ -169,13 +172,9 @@ def _candidate(*, truncated: bool) -> FinalReviewCandidate:
     )
 
 
-@pytest.mark.asyncio
-async def test_truncated_direct_block_gets_one_exact_read_only_evidence_retry() -> None:
-    workspace = FakeWorkspace()
-    tools = ReadOnlyTools(workspace)
-    model = BlockThenPassModel()
-    reviewer = EvidenceRetryFinalReviewer(
-        model,
+def _reviewer(model: object, tools: ReadOnlyTools) -> EvidenceRetryFinalReviewer:
+    return EvidenceRetryFinalReviewer(
+        cast(ModelGateway, model),
         cast(OneCTools, tools),
         documentation_supplier=lambda: None,
         operation_controls_supplier=lambda controls: OperationControls(
@@ -184,7 +183,14 @@ async def test_truncated_direct_block_gets_one_exact_read_only_evidence_retry() 
         ),
     )
 
-    invocation = await reviewer.review(
+
+@pytest.mark.asyncio
+async def test_truncated_direct_block_gets_one_exact_read_only_evidence_retry() -> None:
+    workspace = FakeWorkspace()
+    tools = ReadOnlyTools(workspace)
+    model = BlockThenPassModel()
+
+    invocation = await _reviewer(model, tools).review(
         _candidate(truncated=True),
         round_number=1,
         controls=DEFAULT_MODEL_CONTROLS,
@@ -200,17 +206,8 @@ async def test_non_truncated_direct_block_is_not_retried() -> None:
     workspace = FakeWorkspace()
     tools = ReadOnlyTools(workspace)
     model = AlwaysBlockedModel()
-    reviewer = EvidenceRetryFinalReviewer(
-        model,
-        cast(OneCTools, tools),
-        documentation_supplier=lambda: None,
-        operation_controls_supplier=lambda controls: OperationControls(
-            timeout_seconds=controls.timeout_seconds,
-            deadline=controls.deadline,
-        ),
-    )
 
-    invocation = await reviewer.review(
+    invocation = await _reviewer(model, tools).review(
         _candidate(truncated=False),
         round_number=1,
         controls=DEFAULT_MODEL_CONTROLS,
@@ -226,18 +223,10 @@ async def test_repeated_block_after_exact_read_remains_fail_closed() -> None:
     workspace = FakeWorkspace()
     tools = ReadOnlyTools(workspace)
     model = AlwaysBlockedModel()
-    reviewer = EvidenceRetryFinalReviewer(
-        model,
-        cast(OneCTools, tools),
-        documentation_supplier=lambda: None,
-        operation_controls_supplier=lambda controls: OperationControls(
-            timeout_seconds=controls.timeout_seconds,
-            deadline=controls.deadline,
-        ),
-    )
+    original = _candidate(truncated=True)
 
-    invocation = await reviewer.review(
-        _candidate(truncated=True),
+    invocation = await _reviewer(model, tools).review(
+        original,
         round_number=1,
         controls=DEFAULT_MODEL_CONTROLS,
     )
@@ -245,4 +234,4 @@ async def test_repeated_block_after_exact_read_remains_fail_closed() -> None:
     assert invocation.result.decision is FinalReviewDecision.BLOCKED
     assert model.calls == 2
     assert tools.read_calls == 1
-    assert invocation.result.candidate_fingerprint != _candidate(truncated=True).fingerprint
+    assert invocation.result.candidate_fingerprint != original.fingerprint
