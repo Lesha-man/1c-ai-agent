@@ -413,9 +413,9 @@ def test_luna_canary_trailblazes_terra_pre_model_path() -> None:
     assert "PYTHONDONTWRITEBYTECODE: '1'" in workflow
     assert "PAID_PROXY_OPENAI_MODEL: gpt-5.6-luna" in workflow
     assert "PAID_PROXY_OPENAI_REASONING_EFFORT: low" in workflow
-    assert '$env:PAID_PROXY_MAX_MODEL_TURNS = "5"' in workflow
-    assert '$env:PAID_PROXY_MAX_INPUT_TOKENS = "1250000"' in workflow
-    assert '$env:PAID_PROXY_MAX_OUTPUT_TOKENS = "80000"' in workflow
+    assert '$env:PAID_PROXY_MAX_MODEL_TURNS = "6"' in workflow
+    assert '$env:PAID_PROXY_MAX_INPUT_TOKENS = "1500000"' in workflow
+    assert '$env:PAID_PROXY_MAX_OUTPUT_TOKENS = "96000"' in workflow
     assert '$env:PAID_PROXY_MAX_LIFETIME_SECONDS = "960"' in workflow
     assert "operation_timeout_seconds = 180" in workflow
     assert ".trusted-policy\\scripts\\ci\\paid_model_budget_proxy.py" in workflow

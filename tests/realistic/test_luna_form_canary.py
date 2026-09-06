@@ -8,11 +8,10 @@ from typing import Any, cast
 import pytest
 
 from agent._final_review_documentation import MAX_REVIEW_FOLLOW_UP_CALLS
-from agent._planner_state import apply_plan
 from agent._planner_types import PlannerBudget
 from agent.final_review_runtime import _select_review_supporting_evidence
 from agent.planner import PlanChangeClass
-from agent.state import EvidenceKind, EvidenceRef, TaskState, TaskStatus
+from agent.state import TaskState
 from scripts.run_realistic_form_canary import (
     FORM_CANARY_MAX_INPUT_TOKENS,
     FORM_CANARY_MAX_MODEL_TURNS,
@@ -61,25 +60,20 @@ def _task() -> dict[str, object]:
     }
 
 
-def _state_with_discovery_evidence(
-    plan: Any,
-    evidence_ids: tuple[str, ...],
-) -> TaskState:
-    state = TaskState.create(task_id=plan.task_id, goal=plan.task_goal, created_at=NOW)
-    for evidence_id in evidence_ids:
-        state = state.add_evidence(
-            EvidenceRef(
-                evidence_id=evidence_id,
-                kind=EvidenceKind.DISCOVERY,
-                source="agent.discovery.source",
-                recorded_at=NOW,
-                summary=f"bounded discovery evidence {evidence_id}",
-                artifact_ref=f"memory://{evidence_id}",
+def _state_with_discovery_evidence(evidence_ids: tuple[str, ...]) -> TaskState:
+    return cast(
+        TaskState,
+        SimpleNamespace(
+            evidence=tuple(
+                SimpleNamespace(
+                    evidence_id=evidence_id,
+                    source="agent.discovery.source",
+                )
+                for evidence_id in evidence_ids
             ),
-            updated_at=NOW,
-        )
-    state = state.transition(TaskStatus.PLANNING, updated_at=NOW)
-    return apply_plan(state, plan, now=NOW)
+            plan_revisions=(),
+        ),
+    )
 
 
 def test_managed_form_candidate_scan_caches_parent_default_resolution(
@@ -141,7 +135,7 @@ def test_managed_form_canary_builds_semantic_non_write_text_plan() -> None:
 def test_final_review_ignores_omitted_uncited_supporting_history() -> None:
     _, plan = build_form_plan(_task(), now=NOW)
     evidence_ids = ("form-evidence", *(f"historical-{index}" for index in range(12)))
-    state = _state_with_discovery_evidence(plan, evidence_ids)
+    state = _state_with_discovery_evidence(evidence_ids)
 
     selected, cited_truncated = _select_review_supporting_evidence(state, plan)
 
@@ -155,13 +149,13 @@ def test_final_review_keeps_cited_support_overflow_fail_closed() -> None:
     _, base_plan = build_form_plan(_task(), now=NOW)
     cited = ("form-evidence", *(f"cited-{index}" for index in range(8)))
     plan = replace(base_plan, provenance_ids=cited)
-    state = _state_with_discovery_evidence(plan, cited)
+    state = _state_with_discovery_evidence(cited)
 
     selected, cited_truncated = _select_review_supporting_evidence(state, plan)
 
     assert cited_truncated is True
     assert len(selected) == 8
-    assert set(item.evidence_id for item in selected).issubset(set(cited))
+    assert {item.evidence_id for item in selected}.issubset(set(cited))
 
 
 def test_managed_form_canary_rejects_tampered_semantic_reference() -> None:
@@ -185,20 +179,11 @@ def test_managed_form_paid_budget_covers_bounded_planning_and_final_review() -> 
     )
 
     workflow = (
-        Path(__file__).resolve().parents[2]
-        / ".github"
-        / "workflows"
-        / "realistic-luna-canary.yml"
+        Path(__file__).resolve().parents[2] / ".github" / "workflows" / "realistic-luna-canary.yml"
     ).read_text(encoding="utf-8")
-    assert (
-        f'$env:PAID_PROXY_MAX_MODEL_TURNS = "{FORM_CANARY_MAX_MODEL_TURNS}"' in workflow
-    )
-    assert (
-        f'$env:PAID_PROXY_MAX_INPUT_TOKENS = "{FORM_CANARY_MAX_INPUT_TOKENS}"' in workflow
-    )
-    assert (
-        f'$env:PAID_PROXY_MAX_OUTPUT_TOKENS = "{FORM_CANARY_MAX_OUTPUT_TOKENS}"' in workflow
-    )
+    assert f'$env:PAID_PROXY_MAX_MODEL_TURNS = "{FORM_CANARY_MAX_MODEL_TURNS}"' in workflow
+    assert f'$env:PAID_PROXY_MAX_INPUT_TOKENS = "{FORM_CANARY_MAX_INPUT_TOKENS}"' in workflow
+    assert f'$env:PAID_PROXY_MAX_OUTPUT_TOKENS = "{FORM_CANARY_MAX_OUTPUT_TOKENS}"' in workflow
 
 
 @pytest.mark.asyncio

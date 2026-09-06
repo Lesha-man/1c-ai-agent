@@ -468,9 +468,7 @@ def _select_review_supporting_evidence(
         return cited[-_MAX_REVIEW_RELEVANT_EVIDENCE:], True
 
     cited_evidence_ids = {item.evidence_id for item in cited}
-    supplemental = tuple(
-        item for item in relevant if item.evidence_id not in cited_evidence_ids
-    )
+    supplemental = tuple(item for item in relevant if item.evidence_id not in cited_evidence_ids)
     remaining = _MAX_REVIEW_RELEVANT_EVIDENCE - len(cited)
     if remaining <= 0:
         return cited, False
