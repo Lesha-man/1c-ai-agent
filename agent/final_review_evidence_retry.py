@@ -166,9 +166,10 @@ def _read_evidence(path: SourcePath, content: str, sha256: str | None) -> FinalR
         encoded = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
     if len(encoded) > _MAX_AUTO_READ_EVIDENCE_CHARS:
         raise FinalReviewError("automatic final-review read evidence exceeds its bound")
-    evidence_id = "final-review-auto-read-" + hashlib.sha256(
-        f"{path.value}\0{digest}".encode("utf-8")
-    ).hexdigest()[:20]
+    evidence_id = (
+        "final-review-auto-read-"
+        + hashlib.sha256(f"{path.value}\0{digest}".encode()).hexdigest()[:20]
+    )
     return FinalReviewEvidence(
         evidence_id,
         FinalReviewEvidenceKind.DISCOVERY,
