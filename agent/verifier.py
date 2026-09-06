@@ -7,7 +7,6 @@ from dataclasses import dataclass, replace
 from enum import StrEnum
 from typing import Any
 
-from tools.acceptance_scenarios import CODE_ONLY_SMOKE_SCENARIO_ID
 from tools.forms import managed_form_test_scenario_id
 from tools.onec import (
     DEFAULT_CONTROLS,
@@ -26,7 +25,7 @@ from tools.onec import (
 from tools.onec import MutationState as ToolMutationState
 
 from ._executor_validate import validate_plan_identity
-from ._planner_types import Plan, PlanChangeClass, VerificationStep
+from ._planner_types import Plan, VerificationStep
 from .form_intent import validate_form_plan
 from .state import (
     MAX_EVIDENCE_SUMMARY_CHARS,
@@ -136,9 +135,6 @@ class AcceptanceVerifier:
         enterprise_scenario = (
             None if form_intent is None else managed_form_test_scenario_id(form_intent.request)
         )
-        code_only_smoke_fallback = (
-            form_intent is None and plan.change_class is PlanChangeClass.CODE_ONLY
-        )
 
         by_criterion: dict[str, list[VerificationStep]] = {}
         for step in plan.verification_steps:
@@ -179,7 +175,6 @@ class AcceptanceVerifier:
                             now=now,
                             assertion=assertions.get(step.verification_id),
                             enterprise_scenario=enterprise_scenario,
-                            code_only_smoke_fallback=code_only_smoke_fallback,
                             controls=controls,
                         )
                         step_cache[step.verification_id] = step_result
@@ -247,7 +242,6 @@ class AcceptanceVerifier:
         now: str,
         assertion: VerificationAssertion | None,
         enterprise_scenario: TestScenarioId | None,
-        code_only_smoke_fallback: bool,
         controls: OperationControls,
     ) -> tuple[CriterionVerificationResult, TaskState]:
         if step.kind in {VerificationKind.SOURCE, VerificationKind.STATIC}:
@@ -318,11 +312,7 @@ class AcceptanceVerifier:
                 return self._unsupported(state, step, criterion_id, criterion_revision, now)
             if not _capability_available(self._tools, CapabilityName.RUN_TEST):
                 return self._unsupported(state, step, criterion_id, criterion_revision, now)
-            scenario = (
-                CODE_ONLY_SMOKE_SCENARIO_ID
-                if enterprise_scenario is None and code_only_smoke_fallback
-                else enterprise_scenario or TestScenarioId(step.verification_id)
-            )
+            scenario = enterprise_scenario or TestScenarioId(step.verification_id)
             test_result = await self._tools.run_test(scenario, controls)
             expected_scope = OperationScope.partial(
                 (ResourceRef(ResourceKind.TEST_SCENARIO, scenario.value),)
@@ -438,6 +428,19 @@ class AcceptanceVerifier:
                 now=now,
                 outcome=VerificationOutcome.BLOCKED,
                 diagnostic="semantic tool returned a scope different from the requested scope",
+                authoritative=False,
+                artifact_ref=None,
+            )
+        if expected is CapabilityName.RUN_TEST and _is_unknown_enterprise_scenario(result):
+            return self._record_acceptance(
+                state,
+                verification_id=step.verification_id,
+                verification_kind=step.kind,
+                criterion_id=criterion_id,
+                criterion_revision=criterion_revision,
+                now=now,
+                outcome=VerificationOutcome.UNSUPPORTED,
+                diagnostic=_UNKNOWN_ENTERPRISE_SCENARIO,
                 authoritative=False,
                 artifact_ref=None,
             )
