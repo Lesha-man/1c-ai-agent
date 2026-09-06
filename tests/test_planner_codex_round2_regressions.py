@@ -269,7 +269,7 @@ def test_runtime_code_goal_requires_enterprise_by_default() -> None:
         validate_plan_semantics(_source_plan(enterprise=False), _effects())
 
 
-def test_explicit_source_only_goal_can_use_static_verification() -> None:
+def test_external_assertion_plan_can_use_static_verification() -> None:
     plan = _source_plan(
         goal="Formatting only: normalize whitespace in this module",
         enterprise=False,

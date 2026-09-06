@@ -7,7 +7,11 @@ from pathlib import Path
 import pytest
 
 from tests.golden.benchmark import BenchmarkError
-from tests.golden.benchmark.provenance import attest_product_checkout
+from tests.golden.benchmark import provenance as provenance_module
+from tests.golden.benchmark.provenance import (
+    attest_product_checkout,
+    diagnose_product_checkout,
+)
 
 _HEAD = "a" * 40
 _STATUS = ("git", "status", "--porcelain=v1", "--untracked-files=all")
@@ -41,6 +45,59 @@ def _runner(
         return subprocess.CompletedProcess(command, returncode, stdout, "")
 
     return run
+
+
+def test_default_process_runner_scopes_safe_directory(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    captured: dict[str, object] = {}
+
+    def fake_run(
+        command: tuple[str, ...],
+        **kwargs: object,
+    ) -> subprocess.CompletedProcess[str]:
+        captured["command"] = command
+        captured["cwd"] = kwargs.get("cwd")
+        return subprocess.CompletedProcess(command, 0, _HEAD + "\n", "")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+
+    completed = provenance_module._run_process(("git", "rev-parse", "HEAD"), tmp_path)
+
+    assert completed.returncode == 0
+    assert captured["command"] == (
+        "git",
+        "-c",
+        f"safe.directory={tmp_path}",
+        "rev-parse",
+        "HEAD",
+    )
+    assert captured["cwd"] == tmp_path
+
+
+def test_product_checkout_diagnostic_reports_only_aggregate_shape(tmp_path: Path) -> None:
+    diagnostic = diagnose_product_checkout(
+        tmp_path,
+        expected_commit=_HEAD,
+        process_runner=_runner(
+            {
+                ("git", "rev-parse", "HEAD"): (0, _HEAD + "\n"),
+                _STATUS: (0, " M secret.py\n?? private.txt\n"),
+                _IGNORED: (0, "tests/__pycache__/secret.pyc\x00tests/report.json\x00"),
+            }
+        ),
+    )
+
+    assert diagnostic.root_available
+    assert diagnostic.head_command_ok
+    assert diagnostic.head_valid
+    assert diagnostic.expected_head_matches is True
+    assert diagnostic.status_command_ok
+    assert diagnostic.dirty_entries == 2
+    assert diagnostic.ignored_command_ok
+    assert diagnostic.ignored_importable_entries == 1
+    assert "secret" not in repr(diagnostic)
 
 
 def test_product_checkout_attestation_accepts_clean_matching_head(tmp_path: Path) -> None:

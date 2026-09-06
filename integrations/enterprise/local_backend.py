@@ -12,7 +12,7 @@ from uuid import uuid4
 from tools.onec import Diagnostic, OperationControls
 
 from ._cc1c_lifecycle import child_environment
-from ._cc1c_process import WindowsOwnedTreeRunner
+from ._cc1c_process import TreeProcessOutcome, WindowsOwnedTreeRunner
 from ._cc1c_source import Cc1cWebTestSettings
 from ._types import EnterpriseBackendResult, EnterpriseOutcome
 from .cc1c_web import Cc1cWebTestBackend
@@ -28,6 +28,18 @@ _BOOTSTRAP_OWNED_NAMES = (
     "node-extract",
     "httpd-2.4.68-260617-Win64-VS18.zip",
     "apache-extract",
+)
+_BOOTSTRAP_FAILURE_MARKERS = (
+    ("Pinned cc-1c-skills materialization failed", "cc-skills-materialization"),
+    ("Repository pinned HTTPS download failed", "pinned-download"),
+    ("Pinned download checksum mismatch", "pinned-download-checksum"),
+    ("npm ci failed", "npm-ci"),
+    ("Playwright Chromium bootstrap failed", "playwright-install"),
+    ("Pinned Playwright install did not produce", "playwright-version"),
+    ("Pinned Node archive has an unexpected layout", "node-layout"),
+    ("Pinned Apache archive has an unexpected layout", "apache-layout"),
+    ("Pinned Apache bootstrap did not produce", "apache-layout"),
+    ("Pinned Playwright bootstrap did not produce", "playwright-layout"),
 )
 _WINDOWS_REPARSE_POINT = 0x400
 
@@ -73,6 +85,30 @@ class LocalCc1cWebTestBackend:
         if not self._prepare_script.is_file():
             return "repository Enterprise web-test bootstrap script is unavailable"
         return None
+
+    async def prepare_runtime(
+        self,
+        controls: OperationControls,
+    ) -> EnterpriseBackendResult | None:
+        """Prepare pinned run-owned web-test dependencies under the caller operation budget."""
+
+        if not isinstance(controls, OperationControls):
+            raise TypeError("Enterprise runtime preparation controls must be OperationControls")
+        started = perf_counter()
+        unavailable = self.availability_reason()
+        if unavailable is not None:
+            return EnterpriseBackendResult(EnterpriseOutcome.UNAVAILABLE, 0.0, unavailable)
+        if controls.cancellation is not None and controls.cancellation.is_cancelled:
+            return EnterpriseBackendResult(
+                EnterpriseOutcome.CANCELLED,
+                0.0,
+                "Enterprise runtime preparation cancelled before execution",
+            )
+        async with self._lock:
+            unavailable = self.availability_reason()
+            if unavailable is not None:
+                return EnterpriseBackendResult(EnterpriseOutcome.UNAVAILABLE, 0.0, unavailable)
+            return await self._ensure_prepared(controls, started)
 
     async def run(
         self,
@@ -159,6 +195,14 @@ class LocalCc1cWebTestBackend:
                 max(0.0, perf_counter() - started),
                 "Enterprise verification cannot attest the disposable TEST marker",
             )
+        try:
+            self._evidence_root.mkdir(parents=True, exist_ok=True)
+        except OSError:
+            return EnterpriseBackendResult(
+                EnterpriseOutcome.BROWSER_ERROR,
+                max(0.0, perf_counter() - started),
+                "Enterprise evidence directory could not be prepared safely",
+            )
         if _bootstrap_complete(self._run_root):
             return None
         try:
@@ -174,14 +218,6 @@ class LocalCc1cWebTestBackend:
                         "run-owned partial bootstrap state was retained for safe diagnosis",
                     ),
                 ),
-            )
-        try:
-            self._evidence_root.mkdir(parents=True, exist_ok=True)
-        except OSError:
-            return EnterpriseBackendResult(
-                EnterpriseOutcome.BROWSER_ERROR,
-                max(0.0, perf_counter() - started),
-                "Enterprise evidence directory could not be prepared safely",
             )
         powershell = shutil.which("powershell.exe")
         if powershell is None:
@@ -227,6 +263,7 @@ class LocalCc1cWebTestBackend:
             if item is not None
         )
         if outcome.cancelled:
+            _print_bootstrap_failure(outcome)
             return EnterpriseBackendResult(
                 EnterpriseOutcome.CANCELLED,
                 duration,
@@ -234,6 +271,7 @@ class LocalCc1cWebTestBackend:
                 diagnostics=diagnostic,
             )
         if outcome.timed_out or not outcome.termination_confirmed:
+            _print_bootstrap_failure(outcome)
             return EnterpriseBackendResult(
                 EnterpriseOutcome.TIMEOUT,
                 duration,
@@ -241,6 +279,7 @@ class LocalCc1cWebTestBackend:
                 diagnostics=diagnostic,
             )
         if not outcome.started or outcome.exit_code != 0:
+            _print_bootstrap_failure(outcome)
             return EnterpriseBackendResult(
                 EnterpriseOutcome.BROWSER_ERROR,
                 duration,
@@ -281,6 +320,36 @@ class LocalCc1cWebTestBackend:
             port=_free_loopback_port(),
             run_marker_value=_DISPOSABLE_TEST_MARKER,
         )
+
+
+def _bootstrap_failure_classes(outcome: TreeProcessOutcome) -> tuple[str, ...]:
+    text = f"{outcome.stdout}\n{outcome.stderr}".casefold()
+    classes = [label for marker, label in _BOOTSTRAP_FAILURE_MARKERS if marker.casefold() in text]
+    if outcome.cancelled:
+        classes.append("cancelled")
+    if outcome.timed_out:
+        classes.append("timeout")
+    if not outcome.started:
+        classes.append("not-started")
+    if not outcome.termination_confirmed:
+        classes.append("termination-unconfirmed")
+    if outcome.exit_code not in (None, 0) and not classes:
+        classes.append("process-exit")
+    return tuple(dict.fromkeys(classes))
+
+
+def _print_bootstrap_failure(outcome: TreeProcessOutcome) -> None:
+    classes = _bootstrap_failure_classes(outcome)
+    print(
+        "Enterprise runtime bootstrap failure: "
+        f"classes={','.join(classes) if classes else 'unknown'} "
+        f"started={str(outcome.started).lower()} "
+        f"exit_code={outcome.exit_code if outcome.exit_code is not None else 'unavailable'} "
+        f"timed_out={str(outcome.timed_out).lower()} "
+        f"cancelled={str(outcome.cancelled).lower()} "
+        f"termination_confirmed={str(outcome.termination_confirmed).lower()}",
+        flush=True,
+    )
 
 
 def _bootstrap_complete(run_root: Path) -> bool:

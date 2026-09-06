@@ -85,11 +85,16 @@ _RESOURCE_CAPABILITY_KINDS: dict[CapabilityName, frozenset[PlannedResourceKind]]
 def validate_plan_semantics(
     plan: Plan,
     capability_effects: Mapping[CapabilityName, MutationEffect],
+    *,
+    allow_required_source_static: bool = True,
 ) -> None:
     _validate_scope(plan)
     _validate_step_effects(plan, capability_effects)
     _validate_resource_capability_kinds(plan)
-    _validate_verification(plan)
+    _validate_verification(
+        plan,
+        allow_required_source_static=allow_required_source_static,
+    )
     _validate_source_edit_sequence(plan)
     _validate_no_native_tool_names(plan)
 
@@ -178,7 +183,11 @@ def _validate_resource_capability_kinds(plan: Plan) -> None:
                     )
 
 
-def _validate_verification(plan: Plan) -> None:
+def _validate_verification(
+    plan: Plan,
+    *,
+    allow_required_source_static: bool,
+) -> None:
     criteria = {item.criterion_id: item for item in plan.acceptance_criteria}
     by_criterion: dict[str, set[VerificationKind]] = {}
     for step in plan.verification_steps:
@@ -226,6 +235,13 @@ def _validate_verification(plan: Plan) -> None:
         raise PlannerValidationError(
             "code change without explicit source-only intent requires "
             "a required Enterprise acceptance criterion"
+        )
+    if not allow_required_source_static and required_kinds.intersection(
+        {VerificationKind.SOURCE, VerificationKind.STATIC}
+    ):
+        raise PlannerValidationError(
+            "required source/static acceptance needs an application-owned deterministic "
+            "assertion that the standard planner runtime does not provide"
         )
 
 

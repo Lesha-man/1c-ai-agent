@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import os
 from collections.abc import Callable
+from dataclasses import replace
 from pathlib import Path
+from time import perf_counter
 from typing import cast
 
 from tools.onec import (
@@ -55,6 +57,37 @@ class EnterpriseAcceptanceAdapter(EnterpriseSurface):
         self._evidence_root = Path(os.path.abspath(evidence_root))
         self._closed = False
 
+    async def prepare_runtime(
+        self,
+        controls: OperationControls = DEFAULT_CONTROLS,
+    ) -> EnterpriseBackendResult | None:
+        """Prepare optional run-owned Enterprise dependencies outside scenario timing."""
+
+        if not isinstance(controls, OperationControls):
+            raise TypeError("Enterprise runtime preparation controls must be OperationControls")
+        if self._closed:
+            return EnterpriseBackendResult(
+                EnterpriseOutcome.UNAVAILABLE,
+                0.0,
+                "Enterprise acceptance adapter is closed",
+            )
+        unavailable = self._backend.availability_reason()
+        if unavailable is not None:
+            return EnterpriseBackendResult(EnterpriseOutcome.UNAVAILABLE, 0.0, unavailable)
+        if controls.cancellation is not None and controls.cancellation.is_cancelled:
+            return EnterpriseBackendResult(
+                EnterpriseOutcome.CANCELLED,
+                0.0,
+                "Enterprise runtime preparation cancelled before execution",
+            )
+        prepare = getattr(self._backend, "prepare_runtime", None)
+        if not callable(prepare):
+            return None
+        result = await prepare(controls)
+        if result is not None and not isinstance(result, EnterpriseBackendResult):
+            raise TypeError("Enterprise runtime preparation returned an invalid result")
+        return result
+
     async def run_test(
         self,
         scenario: TestScenarioId,
@@ -92,10 +125,28 @@ class EnterpriseAcceptanceAdapter(EnterpriseSurface):
         if controls.cancellation is not None and controls.cancellation.is_cancelled:
             return cancelled(scope, 0.0, "Enterprise acceptance cancelled before execution")
 
-        result = await self._backend.run(
-            selected,
-            effective_controls(controls, selected.timeout_seconds),
-        )
+        started = perf_counter()
+        preparation = await self.prepare_runtime(controls)
+        preparation_seconds = max(0.0, perf_counter() - started)
+        if preparation is not None:
+            result = preparation
+        else:
+            remaining_controls = _remaining_controls(controls, preparation_seconds)
+            if remaining_controls is None:
+                result = EnterpriseBackendResult(
+                    EnterpriseOutcome.TIMEOUT,
+                    preparation_seconds,
+                    "Enterprise runtime preparation exhausted the operation time bound",
+                )
+            else:
+                scenario_result = await self._backend.run(
+                    selected,
+                    effective_controls(remaining_controls, selected.timeout_seconds),
+                )
+                result = replace(
+                    scenario_result,
+                    duration_seconds=preparation_seconds + scenario_result.duration_seconds,
+                )
         invalid = validate_backend_result(selected, result)
         if invalid is not None:
             return self._invalid_backend_result(selected, result, scope, invalid)
@@ -252,3 +303,19 @@ class EnterpriseAcceptanceAdapter(EnterpriseSurface):
             duration=result.duration_seconds,
             diagnostics=diagnostics,
         )
+
+
+def _remaining_controls(
+    controls: OperationControls,
+    elapsed_seconds: float,
+) -> OperationControls | None:
+    if controls.timeout_seconds is None:
+        return controls
+    remaining = controls.timeout_seconds - max(0.0, elapsed_seconds)
+    if remaining <= 0:
+        return None
+    return OperationControls(
+        timeout_seconds=remaining,
+        deadline=controls.deadline,
+        cancellation=controls.cancellation,
+    )

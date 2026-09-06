@@ -37,7 +37,10 @@ from .adapter import OneCMcpSettings
 from .hardened_adapter import OneCMcpTools as _HardenedOneCMcpTools
 from .hardening_paths import runtime_materialization_reason
 from .indexed_transport import IndexedSourceMcpTransport
+from .native_prefilter_transport import NativePrefilterIndexedSourceMcpTransport
 from .transport import McpTransport, SdkStdioTransport
+
+_SOURCE_SEARCH_PREBUILD_TIMEOUT_SECONDS = 900.0
 
 
 class OneCMcpTools(_HardenedOneCMcpTools):
@@ -58,13 +61,25 @@ class OneCMcpTools(_HardenedOneCMcpTools):
             raise ValueError("metadata inspection source revision exceeds the contract bound")
         owns_transport = transport is None
         effective_transport = transport
+        owned_indexed_transport: NativePrefilterIndexedSourceMcpTransport | None = None
         if effective_transport is None:
-            effective_transport = IndexedSourceMcpTransport(
+            owned_indexed_transport = NativePrefilterIndexedSourceMcpTransport(
                 SdkStdioTransport(),
                 source_root=settings.source_root,
                 cache_root=_source_index_root(),
                 source_revision=revision,
             )
+            effective_transport = owned_indexed_transport
+            try:
+                # Production construction owns the expensive cold preparation. It runs
+                # before the runtime can invoke a model and has a separate bound from
+                # the semantic search_code operation timeout.
+                owned_indexed_transport.prepare_source_search(
+                    OperationControls(timeout_seconds=_SOURCE_SEARCH_PREBUILD_TIMEOUT_SECONDS)
+                )
+            except BaseException:
+                owned_indexed_transport.close_source_monitor()
+                raise
         self._source_search_transport = (
             effective_transport
             if isinstance(effective_transport, IndexedSourceMcpTransport)

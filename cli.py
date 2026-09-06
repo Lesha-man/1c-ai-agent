@@ -5,12 +5,18 @@ import asyncio
 import os
 import sys
 from collections.abc import Callable, Sequence
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Protocol
 from uuid import uuid4
 
 from agent.report import FinalReport, persist_final_report
+from agent.resource_limits import (
+    ResourceLimitMode,
+    is_soft_resource_limit_reason,
+    resource_limit_mode,
+)
 from agent.runtime import RuntimeRunResult
 from agent.runtime_store import RuntimeStoreError
 from agent.state import TaskStatus
@@ -173,7 +179,9 @@ async def run_cli_async(
 
         print(f"task={session.task_id} phase=running", file=sys.stderr)
         try:
-            result = await session.run(now=_utc_now)
+            with resource_limit_mode(ResourceLimitMode.GRACEFUL):
+                result = await session.run(now=_utc_now)
+            result = _normalize_graceful_limit_result(result)
         except RuntimeStoreError:
             print("runtime error: durable runtime state is unavailable or invalid", file=sys.stderr)
             return EXIT_RUNTIME
@@ -258,6 +266,12 @@ def _resume_path(config: LocalRuntimeConfig, value: str) -> Path:
     return config.task_paths(value).task_dir
 
 
+def _normalize_graceful_limit_result(result: RuntimeRunResult) -> RuntimeRunResult:
+    if result.runtime_blocked and is_soft_resource_limit_reason(result.reason):
+        return replace(result, runtime_blocked=False)
+    return result
+
+
 def _degrade_finalization_after_boundary_failure(
     finalized: LocalSessionFinalization,
     *,
@@ -305,6 +319,8 @@ def _exit_code(result: RuntimeRunResult) -> int:
     if status is TaskStatus.CANCELLED:
         return EXIT_CANCELLED
     if status in {TaskStatus.BLOCKED, TaskStatus.NEEDS_HUMAN, TaskStatus.UNSUPPORTED}:
+        return EXIT_BLOCKED
+    if is_soft_resource_limit_reason(result.reason):
         return EXIT_BLOCKED
     return EXIT_RUNTIME
 

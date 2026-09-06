@@ -188,7 +188,7 @@ def _plan(
     path: str = "CommonModules/Calculation/Ext/Module.bsl",
     enterprise: bool = True,
 ) -> dict[str, object]:
-    verification = "enterprise" if enterprise else "static"
+    verification = "enterprise" if enterprise else "designer"
     verification_cap = "run_test" if enterprise else "check_configuration"
     return {
         "decision": "plan",
@@ -376,11 +376,18 @@ async def test_unsupported_enterprise_capability_is_explicit() -> None:
 async def test_behavioral_task_requires_enterprise_verification() -> None:
     state = _state()
     tools, _ = _tools()
+    invalid = _plan(state, enterprise=False)
     result = await Planner(
-        ScriptedModel((ScriptedStep(response=_response(_plan(state, enterprise=False))),)),
+        ScriptedModel(
+            (
+                ScriptedStep(response=_response(invalid)),
+                ScriptedStep(response=_response(invalid)),
+            )
+        ),
         tools,
     ).plan(state, _bundle(state), now=NOW)
     assert result.state.status is TaskStatus.BLOCKED
+    assert result.model_turns == 2
     assert "Enterprise" in result.reason
 
 

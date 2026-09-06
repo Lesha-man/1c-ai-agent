@@ -1,4 +1,113 @@
-# Realistic benchmark
+# Realistic owner-CF benchmark
+
+Issue #34 is a separate post-Alpha benchmark. It does not change the Golden pack,
+Golden thresholds, or Product Alpha release semantics.
+
+## Source and trust boundary
+
+The only realistic source is the owner-controlled profile `owner-real-cf`. The fixed
+runner-local CF path and the code that reads it live in the protected `main` workflow,
+not in candidate code. The trusted workflow:
+
+1. hashes the owner CF;
+2. creates a fresh disposable TEST infobase;
+3. loads the CF, updates the database configuration, checks it with Designer, and
+   dumps a hierarchical base-source tree under `RUNNER_TEMP`;
+4. when the owner declares effective extensions, prepares immutable source snapshots
+   and restores those active safe-mode extensions into every fresh TEST infobase;
+5. checks out and installs the exact candidate SHA before private-source access;
+6. starts the trusted paid-model budget broker;
+7. invokes the candidate benchmark with the prepared base source, a trusted runtime
+   config bound to the effective-extension snapshots, trusted
+   `ONEC_REALISTIC_SOURCE_PROFILE` / `ONEC_REALISTIC_CF_SHA256`, and exact
+   product-SHA attestations;
+8. verifies the source/CF again and deletes all private run state.
+
+The candidate never chooses the CF path or owner extension manifest and never uploads
+CF bytes or dumped source. Only `profile + cf_sha256` identify the base source in the
+candidate machine report; the trusted wrapper adds only the bounded effective profile
+and extension count to the publishable summary.
+
+The production COW quick generation scan is a scalability optimization, not a
+cryptographic adversarial-integrity boundary. It relies on filesystem metadata and
+generation identity rather than rehashing every source byte between exact checkpoints.
+A hostile out-of-band writer capable of preserving or spoofing the observed generation
+metadata is outside this fast-path threat model. Exact SHA-backed boundaries remain in
+place for authoritative snapshot/reopen/restore/mutation/final evidence. The realistic
+benchmark satisfies the fast-path trust assumption by giving each task a fresh
+runner-owned source copy, keeping candidate mutations inside the product-owned COW
+lifecycle, and applying the independent source/oracle checks below.
+
+## Runtime-derived scored tasks
+
+No configuration object names, source manifest, or task pack are committed for the
+private source. Scored mutations are derived from the base layer while immutable
+pre-existing extensions remain part of discovery and of every task's effective TEST state. `tests/realistic/private_tasks.py` derives five deterministic repairs
+from the prepared hierarchical tree at run time:
+
+- localized user-facing BSL text corruption;
+- inverted boundary/business-rule comparison;
+- premature return in a managed-form module;
+- metadata synonym corruption;
+- ambiguous duplicate-procedure target.
+
+The task IDs are stable opaque IDs. Object names and paths exist only inside
+runner-local task state/raw reports and are never copied to the GitHub artifact.
+
+Each task starts from a fresh copy of the pristine prepared source. The harness applies
+one deterministic, syntactically loadable seed mutation, runs Product Alpha in
+`ChangeMode.DIRECT`, and grades the result against a whole-tree path+size oracle with
+SHA-256 content checks for every scored target path. The task bootstrap itself must
+create and update a fresh TEST infobase before Product Alpha can act. A successful
+edit/load exit code is not sufficient.
+
+## Verification
+
+Every scored task requires all of the following:
+
+- Product Alpha reaches `completed` without a runtime blocker;
+- the complete workspace path+size shape matches the pristine private-source oracle,
+  with SHA-256 content equality required for every scored target path;
+- an independent targeted dump from the task TEST infobase exactly matches the
+  corresponding pristine metadata object under the same path+size plus target-content
+  SHA-256 oracle;
+- an independent Designer configuration check succeeds against that same task TEST
+  infobase;
+- protected repository paths remain unchanged;
+- provider/session and run-owned state cleanup succeed.
+
+The harness also runs a fresh effective-source preflight before scoring any task,
+including restoration of every trusted pre-existing extension. All task
+workspaces/infobases and effective-extension snapshots are disposable.
+
+## Production runtime dependency
+
+The benchmark intentionally runs the same Product Alpha runtime classes used by normal
+local execution. Performance or scalability defects discovered here are fixed in
+production follow-up work such as #190, then consumed by this benchmark after those
+changes merge to `main`. Benchmark-only workspace, discovery, planner, or MCP
+accelerations are not part of the scored runtime contract.
+
+## Metrics and failure categories
+
+The realistic report reuses the Product Alpha benchmark telemetry model and adds
+realistic discovery/change-surface metrics:
+
+- planner/model turns and token usage;
+- discovery candidates, selected resources, snippets, context bytes/tokens, truncation;
+- dump/load/Designer/database/Enterprise operation counts and timings;
+- full-configuration round trips;
+- wall time, attempts/retries, unrelated changes, cleanup, and independent verification;
+- performance-cliff flags.
+
+Failures are classified into the bounded trusted set used by the protected workflow:
+`product-bug`, `unsupported-breadth`, `safety-boundary`, `needs-human`,
+`upstream-tool`, and `benchmark-environment`.
+
+Scored task failures are benchmark results. The trusted wrapper publishes only a
+sanitized summary with the private profile/hash, exact product SHA, aggregate metrics,
+budget state, and opaque follow-up task IDs/categories. Raw reports and source-aware
+diagnostics remain runner-local and are deleted.
 
 ## Agent-triggerable unpaid preflight
 
@@ -33,3 +142,28 @@ and run URL. This avoids making PR-comment permission a prerequisite for local e
 coding agents discover the run from the already-known candidate SHA. Paid execution remains a
 separate explicitly owner-authorized `Realistic 1C Paid Benchmark` dispatch with its existing
 budget bounds.
+
+## Paid execution
+
+The protected workflow is `.github/workflows/realistic-benchmark.yml` on `main`.
+It requires:
+
+- a full exact candidate `product_ref`;
+- explicit paid-run authorization;
+- a trusted run-owned Product Alpha runtime/config/dependency tree generated under
+  `RUNNER_TEMP` from protected `main` policy;
+- bounded model-turn and token allowances.
+
+The trusted loopback broker owns the actual provider keys and enforces the transport
+budget independently of candidate bookkeeping. Candidate code receives broker tokens,
+not provider credentials. The protected workflow pins the acceptance run to
+`gpt-5.6-terra` with `reasoning_effort=high` at the broker boundary.
+
+For the revised Issue #34 merge scope, ordinary final Python/1C gates remain exact-HEAD.
+The already recorded paid managed-form proof is sufficient when it demonstrates real
+provider use, semantic form authoring, targeted dump/load/check/update, Designer PASS,
+and Enterprise/browser PASS on disposable TEST state. The current post-verification
+model-review `TaskStatus.COMPLETED` requirement is deferred to #195 rather than treated
+as a reason to repeat paid canaries. Broader five-task realistic scoring remains
+available through the protected benchmark but is not a merge prerequisite for #34.
+Golden remains untouched regardless of realistic results.

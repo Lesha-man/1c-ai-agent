@@ -82,3 +82,20 @@ async def test_transient_reprobe_preserves_last_known_load_tool(
     after_failure = await adapter.probe_capabilities()
 
     assert after_failure.require(CapabilityName.LOAD_CHANGES).available
+
+
+@pytest.mark.asyncio
+async def test_termination_unconfirmed_reprobe_propagates_reconciliation_requirement(
+    tmp_path: Path,
+) -> None:
+    transport = _ToggleProbeFailureTransport()
+    adapter = OneCMcpTools(_settings(tmp_path, mutation=True), transport=transport)
+
+    initial = await adapter.probe_capabilities()
+    assert initial.require(CapabilityName.LOAD_CHANGES).available
+
+    transport.load_failure = TransportFailureKind.TERMINATION_UNCONFIRMED
+    with pytest.raises(McpTransportError) as captured:
+        await adapter.probe_capabilities()
+
+    assert captured.value.kind is TransportFailureKind.TERMINATION_UNCONFIRMED

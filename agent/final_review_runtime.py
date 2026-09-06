@@ -446,6 +446,35 @@ def _prepare_final_review_candidate(
     )
 
 
+def _select_review_supporting_evidence(
+    state: TaskState,
+    plan: Plan,
+) -> tuple[tuple[EvidenceRef, ...], bool]:
+    relevant = tuple(
+        item
+        for item in state.evidence
+        if any(marker in item.source.casefold() for marker in _RELEVANT_EVIDENCE_MARKERS)
+    )
+    cited_ids = set(plan.provenance_ids)
+    for resource in plan.resources:
+        cited_ids.update(resource.evidence_ids)
+    if state.plan_revisions:
+        revision = state.plan_revisions[-1]
+        if revision.plan_id == plan.plan_id and revision.revision == plan.revision:
+            cited_ids.update(revision.evidence_ids)
+
+    cited = tuple(item for item in relevant if item.evidence_id in cited_ids)
+    if len(cited) > _MAX_REVIEW_RELEVANT_EVIDENCE:
+        return cited[-_MAX_REVIEW_RELEVANT_EVIDENCE:], True
+
+    cited_evidence_ids = {item.evidence_id for item in cited}
+    supplemental = tuple(item for item in relevant if item.evidence_id not in cited_evidence_ids)
+    remaining = _MAX_REVIEW_RELEVANT_EVIDENCE - len(cited)
+    if remaining <= 0:
+        return cited, False
+    return (*cited, *supplemental[-remaining:]), False
+
+
 def build_final_review_candidate(
     state: TaskState,
     plan: Plan,
@@ -647,14 +676,10 @@ def build_final_review_candidate(
         )
     )
 
-    relevant = [
-        item
-        for item in state.evidence
-        if any(marker in item.source.casefold() for marker in _RELEVANT_EVIDENCE_MARKERS)
-    ]
-    if len(relevant) > _MAX_REVIEW_RELEVANT_EVIDENCE:
-        truncation.append("supporting-evidence-bound")
-    for index, item in enumerate(relevant[-_MAX_REVIEW_RELEVANT_EVIDENCE:], start=1):
+    relevant, cited_support_truncated = _select_review_supporting_evidence(state, plan)
+    if cited_support_truncated:
+        truncation.append("cited-supporting-evidence-bound")
+    for index, item in enumerate(relevant, start=1):
         if len(evidence) >= MAX_FINAL_REVIEW_EVIDENCE:
             truncation.append("evidence-count-bound")
             break
