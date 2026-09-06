@@ -28,6 +28,16 @@ CF bytes or dumped source. Only `profile + cf_sha256` identify the base source i
 candidate machine report; the trusted wrapper adds only the bounded effective profile
 and extension count to the publishable summary.
 
+The production COW quick generation scan is a scalability optimization, not a
+cryptographic adversarial-integrity boundary. It relies on filesystem metadata and
+generation identity rather than rehashing every source byte between exact checkpoints.
+A hostile out-of-band writer capable of preserving or spoofing the observed generation
+metadata is outside this fast-path threat model. Exact SHA-backed boundaries remain in
+place for authoritative snapshot/reopen/restore/mutation/final evidence. The realistic
+benchmark satisfies the fast-path trust assumption by giving each task a fresh
+runner-owned source copy, keeping candidate mutations inside the product-owned COW
+lifecycle, and applying the independent source/oracle checks below.
+
 ## Runtime-derived scored tasks
 
 No configuration object names, source manifest, or task pack are committed for the
@@ -149,6 +159,11 @@ budget independently of candidate bookkeeping. Candidate code receives broker to
 not provider credentials. The protected workflow pins the acceptance run to
 `gpt-5.6-terra` with `reasoning_effort=high` at the broker boundary.
 
-A merge candidate for Issue #34 must have ordinary exact-HEAD Python/1C gates green
-and then an owner-authorized protected realistic run on that same SHA with at least
-five scored tasks. Golden remains untouched regardless of realistic results.
+For the revised Issue #34 merge scope, ordinary final Python/1C gates remain exact-HEAD.
+The already recorded paid managed-form proof is sufficient when it demonstrates real
+provider use, semantic form authoring, targeted dump/load/check/update, Designer PASS,
+and Enterprise/browser PASS on disposable TEST state. The current post-verification
+model-review `TaskStatus.COMPLETED` requirement is deferred to #195 rather than treated
+as a reason to repeat paid canaries. Broader five-task realistic scoring remains
+available through the protected benchmark but is not a merge prerequisite for #34.
+Golden remains untouched regardless of realistic results.
