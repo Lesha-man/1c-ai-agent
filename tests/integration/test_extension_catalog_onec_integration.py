@@ -55,10 +55,18 @@ def _base_behavior_probe(sentinel: Path) -> str:
     path = str(sentinel).replace('"', '""')
     return f"""Процедура ПередНачаломРаботыСистемы(Отказ)
 \tЕсли ПараметрЗапуска = \"{_BEHAVIOR_TOKEN}\" Тогда
-\t\tЭлемент = Справочники.GoldenItem.СоздатьЭлемент();
-\t\tЭлемент.Наименование = \"{_BASELINE_TOKEN}\";
-\t\tЭлемент.Записать();
-\t\tРезультат = Элемент.Наименование;
+\t\tРезультат = \"{_BASELINE_TOKEN}\";
+\t\tПопытка
+\t\t\tЭлемент = Справочники.GoldenItem.СоздатьЭлемент();
+\t\t\tЭлемент.Наименование = \"{_BASELINE_TOKEN}\";
+\t\t\tЭлемент.Записать();
+\t\tИсключение
+\t\t\tЕсли СтрНайти(ОписаниеОшибки(), \"{_BEHAVIOR_TOKEN}\") > 0 Тогда
+\t\t\t\tРезультат = \"{_BEHAVIOR_TOKEN}\";
+\t\t\tИначе
+\t\t\t\tРезультат = \"unexpected-catalog-error\";
+\t\t\tКонецЕсли;
+\t\tКонецПопытки;
 \t\tЗапись = Новый ЗаписьТекста(\"{path}\", КодировкаТекста.UTF8);
 \t\tЗапись.ЗаписатьСтроку(Результат);
 \t\tЗапись.Закрыть();
@@ -148,8 +156,8 @@ async def test_catalog_object_extension_executes_without_mutating_base_source(
     workspace.bind_policy(assessment.binding.identity_sha256, MutationTarget.EXTENSION)
     path = WorkspacePath(CATALOG_MODULE.value)
     original = workspace.read_bytes(path)
-    disabled = f'Наименование = "{_EXTENSION_FIXTURE_TOKEN}";'.encode()
-    authored_token = f'Наименование = "{_BEHAVIOR_TOKEN}";'.encode()
+    disabled = f'ВызватьИсключение "{_EXTENSION_FIXTURE_TOKEN}";'.encode()
+    authored_token = f'ВызватьИсключение "{_BEHAVIOR_TOKEN}";'.encode()
     assert disabled in original
     workspace.write_bytes(path, original.replace(disabled, authored_token, 1))
     diff = workspace.diff(baseline)
@@ -237,7 +245,7 @@ async def test_catalog_object_extension_executes_without_mutating_base_source(
         dumped_module = dump_root / "Catalogs" / "GoldenItem" / "Ext" / "ObjectModule.bsl"
         dumped = dumped_module.read_text(encoding="utf-8-sig")
         assert '&После("ПередЗаписью")' in dumped
-        assert f'Наименование = "{_BEHAVIOR_TOKEN}";' in dumped
+        assert f'ВызватьИсключение "{_BEHAVIOR_TOKEN}";' in dumped
         assert _tree_digest(base_source) == base_before
     finally:
         if environment.settings.run_root.exists():
