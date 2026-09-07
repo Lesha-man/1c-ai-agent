@@ -28,16 +28,16 @@ Config schema versioning preserves existing durable behavior:
   schema `2` rather than silently reinterpreting schema `1`.
 
 The repository-certified extension-safe subset remains deliberately bounded. Code-only/source-
-edit plans may target the legacy managed application module, a managed-client common module, or a
-catalog object module only when repository-owned inspection proves the exact logical base source,
-the task-owned physical extension source, canonical base/adopted object UUID mapping, source and
-metadata hashes, and compatible module execution properties. A pre-existing extension that owns
-the same effective module path blocks automatic precedence and cannot authorize direct fallback.
-Server-only common modules, catalog/document manager modules, document object modules, form
-modules, arbitrary BSL paths, metadata/form/mixed/new-object changes, and base-dump plans remain
-explicitly unsupported. Planner/model confidence cannot expand this set. Missing certified
-extension paths may be treated as unsupported; filesystem, containment, link/reparse, corruption
-and other I/O errors fail closed and cannot authorize direct fallback.
+edit plans may target the legacy managed application module or an adopted managed-client common
+module only when repository-owned inspection proves the exact logical base source, the task-owned
+physical extension source, canonical base/adopted object UUID mapping, source and metadata hashes,
+and compatible module execution properties. A pre-existing extension that owns the same effective
+module path blocks automatic precedence and cannot authorize direct fallback. Catalog/document
+object and manager modules, form modules, server-only common modules, arbitrary BSL paths,
+metadata/form/mixed/new-object changes, and base-dump plans remain explicitly unsupported.
+Planner/model confidence cannot expand this set. Missing certified extension paths may be treated as
+unsupported; filesystem, containment, link/reparse, corruption and other I/O errors fail closed and
+cannot authorize direct fallback.
 
 Example new local config:
 
@@ -111,16 +111,18 @@ the Designer process starts is treated as unknown mutation state and requires TE
 
 The runtime does not automatically switch an attached extension out of 1C safe mode.
 Repository-owned eligibility therefore selects only module classes covered by exact safe-mode
-behavioral acceptance: managed application, managed-client common-module interception, and catalog
-object-module interception. Broader server-side, manager, document, or form support requires a
-separate trusted attachment/security policy rather than silently weakening the safe default.
+behavioral acceptance: managed application and managed-client common-module interception. Catalog
+object-module experiments successfully loaded, checked, and updated the extension but did not
+produce the required Enterprise behavior under the repository fixture, so catalog object modules
+remain fail-closed rather than being certified from Designer success alone. Broader server-side,
+manager, document, catalog-object, or form support requires separate trusted behavioral acceptance
+rather than silently weakening the safe default.
 
-The real-1C acceptance paths use fresh disposable TEST infobases and negative controls. The common-
-module scenario proves that Enterprise resolves the authored interception result. The catalog
-scenario creates and writes a real catalog object, proves the authored `ПередЗаписью` interception
-changes effective behavior, dumps the loaded extension back from Designer, and verifies the base
-source tree remains byte-for-byte unchanged. A successful Designer load/check/update or source dump
-alone is not treated as proof of the behavior change.
+The real-1C acceptance path uses a fresh disposable TEST infobase and a negative control. The
+managed-client common-module scenario proves that Enterprise resolves the authored interception
+result, dumps the loaded extension back from Designer, and verifies the base source tree remains
+byte-for-byte unchanged. A successful Designer load/check/update or source dump alone is not treated
+as proof of the behavior change.
 
 This does not disable endpoint protection, kill unrelated 1C processes, or turn a successful file
 write/load exit code into completion without authoritative verification evidence.

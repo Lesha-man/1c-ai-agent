@@ -12,18 +12,13 @@ from integrations.extension_module_policy import (
 )
 from tools.onec import SourcePath
 
-ROOT = Path(__file__).resolve().parents[1]
-_BASE_FIXTURE = ROOT / "fixtures" / "onec" / "TestConfiguration"
-_EXTENSION_FIXTURE = ROOT / "fixtures" / "onec" / "TestExtension"
 _COMMON = SourcePath("CommonModules/ClientPatch/Ext/Module.bsl")
 _CATALOG = SourcePath("Catalogs/GoldenItem/Ext/ObjectModule.bsl")
 _MANAGER = SourcePath("Catalogs/GoldenItem/Ext/ManagerModule.bsl")
+_FORM = SourcePath("Documents/Order/Forms/Main/Ext/Form/Module.bsl")
 _BASE_COMMON_UUID = "11111111-1111-4111-8111-111111111111"
 _EXTENSION_COMMON_UUID = "22222222-2222-4222-8222-222222222222"
-_BASE_CATALOG_UUID = "33333333-3333-4333-8333-333333333333"
-_EXTENSION_CATALOG_UUID = "44444444-4444-4444-8444-444444444444"
-_REPOSITORY_BASE_CATALOG_UUID = "e0a8301f-9eb6-4f2c-83a4-2661aac85e69"
-_REPOSITORY_EXTENSION_CATALOG_UUID = "f3d86d30-f077-4d8c-9dcb-6e431a25bfe1"
+_OTHER_UUID = "33333333-3333-4333-8333-333333333333"
 
 
 def _metadata_xml(
@@ -115,67 +110,38 @@ def _common_sources(
     return base, extension
 
 
-def _catalog_sources(tmp_path: Path) -> tuple[Path, Path]:
-    base = tmp_path / "base"
-    extension = tmp_path / "extension"
-    base.mkdir(parents=True)
-    extension.mkdir(parents=True)
-    _write(
-        base,
-        "Catalogs/GoldenItem.xml",
-        _metadata_xml("Catalog", "GoldenItem", _BASE_CATALOG_UUID),
-    )
-    _write(
-        extension,
-        "Catalogs/GoldenItem.xml",
-        _metadata_xml(
-            "Catalog",
-            "GoldenItem",
-            _EXTENSION_CATALOG_UUID,
-            adopted_from=_BASE_CATALOG_UUID,
-        ),
-    )
-    _write(base, _CATALOG.value, "Процедура ПередЗаписью(Отказ)\nКонецПроцедуры\n")
-    _write(
-        extension,
-        _CATALOG.value,
-        '&После("ПередЗаписью")\nПроцедура ПатчПередЗаписью(Отказ)\nКонецПроцедуры\n',
-    )
-    return base, extension
-
-
-def test_repository_catalog_fixture_has_typed_adopted_binding() -> None:
-    assessment = assess_extension_module(_BASE_FIXTURE, _EXTENSION_FIXTURE, _CATALOG)
-
-    assert assessment.supported
-    assert assessment.binding is not None
-    assert assessment.binding.module_class is ExtensionModuleClass.CATALOG_OBJECT
-    assert assessment.binding.base_object_uuid == _REPOSITORY_BASE_CATALOG_UUID
-    assert assessment.binding.extension_object_uuid == _REPOSITORY_EXTENSION_CATALOG_UUID
-    assert assessment.binding.logical_source == _CATALOG
-    assert assessment.binding.physical_source == _CATALOG
-
-
-def test_binding_rejects_unsupported_or_mismatched_source_shape() -> None:
+def test_binding_rejects_uncertified_or_mismatched_source_shape() -> None:
     with pytest.raises(ValueError, match="repository-certified source shape"):
         ExtensionModuleBinding(
-            SourcePath("Catalogs/GoldenItem/Ext/ManagerModule.bsl"),
-            SourcePath("Catalogs/GoldenItem/Ext/ManagerModule.bsl"),
+            _CATALOG,
+            _CATALOG,
+            ExtensionModuleClass.CATALOG_OBJECT,
+            "a" * 64,
+            "b" * 64,
+            "c" * 64,
+            "d" * 64,
+            _BASE_COMMON_UUID,
+            _EXTENSION_COMMON_UUID,
+        )
+    with pytest.raises(ValueError, match="repository-certified source shape"):
+        ExtensionModuleBinding(
+            _MANAGER,
+            _MANAGER,
             ExtensionModuleClass.CATALOG_MANAGER,
             "a" * 64,
             "b" * 64,
         )
     with pytest.raises(ValueError, match="repository-certified source shape"):
         ExtensionModuleBinding(
-            SourcePath("Catalogs/GoldenItem/Ext/ObjectModule.bsl"),
-            SourcePath("Catalogs/GoldenItem/Ext/ObjectModule.bsl"),
+            _CATALOG,
+            _CATALOG,
             ExtensionModuleClass.COMMON_MODULE,
             "a" * 64,
             "b" * 64,
             "c" * 64,
             "d" * 64,
-            _BASE_CATALOG_UUID,
-            _EXTENSION_CATALOG_UUID,
+            _BASE_COMMON_UUID,
+            _EXTENSION_COMMON_UUID,
         )
 
 
@@ -198,52 +164,43 @@ def test_common_module_binding_uses_adopted_identity_and_managed_client_evidence
     assert binding.identity_sha256 == binding.to_dict()["identity_sha256"]
 
 
-def test_catalog_object_module_binding_is_not_a_path_only_allowlist(tmp_path: Path) -> None:
-    base, extension = _catalog_sources(tmp_path)
-
-    assessment = assess_extension_module(base, extension, _CATALOG)
-
-    assert assessment.supported
-    assert assessment.binding is not None
-    assert assessment.binding.module_class is ExtensionModuleClass.CATALOG_OBJECT
-    assert assessment.binding.base_object_uuid == _BASE_CATALOG_UUID
-    assert assessment.binding.extension_object_uuid == _EXTENSION_CATALOG_UUID
-
-
-def test_adopted_uuid_mismatch_blocks_catalog_module(tmp_path: Path) -> None:
-    base, extension = _catalog_sources(tmp_path)
+def test_adopted_uuid_mismatch_blocks_common_module(tmp_path: Path) -> None:
+    base, extension = _common_sources(tmp_path)
     _write(
         extension,
-        "Catalogs/GoldenItem.xml",
+        "CommonModules/ClientPatch.xml",
         _metadata_xml(
-            "Catalog",
-            "GoldenItem",
-            _EXTENSION_CATALOG_UUID,
-            adopted_from=_BASE_COMMON_UUID,
+            "CommonModule",
+            "ClientPatch",
+            _EXTENSION_COMMON_UUID,
+            adopted_from=_OTHER_UUID,
+            client_managed_application=True,
         ),
     )
 
-    assessment = assess_extension_module(base, extension, _CATALOG)
+    assessment = assess_extension_module(base, extension, _COMMON)
 
     assert not assessment.supported
     assert assessment.binding is None
     assert "ExtendedConfigurationObject" in assessment.reason
+    assert not assessment.direct_fallback_safe
 
 
 def test_noncanonical_metadata_uuid_fails_closed(tmp_path: Path) -> None:
-    base, extension = _catalog_sources(tmp_path)
+    base, extension = _common_sources(tmp_path)
     _write(
         extension,
-        "Catalogs/GoldenItem.xml",
+        "CommonModules/ClientPatch.xml",
         _metadata_xml(
-            "Catalog",
-            "GoldenItem",
+            "CommonModule",
+            "ClientPatch",
             "not-a-uuid",
-            adopted_from=_BASE_CATALOG_UUID,
+            adopted_from=_BASE_COMMON_UUID,
+            client_managed_application=True,
         ),
     )
 
-    assessment = assess_extension_module(base, extension, _CATALOG)
+    assessment = assess_extension_module(base, extension, _COMMON)
 
     assert not assessment.supported
     assert assessment.binding is None
@@ -302,33 +259,33 @@ def test_incompatible_common_module_execution_properties_block_certification(
     assert "incompatible" in assessment.reason
 
 
-def test_manager_and_arbitrary_bsl_paths_remain_explicitly_unsupported(
+def test_catalog_form_manager_and_arbitrary_paths_remain_explicitly_unsupported(
     tmp_path: Path,
 ) -> None:
-    base, extension = _catalog_sources(tmp_path)
-    _write(base, _MANAGER.value, "// base\n")
-    _write(extension, _MANAGER.value, "// extension\n")
-
-    manager = assess_extension_module(base, extension, _MANAGER)
+    catalog = assess_extension_module(tmp_path / "base", tmp_path / "ext", _CATALOG)
+    manager = assess_extension_module(tmp_path / "base", tmp_path / "ext", _MANAGER)
+    form = assess_extension_module(tmp_path / "base", tmp_path / "ext", _FORM)
     arbitrary = assess_extension_module(
-        base,
-        extension,
+        tmp_path / "base",
+        tmp_path / "ext",
         SourcePath("Catalogs/GoldenItem/Ext/Unexpected.bsl"),
     )
 
-    assert not manager.supported
-    assert "recognized but not repository-certified" in manager.reason
+    for assessment in (catalog, manager, form):
+        assert not assessment.supported
+        assert assessment.binding is None
+        assert "recognized but not repository-certified" in assessment.reason
     assert not arbitrary.supported
     assert "not a supported extension module shape" in arbitrary.reason
 
 
-def test_preexisting_extension_same_module_path_blocks_automatic_precedence(
+def test_preexisting_extension_same_common_module_blocks_automatic_precedence(
     tmp_path: Path,
 ) -> None:
-    base, extension = _catalog_sources(tmp_path / "task")
+    base, extension = _common_sources(tmp_path / "task")
     existing_root = tmp_path / "existing"
     existing_root.mkdir()
-    _write(existing_root, _CATALOG.value, "// existing override\n")
+    _write(existing_root, _COMMON.value, "// existing override\n")
     existing = ExistingExtensionInput(
         "CustomerPatch",
         existing_root,
@@ -339,12 +296,13 @@ def test_preexisting_extension_same_module_path_blocks_automatic_precedence(
     assessment = assess_extension_module(
         base,
         extension,
-        _CATALOG,
+        _COMMON,
         preexisting_extensions=(existing,),
     )
 
     assert not assessment.supported
     assert assessment.binding is None
+    assert not assessment.direct_fallback_safe
     assert "CustomerPatch" in assessment.reason
     assert "automatic precedence is not certified" in assessment.reason
 
@@ -352,9 +310,6 @@ def test_preexisting_extension_same_module_path_blocks_automatic_precedence(
 def test_preexisting_conflict_blocks_fallback_for_unsupported_module_class(
     tmp_path: Path,
 ) -> None:
-    base, extension = _catalog_sources(tmp_path / "task")
-    _write(base, _MANAGER.value, "// base manager\n")
-    _write(extension, _MANAGER.value, "// task extension manager\n")
     existing_root = tmp_path / "existing"
     existing_root.mkdir()
     _write(existing_root, _MANAGER.value, "// customer manager override\n")
@@ -366,8 +321,8 @@ def test_preexisting_conflict_blocks_fallback_for_unsupported_module_class(
     )
 
     assessment = assess_extension_module(
-        base,
-        extension,
+        tmp_path / "base",
+        tmp_path / "extension",
         _MANAGER,
         preexisting_extensions=(existing,),
     )
@@ -382,12 +337,12 @@ def test_preexisting_conflict_blocks_fallback_for_unsupported_module_class(
 def test_binding_identity_ignores_mutable_extension_bsl_but_not_mapping(
     tmp_path: Path,
 ) -> None:
-    base, extension = _catalog_sources(tmp_path)
-    first = assess_extension_module(base, extension, _CATALOG)
+    base, extension = _common_sources(tmp_path)
+    first = assess_extension_module(base, extension, _COMMON)
     assert first.binding is not None
-    _write(extension, _CATALOG.value, "// authored replacement\n")
+    _write(extension, _COMMON.value, "// authored replacement\n")
 
-    second = assess_extension_module(base, extension, _CATALOG)
+    second = assess_extension_module(base, extension, _COMMON)
 
     assert second.binding is not None
     assert first.binding.extension_module_sha256 != second.binding.extension_module_sha256

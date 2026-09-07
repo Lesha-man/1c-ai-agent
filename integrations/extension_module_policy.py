@@ -71,17 +71,13 @@ class ExtensionModuleBinding:
         supported_classes = {
             ExtensionModuleClass.MANAGED_APPLICATION,
             ExtensionModuleClass.COMMON_MODULE,
-            ExtensionModuleClass.CATALOG_OBJECT,
         }
         classified, _ = _classify(self.logical_source)
         if self.module_class not in supported_classes or classified is not self.module_class:
             raise ValueError(
                 "extension binding module class must match a repository-certified source shape"
             )
-        if self.module_class in {
-            ExtensionModuleClass.COMMON_MODULE,
-            ExtensionModuleClass.CATALOG_OBJECT,
-        }:
+        if self.module_class is ExtensionModuleClass.COMMON_MODULE:
             required = (
                 self.base_metadata_sha256,
                 self.extension_metadata_sha256,
@@ -168,6 +164,7 @@ def assess_extension_module(
             f"source {logical_source.value} is not a supported extension module shape"
         )
     if module_class in {
+        ExtensionModuleClass.CATALOG_OBJECT,
         ExtensionModuleClass.CATALOG_MANAGER,
         ExtensionModuleClass.DOCUMENT_OBJECT,
         ExtensionModuleClass.DOCUMENT_MANAGER,
