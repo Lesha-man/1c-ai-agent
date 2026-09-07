@@ -10,10 +10,10 @@ import pytest
 from agent.change_policy import MutationTarget
 from integrations.disposable_onec import DisposableOneCEnvironment, DisposableOneCSettings
 from integrations.extension_module_policy import ExtensionModuleClass, assess_extension_module
+from integrations.extension_scoped_workspace import ExtensionScopedRuntimeWorkspace
 from integrations.onec_cli import resolve_onec_executable
 from integrations.onec_cli.process import AsyncOwnedProcessRunner, ProcessOutcome, ProcessRequest
 from integrations.onec_extension import OneCExtensionAdapter, OneCExtensionSettings
-from integrations.scoped_workspace import ScopedRuntimeWorkspace
 from tools.onec import OperationControls, OperationScope, OperationStatus, SourcePath
 from tools.workspace import WorkspacePath
 
@@ -138,7 +138,7 @@ async def test_catalog_object_extension_executes_without_mutating_base_source(
     assert assessment.binding.module_class is ExtensionModuleClass.CATALOG_OBJECT
 
     base_before = _tree_digest(base_source)
-    workspace = ScopedRuntimeWorkspace(
+    workspace = ExtensionScopedRuntimeWorkspace(
         base_source,
         extension_source,
         base_state_root=tmp_path / "base-state",
