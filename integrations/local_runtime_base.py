@@ -10,6 +10,7 @@ from pathlib import Path
 
 from agent._planner_types import Plan
 from agent.authoring import InitialEditAuthor
+from agent.change_policy import ChangeMode, MutationTarget
 from agent.discovery import (
     DiscoveryEngine,
     DiscoveryExternalContext,
@@ -40,12 +41,21 @@ from agent.state import (
 from tools.onec import OperationControls
 from tools.workspace import Workspace
 
+from ._initial_baseline import InitialBaselineCancelled, capture_initial_baseline
 from .cc_1c_skills import PINNED_REVISION as SKILLS_REVISION
 from .cc_1c_skills import UPSTREAM_REPOSITORY as SKILLS_REPOSITORY
 from .cc_1c_skills import SkillCatalog
 from .cc_1c_skills.forms import PinnedFormEditor
 from .cc_1c_skills.metadata import PinnedMetadataEditor
-from .disposable_onec import DisposableOneCEnvironment, DisposableOneCSettings
+from .cc_1c_skills.support_policy import SupportedMetadataPolicyRunner
+from .cow_initial_baseline import capture_cow_initial_baseline
+from .cow_runtime_tools import CopyOnWriteProductOneCTools
+from .cow_workspace import CopyOnWriteFilesystemWorkspace
+from .disposable_onec import (
+    DisposableOneCEnvironment,
+    DisposableOneCError,
+    DisposableOneCSettings,
+)
 from .effective_configuration import (
     EffectiveConfigurationError,
     ExistingExtensionInput,
@@ -89,6 +99,7 @@ class LocalRuntimeError(RuntimeError):
 class _EnvironmentBindings:
     mcp: EffectiveSourceTools
     cli: OneCCliAdapter
+    invalidate_source_search: Callable[[], None]
 
 
 class _LocalRecovery(InterruptedRunRecovery):
@@ -113,6 +124,9 @@ class _LocalRecovery(InterruptedRunRecovery):
     @property
     def mcp(self) -> EffectiveSourceTools:
         return self._bindings.mcp
+
+    def invalidate_source_search(self) -> None:
+        self._bindings.invalidate_source_search()
 
     async def recover_disposable_environment(
         self,
@@ -310,6 +324,12 @@ class LocalRuntimeSession:
         return result
 
     def finalize(self, result: RuntimeRunResult) -> LocalSessionFinalization:
+        try:
+            self.environment.validate_immutable_sources()
+        except DisposableOneCError as exc:
+            raise LocalRuntimeError(
+                "effective extension source validation failed before final report"
+            ) from exc
         manifest = self.store.load_manifest()
         diff = self.workspace.diff(manifest.baseline)
         report = build_final_report(
@@ -370,7 +390,7 @@ def create_new_local_session(
         path.exists() for path in (paths.task_dir, paths.workspace_state_root, paths.onec_run_root)
     ):
         raise LocalRuntimeError("new task paths already exist; refusing to overwrite runtime state")
-    workspace = ResumableFilesystemWorkspace(
+    workspace = CopyOnWriteFilesystemWorkspace(
         config.workspace_root,
         state_root=paths.workspace_state_root,
     )
@@ -412,7 +432,7 @@ def resume_local_session(config: LocalRuntimeConfig, task_dir: Path) -> LocalRun
     if supplied != paths.task_dir or not _is_real_directory(supplied):
         raise LocalRuntimeError("resume task path does not match configured task-root identity")
     manifest = store.load_manifest()
-    workspace = ResumableFilesystemWorkspace.reopen(
+    workspace = CopyOnWriteFilesystemWorkspace.reopen(
         config.workspace_root,
         state_root=paths.workspace_state_root,
         workspace_id=manifest.workspace_id,
@@ -482,17 +502,39 @@ def _build_effective_session(
     executable, reason = resolve_onec_executable(config.onec_executable)
     if executable is None:
         raise LocalRuntimeError(reason or "1C executable is not configured")
+    if not initialized:
+        try:
+            if isinstance(workspace, CopyOnWriteFilesystemWorkspace):
+                capture_cow_initial_baseline(workspace, config.runtime_controls.operation)
+            else:
+                capture_initial_baseline(workspace, config.runtime_controls.operation)
+        except InitialBaselineCancelled as exc:
+            raise LocalRuntimeError(f"initial workspace baseline {exc}") from exc
     catalog = SkillCatalog(config.skills_root)
     skill_context = _selected_skill_context(catalog, goal)
     metadata = PinnedMetadataEditor(
         workspace.root,
         config.skills_root,
-        AsyncOwnedProcessRunner(),
+        SupportedMetadataPolicyRunner(
+            AsyncOwnedProcessRunner(),
+            workspace.root,
+            allow_supported_direct_edit=lambda: _metadata_supported_direct_edit_allowed(
+                config,
+                workspace,
+            ),
+        ),
     )
     forms = PinnedFormEditor(
         workspace.root,
         config.skills_root,
-        AsyncOwnedProcessRunner(),
+        SupportedMetadataPolicyRunner(
+            AsyncOwnedProcessRunner(),
+            workspace.root,
+            allow_supported_direct_edit=lambda: _metadata_supported_direct_edit_allowed(
+                config,
+                workspace,
+            ),
+        ),
     )
     environment = DisposableOneCEnvironment(
         DisposableOneCSettings(
@@ -501,7 +543,8 @@ def _build_effective_session(
             paths.onec_run_root,
             paths.evidence_root / "bootstrap",
             effective_extensions,
-        )
+        ),
+        validated_extension_identity=True,
     )
     bindings = _build_onec_bindings(config, paths, workspace, environment)
     enterprise_evidence = paths.evidence_root / "enterprise"
@@ -521,11 +564,20 @@ def _build_effective_session(
         evidence_root=enterprise_evidence,
         scenario_resolver=resolve_managed_form_scenario,
     )
-    tools = ProductOneCTools(
-        mcp=bindings.mcp,
-        cli=bindings.cli,
-        workspace=workspace,
-        enterprise=enterprise,
+    tools = (
+        CopyOnWriteProductOneCTools(
+            mcp=bindings.mcp,
+            cli=bindings.cli,
+            workspace=workspace,
+            enterprise=enterprise,
+        )
+        if isinstance(workspace, CopyOnWriteFilesystemWorkspace)
+        else ProductOneCTools(
+            mcp=bindings.mcp,
+            cli=bindings.cli,
+            workspace=workspace,
+            enterprise=enterprise,
+        )
     )
     model = create_runtime_model(
         config.provider,
@@ -551,6 +603,7 @@ def _build_effective_session(
             metadata_tools=metadata,
             form_tools=forms,
             disposable_fixture_reconciler=recovery,
+            source_search_invalidator=recovery.invalidate_source_search,
         ),
         workspace,
         _effective_runtime_identity(config, executable),
@@ -672,6 +725,7 @@ def _build_onec_bindings(
         extensions=environment.settings.preexisting_extensions,
         base_origin=config.source_origin,
         base_revision=config.source_revision,
+        validated_extension_identity=True,
     )
     cli = OneCCliAdapter(
         OneCCliSettings(
@@ -684,7 +738,7 @@ def _build_onec_bindings(
             ),
         )
     )
-    return _EnvironmentBindings(mcp, cli)
+    return _EnvironmentBindings(mcp, cli, base_mcp.invalidate_source_search)
 
 
 def _cleanup_created_environment(environment: DisposableOneCEnvironment) -> str | None:
@@ -709,6 +763,15 @@ def _unresolved_unknown_mutations(state: TaskState) -> tuple[tuple[str, str], ..
         if outcome.mutation_state is MutationState.UNKNOWN
         and (attempt.attempt_id, outcome.operation_id) not in resolved
     )
+
+
+def _metadata_supported_direct_edit_allowed(
+    config: LocalRuntimeConfig,
+    workspace: ResumableFilesystemWorkspace,
+) -> bool:
+    if config.change_mode is ChangeMode.DIRECT:
+        return True
+    return getattr(workspace, "mutation_target", None) is MutationTarget.BASE_CONFIGURATION
 
 
 def _selected_skill_context(

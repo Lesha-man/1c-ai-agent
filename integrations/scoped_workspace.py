@@ -206,26 +206,6 @@ class ScopedRuntimeWorkspace:
     def read_bytes(self, path: WorkspacePath) -> bytes:
         return self._selected().read_bytes(path)
 
-    def read_logical_bytes(self, path: WorkspacePath) -> bytes | None:
-        """Read immutable logical-base context without changing the selected mutation scope."""
-
-        try:
-            return self._base.read_bytes(path)
-        except WorkspaceError as exc:
-            if exc.kind is WorkspaceErrorKind.INVALID_PATH and exc.path == path:
-                candidate = self._base.root.joinpath(*path.parts)
-                try:
-                    candidate.lstat()
-                except FileNotFoundError:
-                    return None
-                except OSError as cause:
-                    raise WorkspaceError(
-                        WorkspaceErrorKind.READ_FAILED,
-                        f"failed to confirm logical base source availability: {path}",
-                        path=path,
-                    ) from cause
-            raise
-
     def write_bytes(self, path: WorkspacePath, content: bytes) -> None:
         self._selected().write_bytes(path, content)
 
@@ -239,6 +219,22 @@ class ScopedRuntimeWorkspace:
         context_lines: int = 3,
         max_patch_chars: int = 200_000,
     ) -> WorkspaceDiff:
+        diff, _ = self.diff_with_scope_summary(
+            snapshot,
+            context_lines=context_lines,
+            max_patch_chars=max_patch_chars,
+        )
+        return diff
+
+    def diff_with_scope_summary(
+        self,
+        snapshot: WorkspaceSnapshot,
+        *,
+        context_lines: int = 3,
+        max_patch_chars: int = 200_000,
+    ) -> tuple[WorkspaceDiff, dict[str, object]]:
+        """Compute one exact scoped diff and its structural report provenance together."""
+
         base_snapshot, extension_snapshot, _ = _split_snapshot(
             snapshot,
             self._base.workspace_id,
@@ -263,21 +259,10 @@ class ScopedRuntimeWorkspace:
         truncated = base.truncated or extension.truncated or len(patch) > max_patch_chars
         if len(patch) > max_patch_chars:
             patch = patch[:max_patch_chars]
-        return WorkspaceDiff(snapshot.snapshot_id, stats, patch, truncated)
-
-    def diff_scope_summary(self, snapshot: WorkspaceSnapshot) -> dict[str, object]:
-        """Report scope provenance structurally, never by parsing namespaced path strings."""
-
-        base_snapshot, extension_snapshot, _ = _split_snapshot(
-            snapshot,
-            self._base.workspace_id,
-            self._extension.workspace_id,
-        )
-        base = self._base.diff(base_snapshot, max_patch_chars=1)
-        extension = self._extension.diff(extension_snapshot, max_patch_chars=1)
+        diff = WorkspaceDiff(snapshot.snapshot_id, stats, patch, truncated)
         base_paths = [item.path.value for item in base.stats]
         extension_paths = [f"{_EXTENSION_PREFIX}/{item.path.value}" for item in extension.stats]
-        return {
+        scopes: dict[str, object] = {
             MutationTarget.BASE_CONFIGURATION.value: {
                 "changed_files": len(base_paths),
                 "paths": base_paths,
@@ -287,6 +272,13 @@ class ScopedRuntimeWorkspace:
                 "paths": extension_paths,
             },
         }
+        return diff, scopes
+
+    def diff_scope_summary(self, snapshot: WorkspaceSnapshot) -> dict[str, object]:
+        """Report scope provenance structurally, never by parsing namespaced path strings."""
+
+        _, scopes = self.diff_with_scope_summary(snapshot, max_patch_chars=1)
+        return scopes
 
     def rollback_attempt(self, snapshot: WorkspaceSnapshot) -> None:
         base_snapshot, extension_snapshot, _ = _split_snapshot(

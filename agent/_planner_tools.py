@@ -100,9 +100,11 @@ async def execute_follow_up(
             refs.update(item.source_path.value for item in inspection.modules)
         cancelled = inspection_result.status is OperationStatus.CANCELLED
 
+    evidence_id = f"followup-{call.call_id}"
+    payload["evidence_id"] = evidence_id
     bounded = _bounded_payload(payload, max_chars=max_chars)
     evidence = FollowUpEvidence(
-        segment_id=f"followup-{call.call_id}",
+        segment_id=evidence_id,
         content=bounded,
         provenance=provenance,
         resource_refs=tuple(sorted(refs)),
@@ -241,14 +243,18 @@ def _bounded_payload(payload: dict[str, object], *, max_chars: int) -> str:
     if len(content) <= max_chars:
         return content
     digest = hashlib.sha256(content.encode("utf-8")).hexdigest()
+    evidence_id = payload.get("evidence_id")
     prefix_chars = max_chars
     while prefix_chars >= 0:
+        bounded_payload: dict[str, object] = {
+            "context_truncated": True,
+            "full_payload_sha256": digest,
+            "payload_prefix": content[:prefix_chars],
+        }
+        if isinstance(evidence_id, str):
+            bounded_payload["evidence_id"] = evidence_id
         bounded = json.dumps(
-            {
-                "context_truncated": True,
-                "full_payload_sha256": digest,
-                "payload_prefix": content[:prefix_chars],
-            },
+            bounded_payload,
             ensure_ascii=False,
             sort_keys=True,
             separators=(",", ":"),

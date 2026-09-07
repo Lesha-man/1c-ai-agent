@@ -5,10 +5,17 @@ import hashlib
 import json
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
+from typing import Protocol, runtime_checkable
 
 from tools.model import ModelControls, ModelGateway
 from tools.onec import DEFAULT_CONTROLS, OperationControls
-from tools.workspace import Workspace, WorkspaceError, WorkspacePath
+from tools.workspace import (
+    Workspace,
+    WorkspaceDiff,
+    WorkspaceError,
+    WorkspacePath,
+    WorkspaceSnapshot,
+)
 
 from ._planner_types import Plan
 from .final_review import (
@@ -51,6 +58,19 @@ _REVIEW_DECISION_SOURCE = "agent.final-review.decision"
 _REVIEW_FINDING_SOURCE = "agent.final-review.finding"
 _REVIEW_CONTEXT_SOURCE = "agent.final-review.context"
 _RELEVANT_EVIDENCE_MARKERS = ("discovery", "documentation", "metadata", "skill")
+
+
+@runtime_checkable
+class _ObservedReviewWorkspace(Protocol):
+    def diff_with_current_snapshot(
+        self,
+        snapshot: WorkspaceSnapshot,
+        *,
+        context_lines: int = 3,
+        max_patch_chars: int = 200_000,
+    ) -> tuple[WorkspaceDiff, WorkspaceSnapshot]: ...
+
+    def quick_snapshot_matches(self, snapshot: WorkspaceSnapshot) -> bool | None: ...
 
 
 @dataclass(frozen=True, slots=True)
@@ -224,7 +244,7 @@ class FinalReviewGate:
             )
 
         try:
-            candidate = build_final_review_candidate(
+            candidate, observed_snapshot = _prepare_final_review_candidate(
                 state,
                 plan,
                 report,
@@ -246,46 +266,91 @@ class FinalReviewGate:
             controls=_model_controls(controls),
         )
 
-        try:
-            refreshed = build_final_review_candidate(
-                state,
-                plan,
-                report,
-                self._workspace,
-                mutation_target=self._mutation_target,
-            )
-        except (FinalReviewError, WorkspaceError, ValueError) as exc:
-            reason = f"final review candidate changed while review was running: {str(exc)[:1000]}"
-            stale = _blocked_result(candidate, reason)
-            recorded = record_final_review(
-                state,
-                stale,
-                round_number=round_number,
-                now=now,
-            )
-            blocked = _context_blocked_report(recorded.state, reason, now=now)
-            return FinalReviewGateResult(
-                blocked,
-                stale,
-                invocation.model_turn_consumed,
-            )
-        if refreshed.fingerprint != candidate.fingerprint:
+        refreshed: FinalReviewCandidate | None = None
+        if observed_snapshot is not None and isinstance(self._workspace, _ObservedReviewWorkspace):
+            try:
+                still_current = self._workspace.quick_snapshot_matches(observed_snapshot)
+            except (WorkspaceError, ValueError) as exc:
+                reason = (
+                    f"final review candidate changed while review was running: {str(exc)[:1000]}"
+                )
+                return _stale_review_gate_result(
+                    state,
+                    candidate,
+                    reason,
+                    round_number=round_number,
+                    now=now,
+                    model_turn_consumed=invocation.model_turn_consumed,
+                )
+            if still_current is False:
+                reason = (
+                    "final review candidate changed while review was running; "
+                    "the stale review decision cannot authorize completion or repair"
+                )
+                return _stale_review_gate_result(
+                    state,
+                    candidate,
+                    reason,
+                    round_number=round_number,
+                    now=now,
+                    model_turn_consumed=invocation.model_turn_consumed,
+                )
+            if still_current is None:
+                try:
+                    refreshed = build_final_review_candidate(
+                        state,
+                        plan,
+                        report,
+                        self._workspace,
+                        mutation_target=self._mutation_target,
+                    )
+                except (FinalReviewError, WorkspaceError, ValueError) as exc:
+                    reason = (
+                        "final review candidate changed while review was running: "
+                        f"{str(exc)[:1000]}"
+                    )
+                    return _stale_review_gate_result(
+                        state,
+                        candidate,
+                        reason,
+                        round_number=round_number,
+                        now=now,
+                        model_turn_consumed=invocation.model_turn_consumed,
+                    )
+        else:
+            try:
+                refreshed = build_final_review_candidate(
+                    state,
+                    plan,
+                    report,
+                    self._workspace,
+                    mutation_target=self._mutation_target,
+                )
+            except (FinalReviewError, WorkspaceError, ValueError) as exc:
+                reason = (
+                    f"final review candidate changed while review was running: {str(exc)[:1000]}"
+                )
+                return _stale_review_gate_result(
+                    state,
+                    candidate,
+                    reason,
+                    round_number=round_number,
+                    now=now,
+                    model_turn_consumed=invocation.model_turn_consumed,
+                )
+
+        if refreshed is not None and refreshed.fingerprint != candidate.fingerprint:
             reason = (
                 "final review candidate changed while review was running; "
                 "the stale review decision cannot authorize completion or repair"
             )
-            stale = _blocked_result(candidate, reason)
-            recorded = record_final_review(
+            return _stale_review_gate_result(
                 state,
-                stale,
+                candidate,
+                reason,
                 round_number=round_number,
                 now=now,
-            )
-            blocked = _context_blocked_report(recorded.state, reason, now=now)
-            return FinalReviewGateResult(
-                blocked,
-                stale,
-                invocation.model_turn_consumed,
+                model_turn_consumed=invocation.model_turn_consumed,
             )
 
         recorded = record_final_review(
@@ -331,6 +396,85 @@ class FinalReviewGate:
         )
 
 
+def _prepare_final_review_candidate(
+    state: TaskState,
+    plan: Plan,
+    report: VerificationReport,
+    workspace: Workspace,
+    *,
+    mutation_target: str,
+) -> tuple[FinalReviewCandidate, WorkspaceSnapshot | None]:
+    if not isinstance(workspace, _ObservedReviewWorkspace):
+        return (
+            build_final_review_candidate(
+                state,
+                plan,
+                report,
+                workspace,
+                mutation_target=mutation_target,
+            ),
+            None,
+        )
+
+    baseline = workspace.create_task_baseline()
+    task_diff, current_snapshot = workspace.diff_with_current_snapshot(
+        baseline,
+        max_patch_chars=_MAX_WORKSPACE_PATCH_CHARS,
+    )
+    candidate = build_final_review_candidate(
+        state,
+        plan,
+        report,
+        workspace,
+        mutation_target=mutation_target,
+        task_diff=task_diff,
+    )
+    if workspace.quick_snapshot_matches(current_snapshot) is True:
+        return candidate, current_snapshot
+
+    # Observation was unavailable or the source moved while candidate context was built.
+    # Re-enter the legacy exact path rather than authorizing a metadata-only shortcut.
+    return (
+        build_final_review_candidate(
+            state,
+            plan,
+            report,
+            workspace,
+            mutation_target=mutation_target,
+        ),
+        None,
+    )
+
+
+def _select_review_supporting_evidence(
+    state: TaskState,
+    plan: Plan,
+) -> tuple[tuple[EvidenceRef, ...], bool]:
+    relevant = tuple(
+        item
+        for item in state.evidence
+        if any(marker in item.source.casefold() for marker in _RELEVANT_EVIDENCE_MARKERS)
+    )
+    cited_ids = set(plan.provenance_ids)
+    for resource in plan.resources:
+        cited_ids.update(resource.evidence_ids)
+    if state.plan_revisions:
+        revision = state.plan_revisions[-1]
+        if revision.plan_id == plan.plan_id and revision.revision == plan.revision:
+            cited_ids.update(revision.evidence_ids)
+
+    cited = tuple(item for item in relevant if item.evidence_id in cited_ids)
+    if len(cited) > _MAX_REVIEW_RELEVANT_EVIDENCE:
+        return cited[-_MAX_REVIEW_RELEVANT_EVIDENCE:], True
+
+    cited_evidence_ids = {item.evidence_id for item in cited}
+    supplemental = tuple(item for item in relevant if item.evidence_id not in cited_evidence_ids)
+    remaining = _MAX_REVIEW_RELEVANT_EVIDENCE - len(cited)
+    if remaining <= 0:
+        return cited, False
+    return (*cited, *supplemental[-remaining:]), False
+
+
 def build_final_review_candidate(
     state: TaskState,
     plan: Plan,
@@ -338,9 +482,13 @@ def build_final_review_candidate(
     workspace: Workspace,
     *,
     mutation_target: str,
+    task_diff: WorkspaceDiff | None = None,
 ) -> FinalReviewCandidate:
     baseline = workspace.create_task_baseline()
-    task_diff = workspace.diff(baseline, max_patch_chars=_MAX_WORKSPACE_PATCH_CHARS)
+    if task_diff is None:
+        task_diff = workspace.diff(baseline, max_patch_chars=_MAX_WORKSPACE_PATCH_CHARS)
+    elif task_diff.base_snapshot != baseline.snapshot_id:
+        raise FinalReviewError("final-review diff does not belong to the current task baseline")
     changed_all = tuple(item.path.value for item in task_diff.stats)
     if not changed_all:
         raise FinalReviewError("verified candidate has no cumulative task diff")
@@ -528,14 +676,10 @@ def build_final_review_candidate(
         )
     )
 
-    relevant = [
-        item
-        for item in state.evidence
-        if any(marker in item.source.casefold() for marker in _RELEVANT_EVIDENCE_MARKERS)
-    ]
-    if len(relevant) > _MAX_REVIEW_RELEVANT_EVIDENCE:
-        truncation.append("supporting-evidence-bound")
-    for index, item in enumerate(relevant[-_MAX_REVIEW_RELEVANT_EVIDENCE:], start=1):
+    relevant, cited_support_truncated = _select_review_supporting_evidence(state, plan)
+    if cited_support_truncated:
+        truncation.append("cited-supporting-evidence-bound")
+    for index, item in enumerate(relevant, start=1):
         if len(evidence) >= MAX_FINAL_REVIEW_EVIDENCE:
             truncation.append("evidence-count-bound")
             break
@@ -563,6 +707,26 @@ def build_final_review_candidate(
     if context_chars > MAX_FINAL_REVIEW_CONTEXT_CHARS:
         raise FinalReviewError("final-review candidate exceeds the total context bound")
     return candidate
+
+
+def _stale_review_gate_result(
+    state: TaskState,
+    candidate: FinalReviewCandidate,
+    reason: str,
+    *,
+    round_number: int,
+    now: str,
+    model_turn_consumed: bool,
+) -> FinalReviewGateResult:
+    stale = _blocked_result(candidate, reason)
+    recorded = record_final_review(
+        state,
+        stale,
+        round_number=round_number,
+        now=now,
+    )
+    blocked = _context_blocked_report(recorded.state, reason, now=now)
+    return FinalReviewGateResult(blocked, stale, model_turn_consumed)
 
 
 def record_final_review(

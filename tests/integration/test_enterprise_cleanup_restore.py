@@ -1,13 +1,16 @@
 from __future__ import annotations
 
 import os
+import shutil
 from pathlib import Path
 from types import SimpleNamespace
 from typing import cast
 
 import pytest
 
+import integrations.enterprise._cc1c_lifecycle as lifecycle_module
 import integrations.enterprise.cc1c_web as web_module
+from integrations.enterprise._cc1c_process import TreeProcessOutcome, WindowsOwnedTreeRunner
 from integrations.enterprise._cc1c_source import Cc1cWebTestSettings
 from integrations.enterprise.cc1c_web import Cc1cWebTestBackend
 
@@ -43,7 +46,7 @@ async def test_failed_runtime_restore_remains_unconfirmed_and_retries(
 
     monkeypatch.setattr(
         web_module,
-        "restore_run_owned_web_runtime",
+        "restore_pinned_runtime_state",
         restore_once_then_succeed,
     )
 
@@ -52,3 +55,40 @@ async def test_failed_runtime_restore_remains_unconfirmed_and_retries(
     assert await backend._cleanup()
     assert not backend._runtime_restore_required
     assert attempts == 2
+
+
+@pytest.mark.asyncio
+async def test_owned_apache_shutdown_retries_while_exact_process_is_still_exiting(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    apache_root = tmp_path / "apache"
+    httpd = apache_root / "bin" / "httpd.exe"
+    httpd.parent.mkdir(parents=True)
+    httpd.write_bytes(b"owned-httpd")
+    settings = cast(Cc1cWebTestSettings, SimpleNamespace(apache_root=apache_root))
+
+    class DelayedStopRunner:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        async def run(self, *_args: object, **_kwargs: object) -> TreeProcessOutcome:
+            self.calls += 1
+            if self.calls == 1:
+                return TreeProcessOutcome(
+                    started=True,
+                    exit_code=2,
+                    stdout=f"remaining_httpd path={httpd}",
+                )
+            return TreeProcessOutcome(started=True, exit_code=0)
+
+    runner = DelayedStopRunner()
+    monkeypatch.setattr(shutil, "which", lambda _name: "powershell.exe")
+
+    assert await lifecycle_module.stop_apache(
+        settings,
+        cast(WindowsOwnedTreeRunner, runner),
+        {},
+    )
+    assert runner.calls == 2
+    assert not httpd.exists()

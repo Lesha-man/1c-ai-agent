@@ -1,9 +1,17 @@
 from __future__ import annotations
 
+import re
 from collections.abc import Callable
 from dataclasses import replace
 
-from tools.onec import DEFAULT_CONTROLS, OneCTools, OperationControls, OperationStatus, SourcePath
+from tools.onec import (
+    DEFAULT_CONTROLS,
+    OneCTools,
+    OperationControls,
+    OperationStatus,
+    SearchMatch,
+    SourcePath,
+)
 
 from .ambiguity import ambiguity_questions, final_candidates
 from .candidate import CandidateAccumulator, accumulate_search_hit, rank, read_and_expand
@@ -17,8 +25,22 @@ from .model import (
     DiscoverySourceKind,
 )
 from .resolution import match_sort_key
+from .resolution_paths import canonical_metadata_root_paths
 
 SourceProvenanceResolver = Callable[[SourcePath], tuple[str, str]]
+
+_QUOTED_IDENTIFIER = re.compile(r"`([^`\r\n]{1,128})`")
+_CODELIKE_TERM = re.compile(r"[A-Za-zА-Яа-яЁё_][A-Za-zА-Яа-яЁё0-9_.]*")
+_METADATA_FIELD_SIGNAL = re.compile(r"(?iu)\b(?:реквизит\w*|attribute\w*|field\w*)\b")
+_METADATA_SCALAR_SIGNAL = re.compile(
+    r"(?iu)(?:"
+    r"\b(?:строка|string)\s*\(\s*\d+\s*\)|"
+    r"\b(?:число|number)\s*\(\s*\d+\s*,\s*\d+\s*\)|"
+    r"\b(?:булево|boolean)\b"
+    r")"
+)
+_MUTABLE_METADATA_ROOT_PREFIXES = ("Catalogs/", "Documents/")
+_FORM_OBJECT_DIRECTORIES = {"Catalog": "Catalogs", "Document": "Documents"}
 
 
 class DiscoveryEngine:
@@ -49,13 +71,57 @@ class DiscoveryEngine:
         failures: list[DiscoveryFailure] = []
         accumulators: dict[str, CandidateAccumulator] = {}
 
-        search_terms = request.search_terms[: request.budget.max_search_terms]
-        if len(search_terms) < len(request.search_terms):
+        search_terms = _selected_search_terms(request)
+        if _requested_search_terms_omitted(request, search_terms):
             truncation.add("search-term-budget")
 
-        budget_hits: set[tuple[str, int, str]] = set()
+        quoted = _quoted_search_terms(request, search_terms)
+        exact_matches: dict[str, tuple[SearchMatch, ...]] = {}
+        exact_reasons: dict[str, str] = {}
         cancelled = False
+        for term in quoted:
+            matches, cancelled = await self._exact_form_matches(term, controls)
+            if cancelled:
+                break
+            if matches:
+                key = term.casefold()
+                exact_matches[key] = matches
+                exact_reasons[key] = "exact-form-root"
+        if (
+            not exact_matches
+            and not cancelled
+            and _supports_exact_metadata_attribute_anchor(request)
+        ):
+            for term in quoted:
+                matches, cancelled = await self._exact_metadata_matches(term, controls)
+                if cancelled:
+                    break
+                if matches:
+                    key = term.casefold()
+                    exact_matches[key] = matches
+                    exact_reasons[key] = "exact-metadata-root"
+        if len(exact_matches) != 1:
+            exact_matches.clear()
+            exact_reasons.clear()
+        exact_anchor = bool(exact_matches)
+
+        budget_hits: set[tuple[str, int, str]] = set()
+        quoted_keys = {term.casefold() for term in quoted}
         for term in search_terms:
+            if cancelled:
+                break
+            folded = term.casefold()
+            direct = exact_matches.get(folded)
+            if direct is not None:
+                for match in direct:
+                    accumulate_search_hit(accumulators, term, match)
+                    accumulator = accumulators[match.path.value]
+                    accumulator.reasons.discard(f"search:{term}")
+                    accumulator.reasons.add(f"{exact_reasons[folded]}:{term}")
+                continue
+            if exact_anchor and folded in quoted_keys:
+                continue
+
             result = await self._tools.search_code(term, controls)
             if result.status is not OperationStatus.SUCCEEDED or result.value is None:
                 failure_item, cancelled = record_operation_failure(
@@ -171,6 +237,177 @@ class DiscoveryEngine:
             bool(truncation),
             tuple(sorted(truncation)),
         )
+
+    async def _exact_form_matches(
+        self,
+        term: str,
+        controls: OperationControls,
+    ) -> tuple[tuple[SearchMatch, ...], bool]:
+        path = _semantic_form_source_path(term)
+        if path is None:
+            return (), False
+        try:
+            read_text = self._tools.read_text
+        except AttributeError:
+            return (), False
+
+        result = await read_text(path, controls)
+        if result.status is OperationStatus.CANCELLED:
+            return (), True
+        if result.status is OperationStatus.SUCCEEDED and result.value is not None:
+            return (SearchMatch(path, term),), False
+        return (), False
+
+    async def _exact_metadata_matches(
+        self,
+        term: str,
+        controls: OperationControls,
+    ) -> tuple[tuple[SearchMatch, ...], bool]:
+        try:
+            read_text = self._tools.read_text
+        except AttributeError:
+            return (), False
+
+        matches: list[SearchMatch] = []
+        for path in canonical_metadata_root_paths(term):
+            if not path.value.startswith(_MUTABLE_METADATA_ROOT_PREFIXES):
+                continue
+            result = await read_text(path, controls)
+            if result.status is OperationStatus.CANCELLED:
+                return (), True
+            if result.status is OperationStatus.SUCCEEDED and result.value is not None:
+                matches.append(SearchMatch(path, term))
+        return tuple(matches), False
+
+
+def _selected_search_terms(request: DiscoveryRequest) -> tuple[str, ...]:
+    limit = request.budget.max_search_terms
+    priority = _priority_goal_terms(request.task_goal)
+    combined: list[str] = []
+    seen: set[str] = set()
+    for term in (*priority, *request.search_terms):
+        key = term.casefold()
+        if key in seen:
+            continue
+        seen.add(key)
+        combined.append(term)
+        if len(combined) >= limit:
+            break
+    bounded = tuple(combined)
+
+    quoted = {
+        match.group(1).strip().casefold()
+        for match in _QUOTED_IDENTIFIER.finditer(request.task_goal)
+        if match.group(1).strip()
+    }
+    if not quoted:
+        return bounded
+
+    explicit: list[str] = []
+    code_like: list[str] = []
+    for term in bounded:
+        folded = term.casefold()
+        if folded in quoted:
+            explicit.append(term)
+        elif _has_code_signal(term):
+            code_like.append(term)
+    selected = (*explicit, *code_like)
+    return selected or bounded
+
+
+def _requested_search_terms_omitted(
+    request: DiscoveryRequest,
+    selected: tuple[str, ...],
+) -> bool:
+    selected_keys = {term.casefold() for term in selected}
+    return any(term.casefold() not in selected_keys for term in request.search_terms)
+
+
+def _priority_goal_terms(goal: str) -> tuple[str, ...]:
+    result: list[str] = []
+    seen: set[str] = set()
+    for match in _CODELIKE_TERM.finditer(goal):
+        term = match.group(0)
+        if not _has_code_signal(term):
+            continue
+        key = term.casefold()
+        if key in seen:
+            continue
+        seen.add(key)
+        result.append(term)
+    return tuple(result)
+
+
+def _quoted_search_terms(
+    request: DiscoveryRequest,
+    search_terms: tuple[str, ...],
+) -> tuple[str, ...]:
+    quoted = {
+        match.group(1).strip().casefold()
+        for match in _QUOTED_IDENTIFIER.finditer(request.task_goal)
+        if match.group(1).strip()
+    }
+    return tuple(term for term in search_terms if term.casefold() in quoted)
+
+
+def _supports_exact_metadata_attribute_anchor(request: DiscoveryRequest) -> bool:
+    quoted = tuple(_QUOTED_IDENTIFIER.finditer(request.task_goal))
+    if len(quoted) < 2:
+        return False
+    return bool(
+        _METADATA_FIELD_SIGNAL.search(request.task_goal)
+        and _METADATA_SCALAR_SIGNAL.search(request.task_goal)
+    )
+
+
+def _semantic_form_source_path(term: str) -> SourcePath | None:
+    parts = term.split(".")
+    if len(parts) != 8:
+        return None
+    (
+        object_type,
+        object_name,
+        form_marker,
+        form_name,
+        control_marker,
+        control_name,
+        attribute_marker,
+        attribute_name,
+    ) = parts
+    directory = _FORM_OBJECT_DIRECTORIES.get(object_type)
+    if (
+        directory is None
+        or form_marker != "Form"
+        or control_marker != "InputField"
+        or attribute_marker != "Attribute"
+        or not object_name
+        or not form_name
+        or not control_name
+        or not attribute_name
+    ):
+        return None
+    try:
+        return SourcePath(f"{directory}/{object_name}/Forms/{form_name}/Ext/Form.xml")
+    except ValueError:
+        return None
+
+
+def _has_code_signal(term: str) -> bool:
+    if _CODELIKE_TERM.fullmatch(term) is None:
+        return False
+    if "." in term:
+        # A trailing sentence period must not turn ordinary prose into a broad
+        # source-code query. Dotted code identifiers still require non-empty
+        # identifier segments on both sides of every dot.
+        return not (term.startswith(".") or term.endswith(".") or ".." in term)
+    if "_" in term or any(char.isdigit() for char in term):
+        return True
+    letters = [char for char in term if char.isalpha()]
+    return bool(
+        letters
+        and any(char.islower() for char in letters)
+        and any(char.isupper() for char in term[1:])
+    )
 
 
 def _dependency_reserve(request: DiscoveryRequest) -> int:

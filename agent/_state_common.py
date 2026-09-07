@@ -82,6 +82,7 @@ class BlockerKind(StrEnum):
     AMBIGUOUS_REQUIREMENT = "ambiguous-requirement"
     EXTERNAL_DEPENDENCY = "external-dependency"
     REPEATED_FAILURE = "repeated-failure"
+    RESOURCE_LIMIT = "resource-limit"
     SAFETY_BOUNDARY = "safety-boundary"
 
 
