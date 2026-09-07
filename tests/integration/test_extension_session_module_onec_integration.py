@@ -19,6 +19,8 @@ EXTENSION_FIXTURE = ROOT / "fixtures" / "onec" / "TestExtension"
 EXTENSION_NAME = "OneCAITestExtension"
 SESSION_MODULE = SourcePath("Ext/SessionModule.bsl")
 _MARKER = "ONEC_AI_SESSION_EXTENSION_EXECUTED"
+_SERVER_CALL_FALSE = "<ServerCall>false</ServerCall>"
+_SERVER_CALL_TRUE = "<ServerCall>true</ServerCall>"
 
 
 def _require_windows_onec() -> Path:
@@ -40,13 +42,56 @@ def _tree_digest(root: Path) -> str:
 
 
 def _session_module_source() -> str:
-    return f'''Процедура ПриНачалеСеанса()\n\tВызватьИсключение "{_MARKER}";\nКонецПроцедуры\n'''
+    return f'''Процедура ПриНачалеСеанса()
+\tМ.УстановитьМаркерСеанса("{_MARKER}");
+КонецПроцедуры
+'''
+
+
+def _base_common_module() -> str:
+    return '''Перем МаркерСеанса;
+
+Функция ЗначениеФикстуры() Экспорт
+\tВозврат "baseline";
+КонецФункции
+
+Процедура УстановитьМаркерСеанса(Значение) Экспорт
+\tМаркерСеанса = Значение;
+КонецПроцедуры
+
+Функция ПолучитьМаркерСеанса() Экспорт
+\tВозврат МаркерСеанса;
+КонецФункции
+'''
+
+
+def _base_behavior_probe(sentinel: Path) -> str:
+    path = str(sentinel).replace('"', '""')
+    return f'''Процедура ПередНачаломРаботыСистемы(Отказ)
+\tЕсли М.ПолучитьМаркерСеанса() = "{_MARKER}" Тогда
+\t\tЗапись = Новый ЗаписьТекста("{path}", КодировкаТекста.UTF8);
+\t\tЗапись.ЗаписатьСтроку("{_MARKER}");
+\t\tЗапись.Закрыть();
+\t\tОтказ = Истина;
+\tКонецЕсли;
+КонецПроцедуры
+'''
+
+
+def _enable_server_call(source_root: Path) -> None:
+    metadata = source_root / "CommonModules" / "М.xml"
+    text = metadata.read_text(encoding="utf-8")
+    if text.count(_SERVER_CALL_FALSE) != 1:
+        raise AssertionError("fixture common module ServerCall flag changed unexpectedly")
+    metadata.write_text(
+        text.replace(_SERVER_CALL_FALSE, _SERVER_CALL_TRUE, 1),
+        encoding="utf-8",
+    )
 
 
 async def _run_enterprise_probe(
     executable: Path,
     infobase: Path,
-    log_path: Path,
     *,
     timeout_seconds: float,
 ) -> ProcessOutcome:
@@ -57,8 +102,6 @@ async def _run_enterprise_probe(
                 "ENTERPRISE",
                 "/F",
                 str(infobase),
-                "/Out",
-                str(log_path),
                 "/DisableStartupDialogs",
                 "/DisableStartupMessages",
             ),
@@ -92,6 +135,7 @@ async def test_session_module_extension_executes_on_enterprise_startup_without_b
     executable = _require_windows_onec()
     base_source = tmp_path / "base-source"
     extension_source = tmp_path / "extension-source"
+    sentinel = tmp_path / "session-extension-behavior.txt"
     shutil.copytree(BASE_FIXTURE, base_source)
     shutil.copytree(EXTENSION_FIXTURE, extension_source)
 
@@ -99,35 +143,46 @@ async def test_session_module_extension_executes_on_enterprise_startup_without_b
     extension_ext = extension_source / "Ext"
     base_ext.mkdir()
     extension_ext.mkdir()
-    (base_ext / "SessionModule.bsl").write_text("// repository-owned baseline\n", encoding="utf-8")
-    (extension_ext / "SessionModule.bsl").write_text(_session_module_source(), encoding="utf-8")
+    (base_ext / "SessionModule.bsl").write_text(
+        "// repository-owned baseline\n",
+        encoding="utf-8",
+    )
+    (extension_ext / "SessionModule.bsl").write_text(
+        _session_module_source(),
+        encoding="utf-8",
+    )
+    _enable_server_call(base_source)
+    (base_source / "CommonModules" / "М" / "Ext" / "Module.bsl").write_text(
+        _base_common_module(),
+        encoding="utf-8",
+    )
+    (base_ext / "ManagedApplicationModule.bsl").write_text(
+        _base_behavior_probe(sentinel),
+        encoding="utf-8",
+    )
     base_before = _tree_digest(base_source)
 
     controls = OperationControls(timeout_seconds=180)
 
     control_environment = _environment(executable, base_source, tmp_path, "session-control")
-    control_log = tmp_path / "session-control.log"
     try:
         assert await control_environment.ensure(controls)
         control = await _run_enterprise_probe(
             executable,
             control_environment.infobase_path,
-            control_log,
             timeout_seconds=8.0,
         )
         assert control.started
         assert control.timed_out
         assert not control.cancelled
         assert control.termination_confirmed
-        control_text = control_log.read_text(encoding="utf-8-sig") if control_log.exists() else ""
-        assert _MARKER not in control_text
+        assert not sentinel.exists()
     finally:
         if control_environment.settings.run_root.exists():
             control_environment.cleanup()
     assert not control_environment.settings.run_root.exists()
 
     environment = _environment(executable, base_source, tmp_path, "session-effective")
-    effective_log = tmp_path / "session-effective.log"
     try:
         assert await environment.ensure(controls)
         adapter = OneCExtensionAdapter(
@@ -150,16 +205,12 @@ async def test_session_module_extension_executes_on_enterprise_startup_without_b
         effective = await _run_enterprise_probe(
             executable,
             environment.infobase_path,
-            effective_log,
             timeout_seconds=30.0,
         )
         assert effective.started
         assert not effective.cancelled
         assert effective.termination_confirmed
-        effective_text = (
-            effective_log.read_text(encoding="utf-8-sig") if effective_log.exists() else ""
-        )
-        assert _MARKER in effective_text
+        assert sentinel.read_text(encoding="utf-8-sig").strip() == _MARKER
 
         dump_root = tmp_path / "dumped-session-extension"
         result_path = tmp_path / "session-extension-dump.result"
