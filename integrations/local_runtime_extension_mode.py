@@ -21,6 +21,7 @@ from . import local_runtime_base as _base
 from .change_mode import ChangeModeError, ChangeTargetStore, PolicyAwareInitialAuthor
 from .change_mode_tools import ChangeModeOneCTools
 from .disposable_onec import DisposableOneCEnvironment, DisposableOneCError
+from .extension_scoped_workspace import ExtensionScopedRuntimeWorkspace
 from .local_runtime_config import LocalRuntimeConfig, LocalTaskPaths
 from .onec_cli import resolve_onec_executable
 from .onec_extension import OneCExtensionAdapter, OneCExtensionSettings
@@ -205,6 +206,9 @@ class LocalRuntimeSession(_base.LocalRuntimeSession):
                         "plan_revision": target.plan_revision,
                     }
                 ),
+                "extension_bindings": (
+                    [] if target is None else [item.to_dict() for item in target.extension_bindings]
+                ),
                 "diff_scopes": diff_scopes,
             }
         )
@@ -241,7 +245,7 @@ def create_new_local_session(
 
     copy_extension_source(config.extension_source_root, extension_source)
     try:
-        workspace = ScopedRuntimeWorkspace(
+        workspace = ExtensionScopedRuntimeWorkspace(
             config.workspace_root,
             extension_source,
             base_state_root=paths.workspace_state_root,
@@ -300,7 +304,7 @@ def resume_local_session(
             "resume task path does not match configured task-root identity"
         )
     manifest = store.load_manifest()
-    workspace = ScopedRuntimeWorkspace.reopen(
+    workspace = ExtensionScopedRuntimeWorkspace.reopen(
         config.workspace_root,
         extension_source,
         base_state_root=paths.workspace_state_root,
@@ -362,6 +366,7 @@ def _upgrade_session(
         session.store,
         mode=session.config.change_mode,
         allow_direct_fallback=session.config.allow_direct_fallback,
+        preexisting_extensions=session.config.preexisting_extensions,
     )
     base_orchestrator = cast(RepairOrchestrator, runner._orchestrator)
     base_orchestrator._source_search_invalidator = recovery.invalidate_source_search
