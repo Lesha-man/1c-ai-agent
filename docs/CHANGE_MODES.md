@@ -114,9 +114,11 @@ Repository-owned eligibility therefore selects only module classes covered by ex
 behavioral acceptance: managed application and managed-client common-module interception. Catalog
 object-module experiments successfully loaded, checked, and updated the extension but did not
 produce the required Enterprise behavior under the repository fixture, so catalog object modules
-remain fail-closed rather than being certified from Designer success alone. Broader server-side,
-manager, document, catalog-object, or form support requires separate trusted behavioral acceptance
-rather than silently weakening the safe default.
+remain fail-closed rather than being certified from Designer success alone. A catalog manager
+experiment loaded and checked its adopted extension source, but `UpdateDBCfg` returned unknown
+mutation state instead of an unambiguous native success result; manager modules therefore remain
+fail-closed as well. Broader server-side, manager, document, catalog-object, or form support requires
+separate trusted behavioral acceptance rather than silently weakening the safe default.
 
 The real-1C acceptance path uses a fresh disposable TEST infobase and a negative control. The
 managed-client common-module scenario proves that Enterprise resolves the authored interception
