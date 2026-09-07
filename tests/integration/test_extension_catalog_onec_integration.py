@@ -46,9 +46,7 @@ def _tree_digest(root: Path) -> str:
 
 
 def _base_object_module() -> str:
-    return """Процедура ПередЗаписью(Отказ)
-КонецПроцедуры
-"""
+    return "// Base ObjectModule intentionally has no ПередЗаписью handler.\n"
 
 
 def _base_behavior_probe(sentinel: Path) -> str:
@@ -244,7 +242,7 @@ async def test_catalog_object_extension_executes_without_mutating_base_source(
         assert result_path.read_text(encoding="utf-8-sig").strip() == "0"
         dumped_module = dump_root / "Catalogs" / "GoldenItem" / "Ext" / "ObjectModule.bsl"
         dumped = dumped_module.read_text(encoding="utf-8-sig")
-        assert '&После("ПередЗаписью")' in dumped
+        assert "Процедура ПередЗаписью(Отказ)" in dumped
         assert f'ВызватьИсключение "{_BEHAVIOR_TOKEN}";' in dumped
         assert _tree_digest(base_source) == base_before
     finally:
