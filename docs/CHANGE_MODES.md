@@ -29,15 +29,18 @@ Config schema versioning preserves existing durable behavior:
 
 The repository-certified extension-safe subset remains deliberately bounded. Code-only/source-
 edit plans may target the legacy managed application module, a managed-client common module, or a
-catalog object module only when repository-owned inspection proves the exact logical base source,
-the task-owned physical extension source, canonical base/adopted object UUID mapping, source and
-metadata hashes, and compatible module execution properties. A pre-existing extension that owns
-the same effective module path blocks automatic precedence and cannot authorize direct fallback.
-Server-only common modules, catalog/document manager modules, document object modules, form
-modules, arbitrary BSL paths, metadata/form/mixed/new-object changes, and base-dump plans remain
-explicitly unsupported. Planner/model confidence cannot expand this set. Missing certified
-extension paths may be treated as unsupported; filesystem, containment, link/reparse, corruption
-and other I/O errors fail closed and cannot authorize direct fallback.
+managed FormModule only when repository-owned inspection proves the exact logical base source, the
+task-owned physical extension source, source fingerprints, and the required adopted identity. For
+FormModule this includes the ordinary base parent/form identities, adopted task-extension parent
+and form UUID mappings, registered form identity, an existing managed `BaseForm` representation,
+and an already existing task-owned `Module.bsl`; the model does not invent adoption XML or UUIDs.
+A pre-existing extension that owns the same effective module or form representation blocks
+automatic precedence and cannot authorize direct fallback. Server-only common modules, catalog or
+document object/manager modules, arbitrary BSL paths, metadata/form-structural/mixed/new-object
+changes, and base-dump plans remain explicitly unsupported by this default policy. Planner/model
+confidence cannot expand this set. Missing certified extension paths may be treated as unsupported;
+filesystem, containment, link/reparse, corruption and other I/O errors fail closed and cannot
+authorize direct fallback.
 
 Example new local config:
 
@@ -63,11 +66,11 @@ converted to a direct edit.
 After the validated plan exists, repository policy records `change-target.json` beside durable task
 state. Legacy schema 1 preserves the original target-only contract. Schema 2 additionally records
 the ordered typed extension bindings: logical base source, physical task-extension source, module
-class, binding-time module hashes, metadata hashes, canonical base/extension UUIDs, and an immutable
-binding identity. Once selected, neither the mutation scope nor that module/adoption mapping can
-change in the same durable task. Accepted replans may update plan id/revision/reason while retaining
-the same target and binding identity; mutable authored extension BSL bytes are deliberately excluded
-from the immutable identity.
+class, binding-time module hashes, metadata/representation hashes, canonical base/extension UUIDs,
+and an immutable binding identity. Once selected, neither the mutation scope nor that
+module/adoption mapping can change in the same durable task. Accepted replans may update plan
+id/revision/reason while retaining the same target and binding identity; mutable authored extension
+BSL bytes are deliberately excluded from the immutable identity.
 
 The composite workspace checkpoint stores a canonical fingerprint of the **immutable safety
 identity** (schema/task/mode/effective target and schema-2 binding identities), while
@@ -96,7 +99,7 @@ rollback never substitutes for infobase reconciliation.
 
 The public final report records `change_mode`, `mutation_target`, `change_policy_reason`,
 `change_policy_provenance` (schema version plus the current accepted plan id/revision), typed
-`extension_bindings`, and `diff_scopes`. Binding hashes describe the source/metadata evidence at
+`extension_bindings`, and `diff_scopes`. Binding hashes describe the source/adoption evidence at
 target selection; the final diff remains authoritative for authored bytes. Base paths retain
 historical relative names for compatibility; extension changes are namespaced as `extension/...`
 in the public diff. Scope totals/provenance are computed structurally from the independent
@@ -109,18 +112,20 @@ disposable TEST infobase. `LoadConfigFromFiles`, extension-scoped `CheckConfig`,
 `UpdateDBCfg` require native result evidence. A timeout/cancellation/non-zero mutation result after
 the Designer process starts is treated as unknown mutation state and requires TEST recreation.
 
-The runtime does not automatically switch an attached extension out of 1C safe mode.
-Repository-owned eligibility therefore selects only module classes covered by exact safe-mode
-behavioral acceptance: managed application, managed-client common-module interception, and catalog
-object-module interception. Broader server-side, manager, document, or form support requires a
-separate trusted attachment/security policy rather than silently weakening the safe default.
+The default runtime does not implicitly weaken 1C safe-mode/security settings just to make a module
+class pass. Repository-owned eligibility therefore selects only module classes covered by the
+current explicit behavioral contract. A future relaxed/trusted attachment mode is allowed only as
+a separately selected repository-owned policy with durable provenance and dedicated real-1C
+coverage; this PR does not introduce that policy.
 
 The real-1C acceptance paths use fresh disposable TEST infobases and negative controls. The common-
-module scenario proves that Enterprise resolves the authored interception result. The catalog
-scenario creates and writes a real catalog object, proves the authored `ПередЗаписью` interception
-changes effective behavior, dumps the loaded extension back from Designer, and verifies the base
-source tree remains byte-for-byte unchanged. A successful Designer load/check/update or source dump
-alone is not treated as proof of the behavior change.
+module scenario proves that Enterprise resolves the authored managed-client interception result.
+The FormModule scenario prepares the managed base form and adopted task-owned form representation
+through pinned reviewed 1C tooling before the task baseline, binds the exact FormModule through
+production policy, changes only its BSL, then proves the effective form behavior changes in
+Enterprise. Both paths dump/check the loaded extension as applicable and verify the base source tree
+remains byte-for-byte unchanged. A successful Designer load/check/update or source dump alone is
+not treated as proof of the behavior change.
 
 This does not disable endpoint protection, kill unrelated 1C processes, or turn a successful file
 write/load exit code into completion without authoritative verification evidence.

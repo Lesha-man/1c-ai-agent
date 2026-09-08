@@ -17,90 +17,87 @@ from agent.planner import (
 from agent.state import AcceptanceCriterion, TaskState, TaskStatus, VerificationKind
 from tools.onec import CapabilityName, SourcePath
 
-CATALOG_EXTENSION_TASK_ID = "realistic-extension-catalog-object"
-CATALOG_EXTENSION_SOURCE = SourcePath("Catalogs/GoldenItem/Ext/ObjectModule.bsl")
-CATALOG_EXTENSION_BEFORE = 'ВызватьИсключение "catalog-extension";'
-CATALOG_EXTENSION_AFTER = 'ВызватьИсключение "ONEC_AI_CATALOG_E2E";'
-CATALOG_EXTENSION_SECONDS = 300.0
+FORM_EXTENSION_TASK_ID = "realistic-extension-form-module"
+FORM_EXTENSION_SOURCE = SourcePath("Catalogs/GoldenItem/Forms/ItemForm/Ext/Form/Module.bsl")
+FORM_EXTENSION_BEFORE = "Элементы.GoldenCode.Доступность = Ложь;"
+FORM_EXTENSION_AFTER = "Элементы.GoldenCode.Доступность = Истина;"
+FORM_EXTENSION_SECONDS = 300.0
 
 
-def catalog_object_extension_task() -> dict[str, Any]:
-    """Repository-owned realistic task for the generalized extension BSL path."""
+def form_module_extension_task() -> dict[str, Any]:
+    """Repository-owned realistic task for an already-adopted managed form module."""
 
     return {
-        "task_id": CATALOG_EXTENSION_TASK_ID,
+        "task_id": FORM_EXTENSION_TASK_ID,
         "family": "extension-code",
         "request": (
-            "Исправьте обработчик ПередЗаписью модуля объекта справочника GoldenItem только в "
-            "task-owned расширении. Базовую конфигурацию не изменяйте. После изменения загрузите "
-            "расширение в disposable TEST, выполните проверку конфигурации и UpdateDBCfg и "
-            "подтвердите в 1С:Предприятии, что обработчик расширения реально срабатывает."
+            "Исправьте обработчик уже заимствованной формы ItemForm только в task-owned "
+            "расширении: поле GoldenCode должно стать доступным при открытии формы. Не изменяйте "
+            "Form.xml и базовую конфигурацию. После изменения загрузите расширение в disposable "
+            "TEST, выполните CheckConfig/UpdateDBCfg и подтвердите поведение в 1С:Предприятии."
         ),
-        "target_path": CATALOG_EXTENSION_SOURCE.value,
-        "allowed_paths": [CATALOG_EXTENSION_SOURCE.value],
+        "target_path": FORM_EXTENSION_SOURCE.value,
+        "allowed_paths": [FORM_EXTENSION_SOURCE.value],
         "mutation": {
-            "before": CATALOG_EXTENSION_BEFORE,
-            "after": CATALOG_EXTENSION_AFTER,
+            "before": FORM_EXTENSION_BEFORE,
+            "after": FORM_EXTENSION_AFTER,
         },
-        "budget": {"max_attempts": 1, "max_seconds": CATALOG_EXTENSION_SECONDS},
+        "budget": {"max_attempts": 1, "max_seconds": FORM_EXTENSION_SECONDS},
         "change_mode": "extension-only",
-        "module_class": "catalog-object",
+        "module_class": "form-module",
     }
 
 
-def build_catalog_object_extension_plan(
+def build_form_module_extension_plan(
     task: Mapping[str, Any],
     *,
     now: str,
 ) -> tuple[TaskState, Plan]:
-    if task.get("task_id") != CATALOG_EXTENSION_TASK_ID:
-        raise ValueError("catalog extension realistic task identity is invalid")
-    if task.get("target_path") != CATALOG_EXTENSION_SOURCE.value:
-        raise ValueError("catalog extension realistic target is invalid")
-    if task.get("allowed_paths") != [CATALOG_EXTENSION_SOURCE.value]:
-        raise ValueError("catalog extension realistic mutation scope is invalid")
-    if task.get("change_mode") != "extension-only" or task.get("module_class") != "catalog-object":
-        raise ValueError("catalog extension realistic policy metadata is invalid")
+    if task.get("task_id") != FORM_EXTENSION_TASK_ID:
+        raise ValueError("form extension realistic task identity is invalid")
+    if task.get("target_path") != FORM_EXTENSION_SOURCE.value:
+        raise ValueError("form extension realistic target is invalid")
+    if task.get("allowed_paths") != [FORM_EXTENSION_SOURCE.value]:
+        raise ValueError("form extension realistic mutation scope is invalid")
+    if task.get("change_mode") != "extension-only" or task.get("module_class") != "form-module":
+        raise ValueError("form extension realistic policy metadata is invalid")
     mutation = task.get("mutation")
     if not isinstance(mutation, Mapping):
-        raise TypeError("catalog extension realistic mutation is invalid")
-    if (
-        mutation.get("before") != CATALOG_EXTENSION_BEFORE
-        or mutation.get("after") != CATALOG_EXTENSION_AFTER
-    ):
-        raise ValueError("catalog extension realistic mutation contract is invalid")
+        raise TypeError("form extension realistic mutation is invalid")
+    if mutation.get("before") != FORM_EXTENSION_BEFORE or mutation.get("after") != FORM_EXTENSION_AFTER:
+        raise ValueError("form extension realistic mutation contract is invalid")
     goal = cast(str, task["request"])
 
     designer = AcceptanceCriterion(
-        "catalog-extension-designer",
+        "form-extension-designer",
         1,
-        "The task-owned catalog extension loads and passes Designer validation.",
+        "The task-owned adopted form extension loads and passes Designer validation.",
         VerificationKind.DESIGNER,
     )
     enterprise = AcceptanceCriterion(
-        "catalog-extension-behavior",
+        "form-extension-behavior",
         1,
-        "The authored catalog ObjectModule interception is observed in 1C:Enterprise.",
+        "The authored FormModule changes the existing GoldenCode control behavior in Enterprise.",
         VerificationKind.ENTERPRISE,
     )
     plan = Plan(
-        plan_id="plan-realistic-extension-catalog-object",
+        plan_id="plan-realistic-extension-form-module",
         revision=1,
-        task_id=CATALOG_EXTENSION_TASK_ID,
+        task_id=FORM_EXTENSION_TASK_ID,
         task_goal=goal,
         rationale=(
-            "Use the repository-certified adopted Catalog ObjectModule binding and mutate only "
-            "the task-owned extension source."
+            "Use the repository-certified already-adopted managed FormModule binding and mutate "
+            "only its task-owned extension BSL source."
         ),
         change_class=PlanChangeClass.CODE_ONLY,
         expected_mutation=ExpectedMutationClass.SOURCE_EDIT,
         resources=(
             PlannedResource(
-                "catalog-object-module",
+                "form-module",
                 PlannedResourceKind.SOURCE_PATH,
-                CATALOG_EXTENSION_SOURCE.value,
+                FORM_EXTENSION_SOURCE.value,
                 True,
-                "Exact generalized extension BSL resource selected by repository-owned fixture policy.",
+                "Exact adopted-form BSL resource selected by repository-owned policy evidence.",
                 ("realistic-extension-fixture",),
             ),
         ),
@@ -108,8 +105,8 @@ def build_catalog_object_extension_plan(
             PlanStep(
                 "write-extension",
                 PlanStepKind.IMPLEMENTATION,
-                "Write only the authorized task-extension ObjectModule source.",
-                ("catalog-object-module",),
+                "Write only the authorized task-extension FormModule source.",
+                ("form-module",),
                 (CapabilityName.WRITE_TEXT,),
                 (),
                 True,
@@ -118,7 +115,7 @@ def build_catalog_object_extension_plan(
                 "load-extension",
                 PlanStepKind.IMPLEMENTATION,
                 "Load the changed task extension into the disposable TEST.",
-                ("catalog-object-module",),
+                ("form-module",),
                 (CapabilityName.LOAD_CHANGES,),
                 ("write-extension",),
                 True,
@@ -130,7 +127,9 @@ def build_catalog_object_extension_plan(
             CapabilityName.CHECK_CONFIGURATION,
             CapabilityName.RUN_TEST,
         ),
-        preconditions=(),
+        preconditions=(
+            "ItemForm is already adopted into the task-owned extension with an existing OnOpen binding.",
+        ),
         risks=(),
         unknowns=(),
         verification_steps=(
@@ -138,16 +137,16 @@ def build_catalog_object_extension_plan(
                 "designer",
                 VerificationKind.DESIGNER,
                 "Check the effective configuration after loading the task extension.",
-                ("catalog-object-module",),
-                ("catalog-extension-designer",),
+                ("form-module",),
+                ("form-extension-designer",),
                 CapabilityName.CHECK_CONFIGURATION,
             ),
             VerificationStep(
                 "enterprise",
                 VerificationKind.ENTERPRISE,
-                "Trigger a real catalog write and require the authored extension behavior.",
-                ("catalog-object-module",),
-                ("catalog-extension-behavior",),
+                "Open the real managed form and require the authored field-availability behavior.",
+                ("form-module",),
+                ("form-extension-behavior",),
                 CapabilityName.RUN_TEST,
             ),
         ),
@@ -162,11 +161,11 @@ def build_catalog_object_extension_plan(
 
 
 __all__ = [
-    "CATALOG_EXTENSION_AFTER",
-    "CATALOG_EXTENSION_BEFORE",
-    "CATALOG_EXTENSION_SECONDS",
-    "CATALOG_EXTENSION_SOURCE",
-    "CATALOG_EXTENSION_TASK_ID",
-    "build_catalog_object_extension_plan",
-    "catalog_object_extension_task",
+    "FORM_EXTENSION_AFTER",
+    "FORM_EXTENSION_BEFORE",
+    "FORM_EXTENSION_SECONDS",
+    "FORM_EXTENSION_SOURCE",
+    "FORM_EXTENSION_TASK_ID",
+    "build_form_module_extension_plan",
+    "form_module_extension_task",
 ]

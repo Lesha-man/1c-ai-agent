@@ -23,6 +23,10 @@ from tools.onec import ConfigurationTarget, SourcePath
 from . import _workspace_atomic as atomic
 from ._workspace_safe_io import read_source_anchored
 from .effective_configuration import ExistingExtensionInput
+from .form_extension_policy import (
+    FormExtensionPolicyError,
+    assess_form_extension_representation,
+)
 from .metadata_inspection import inspect_metadata_source
 
 _MAX_POLICY_SOURCE_BYTES = 8 * 1024 * 1024
@@ -71,7 +75,7 @@ class ExtensionModuleBinding:
         supported_classes = {
             ExtensionModuleClass.MANAGED_APPLICATION,
             ExtensionModuleClass.COMMON_MODULE,
-            ExtensionModuleClass.CATALOG_OBJECT,
+            ExtensionModuleClass.FORM_MODULE,
         }
         classified, _ = _classify(self.logical_source)
         if self.module_class not in supported_classes or classified is not self.module_class:
@@ -80,7 +84,7 @@ class ExtensionModuleBinding:
             )
         if self.module_class in {
             ExtensionModuleClass.COMMON_MODULE,
-            ExtensionModuleClass.CATALOG_OBJECT,
+            ExtensionModuleClass.FORM_MODULE,
         }:
             required = (
                 self.base_metadata_sha256,
@@ -159,8 +163,8 @@ def assess_extension_module(
     conflict = _preexisting_conflict(logical_source, preexisting_extensions)
     if conflict is not None:
         return _unsupported(
-            "effective configuration already contains the same module path in pre-existing "
-            f"extension {conflict}; automatic precedence is not certified",
+            "effective configuration already contains the same module/form representation in "
+            f"pre-existing extension {conflict}; automatic precedence is not certified",
             direct_fallback_safe=False,
         )
     if module_class is ExtensionModuleClass.UNKNOWN:
@@ -168,10 +172,10 @@ def assess_extension_module(
             f"source {logical_source.value} is not a supported extension module shape"
         )
     if module_class in {
+        ExtensionModuleClass.CATALOG_OBJECT,
         ExtensionModuleClass.CATALOG_MANAGER,
         ExtensionModuleClass.DOCUMENT_OBJECT,
         ExtensionModuleClass.DOCUMENT_MANAGER,
-        ExtensionModuleClass.FORM_MODULE,
     }:
         return _unsupported(
             f"{module_class.value} extension mechanics are recognized but not repository-certified"
@@ -208,6 +212,31 @@ def assess_extension_module(
                 hashlib.sha256(extension_module).hexdigest(),
             ),
         )
+
+    if module_class is ExtensionModuleClass.FORM_MODULE:
+        try:
+            evidence = assess_form_extension_representation(base, extension, logical_source)
+        except FormExtensionPolicyError as exc:
+            return _unsupported(
+                f"form-module adoption evidence is unavailable or invalid: {exc}",
+                direct_fallback_safe=exc.direct_fallback_safe,
+            )
+        return ExtensionModuleAssessment(
+            True,
+            "form-module code is bound to an already-adopted managed form representation",
+            ExtensionModuleBinding(
+                logical_source,
+                logical_source,
+                module_class,
+                hashlib.sha256(base_module).hexdigest(),
+                hashlib.sha256(extension_module).hexdigest(),
+                evidence.base_representation_sha256,
+                evidence.extension_representation_sha256,
+                evidence.base_form_uuid,
+                evidence.extension_form_uuid,
+            ),
+        )
+
     if target is None:
         return _unsupported("typed extension module target is unavailable")
 
@@ -360,14 +389,10 @@ def _classify(
         if folded[3] == "managermodule.bsl":
             return ExtensionModuleClass.DOCUMENT_MANAGER, ConfigurationTarget("Document", parts[1])
     if (
-        len(parts) >= 6
-        and "forms" in folded
-        and folded[-3:]
-        == (
-            "ext",
-            "form",
-            "module.bsl",
-        )
+        len(parts) == 7
+        and folded[0] in {"catalogs", "documents"}
+        and folded[2] == "forms"
+        and folded[4:] == ("ext", "form", "module.bsl")
     ):
         return ExtensionModuleClass.FORM_MODULE, None
     return ExtensionModuleClass.UNKNOWN, None
@@ -456,22 +481,42 @@ def _preexisting_conflict(
     source: SourcePath,
     extensions: tuple[ExistingExtensionInput, ...],
 ) -> str | None:
-    relative = Path(*source.value.split("/"))
+    relatives = _conflict_paths(source)
     for extension in extensions:
-        candidate = extension.source_root / relative
-        try:
-            info = candidate.lstat()
-        except FileNotFoundError:
-            continue
-        except OSError:
-            return extension.name
-        if stat.S_ISLNK(info.st_mode) or bool(
-            getattr(info, "st_file_attributes", 0) & _REPARSE_POINT
-        ):
-            return extension.name
-        if stat.S_ISREG(info.st_mode):
-            return extension.name
+        for relative in relatives:
+            candidate = extension.source_root / relative
+            try:
+                info = candidate.lstat()
+            except FileNotFoundError:
+                continue
+            except OSError:
+                return extension.name
+            if stat.S_ISLNK(info.st_mode) or bool(
+                getattr(info, "st_file_attributes", 0) & _REPARSE_POINT
+            ):
+                return extension.name
+            if stat.S_ISREG(info.st_mode):
+                return extension.name
     return None
+
+
+def _conflict_paths(source: SourcePath) -> tuple[Path, ...]:
+    parts = tuple(source.value.split("/"))
+    folded = tuple(item.casefold() for item in parts)
+    paths = [Path(*parts)]
+    if (
+        len(parts) == 7
+        and folded[0] in {"catalogs", "documents"}
+        and folded[2] == "forms"
+        and folded[4:] == ("ext", "form", "module.bsl")
+    ):
+        paths.extend(
+            (
+                Path(parts[0], parts[1], "Forms", f"{parts[3]}.xml"),
+                Path(parts[0], parts[1], "Forms", parts[3], "Ext", "Form.xml"),
+            )
+        )
+    return tuple(paths)
 
 
 def _unsupported(

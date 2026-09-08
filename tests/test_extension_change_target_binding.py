@@ -25,20 +25,20 @@ _SHA_C = "c" * 64
 _SHA_D = "d" * 64
 _UUID_A = "11111111-1111-4111-8111-111111111111"
 _UUID_B = "22222222-2222-4222-8222-222222222222"
-_CATALOG = SourcePath("Catalogs/GoldenItem/Ext/ObjectModule.bsl")
-_OTHER_CATALOG = SourcePath("Catalogs/Other/Ext/ObjectModule.bsl")
+_FORM = SourcePath("Catalogs/GoldenItem/Forms/ItemForm/Ext/Form/Module.bsl")
+_OTHER_FORM = SourcePath("Catalogs/Other/Forms/ItemForm/Ext/Form/Module.bsl")
 _MANAGER = SourcePath("Catalogs/GoldenItem/Ext/ManagerModule.bsl")
 
 
 def _binding(
-    source: SourcePath = _CATALOG,
+    source: SourcePath = _FORM,
     *,
     extension_sha: str = _SHA_B,
 ) -> ExtensionModuleBinding:
     return ExtensionModuleBinding(
         source,
         source,
-        ExtensionModuleClass.CATALOG_OBJECT,
+        ExtensionModuleClass.FORM_MODULE,
         _SHA_A,
         extension_sha,
         _SHA_C,
@@ -72,7 +72,7 @@ def test_schema_v2_binding_round_trips_and_fingerprints_exact_mapping(tmp_path: 
         mode=ChangeMode.EXTENSION_FIRST,
         target=MutationTarget.EXTENSION,
         plan=plan,
-        reason="typed catalog binding",
+        reason="typed form binding",
         extension_bindings=(_binding(),),
     )
 
@@ -81,7 +81,7 @@ def test_schema_v2_binding_round_trips_and_fingerprints_exact_mapping(tmp_path: 
     assert loaded == selected
     assert loaded is not None
     assert loaded.schema_version == 2
-    assert loaded.extension_bindings[0].logical_source == _CATALOG
+    assert loaded.extension_bindings[0].logical_source == _FORM
     assert change_target_fingerprint(loaded) == change_target_fingerprint(selected)
 
 
@@ -139,7 +139,7 @@ def test_replan_cannot_switch_bound_extension_module(tmp_path: Path) -> None:
             target=MutationTarget.EXTENSION,
             plan=replanned,
             reason="switch requested",
-            extension_bindings=(_binding(_OTHER_CATALOG),),
+            extension_bindings=(_binding(_OTHER_FORM),),
         )
 
 
@@ -164,7 +164,7 @@ def test_schema_v1_selected_extension_cannot_widen_to_new_module_class(tmp_path:
             mode=ChangeMode.EXTENSION_FIRST,
             target=MutationTarget.EXTENSION,
             plan=replanned,
-            reason="catalog requested",
+            reason="form requested",
             extension_bindings=(_binding(),),
         )
 
