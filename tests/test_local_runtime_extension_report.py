@@ -15,14 +15,14 @@ from integrations.local_runtime_extension_mode import LocalRuntimeSession
 from tests.executor_test_support import _state_and_plan
 from tools.onec import SourcePath
 
-_COMMON = SourcePath("CommonModules/ClientPatch/Ext/Module.bsl")
+_CATALOG = SourcePath("Catalogs/GoldenItem/Ext/ObjectModule.bsl")
 
 
 def _binding() -> ExtensionModuleBinding:
     return ExtensionModuleBinding(
-        _COMMON,
-        _COMMON,
-        ExtensionModuleClass.COMMON_MODULE,
+        _CATALOG,
+        _CATALOG,
+        ExtensionModuleClass.CATALOG_OBJECT,
         "a" * 64,
         "b" * 64,
         "c" * 64,
@@ -45,7 +45,7 @@ def test_extension_final_report_exposes_durable_logical_and_physical_binding(
         mode=ChangeMode.EXTENSION_FIRST,
         target=MutationTarget.EXTENSION,
         plan=plan,
-        reason="typed common-module target",
+        reason="typed catalog target",
         extension_bindings=(binding,),
     )
     base_report = FinalReport({"attempts": [{}]})
@@ -86,7 +86,7 @@ def test_extension_final_report_exposes_durable_logical_and_physical_binding(
         "plan_revision": plan.revision,
     }
     assert bindings == [binding.to_dict()]
-    assert bindings[0]["logical_source"] == _COMMON.value
-    assert bindings[0]["physical_source"] == _COMMON.value
+    assert bindings[0]["logical_source"] == _CATALOG.value
+    assert bindings[0]["physical_source"] == _CATALOG.value
     assert attempts[0]["mutation_target"] == MutationTarget.EXTENSION.value
     assert finalized.path == task_dir / "final-report.json"
