@@ -160,13 +160,14 @@ def _read_marker(cache: Path, key: str) -> str:
     return tree_digest
 
 
-def _validate_cache(cache: Path, key: str) -> None:
+def _validate_cache(cache: Path, key: str) -> str:
     _require_real_directory(cache)
     _validate_runtime_shape(cache)
     expected = _read_marker(cache, key)
     actual = _tree_digest(cache)
     if actual != expected:
         raise RuntimeCacheError("Enterprise runtime cache tree digest mismatch")
+    return expected
 
 
 def restore_runtime_cache(
@@ -180,7 +181,7 @@ def restore_runtime_cache(
     cache = _cache_path(cache_base, key)
     if not cache.exists() and not cache.is_symlink():
         return False
-    _validate_cache(cache, key)
+    expected = _validate_cache(cache, key)
     destinations = tuple(run / name for name in _COMPONENTS)
     for destination in destinations:
         if destination.exists() or destination.is_symlink():
@@ -193,6 +194,8 @@ def restore_runtime_cache(
             shutil.copytree(cache / name, destination, symlinks=False)
             copied.append(destination)
         _validate_runtime_shape(run)
+        if _tree_digest(run) != expected:
+            raise RuntimeCacheError("Enterprise runtime cache copy digest mismatch")
     except Exception:
         for destination in reversed(copied):
             shutil.rmtree(destination, ignore_errors=True)
@@ -208,6 +211,7 @@ def publish_runtime_cache(
 ) -> Path:
     run = _absolute(run_root)
     _validate_runtime_shape(run)
+    source_digest = _tree_digest(run)
     key = _source_key(key_sources)
     cache = _cache_path(cache_base, key)
     if cache.exists() or cache.is_symlink():
@@ -223,10 +227,13 @@ def publish_runtime_cache(
         for name in _COMPONENTS:
             shutil.copytree(run / name, staging / name, symlinks=False)
         _validate_runtime_shape(staging)
+        staging_digest = _tree_digest(staging)
+        if staging_digest != source_digest:
+            raise RuntimeCacheError("Enterprise runtime cache staging digest mismatch")
         marker = {
             "schema": _SCHEMA,
             "key": key,
-            "tree_sha256": _tree_digest(staging),
+            "tree_sha256": source_digest,
         }
         (staging / _MARKER).write_text(
             json.dumps(marker, sort_keys=True, separators=(",", ":")) + "\n",
