@@ -44,7 +44,10 @@ def test_transient_connect_failures_retry_with_per_attempt_timeout(
             raise urllib.error.URLError(TimeoutError("simulated connect timeout"))
         return _Response(payload)
 
-    monkeypatch.setattr(download.urllib.request, "urlopen", fake_urlopen)
+    monkeypatch.setattr(
+        "scripts.ci.pinned_https_download.urllib.request.urlopen",
+        fake_urlopen,
+    )
     monkeypatch.setattr(download, "_TRANSPORT_RETRY_DELAY_SECONDS", 0.0)
 
     destination = tmp_path / "artifact.zip"
@@ -71,7 +74,10 @@ def test_non_transient_url_error_is_not_retried(
         attempts += 1
         raise urllib.error.URLError("permanent failure")
 
-    monkeypatch.setattr(download.urllib.request, "urlopen", fake_urlopen)
+    monkeypatch.setattr(
+        "scripts.ci.pinned_https_download.urllib.request.urlopen",
+        fake_urlopen,
+    )
     monkeypatch.setattr(download, "_TRANSPORT_RETRY_DELAY_SECONDS", 0.0)
 
     with pytest.raises(urllib.error.URLError):

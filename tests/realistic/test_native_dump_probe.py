@@ -15,7 +15,9 @@ from scripts.run_realistic_native_dump_probe import (
 ROOT = Path(__file__).resolve().parents[2]
 WORKFLOW = ROOT / ".github" / "workflows" / "realistic-luna-canary.yml"
 SCRIPT = ROOT / "scripts" / "run_realistic_native_dump_probe.py"
-ENTERPRISE_PREPARE = ROOT / "scripts" / "ci" / "prepare-enterprise-web-test.ps1"
+ENTERPRISE_PREPARE = (
+    ROOT / "scripts" / "ci" / "prepare-enterprise-web-test-uncached.ps1"
+)
 ENTERPRISE_LIFECYCLE = ROOT / "integrations" / "enterprise" / "_cc1c_lifecycle.py"
 
 

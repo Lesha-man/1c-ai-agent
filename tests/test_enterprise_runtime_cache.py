@@ -36,9 +36,7 @@ def _write_fake_runtime(root: Path) -> None:
     (runtime / "node").mkdir()
     (runtime / "node" / "node.exe").write_bytes(b"node")
     (runtime / "playwright-browsers" / "chromium-1194").mkdir(parents=True)
-    (runtime / "playwright-browsers" / "chromium-1194" / "chrome.exe").write_bytes(
-        b"chromium"
-    )
+    (runtime / "playwright-browsers" / "chromium-1194" / "chrome.exe").write_bytes(b"chromium")
     (runtime / "apache-seed" / "bin").mkdir(parents=True)
     (runtime / "apache-seed" / "bin" / "httpd.exe").write_bytes(b"apache")
 
@@ -64,9 +62,9 @@ def test_runtime_cache_publishes_and_restores_exact_components(tmp_path: Path) -
 
     assert restore_runtime_cache(cache_base, destination, key_sources)
     assert (destination / "enterprise-runtime" / "node" / "node.exe").read_bytes() == b"node"
-    assert (
-        destination / "cc-1c-skills" / ".claude" / "skills" / "marker.txt"
-    ).read_text(encoding="utf-8") == "pinned\n"
+    assert (destination / "cc-1c-skills" / ".claude" / "skills" / "marker.txt").read_text(
+        encoding="utf-8"
+    ) == "pinned\n"
     assert cache.is_dir()
 
 
