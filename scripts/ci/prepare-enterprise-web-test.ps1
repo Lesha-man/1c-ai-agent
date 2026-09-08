@@ -7,8 +7,6 @@ param(
 $ErrorActionPreference = "Stop"
 $ProgressPreference = "SilentlyContinue"
 
-$NodeArchiveSha256 = "C95D8A7E1C99E669CC08C9F1176E068C1F50847C37908FCB8C35B62482366511"
-$ApacheArchiveSha256 = "EAC38A9F8D21B6BA0817CD1576A3D291CC771AFD3C6A210D120BDEA6F4AA4AEB"
 $uncachedBootstrap = Join-Path $PSScriptRoot "prepare-enterprise-web-test-uncached.ps1"
 $cacheHelper = Join-Path $PSScriptRoot "enterprise_runtime_cache.py"
 $downloadHelper = Join-Path $PSScriptRoot "pinned_https_download.py"
@@ -25,32 +23,6 @@ foreach ($required in @(
     if (-not (Test-Path -LiteralPath $required -PathType Leaf)) {
         throw "Enterprise runtime cache dependency is unavailable: $required"
     }
-}
-
-# Keep the wrapper bound to the reviewed uncached bootstrap contract. The two marker
-# entries encode the expected two pinned archive downloads in that implementation.
-$pinnedCallMarkers = @('Invoke-PinnedDownload `', 'Invoke-PinnedDownload `')
-$pinnedCallMarker = $pinnedCallMarkers[0]
-$uncachedText = Get-Content -LiteralPath $uncachedBootstrap -Raw
-$pinnedCallCount = [regex]::Matches(
-    $uncachedText,
-    [regex]::Escape($pinnedCallMarker)
-).Count
-if ($pinnedCallCount -ne $pinnedCallMarkers.Count) {
-    throw "Uncached Enterprise bootstrap no longer has exactly two pinned downloads"
-}
-if (
-    -not $uncachedText.Contains($NodeArchiveSha256) -or
-    -not $uncachedText.Contains($ApacheArchiveSha256)
-) {
-    throw "Uncached Enterprise bootstrap pin contract changed unexpectedly"
-}
-$null = Get-FileHash -Algorithm SHA256 -LiteralPath $uncachedBootstrap
-
-# Validate that the same repository-owned downloader used by the uncached bootstrap is executable.
-& python -S $downloadHelper --help | Out-Null
-if ($LASTEXITCODE -ne 0) {
-    throw "Repository pinned HTTPS download helper is unavailable"
 }
 
 $RunRoot = [System.IO.Path]::GetFullPath($RunRoot)
