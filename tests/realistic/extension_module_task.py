@@ -64,7 +64,10 @@ def build_catalog_object_extension_plan(
     mutation = task.get("mutation")
     if not isinstance(mutation, Mapping):
         raise TypeError("catalog extension realistic mutation is invalid")
-    if mutation.get("before") != CATALOG_EXTENSION_BEFORE or mutation.get("after") != CATALOG_EXTENSION_AFTER:
+    if (
+        mutation.get("before") != CATALOG_EXTENSION_BEFORE
+        or mutation.get("after") != CATALOG_EXTENSION_AFTER
+    ):
         raise ValueError("catalog extension realistic mutation contract is invalid")
     goal = cast(str, task["request"])
 
