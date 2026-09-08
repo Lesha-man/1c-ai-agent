@@ -19,8 +19,6 @@ EXTENSION_FIXTURE = ROOT / "fixtures" / "onec" / "TestExtension"
 EXTENSION_NAME = "OneCAITestExtension"
 SESSION_MODULE = SourcePath("Ext/SessionModule.bsl")
 _MARKER = "ONEC_AI_SESSION_EXTENSION_EXECUTED"
-_SERVER_CALL_FALSE = "<ServerCall>false</ServerCall>"
-_SERVER_CALL_TRUE = "<ServerCall>true</ServerCall>"
 
 
 def _require_windows_onec() -> Path:
@@ -41,52 +39,16 @@ def _tree_digest(root: Path) -> str:
     return digest.hexdigest()
 
 
-def _session_module_source() -> str:
-    return f'''Процедура ПриНачалеСеанса()
-\tМ.УстановитьМаркерСеанса("{_MARKER}");
-КонецПроцедуры
-'''
-
-
-def _base_common_module() -> str:
-    return '''Перем МаркерСеанса;
-
-Функция ЗначениеФикстуры() Экспорт
-\tВозврат "baseline";
-КонецФункции
-
-Процедура УстановитьМаркерСеанса(Значение) Экспорт
-\tМаркерСеанса = Значение;
-КонецПроцедуры
-
-Функция ПолучитьМаркерСеанса() Экспорт
-\tВозврат МаркерСеанса;
-КонецФункции
-'''
-
-
-def _base_behavior_probe(sentinel: Path) -> str:
+def _session_module_source(sentinel: Path) -> str:
     path = str(sentinel).replace('"', '""')
-    return f'''Процедура ПередНачаломРаботыСистемы(Отказ)
-\tЕсли М.ПолучитьМаркерСеанса() = "{_MARKER}" Тогда
+    return f"""Процедура УстановкаПараметровСеанса(ИменаПараметровСеанса)
+\tЕсли ИменаПараметровСеанса = Неопределено Тогда
 \t\tЗапись = Новый ЗаписьТекста("{path}", КодировкаТекста.UTF8);
 \t\tЗапись.ЗаписатьСтроку("{_MARKER}");
 \t\tЗапись.Закрыть();
-\t\tОтказ = Истина;
 \tКонецЕсли;
 КонецПроцедуры
-'''
-
-
-def _enable_server_call(source_root: Path) -> None:
-    metadata = source_root / "CommonModules" / "М.xml"
-    text = metadata.read_text(encoding="utf-8")
-    if text.count(_SERVER_CALL_FALSE) != 1:
-        raise AssertionError("fixture common module ServerCall flag changed unexpectedly")
-    metadata.write_text(
-        text.replace(_SERVER_CALL_FALSE, _SERVER_CALL_TRUE, 1),
-        encoding="utf-8",
-    )
+"""
 
 
 async def _run_enterprise_probe(
@@ -148,16 +110,7 @@ async def test_session_module_extension_executes_on_enterprise_startup_without_b
         encoding="utf-8",
     )
     (extension_ext / "SessionModule.bsl").write_text(
-        _session_module_source(),
-        encoding="utf-8",
-    )
-    _enable_server_call(base_source)
-    (base_source / "CommonModules" / "М" / "Ext" / "Module.bsl").write_text(
-        _base_common_module(),
-        encoding="utf-8",
-    )
-    (base_ext / "ManagedApplicationModule.bsl").write_text(
-        _base_behavior_probe(sentinel),
+        _session_module_source(sentinel),
         encoding="utf-8",
     )
     base_before = _tree_digest(base_source)
@@ -208,6 +161,7 @@ async def test_session_module_extension_executes_on_enterprise_startup_without_b
             timeout_seconds=30.0,
         )
         assert effective.started
+        assert effective.timed_out
         assert not effective.cancelled
         assert effective.termination_confirmed
         assert sentinel.read_text(encoding="utf-8-sig").strip() == _MARKER
