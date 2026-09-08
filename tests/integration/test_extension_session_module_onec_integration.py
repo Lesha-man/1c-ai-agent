@@ -39,9 +39,16 @@ def _tree_digest(root: Path) -> str:
     return digest.hexdigest()
 
 
-def _session_module_source(sentinel: Path) -> str:
+def _base_session_module_source() -> str:
+    return """Процедура УстановкаПараметровСеанса(ИменаПараметровСеанса)
+КонецПроцедуры
+"""
+
+
+def _extension_session_module_source(sentinel: Path) -> str:
     path = str(sentinel).replace('"', '""')
-    return f"""Процедура УстановкаПараметровСеанса(ИменаПараметровСеанса)
+    return f"""&После("УстановкаПараметровСеанса")
+Процедура OneCAITest_УстановкаПараметровСеанса(ИменаПараметровСеанса)
 \tЕсли ИменаПараметровСеанса = Неопределено Тогда
 \t\tЗапись = Новый ЗаписьТекста("{path}", КодировкаТекста.UTF8);
 \t\tЗапись.ЗаписатьСтроку("{_MARKER}");
@@ -106,11 +113,11 @@ async def test_session_module_extension_executes_on_enterprise_startup_without_b
     base_ext.mkdir()
     extension_ext.mkdir()
     (base_ext / "SessionModule.bsl").write_text(
-        "// repository-owned baseline\n",
+        _base_session_module_source(),
         encoding="utf-8",
     )
     (extension_ext / "SessionModule.bsl").write_text(
-        _session_module_source(sentinel),
+        _extension_session_module_source(sentinel),
         encoding="utf-8",
     )
     base_before = _tree_digest(base_source)
@@ -194,7 +201,9 @@ async def test_session_module_extension_executes_on_enterprise_startup_without_b
         assert dumped.exit_code == 0
         assert result_path.read_text(encoding="utf-8-sig").strip() == "0"
         dumped_session = dump_root / "Ext" / "SessionModule.bsl"
-        assert _MARKER in dumped_session.read_text(encoding="utf-8-sig")
+        dumped_source = dumped_session.read_text(encoding="utf-8-sig")
+        assert '&После("УстановкаПараметровСеанса")' in dumped_source
+        assert _MARKER in dumped_source
         assert _tree_digest(base_source) == base_before
     finally:
         if environment.settings.run_root.exists():
