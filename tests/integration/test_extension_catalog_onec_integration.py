@@ -4,27 +4,65 @@ import hashlib
 import os
 import shutil
 from pathlib import Path
+from typing import cast
 
 import pytest
 
-from agent.change_policy import MutationTarget
+from agent.authoring import InitialAuthoringDecision, InitialAuthoringResult
+from agent.change_policy import ChangeMode, MutationTarget
+from agent.planner import Plan
+from agent.state import TaskState
+from integrations.change_mode import ChangeTargetStore, PolicyAwareInitialAuthor
 from integrations.disposable_onec import DisposableOneCEnvironment, DisposableOneCSettings
-from integrations.extension_module_policy import ExtensionModuleClass, assess_extension_module
+from integrations.extension_module_policy import ExtensionModuleClass
 from integrations.extension_scoped_workspace import ExtensionScopedRuntimeWorkspace
 from integrations.onec_cli import resolve_onec_executable
 from integrations.onec_cli.process import AsyncOwnedProcessRunner, ProcessOutcome, ProcessRequest
 from integrations.onec_extension import OneCExtensionAdapter, OneCExtensionSettings
-from tools.onec import OperationControls, OperationScope, OperationStatus, SourcePath
-from tools.workspace import WorkspacePath
+from tests.realistic.extension_module_task import (
+    CATALOG_EXTENSION_SOURCE,
+    build_catalog_object_extension_plan,
+    catalog_object_extension_task,
+)
+from tools.model import DEFAULT_MODEL_CONTROLS, ModelControls
+from tools.onec import OperationControls, OperationScope, OperationStatus
+from tools.workspace import WorkspacePath, WorkspaceSnapshot
 
 ROOT = Path(__file__).resolve().parents[2]
 BASE_FIXTURE = ROOT / "fixtures" / "onec" / "TestConfiguration"
 EXTENSION_FIXTURE = ROOT / "fixtures" / "onec" / "TestExtension"
 EXTENSION_NAME = "OneCAITestExtension"
-CATALOG_MODULE = SourcePath("Catalogs/GoldenItem/Ext/ObjectModule.bsl")
 _BEHAVIOR_TOKEN = "ONEC_AI_CATALOG_E2E"
 _BASELINE_TOKEN = "catalog-baseline"
-_EXTENSION_FIXTURE_TOKEN = "catalog-extension"
+_NOW = "2026-09-08T00:00:00Z"
+
+
+class _NoopAuthor:
+    async def author(
+        self,
+        state: TaskState,
+        plan: Plan,
+        *,
+        controls: ModelControls = DEFAULT_MODEL_CONTROLS,
+    ) -> InitialAuthoringResult:
+        del state, plan, controls
+        return InitialAuthoringResult(InitialAuthoringDecision.SUCCEEDED, (), "pre-model task")
+
+
+class _CheckpointStore:
+    def __init__(self) -> None:
+        self.snapshots: list[WorkspaceSnapshot] = []
+
+    def save_checkpoint(
+        self,
+        state: TaskState,
+        checkpoint: WorkspaceSnapshot,
+        *,
+        updated_at: str,
+    ) -> object:
+        assert updated_at == state.updated_at
+        self.snapshots.append(checkpoint)
+        return object()
 
 
 def _require_windows_onec() -> Path:
@@ -119,10 +157,12 @@ async def _run_enterprise_probe(
 @pytest.mark.integration
 @pytest.mark.onec
 @pytest.mark.asyncio
-async def test_catalog_object_extension_executes_without_mutating_base_source(
+async def test_realistic_catalog_object_extension_task_executes_without_mutating_base_source(
     tmp_path: Path,
 ) -> None:
     executable = _require_windows_onec()
+    task = catalog_object_extension_task()
+    state, plan = build_catalog_object_extension_plan(task, now=_NOW)
     base_source = tmp_path / "base-source"
     extension_source = tmp_path / "extension-source"
     sentinel = tmp_path / "catalog-extension-behavior.txt"
@@ -138,10 +178,6 @@ async def test_catalog_object_extension_executes_without_mutating_base_source(
         _base_behavior_probe(sentinel),
         encoding="utf-8",
     )
-    assessment = assess_extension_module(base_source, extension_source, CATALOG_MODULE)
-    assert assessment.supported
-    assert assessment.binding is not None
-    assert assessment.binding.module_class is ExtensionModuleClass.CATALOG_OBJECT
 
     base_before = _tree_digest(base_source)
     workspace = ExtensionScopedRuntimeWorkspace(
@@ -151,15 +187,40 @@ async def test_catalog_object_extension_executes_without_mutating_base_source(
         extension_state_root=tmp_path / "extension-state",
     )
     baseline = workspace.create_task_baseline()
-    workspace.bind_policy(assessment.binding.identity_sha256, MutationTarget.EXTENSION)
-    path = WorkspacePath(CATALOG_MODULE.value)
+    task_dir = tmp_path / "change-policy"
+    task_dir.mkdir()
+    target_store = ChangeTargetStore(task_dir)
+    checkpoints = _CheckpointStore()
+    policy_author = PolicyAwareInitialAuthor(
+        _NoopAuthor(),
+        workspace,
+        target_store,
+        checkpoints,
+        mode=ChangeMode.EXTENSION_ONLY,
+        allow_direct_fallback=False,
+    )
+    policy_result = await policy_author.author(state, plan)
+    assert policy_result.decision is InitialAuthoringDecision.SUCCEEDED
+    record = target_store.load()
+    assert record is not None
+    assert record.mutation_target is MutationTarget.EXTENSION
+    assert len(record.extension_bindings) == 1
+    assert record.extension_bindings[0].module_class is ExtensionModuleClass.CATALOG_OBJECT
+    assert record.extension_bindings[0].logical_source == CATALOG_EXTENSION_SOURCE
+    assert workspace.mutation_target is MutationTarget.EXTENSION
+    assert len(checkpoints.snapshots) == 1
+
+    path = WorkspacePath(CATALOG_EXTENSION_SOURCE.value)
     original = workspace.read_bytes(path)
-    disabled = f'ВызватьИсключение "{_EXTENSION_FIXTURE_TOKEN}";'.encode()
-    authored_token = f'ВызватьИсключение "{_BEHAVIOR_TOKEN}";'.encode()
-    assert disabled in original
-    workspace.write_bytes(path, original.replace(disabled, authored_token, 1))
+    mutation = cast(dict[str, str], task["mutation"])
+    before = mutation["before"].encode("utf-8")
+    after = mutation["after"].encode("utf-8")
+    assert original.count(before) == 1
+    workspace.write_bytes(path, original.replace(before, after, 1))
     diff = workspace.diff(baseline)
-    assert [item.path.value for item in diff.stats] == [f"extension/{CATALOG_MODULE.value}"]
+    assert [item.path.value for item in diff.stats] == [
+        f"extension/{CATALOG_EXTENSION_SOURCE.value}"
+    ]
     assert workspace.read_logical_bytes(path) == base_object_bytes
     assert _tree_digest(base_source) == base_before
 
@@ -195,7 +256,11 @@ async def test_catalog_object_extension_executes_without_mutating_base_source(
                 disposable_test_infobase=True,
             )
         )
-        loaded = await adapter.load_changes((CATALOG_MODULE,), OperationScope.full(), controls)
+        loaded = await adapter.load_changes(
+            (CATALOG_EXTENSION_SOURCE,),
+            OperationScope.full(),
+            controls,
+        )
         assert loaded.status is OperationStatus.SUCCEEDED
         checked = await adapter.check_configuration(controls)
         assert checked.status is OperationStatus.SUCCEEDED
@@ -243,7 +308,7 @@ async def test_catalog_object_extension_executes_without_mutating_base_source(
         dumped_module = dump_root / "Catalogs" / "GoldenItem" / "Ext" / "ObjectModule.bsl"
         dumped = dumped_module.read_text(encoding="utf-8-sig")
         assert "Процедура ПередЗаписью(Отказ)" in dumped
-        assert f'ВызватьИсключение "{_BEHAVIOR_TOKEN}";' in dumped
+        assert mutation["after"] in dumped
         assert _tree_digest(base_source) == base_before
     finally:
         if environment.settings.run_root.exists():
