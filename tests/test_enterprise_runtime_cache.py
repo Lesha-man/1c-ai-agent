@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import shutil
 from pathlib import Path
 
 import pytest
@@ -68,6 +69,43 @@ def test_runtime_cache_publishes_and_restores_exact_components(tmp_path: Path) -
     assert cache.is_dir()
 
 
+def test_runtime_cache_reuses_matching_preexisting_pinned_skills(tmp_path: Path) -> None:
+    source = tmp_path / "source"
+    source.mkdir()
+    _write_fake_runtime(source)
+    cache_base = tmp_path / "cache"
+    key_sources = _key_sources(tmp_path)
+    publish_runtime_cache(cache_base, source, key_sources)
+
+    destination = tmp_path / "destination"
+    destination.mkdir()
+    shutil.copytree(source / "cc-1c-skills", destination / "cc-1c-skills")
+
+    assert restore_runtime_cache(cache_base, destination, key_sources)
+    assert (destination / "enterprise-runtime" / "node" / "node.exe").is_file()
+
+
+def test_runtime_cache_rejects_mismatched_preexisting_pinned_skills(tmp_path: Path) -> None:
+    source = tmp_path / "source"
+    source.mkdir()
+    _write_fake_runtime(source)
+    cache_base = tmp_path / "cache"
+    key_sources = _key_sources(tmp_path)
+    publish_runtime_cache(cache_base, source, key_sources)
+
+    destination = tmp_path / "destination"
+    destination.mkdir()
+    shutil.copytree(source / "cc-1c-skills", destination / "cc-1c-skills")
+    (destination / "cc-1c-skills" / ".claude" / "skills" / "marker.txt").write_text(
+        "different\n",
+        encoding="utf-8",
+    )
+
+    with pytest.raises(RuntimeCacheError, match="pre-existing component mismatch"):
+        restore_runtime_cache(cache_base, destination, key_sources)
+    assert not (destination / "enterprise-runtime").exists()
+
+
 def test_runtime_cache_miss_when_key_source_changes(tmp_path: Path) -> None:
     source = tmp_path / "source"
     source.mkdir()
@@ -118,7 +156,7 @@ def test_runtime_cache_rejects_linked_source_entry_when_supported(tmp_path: Path
         publish_runtime_cache(tmp_path / "cache", source, _key_sources(tmp_path))
 
 
-def test_runtime_cache_refuses_existing_destination_component(tmp_path: Path) -> None:
+def test_runtime_cache_refuses_existing_runtime_destination(tmp_path: Path) -> None:
     source = tmp_path / "source"
     source.mkdir()
     _write_fake_runtime(source)

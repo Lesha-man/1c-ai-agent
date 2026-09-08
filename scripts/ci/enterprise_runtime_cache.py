@@ -14,6 +14,7 @@ from typing import Protocol
 _SCHEMA = 1
 _MARKER = ".onec-ai-enterprise-runtime-cache.json"
 _COMPONENTS = ("cc-1c-skills", "enterprise-runtime")
+_ALLOWED_PREEXISTING_COMPONENTS = frozenset({"cc-1c-skills"})
 _REPARSE_POINT = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
 _CHUNK_BYTES = 1024 * 1024
 _CACHE_MISS = 3
@@ -102,6 +103,12 @@ def _digest_entry(digest: _Hash, path: Path, relative: PurePosixPath) -> None:
             digest.update(chunk)
 
 
+def _component_digest(root: Path, name: str) -> str:
+    digest = hashlib.sha256()
+    _digest_entry(digest, root / name, PurePosixPath(name))
+    return digest.hexdigest()
+
+
 def _tree_digest(root: Path) -> str:
     digest = hashlib.sha256()
     for name in _COMPONENTS:
@@ -170,6 +177,19 @@ def _validate_cache(cache: Path, key: str) -> str:
     return expected
 
 
+def _validate_preexisting_component(run: Path, cache: Path, name: str) -> None:
+    destination = run / name
+    if name not in _ALLOWED_PREEXISTING_COMPONENTS:
+        raise RuntimeCacheError(
+            f"Enterprise runtime cache destination already exists: {destination}"
+        )
+    _require_real_directory(destination)
+    if _component_digest(run, name) != _component_digest(cache, name):
+        raise RuntimeCacheError(
+            f"Enterprise runtime cache pre-existing component mismatch: {destination}"
+        )
+
+
 def restore_runtime_cache(
     cache_base: Path,
     run_root: Path,
@@ -182,15 +202,13 @@ def restore_runtime_cache(
     if not cache.exists() and not cache.is_symlink():
         return False
     expected = _validate_cache(cache, key)
-    destinations = tuple(run / name for name in _COMPONENTS)
-    for destination in destinations:
-        if destination.exists() or destination.is_symlink():
-            raise RuntimeCacheError(
-                f"Enterprise runtime cache destination already exists: {destination}"
-            )
     copied: list[Path] = []
     try:
-        for name, destination in zip(_COMPONENTS, destinations, strict=True):
+        for name in _COMPONENTS:
+            destination = run / name
+            if destination.exists() or destination.is_symlink():
+                _validate_preexisting_component(run, cache, name)
+                continue
             shutil.copytree(cache / name, destination, symlinks=False)
             copied.append(destination)
         _validate_runtime_shape(run)
