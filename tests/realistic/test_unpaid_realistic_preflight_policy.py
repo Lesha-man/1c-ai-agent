@@ -5,7 +5,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 WORKFLOW = ROOT / ".github" / "workflows" / "realistic-preflight.yml"
 VALIDATOR = ROOT / "scripts" / "ci" / "validate-private-realistic-preflight.ps1"
-PAID_WORKFLOW = ROOT / ".github" / "workflows" / "realistic-benchmark.yml"
+PAID_WORKFLOW = ROOT / "tests" / "realistic" / "data" / "realistic-benchmark-enabled.yml"
 ONEC_WORKFLOW = ROOT / ".github" / "workflows" / "onec-smoke.yml"
 DOCS = ROOT / "docs" / "REALISTIC_BENCHMARK.md"
 

@@ -1,0 +1,675 @@
+name: Realistic 1C Paid Benchmark
+
+on:
+  workflow_dispatch:
+    inputs:
+      product_ref:
+        description: Exact candidate full 40-hex commit SHA to validate
+        required: true
+        type: string
+      max_model_turns:
+        description: Hard provider-transport dispatch limit
+        required: true
+        default: 30
+        type: number
+      max_paid_input_tokens:
+        description: Hard cumulative conservative input-token allowance
+        required: true
+        default: 1500000
+        type: number
+      max_paid_output_tokens:
+        description: Hard cumulative conservative output-token allowance
+        required: true
+        default: 300000
+        type: number
+      input_token_allowance_per_call:
+        description: Conservative input reservation per provider transport
+        required: true
+        default: 75000
+        type: number
+      output_token_allowance_per_call:
+        description: Conservative output reservation per provider transport
+        required: true
+        default: 16000
+        type: number
+      confirm_paid_live_run:
+        description: I authorize paid model calls and disposable real-1C execution
+        required: true
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: realistic-paid-${{ github.repository }}
+  cancel-in-progress: false
+
+jobs:
+  realistic:
+    runs-on: [self-hosted, Windows, X64, onec, integration]
+    timeout-minutes: 120
+    environment: live-benchmark
+    permissions:
+      contents: read
+    env:
+      ONEC_BIN: 'C:\Program Files\1cv8\8.3.27.1644\bin'
+      MAX_WORKFLOW_TURNS: '60'
+      MAX_WORKFLOW_INPUT_TOKENS: '4000000'
+      MAX_WORKFLOW_OUTPUT_TOKENS: '800000'
+      MAX_WORKFLOW_INPUT_PER_CALL: '250000'
+      MAX_WORKFLOW_OUTPUT_PER_CALL: '64000'
+    steps:
+      - name: Require trusted main, exact SHA, authorization and bounded budget
+        shell: powershell
+        env:
+          CANDIDATE_SHA: ${{ inputs.product_ref }}
+          CONFIRM_PAID_RUN: ${{ inputs.confirm_paid_live_run }}
+          REQUESTED_TURNS: ${{ inputs.max_model_turns }}
+          REQUESTED_INPUT: ${{ inputs.max_paid_input_tokens }}
+          REQUESTED_OUTPUT: ${{ inputs.max_paid_output_tokens }}
+          REQUESTED_INPUT_PER_CALL: ${{ inputs.input_token_allowance_per_call }}
+          REQUESTED_OUTPUT_PER_CALL: ${{ inputs.output_token_allowance_per_call }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          if ($env:GITHUB_REF -ne "refs/heads/main") {
+              throw "Dispatch the protected realistic workflow from main."
+          }
+          if ($env:CANDIDATE_SHA -notmatch '^[0-9a-f]{40}$') {
+              throw "product_ref must be one full lowercase 40-hex SHA."
+          }
+          if ($env:CONFIRM_PAID_RUN -ne "true") {
+              throw "Realistic paid run was not explicitly authorized."
+          }
+          $turns = [int64]$env:REQUESTED_TURNS
+          $input = [int64]$env:REQUESTED_INPUT
+          $output = [int64]$env:REQUESTED_OUTPUT
+          $inputCall = [int64]$env:REQUESTED_INPUT_PER_CALL
+          $outputCall = [int64]$env:REQUESTED_OUTPUT_PER_CALL
+          if (
+              $turns -le 0 -or $turns -gt [int64]$env:MAX_WORKFLOW_TURNS -or
+              $input -le 0 -or $input -gt [int64]$env:MAX_WORKFLOW_INPUT_TOKENS -or
+              $output -le 0 -or $output -gt [int64]$env:MAX_WORKFLOW_OUTPUT_TOKENS -or
+              $inputCall -le 0 -or $inputCall -gt [int64]$env:MAX_WORKFLOW_INPUT_PER_CALL -or
+              $outputCall -le 0 -or $outputCall -gt [int64]$env:MAX_WORKFLOW_OUTPUT_PER_CALL -or
+              $inputCall -gt $input -or $outputCall -gt $output
+          ) {
+              throw "Requested paid budget exceeds the trusted workflow ceiling."
+          }
+
+      - name: Remove stale trusted-policy checkout from previous self-hosted run
+        shell: powershell
+        run: |
+          $ErrorActionPreference = "Stop"
+          $workspace = [IO.Path]::GetFullPath($env:GITHUB_WORKSPACE).TrimEnd('\')
+          $root = [IO.Path]::GetFullPath((Join-Path $workspace ".trusted-policy"))
+          $expected = $workspace + '\.trusted-policy'
+          if (-not [string]::Equals($root, $expected, [StringComparison]::OrdinalIgnoreCase)) {
+              throw "Refusing to clean trusted-policy state outside GITHUB_WORKSPACE."
+          }
+          if (-not (Test-Path -LiteralPath $root)) {
+              return
+          }
+          $item = Get-Item -LiteralPath $root -Force
+          if (-not $item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+              throw "Refusing to clean unsafe stale trusted-policy state."
+          }
+          $pending = New-Object System.Collections.Generic.Stack[string]
+          $pending.Push($root)
+          while ($pending.Count -gt 0) {
+              $directory = $pending.Pop()
+              foreach ($child in Get-ChildItem -LiteralPath $directory -Force) {
+                  if ($child.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+                      throw "Refusing to clean stale trusted-policy state containing a reparse point."
+                  }
+                  if ($child.PSIsContainer) {
+                      $pending.Push($child.FullName)
+                  }
+              }
+          }
+          Remove-Item -LiteralPath $root -Recurse -Force
+
+      - name: Checkout exact candidate before private source access
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.product_ref }}
+          path: candidate
+          persist-credentials: false
+
+      - name: Install candidate dependencies without private source or paid credentials
+        shell: powershell
+        working-directory: candidate
+        run: |
+          python -m pip install -e ".[dev]" -r .\integrations\onec_mcp\requirements.txt
+          if ($LASTEXITCODE -ne 0) {
+              throw "Benchmark dependency install failed."
+          }
+
+      - name: Require clean trusted-policy destination
+        shell: powershell
+        run: |
+          if (Test-Path -LiteralPath .\.trusted-policy) {
+              throw "Candidate preparation created the trusted-policy destination."
+          }
+
+      - name: Checkout trusted workflow policy after candidate install
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          path: .trusted-policy
+          persist-credentials: false
+
+      - name: Prepare trusted run-owned Product Alpha runtime
+        shell: powershell
+        working-directory: .trusted-policy
+        run: |
+          $ErrorActionPreference = "Stop"
+          $runtimeRoot = Join-Path $env:RUNNER_TEMP (
+              "private-realistic-runtime-{0}-{1}" -f $env:GITHUB_RUN_ID, $env:GITHUB_RUN_ATTEMPT
+          )
+          if (Test-Path -LiteralPath $runtimeRoot) {
+              throw "Refusing to reuse private realistic runtime state."
+          }
+          $workspace = Join-Path $runtimeRoot "workspace"
+          $tasks = Join-Path $runtimeRoot "tasks"
+          $deps = Join-Path $runtimeRoot "deps"
+          foreach ($path in @($runtimeRoot, $workspace, $tasks, $deps)) {
+              New-Item -ItemType Directory -Path $path | Out-Null
+          }
+          "PRIVATE_REALISTIC_RUNTIME_ROOT=$runtimeRoot" |
+              Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          $mcp = Join-Path $deps "1C_mcp"
+          $skills = Join-Path $deps "cc-1c-skills"
+          $env:TRUSTED_MCP_ROOT = $mcp
+          $env:TRUSTED_SKILLS_ROOT = $skills
+          $bootstrap = @'
+          import os
+          from pathlib import Path
+
+          import integrations
+          from integrations.cc_1c_skills import bootstrap as skills_bootstrap
+          from integrations.onec_mcp import bootstrap as mcp_bootstrap
+
+          trusted = Path.cwd().resolve()
+          for label, module in (
+              ("integrations package", integrations),
+              ("1C MCP bootstrap", mcp_bootstrap),
+              ("cc-1c-skills bootstrap", skills_bootstrap),
+          ):
+              location = getattr(module, "__file__", None)
+              if not isinstance(location, str) or trusted not in Path(location).resolve().parents:
+                  raise SystemExit(f"trusted dependency bootstrap imported candidate {label}")
+          mcp_bootstrap.materialize(Path(os.environ["TRUSTED_MCP_ROOT"]))
+          skills_bootstrap.materialize(Path(os.environ["TRUSTED_SKILLS_ROOT"]))
+          '@
+          $bootstrap | python -S -
+          if ($LASTEXITCODE -ne 0) {
+              throw "Trusted dependency materialization failed."
+          }
+          $env:TRUSTED_MCP_ROOT = $null
+          $env:TRUSTED_SKILLS_ROOT = $null
+
+          $config = [ordered]@{
+              schema_version = 3
+              workspace_root = $workspace
+              task_root = $tasks
+              mcp_root = $mcp
+              skills_root = $skills
+              provider = "openai"
+              model = "gpt-5.6-terra"
+              api_key_env = "OPENAI_API_KEY"
+              reasoning_effort = "high"
+              source_origin = "owner-real-cf"
+              source_revision = "trusted-private-source"
+              max_attempts = 3
+              model_timeout_seconds = 120
+              operation_timeout_seconds = 900
+              max_cycles = 4
+              change_mode = "direct"
+              allow_direct_fallback = $false
+          }
+          $configPath = Join-Path $runtimeRoot "runtime.realistic.json"
+          $json = ($config | ConvertTo-Json -Depth 8) + [Environment]::NewLine
+          $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+          [IO.File]::WriteAllText($configPath, $json, $utf8NoBom)
+          "PRIVATE_REALISTIC_CONFIG=$configPath" |
+              Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - name: Prepare sole realistic source from owner CF
+        shell: powershell
+        env:
+          PRIVATE_CF_PROFILE: owner-real-cf
+          PRIVATE_CF_PATH: 'C:\1c-ai-sources\1Cv8.cf'
+        run: |
+          $ErrorActionPreference = "Stop"
+          $prep = Join-Path $env:RUNNER_TEMP (
+              "private-realistic-prep-{0}-{1}" -f $env:GITHUB_RUN_ID, $env:GITHUB_RUN_ATTEMPT
+          )
+          $evidence = Join-Path $env:RUNNER_TEMP (
+              "private-realistic-evidence-{0}-{1}" -f $env:GITHUB_RUN_ID, $env:GITHUB_RUN_ATTEMPT
+          )
+          foreach ($path in @($prep, $evidence)) {
+              if (Test-Path -LiteralPath $path) {
+                  throw "Refusing to reuse private realistic run state."
+              }
+              New-Item -ItemType Directory -Path $path | Out-Null
+          }
+          & .\.trusted-policy\scripts\ci\smoke-private-cf-source.ps1 `
+              -DiagnosticsDir $prep `
+              -PreservePreparedRun
+          $manifest = Join-Path $prep "private-cf-prepared-local.json"
+          if (-not (Test-Path -LiteralPath $manifest -PathType Leaf)) {
+              throw "Trusted CF preparation did not produce its local manifest."
+          }
+          "PRIVATE_CF_PREP_MANIFEST=$manifest" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "PRIVATE_CF_PREP_ROOT=$prep" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "PRIVATE_REALISTIC_EVIDENCE=$evidence" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+          $effectiveOwnerManifest = 'C:\1c-ai-sources\effective-extensions.json'
+          $effectivePrepared = Join-Path $prep "private-effective-prepared-local.json"
+          $effectiveConfig = Join-Path $env:PRIVATE_REALISTIC_RUNTIME_ROOT "runtime.effective.json"
+          $effectiveProfile = "base-only"
+          $extensionCount = 0
+          if (Test-Path -LiteralPath $effectiveOwnerManifest) {
+              if (-not (Test-Path -LiteralPath $effectiveOwnerManifest -PathType Leaf)) {
+                  throw "Trusted effective extension manifest path is not a file."
+              }
+              & .\.trusted-policy\scripts\ci\prepare-private-effective-extensions.ps1 `
+                  -PreparedManifest $manifest `
+                  -ExtensionsManifest $effectiveOwnerManifest `
+                  -OutputManifest $effectivePrepared
+              & python -S .\.trusted-policy\scripts\ci\private_effective_runtime.py materialize `
+                  --base-config $env:PRIVATE_REALISTIC_CONFIG `
+                  --prepared-manifest $manifest `
+                  --effective-manifest $effectivePrepared `
+                  --output-config $effectiveConfig
+              if ($LASTEXITCODE -ne 0) {
+                  throw "Trusted effective runtime materialization failed."
+              }
+              & python -S .\.trusted-policy\scripts\ci\private_effective_runtime.py validate `
+                  --runtime-config $effectiveConfig `
+                  --prepared-manifest $manifest `
+                  --effective-manifest $effectivePrepared
+              if ($LASTEXITCODE -ne 0) {
+                  throw "Trusted effective runtime validation failed."
+              }
+              $effectiveSummary = Get-Content -LiteralPath $effectivePrepared -Raw | ConvertFrom-Json
+              if ([string]$effectiveSummary.profile -ne "owner-real-effective-v1") {
+                  throw "Prepared effective summary provenance is not trusted."
+              }
+              $effectiveProfile = [string]$effectiveSummary.profile
+              $extensionCount = @($effectiveSummary.extensions).Count
+              if ($extensionCount -lt 1 -or $extensionCount -gt 16) {
+                  throw "Prepared effective summary extension count is outside policy."
+              }
+          }
+          else {
+              & python -S .\.trusted-policy\scripts\ci\private_effective_runtime.py materialize `
+                  --base-config $env:PRIVATE_REALISTIC_CONFIG `
+                  --prepared-manifest $manifest `
+                  --output-config $effectiveConfig
+              if ($LASTEXITCODE -ne 0) {
+                  throw "Trusted base-only runtime materialization failed."
+              }
+              & python -S .\.trusted-policy\scripts\ci\private_effective_runtime.py validate `
+                  --runtime-config $effectiveConfig `
+                  --prepared-manifest $manifest
+              if ($LASTEXITCODE -ne 0) {
+                  throw "Trusted base-only runtime validation failed."
+              }
+          }
+          "PRIVATE_EFFECTIVE_PROFILE=$effectiveProfile" |
+              Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "PRIVATE_EFFECTIVE_EXTENSION_COUNT=$extensionCount" |
+              Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "PRIVATE_REALISTIC_CONFIG=$effectiveConfig" |
+              Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - name: Run candidate through trusted private-source broker
+        shell: powershell
+        env:
+          PRODUCT_COMMIT: ${{ inputs.product_ref }}
+          MODEL_TURNS: ${{ inputs.max_model_turns }}
+          PAID_INPUT: ${{ inputs.max_paid_input_tokens }}
+          PAID_OUTPUT: ${{ inputs.max_paid_output_tokens }}
+          INPUT_PER_CALL: ${{ inputs.input_token_allowance_per_call }}
+          OUTPUT_PER_CALL: ${{ inputs.output_token_allowance_per_call }}
+          PAID_PROXY_OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          PAID_PROXY_DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
+          OPENAI_PROXY_URL: ${{ secrets.OPENAI_PROXY_URL }}
+          PAID_PROXY_OPENAI_MODEL: gpt-5.6-terra
+          PAID_PROXY_OPENAI_REASONING_EFFORT: high
+          NO_PROXY: ''
+        run: |
+          $ErrorActionPreference = "Stop"
+          $preparedManifest = $env:PRIVATE_CF_PREP_MANIFEST
+          $configPath = $env:PRIVATE_REALISTIC_CONFIG
+          $evidenceRoot = $env:PRIVATE_REALISTIC_EVIDENCE
+          $effectiveProfile = [string]$env:PRIVATE_EFFECTIVE_PROFILE
+          $extensionCount = 0
+          if (
+              [string]::IsNullOrWhiteSpace($effectiveProfile) -or
+              -not [int]::TryParse(
+                  [string]$env:PRIVATE_EFFECTIVE_EXTENSION_COUNT,
+                  [ref]$extensionCount
+              )
+          ) {
+              throw "Sanitized effective runner provenance is unavailable."
+          }
+          $env:PRIVATE_CF_PREP_MANIFEST = $null
+          $env:PRIVATE_CF_PREP_ROOT = $null
+          $env:PRIVATE_REALISTIC_RUNTIME_ROOT = $null
+          $env:PRIVATE_REALISTIC_CONFIG = $null
+          $env:PRIVATE_REALISTIC_EVIDENCE = $null
+          $env:PRIVATE_EFFECTIVE_PROFILE = $null
+          $env:PRIVATE_EFFECTIVE_EXTENSION_COUNT = $null
+          & .\.trusted-policy\scripts\ci\run-private-realistic-paid.ps1 `
+              -CandidateRoot .\candidate `
+              -ConfigPath $configPath `
+              -ProductCommit $env:PRODUCT_COMMIT `
+              -PreparedManifest $preparedManifest `
+              -EvidenceRoot $evidenceRoot `
+              -MaxModelTurns ([int64]$env:MODEL_TURNS) `
+              -MaxPaidInputTokens ([int64]$env:PAID_INPUT) `
+              -MaxPaidOutputTokens ([int64]$env:PAID_OUTPUT) `
+              -EffectiveProfile $effectiveProfile `
+              -ExtensionCount $extensionCount `
+              -InputTokenAllowancePerCall ([int64]$env:INPUT_PER_CALL) `
+              -OutputTokenAllowancePerCall ([int64]$env:OUTPUT_PER_CALL)
+
+      - name: Ensure prepared private CF run cleanup
+        if: always() && env.PRIVATE_CF_PREP_MANIFEST != ''
+        shell: powershell
+        run: |
+          $ErrorActionPreference = "Stop"
+          if (-not (Test-Path -LiteralPath $env:PRIVATE_CF_PREP_MANIFEST -PathType Leaf)) {
+              Write-Host "Prepared manifest is absent; no preserved prepared run remains addressable."
+              return
+          }
+          & .\.trusted-policy\scripts\ci\validate-private-realistic-preflight.ps1 `
+              -PreparedManifest $env:PRIVATE_CF_PREP_MANIFEST `
+              -CleanupOnly
+
+      - name: Remove run-owned Product Alpha runtime
+        if: always() && env.PRIVATE_REALISTIC_RUNTIME_ROOT != ''
+        shell: powershell
+        run: |
+          $ErrorActionPreference = "Stop"
+          $root = [IO.Path]::GetFullPath($env:PRIVATE_REALISTIC_RUNTIME_ROOT)
+          $temp = [IO.Path]::GetFullPath($env:RUNNER_TEMP).TrimEnd('\') + '\'
+          if (-not $root.StartsWith($temp, [StringComparison]::OrdinalIgnoreCase)) {
+              throw "Refusing to clean realistic runtime state outside RUNNER_TEMP."
+          }
+          if (Test-Path -LiteralPath $root) {
+              $item = Get-Item -LiteralPath $root -Force
+              if (-not $item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+                  throw "Refusing to clean unsafe realistic runtime state."
+              }
+              Remove-Item -LiteralPath $root -Recurse -Force
+          }
+
+      - name: Publish sanitized realistic summary
+        id: sanitized_summary
+        if: always()
+        shell: powershell
+        run: |
+          if ([string]::IsNullOrWhiteSpace($env:PRIVATE_REALISTIC_EVIDENCE)) {
+              "Trusted private realistic summary was not produced." |
+                  Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
+              return
+          }
+          $summary = Join-Path $env:PRIVATE_REALISTIC_EVIDENCE "trusted-realistic-summary.json"
+          if (Test-Path -LiteralPath $summary -PathType Leaf) {
+              $data = Get-Content -LiteralPath $summary -Raw | ConvertFrom-Json
+              $effectiveProfile = [string]$data.source.effective_profile
+              $extensionCount = [int]$data.source.extension_count
+              if ($effectiveProfile -notin @("base-only", "owner-real-effective-v1")) {
+                  throw "Sanitized effective summary profile is unsupported."
+              }
+              if ($extensionCount -lt 0 -or $extensionCount -gt 16) {
+                  throw "Sanitized effective summary extension count is outside policy."
+              }
+              if (($effectiveProfile -eq "base-only") -ne ($extensionCount -eq 0)) {
+                  throw "Sanitized effective summary profile/count disagree."
+              }
+              $data.source | Add-Member -NotePropertyName effective_profile -NotePropertyValue $effectiveProfile -Force
+              $data.source | Add-Member -NotePropertyName extension_count -NotePropertyValue $extensionCount -Force
+              $json = ($data | ConvertTo-Json -Depth 12) + [Environment]::NewLine
+              $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+              [IO.File]::WriteAllText($summary, $json, $utf8NoBom)
+              @"
+          ### Private realistic benchmark
+          - source: ``$($data.source.profile)``
+          - effective profile: ``$effectiveProfile``
+          - extension count: ``$extensionCount``
+          - cf_sha256: ``$($data.source.cf_sha256)``
+          - exact product: ``$($data.product_commit)``
+          - tasks: ``$($data.aggregate.tasks_run)``
+          - verified passes: ``$($data.aggregate.verified_passes)``
+          - verified pass rate: ``$($data.aggregate.verified_pass_rate)``
+          - harness passed: ``$($data.harness_passed)``
+          "@ | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
+          } else {
+              "Trusted private realistic summary was not produced." |
+                  Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
+          }
+
+      - name: Remove local preparation manifest
+        if: always() && env.PRIVATE_CF_PREP_ROOT != ''
+        shell: powershell
+        run: |
+          $ErrorActionPreference = "Stop"
+          $root = [IO.Path]::GetFullPath($env:PRIVATE_CF_PREP_ROOT)
+          $temp = [IO.Path]::GetFullPath($env:RUNNER_TEMP).TrimEnd('\') + '\'
+          if (-not $root.StartsWith($temp, [StringComparison]::OrdinalIgnoreCase)) {
+              throw "Refusing to clean private preparation state outside RUNNER_TEMP."
+          }
+          if (Test-Path -LiteralPath $root) {
+              $item = Get-Item -LiteralPath $root -Force
+              if (-not $item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+                  throw "Refusing to clean unsafe private preparation state."
+              }
+              Remove-Item -LiteralPath $root -Recurse -Force
+          }
+
+      - name: Upload private candidate failure log
+        if: failure() && env.PRIVATE_REALISTIC_EVIDENCE != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: private-realistic-candidate-log-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ env.PRIVATE_REALISTIC_EVIDENCE }}/candidate-raw.log
+          if-no-files-found: ignore
+          retention-days: 3
+
+      - name: Upload sanitized benchmark evidence only
+        if: always() && steps.sanitized_summary.outcome == 'success' && env.PRIVATE_REALISTIC_EVIDENCE != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: private-realistic-results-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ env.PRIVATE_REALISTIC_EVIDENCE }}/trusted-realistic-summary.json
+          if-no-files-found: warn
+          retention-days: 30
+
+      - name: Remove local sanitized evidence
+        if: always() && env.PRIVATE_REALISTIC_EVIDENCE != ''
+        shell: powershell
+        run: |
+          $root = [IO.Path]::GetFullPath($env:PRIVATE_REALISTIC_EVIDENCE)
+          $temp = [IO.Path]::GetFullPath($env:RUNNER_TEMP).TrimEnd('\') + '\'
+          if (-not $root.StartsWith($temp, [StringComparison]::OrdinalIgnoreCase)) {
+              throw "Refusing to clean private evidence outside RUNNER_TEMP."
+          }
+          if (Test-Path -LiteralPath $root) {
+              $item = Get-Item -LiteralPath $root -Force
+              if (-not $item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+                  throw "Refusing to clean unsafe private evidence."
+              }
+              Remove-Item -LiteralPath $root -Recurse -Force
+          }
+
+  follow-up-issues:
+    needs: realistic
+    if: ${{ needs.realistic.result == 'success' }}
+    runs-on: [self-hosted, Windows, X64, onec, integration]
+    permissions:
+      actions: read
+      contents: read
+      issues: write
+    env:
+      EXPECTED_CANDIDATE_SHA: ${{ inputs.product_ref }}
+    steps:
+      - name: Prepare clean trusted report destination
+        shell: powershell
+        run: |
+          $ErrorActionPreference = "Stop"
+          $workspace = [IO.Path]::GetFullPath($env:GITHUB_WORKSPACE).TrimEnd('\')
+          $root = [IO.Path]::GetFullPath((Join-Path $workspace "trusted-report"))
+          $expected = $workspace + '\trusted-report'
+          if (-not [string]::Equals($root, $expected, [StringComparison]::OrdinalIgnoreCase)) {
+              throw "Trusted report destination is outside GITHUB_WORKSPACE."
+          }
+          if (Test-Path -LiteralPath $root) {
+              $item = Get-Item -LiteralPath $root -Force
+              if (-not $item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+                  throw "Refusing to clean unsafe trusted report destination."
+              }
+              $pending = New-Object System.Collections.Generic.Stack[string]
+              $pending.Push($root)
+              while ($pending.Count -gt 0) {
+                  $directory = $pending.Pop()
+                  foreach ($child in Get-ChildItem -LiteralPath $directory -Force) {
+                      if ($child.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+                          throw "Trusted report destination contains a reparse point."
+                      }
+                      if ($child.PSIsContainer) {
+                          $pending.Push($child.FullName)
+                      }
+                  }
+              }
+              Remove-Item -LiteralPath $root -Recurse -Force
+          }
+          New-Item -ItemType Directory -Path $root | Out-Null
+
+      - name: Download sanitized realistic summary
+        uses: actions/download-artifact@v4
+        with:
+          name: private-realistic-results-${{ github.run_id }}-${{ github.run_attempt }}
+          path: trusted-report
+
+      - name: Validate trusted report destination
+        shell: powershell
+        run: |
+          $ErrorActionPreference = "Stop"
+          $workspace = [IO.Path]::GetFullPath($env:GITHUB_WORKSPACE).TrimEnd('\')
+          $root = [IO.Path]::GetFullPath((Join-Path $workspace "trusted-report"))
+          $expected = $workspace + '\trusted-report'
+          if (-not [string]::Equals($root, $expected, [StringComparison]::OrdinalIgnoreCase)) {
+              throw "Trusted report destination is outside GITHUB_WORKSPACE."
+          }
+          $item = Get-Item -LiteralPath $root -Force
+          if (-not $item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+              throw "Trusted report destination is unsafe."
+          }
+          $entries = @(Get-ChildItem -LiteralPath $root -Force -Recurse)
+          if ($entries.Count -ne 1) {
+              throw "Trusted report artifact must contain exactly one file."
+          }
+          $report = $entries[0]
+          if (
+              $report.PSIsContainer -or
+              ($report.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+              $report.Name -ne "trusted-realistic-summary.json"
+          ) {
+              throw "Trusted report artifact is unsafe."
+          }
+
+      - name: Create bounded deduplicated follow-up Issues
+        uses: actions/github-script@v7
+        env:
+          REPORT_PATH: trusted-report/trusted-realistic-summary.json
+        with:
+          script: |
+            const fs = require('fs');
+            const reportText = fs.readFileSync(process.env.REPORT_PATH, 'utf8').replace(/^\uFEFF/, '');
+            const report = JSON.parse(reportText);
+            const expectedSha = process.env.EXPECTED_CANDIDATE_SHA;
+            if (report.product_commit !== expectedSha || report?.source?.profile !== 'owner-real-cf') {
+              throw new Error('Sanitized report provenance differs from trusted inputs.');
+            }
+            const effectiveProfile = String(report?.source?.effective_profile ?? '');
+            const extensionCount = Number(report?.source?.extension_count);
+            if (!['base-only', 'owner-real-effective-v1'].includes(effectiveProfile)) {
+              throw new Error('Sanitized effective profile is unsupported.');
+            }
+            if (!Number.isInteger(extensionCount) || extensionCount < 0 || extensionCount > 16) {
+              throw new Error('Sanitized extension count is outside policy.');
+            }
+            if ((effectiveProfile === 'base-only') !== (extensionCount === 0)) {
+              throw new Error('Sanitized effective profile/count disagree.');
+            }
+            if (Number(report?.aggregate?.tasks_run) < 5 || Number(report?.aggregate?.tasks_run) > 10) {
+              throw new Error('Sanitized report task count is outside the benchmark bound.');
+            }
+            const candidates = report.follow_up_candidates;
+            if (!Array.isArray(candidates) || candidates.length > 10) {
+              throw new Error('Invalid sanitized follow-up list.');
+            }
+            const allowed = new Set([
+              'product-bug', 'unsupported-breadth', 'safety-boundary',
+              'needs-human', 'upstream-tool', 'benchmark-environment',
+            ]);
+            const existing = await github.paginate(github.rest.issues.listForRepo, {
+              owner: context.repo.owner, repo: context.repo.repo, state: 'all', per_page: 100,
+            });
+            for (const item of candidates) {
+              const taskId = String(item?.task_id ?? '');
+              const category = String(item?.category ?? '');
+              if (!/^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/.test(taskId) || !allowed.has(category)) {
+                throw new Error('Unsafe sanitized follow-up candidate.');
+              }
+              const marker = `<!-- REALISTIC_FOLLOW_UP task=${taskId} category=${category} -->`;
+              if (existing.some(issue => !issue.pull_request && String(issue.body ?? '').includes(marker))) {
+                continue;
+              }
+              const runUrl = `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`;
+              await github.rest.issues.create({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                title: `[realistic] ${taskId}: ${category}`,
+                body: [
+                  marker,
+                  'Created from the sanitized trusted private-CF benchmark summary.',
+                  '',
+                  `Task: \`${taskId}\``,
+                  `Category: \`${category}\``,
+                  `Exact product commit: \`${expectedSha}\``,
+                  `Workflow evidence: ${runUrl}`,
+                  '',
+                  'Inspect runner-local diagnostics only through the trusted maintenance process.',
+                ].join('\n'),
+              });
+            }
+
+      - name: Remove local trusted report
+        if: always()
+        shell: powershell
+        run: |
+          $ErrorActionPreference = "Stop"
+          $workspace = [IO.Path]::GetFullPath($env:GITHUB_WORKSPACE).TrimEnd('\')
+          $root = [IO.Path]::GetFullPath((Join-Path $workspace "trusted-report"))
+          $expected = $workspace + '\trusted-report'
+          if (-not [string]::Equals($root, $expected, [StringComparison]::OrdinalIgnoreCase)) {
+              throw "Trusted report destination is outside GITHUB_WORKSPACE."
+          }
+          if (Test-Path -LiteralPath $root) {
+              $item = Get-Item -LiteralPath $root -Force
+              if (-not $item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+                  throw "Refusing to clean unsafe trusted report destination."
+              }
+              foreach ($child in Get-ChildItem -LiteralPath $root -Force -Recurse) {
+                  if ($child.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+                      throw "Trusted report destination contains a reparse point."
+                  }
+              }
+              Remove-Item -LiteralPath $root -Recurse -Force
+          }

@@ -3,7 +3,7 @@ from __future__ import annotations
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-WORKFLOW = ROOT / ".github" / "workflows" / "realistic-benchmark.yml"
+WORKFLOW = ROOT / "tests" / "realistic" / "data" / "realistic-benchmark-enabled.yml"
 RUNNER = ROOT / "scripts" / "ci" / "run-private-realistic-paid.ps1"
 
 
