@@ -366,7 +366,7 @@ def _upgrade_session(
         session.store,
         mode=session.config.change_mode,
         allow_direct_fallback=session.config.allow_direct_fallback,
-        preexisting_extensions=session.config.preexisting_extensions,
+        preexisting_extensions=session.environment.settings.preexisting_extensions,
     )
     base_orchestrator = cast(RepairOrchestrator, runner._orchestrator)
     base_orchestrator._source_search_invalidator = recovery.invalidate_source_search

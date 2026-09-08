@@ -9,7 +9,9 @@ import pytest
 from agent.change_policy import ChangeMode, MutationTarget
 from agent.report import FinalReport
 from integrations import local_runtime_base as base_runtime
+from integrations import local_runtime_extension_mode as extension_runtime
 from integrations.change_mode import ChangeTargetStore
+from integrations.effective_configuration import ExistingExtensionInput
 from integrations.extension_module_policy import ExtensionModuleBinding, ExtensionModuleClass
 from integrations.local_runtime_extension_mode import LocalRuntimeSession
 from tests.executor_test_support import _state_and_plan
@@ -30,6 +32,80 @@ def _binding() -> ExtensionModuleBinding:
         "11111111-1111-4111-8111-111111111111",
         "22222222-2222-4222-8222-222222222222",
     )
+
+
+def test_upgrade_session_uses_immutable_preexisting_extension_snapshot(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    original_root = tmp_path / "configured-extension"
+    snapshot_root = tmp_path / "effective-extension-snapshot"
+    for root in (original_root, snapshot_root):
+        conflict = root / "Ext" / "ManagedApplicationModule.bsl"
+        conflict.parent.mkdir(parents=True)
+        conflict.write_text("// customer override\n", encoding="utf-8")
+
+    configured = ExistingExtensionInput(
+        "CustomerPatch",
+        original_root,
+        "fixture-configured",
+        "rev-1",
+    )
+    snapshot = ExistingExtensionInput(
+        "CustomerPatch",
+        snapshot_root,
+        "fixture-snapshot",
+        "rev-1",
+    )
+    (original_root / "Ext" / "ManagedApplicationModule.bsl").unlink()
+
+    task_dir = tmp_path / "task"
+    task_dir.mkdir()
+    recovery = SimpleNamespace(invalidate_source_search=lambda: None)
+    monkeypatch.setattr(extension_runtime, "_extension_adapter", lambda *_args: object())
+    monkeypatch.setattr(extension_runtime, "ChangeModeOneCTools", lambda *_args: object())
+    monkeypatch.setattr(extension_runtime, "_LocalRecovery", lambda *_args: recovery)
+    monkeypatch.setattr(
+        extension_runtime,
+        "RepairOrchestrator",
+        lambda *_args, **_kwargs: object(),
+    )
+
+    runner = SimpleNamespace(
+        _authoring=object(),
+        _orchestrator=SimpleNamespace(_retry=object()),
+    )
+    session = SimpleNamespace(
+        config=SimpleNamespace(
+            change_mode=ChangeMode.EXTENSION_FIRST,
+            allow_direct_fallback=True,
+            preexisting_extensions=(configured,),
+        ),
+        paths=SimpleNamespace(task_dir=task_dir),
+        task_id="task-snapshot-policy",
+        goal="change module safely",
+        store=object(),
+        runner=runner,
+        request=object(),
+        environment=SimpleNamespace(
+            settings=SimpleNamespace(preexisting_extensions=(snapshot,)),
+        ),
+        model=object(),
+        recovery=SimpleNamespace(_tools=object(), _bindings=object()),
+        initialized=True,
+        enterprise=None,
+    )
+
+    upgraded = extension_runtime._upgrade_session(
+        cast(Any, session),
+        cast(Any, object()),
+    )
+    authoring = cast(Any, upgraded.runner._authoring)
+
+    assert authoring._preexisting_extensions == (snapshot,)
+    assert authoring._preexisting_extensions != (configured,)
+    assert (snapshot_root / "Ext" / "ManagedApplicationModule.bsl").is_file()
+    assert not (original_root / "Ext" / "ManagedApplicationModule.bsl").exists()
 
 
 def test_extension_final_report_exposes_durable_logical_and_physical_binding(
