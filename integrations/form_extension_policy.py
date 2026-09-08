@@ -56,12 +56,8 @@ def assess_form_extension_representation(
     parent_name = parts[1]
     form_name = parts[3]
     parent_path = SourcePath(f"{parts[0]}/{parent_name}.xml")
-    form_metadata_path = SourcePath(
-        f"{parts[0]}/{parent_name}/Forms/{form_name}.xml"
-    )
-    form_path = SourcePath(
-        f"{parts[0]}/{parent_name}/Forms/{form_name}/Ext/Form.xml"
-    )
+    form_metadata_path = SourcePath(f"{parts[0]}/{parent_name}/Forms/{form_name}.xml")
+    form_path = SourcePath(f"{parts[0]}/{parent_name}/Forms/{form_name}/Ext/Form.xml")
 
     base = _root(base_root, "logical base")
     extension = _root(extension_root, "task extension")
@@ -170,9 +166,7 @@ def assess_form_extension_representation(
             "logical base form is not an ordinary base-configuration form"
         )
     if not extension_form_identity.adopted:
-        raise FormExtensionPolicyError(
-            "task extension form is not marked ObjectBelonging=Adopted"
-        )
+        raise FormExtensionPolicyError("task extension form is not marked ObjectBelonging=Adopted")
     if extension_form_identity.extended_uuid != base_form_identity.uuid:
         raise FormExtensionPolicyError(
             "task extension form does not map to the logical base form UUID"
@@ -235,9 +229,7 @@ def _metadata_identity(
     document = _xml(raw, label)
     objects = [item for item in list(document) if _local_name(item.tag) == object_kind]
     if len(objects) != 1:
-        raise FormExtensionPolicyError(
-            f"{label} must contain exactly one {object_kind} object"
-        )
+        raise FormExtensionPolicyError(f"{label} must contain exactly one {object_kind} object")
     metadata_object = objects[0]
     uuid = _canonical_uuid(
         str(metadata_object.attrib.get("uuid", "")),

@@ -64,7 +64,10 @@ def build_form_module_extension_plan(
     mutation = task.get("mutation")
     if not isinstance(mutation, Mapping):
         raise TypeError("form extension realistic mutation is invalid")
-    if mutation.get("before") != FORM_EXTENSION_BEFORE or mutation.get("after") != FORM_EXTENSION_AFTER:
+    if (
+        mutation.get("before") != FORM_EXTENSION_BEFORE
+        or mutation.get("after") != FORM_EXTENSION_AFTER
+    ):
         raise ValueError("form extension realistic mutation contract is invalid")
     goal = cast(str, task["request"])
 

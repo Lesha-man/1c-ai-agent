@@ -23,6 +23,7 @@ from integrations.onec_cli.process import AsyncOwnedProcessRunner
 from integrations.onec_extension import OneCExtensionAdapter, OneCExtensionSettings
 from tests.integration.test_enterprise_real_1c import (
     _prepare_runtime,
+    _require_windows_onec,
     _run_scenario,
     _run_setup_phase,
     _settings,
@@ -30,11 +31,9 @@ from tests.integration.test_enterprise_real_1c import (
 )
 from tests.integration.test_form_onec_integration import (
     _add_baseline_form,
-    _require_windows_onec,
     _scenario,
 )
 from tests.realistic.extension_module_task import (
-    FORM_EXTENSION_AFTER,
     FORM_EXTENSION_BEFORE,
     FORM_EXTENSION_SOURCE,
     build_form_module_extension_plan,
@@ -299,12 +298,15 @@ async def test_realistic_form_module_extension_task_executes_without_mutating_ba
             "-Object",
             "Catalog.GoldenItem.Form.ItemForm",
             "-BorrowMainAttribute",
+            "Form",
         ),
         cwd=ROOT,
         log=tmp_path / "cfe-borrow.log",
     )
 
-    form_xml = extension_source / "Catalogs" / "GoldenItem" / "Forms" / "ItemForm" / "Ext" / "Form.xml"
+    form_xml = (
+        extension_source / "Catalogs" / "GoldenItem" / "Forms" / "ItemForm" / "Ext" / "Form.xml"
+    )
     form_event_change = tmp_path / "form-event.json"
     form_event_change.write_text(
         json.dumps(
@@ -379,9 +381,7 @@ async def test_realistic_form_module_extension_task_executes_without_mutating_ba
     assert original.count(before) == 1
     workspace.write_bytes(path, original.replace(before, after, 1))
     diff = workspace.diff(baseline)
-    assert [item.path.value for item in diff.stats] == [
-        f"extension/{FORM_EXTENSION_SOURCE.value}"
-    ]
+    assert [item.path.value for item in diff.stats] == [f"extension/{FORM_EXTENSION_SOURCE.value}"]
     assert hashlib.sha256(form_xml.read_bytes()).hexdigest() == immutable_form_sha
     assert _tree_digest(base_source) == base_before
 

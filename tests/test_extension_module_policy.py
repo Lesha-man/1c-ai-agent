@@ -537,7 +537,7 @@ def test_form_binding_identity_ignores_mutable_extension_bsl_but_not_representat
     form_xml.write_text(
         form_xml.read_text(encoding="utf-8").replace(
             "<ChildItems/>",
-            "<ChildItems><LabelDecoration name=\"Unexpected\"/></ChildItems>",
+            '<ChildItems><LabelDecoration name="Unexpected"/></ChildItems>',
             1,
         ),
         encoding="utf-8",
