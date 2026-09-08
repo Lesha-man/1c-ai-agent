@@ -1,0 +1,24 @@
+name: Owner Paid Realistic Command (disabled)
+
+on:
+  issue_comment:
+    types: [created]
+
+permissions:
+  contents: read
+
+jobs:
+  disabled:
+    if: >-
+      github.event.issue.pull_request &&
+      github.actor == github.repository_owner &&
+      github.event.comment.user.login == github.repository_owner &&
+      startsWith(github.event.comment.body, '/realistic-paid ')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Paid realistic execution is disabled
+        shell: bash
+        run: |
+          echo "Paid realistic model execution is disabled by repository-owner policy."
+          echo "Re-enable only via an explicit repository change after owner authorization."
+          exit 1
