@@ -82,6 +82,13 @@ class ModelTelemetry:
     reasoning_output_tokens_complete: bool = True
     duration_seconds: float = 0.0
 
+    def record_missing_result(self) -> None:
+        self.turns += 1
+        self.input_tokens_complete = False
+        self.cached_input_tokens_complete = False
+        self.cache_write_tokens_complete = False
+        self.reasoning_output_tokens_complete = False
+
     def record(self, result: ModelTurnResult) -> None:
         self.turns += 1
         self.duration_seconds += result.duration_seconds
@@ -282,7 +289,14 @@ def _instrument_model(
         controls: ModelControls = DEFAULT_MODEL_CONTROLS,
     ) -> ModelTurnResult:
         if budget_context is None:
-            result = cast(ModelTurnResult, await original(request, controls))
+            try:
+                result = cast(ModelTurnResult, await original(request, controls))
+            except asyncio.CancelledError:
+                telemetry.model.record_missing_result()
+                raise
+            except Exception:
+                telemetry.model.record_missing_result()
+                raise
             telemetry.model.record(result)
             return result
         reservation = budget_context.ledger.reserve(budget_context.task_id)
@@ -295,9 +309,11 @@ def _instrument_model(
         try:
             result = cast(ModelTurnResult, await original(request, controls))
         except asyncio.CancelledError:
+            telemetry.model.record_missing_result()
             budget_context.ledger.settle_unknown(reservation)
             raise
         except Exception:
+            telemetry.model.record_missing_result()
             budget_context.ledger.settle_unknown(reservation)
             raise
         budget_context.ledger.settle(reservation, result)
@@ -332,14 +348,27 @@ def _instrument_stage_gateway(
             try:
                 result = await original(request, controls)
             except asyncio.CancelledError:
+                telemetry.model.record_missing_result()
+                stage_telemetry.record_missing_result()
                 budget_context.ledger.settle_unknown(reservation)
                 raise
             except Exception:
+                telemetry.model.record_missing_result()
+                stage_telemetry.record_missing_result()
                 budget_context.ledger.settle_unknown(reservation)
                 raise
             budget_context.ledger.settle(reservation, result)
         else:
-            result = await original(request, controls)
+            try:
+                result = await original(request, controls)
+            except asyncio.CancelledError:
+                telemetry.model.record_missing_result()
+                stage_telemetry.record_missing_result()
+                raise
+            except Exception:
+                telemetry.model.record_missing_result()
+                stage_telemetry.record_missing_result()
+                raise
         telemetry.model.record(result)
         stage_telemetry.record(result)
         return result
