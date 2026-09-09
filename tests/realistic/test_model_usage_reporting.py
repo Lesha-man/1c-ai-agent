@@ -89,3 +89,42 @@ def test_realistic_task_model_usage_preserves_reported_stage_cache_details() -> 
     )
 
     assert payload["model_stages"] == stages
+
+
+def test_realistic_task_model_usage_preserves_planner_follow_up_telemetry() -> None:
+    follow_up = {
+        "schema_version": 1,
+        "model_turns": 1,
+        "follow_up_calls": 1,
+        "source_follow_up_calls": 1,
+        "source_follow_up_by_capability": {
+            "search_code": 0,
+            "read_text": 1,
+            "inspect_metadata": 0,
+        },
+        "documentation_follow_up_calls": 0,
+    }
+    stages = {
+        "planning": {
+            "provider": "openai-responses",
+            "model": "gpt-5.6-terra",
+            "turns": 1,
+            "input_tokens": 120,
+            "output_tokens": 30,
+            "total_tokens": 150,
+            "follow_up": follow_up,
+        }
+    }
+
+    payload = _task_model_usage_kwargs(
+        _config(),
+        _telemetry((120, 30, 150, None), (None, None, None)),
+        {"model_stages": stages},
+    )
+
+    assert payload["model_stages"] == stages
+    reported = payload["model_stages"]
+    assert isinstance(reported, dict)
+    planning = reported["planning"]
+    assert isinstance(planning, dict)
+    assert planning["follow_up"] == follow_up
