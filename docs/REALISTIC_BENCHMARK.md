@@ -3,11 +3,17 @@
 Issue #34 is a separate post-Alpha benchmark. It does not change the Golden pack,
 Golden thresholds, or Product Alpha release semantics.
 
+The paid GitHub Actions entrypoints are currently disabled. The full previously enabled
+workflow is retained only as inert repository test data so its trust/budget contract can
+continue to be regression-tested offline. Re-enabling paid execution requires a separate,
+explicit repository change after owner authorization.
+
 ## Source and trust boundary
 
 The only realistic source is the owner-controlled profile `owner-real-cf`. The fixed
-runner-local CF path and the code that reads it live in the protected `main` workflow,
-not in candidate code. The trusted workflow:
+runner-local CF path and the code that reads it belong to trusted repository policy,
+not candidate code. The retained paid benchmark contract, when explicitly re-enabled,
+performs this sequence:
 
 1. hashes the owner CF;
 2. creates a fresh disposable TEST infobase;
@@ -34,7 +40,7 @@ generation identity rather than rehashing every source byte between exact checkp
 A hostile out-of-band writer capable of preserving or spoofing the observed generation
 metadata is outside this fast-path threat model. Exact SHA-backed boundaries remain in
 place for authoritative snapshot/reopen/restore/mutation/final evidence. The realistic
-benchmark satisfies the fast-path trust assumption by giving each task a fresh
+benchmark harness satisfies the fast-path trust assumption by giving each task a fresh
 runner-owned source copy, keeping candidate mutations inside the product-owned COW
 lifecycle, and applying the independent source/oracle checks below.
 
@@ -100,14 +106,14 @@ realistic discovery/change-surface metrics:
 - wall time, attempts/retries, unrelated changes, cleanup, and independent verification;
 - performance-cliff flags.
 
-Failures are classified into the bounded trusted set used by the protected workflow:
-`product-bug`, `unsupported-breadth`, `safety-boundary`, `needs-human`,
+Failures are classified into the bounded trusted set used by the protected workflow
+contract: `product-bug`, `unsupported-breadth`, `safety-boundary`, `needs-human`,
 `upstream-tool`, and `benchmark-environment`.
 
-Scored task failures are benchmark results. The trusted wrapper publishes only a
-sanitized summary with the private profile/hash, exact product SHA, aggregate metrics,
-budget state, and opaque follow-up task IDs/categories. Raw reports and source-aware
-diagnostics remain runner-local and are deleted.
+Scored task failures are benchmark results. The trusted wrapper is designed to publish
+only a sanitized summary with the private profile/hash, exact product SHA, aggregate
+metrics, budget state, and opaque follow-up task IDs/categories. Raw reports and
+source-aware diagnostics remain runner-local and are deleted.
 
 ## Agent-triggerable unpaid preflight
 
@@ -139,14 +145,17 @@ soon as local authorization begins, a pending status on the candidate commit exp
 before fallible PR, default-branch and CI attestation calls. Authorization errors and the final
 report update the same `realistic-preflight/local` status with only pass/fail, safe phase/category
 and run URL. This avoids making PR-comment permission a prerequisite for local execution and lets
-coding agents discover the run from the already-known candidate SHA. Paid execution remains a
-separate explicitly owner-authorized `Realistic 1C Paid Benchmark` dispatch with its existing
-budget bounds.
+coding agents discover the run from the already-known candidate SHA. Paid execution is currently
+not dispatchable from GitHub Actions; restoring it requires an explicit repository change.
 
-## Paid execution
+## Paid execution (currently disabled)
 
-The protected workflow is `.github/workflows/realistic-benchmark.yml` on `main`.
-It requires:
+There is no active paid realistic workflow under `.github/workflows` and no `/realistic-paid`
+command entrypoint. The previously enabled protected workflow is retained byte-for-byte at
+`tests/realistic/data/realistic-benchmark-enabled.yml` as inert test data. GitHub Actions does not
+load workflows from that location.
+
+The retained contract requires, if it is deliberately restored in a future change:
 
 - a full exact candidate `product_ref`;
 - explicit paid-run authorization;
@@ -154,16 +163,13 @@ It requires:
   `RUNNER_TEMP` from protected `main` policy;
 - bounded model-turn and token allowances.
 
-The trusted loopback broker owns the actual provider keys and enforces the transport
-budget independently of candidate bookkeeping. Candidate code receives broker tokens,
-not provider credentials. The protected workflow pins the acceptance run to
+The retained trusted loopback-broker design owns the actual provider keys and enforces the
+transport budget independently of candidate bookkeeping. Candidate code receives broker tokens,
+not provider credentials. The retained contract pins the acceptance run to
 `gpt-5.6-terra` with `reasoning_effort=high` at the broker boundary.
 
 For the revised Issue #34 merge scope, ordinary final Python/1C gates remain exact-HEAD.
-The already recorded paid managed-form proof is sufficient when it demonstrates real
-provider use, semantic form authoring, targeted dump/load/check/update, Designer PASS,
-and Enterprise/browser PASS on disposable TEST state. The current post-verification
-model-review `TaskStatus.COMPLETED` requirement is deferred to #195 rather than treated
-as a reason to repeat paid canaries. Broader five-task realistic scoring remains
-available through the protected benchmark but is not a merge prerequisite for #34.
-Golden remains untouched regardless of realistic results.
+The already recorded paid managed-form proof is historical evidence and is not a reason to
+reactivate or repeat paid canaries. The broader five-task realistic scoring harness remains in the
+repository, but there is currently no paid GitHub Actions entrypoint that can invoke it. Golden
+remains untouched regardless of realistic results.

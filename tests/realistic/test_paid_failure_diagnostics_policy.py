@@ -10,7 +10,7 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
 RUNNER = ROOT / "scripts" / "ci" / "run-private-realistic-paid.ps1"
-WORKFLOW = ROOT / ".github" / "workflows" / "realistic-benchmark.yml"
+WORKFLOW = ROOT / "tests" / "realistic" / "data" / "realistic-benchmark-enabled.yml"
 
 
 def _runner_text() -> str:
