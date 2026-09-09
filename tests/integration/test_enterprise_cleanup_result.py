@@ -106,6 +106,7 @@ async def test_cleanup_failure_cannot_turn_pass_into_success(tmp_path: Path) -> 
 
     assert result.status is OperationStatus.FAILED
     assert result.failure is not None and result.failure.kind is FailureKind.INTERNAL
+    assert result.value is None
 
 
 @pytest.mark.asyncio

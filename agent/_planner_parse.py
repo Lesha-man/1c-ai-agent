@@ -1,25 +1,28 @@
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Mapping
 from typing import Any, cast
 
 from tools.metadata import MetadataCapabilityManifest
-from tools.onec import CapabilityName, MutationEffect
+from tools.onec import CapabilityName, MutationEffect, SourcePath
 
 from ._planner_decode import EvidenceRefs, decode_plan
 from ._planner_schema import planner_parse_schema
 from ._planner_types import (
     Plan,
     PlanChangeClass,
+    PlannedResourceKind,
     PlannerAmbiguityError,
     PlannerValidationError,
     PlanningDecision,
 )
 from ._planner_validate import validate_plan_semantics
-from .discovery import DiscoveryBundle
+from .discovery import DiscoveryBundle, resolve_source_resource
 from .form_intent import validate_form_plan
-from .state import TaskState
+from .planned_acceptance import PlannedEnterpriseVerification
+from .state import TaskState, VerificationKind
 
 _AMBIGUITY_MARKERS = (
     "ambiguous",
@@ -42,6 +45,7 @@ def parse_planning_output(
     available_capabilities: frozenset[CapabilityName],
     capability_effects: Mapping[CapabilityName, MutationEffect],
     follow_up_evidence: EvidenceRefs,
+    follow_up_content: Mapping[str, str] | None = None,
     initial_evidence_ids: frozenset[str] | None = None,
     metadata_manifest: MetadataCapabilityManifest | None = None,
 ) -> tuple[PlanningDecision, str, Plan | None]:
@@ -93,12 +97,229 @@ def parse_planning_output(
         capability_effects,
         allow_required_source_static=False,
     )
+    _validate_model_acceptance_contract(
+        plan,
+        state=state,
+        discovery=discovery,
+        initial_evidence_ids=initial_evidence_ids,
+        follow_up_evidence=follow_up_evidence,
+        follow_up_content=follow_up_content,
+    )
     _validate_executor_compatibility(plan)
     validate_form_plan(plan)
 
     if ambiguous:
         _validate_ambiguity_resolution(plan, discovery, follow_up_evidence)
     return decision, reason, plan
+
+
+def _validate_model_acceptance_contract(
+    plan: Plan,
+    *,
+    state: TaskState,
+    discovery: DiscoveryBundle,
+    initial_evidence_ids: frozenset[str] | None,
+    follow_up_evidence: EvidenceRefs,
+    follow_up_content: Mapping[str, str] | None = None,
+) -> None:
+    content = {} if follow_up_content is None else follow_up_content
+    enterprise_verifications = tuple(
+        verification
+        for verification in plan.verification_steps
+        if verification.kind is VerificationKind.ENTERPRISE
+    )
+    if len(enterprise_verifications) > 1:
+        raise PlannerValidationError(
+            "model-planned Enterprise acceptance must consolidate all Enterprise criteria "
+            "into one structured verification scenario"
+        )
+    target_material = _acceptance_grounding_material(
+        plan,
+        state=state,
+        discovery=discovery,
+        initial_evidence_ids=initial_evidence_ids,
+        follow_up_evidence=follow_up_evidence,
+        follow_up_content=content,
+    )
+    mutation_bound_evidence = frozenset(
+        evidence_id
+        for resource in plan.resources
+        if resource.mutating
+        for evidence_id in resource.evidence_ids
+    )
+    mutating_source_paths = frozenset(
+        resource.reference
+        for resource in plan.resources
+        if resource.mutating and resource.kind is PlannedResourceKind.SOURCE_PATH
+    )
+    mutating_targets = frozenset(
+        resource.reference
+        for resource in plan.resources
+        if resource.mutating and resource.kind is PlannedResourceKind.CONFIGURATION_TARGET
+    )
+    expected_material = _acceptance_grounding_material(
+        plan,
+        state=state,
+        discovery=discovery,
+        initial_evidence_ids=initial_evidence_ids,
+        follow_up_evidence=follow_up_evidence,
+        follow_up_content=content,
+        excluded_evidence_ids=mutation_bound_evidence,
+        excluded_source_paths=mutating_source_paths,
+        excluded_targets=mutating_targets,
+    )
+    for verification in enterprise_verifications:
+        if not isinstance(verification, PlannedEnterpriseVerification):
+            raise PlannerValidationError(
+                "model-planned Enterprise verification requires structured acceptance"
+            )
+        scenario = verification.acceptance
+        assert scenario is not None
+        for step in scenario.steps:
+            if step.target is not None and not _grounded_in(step.target, target_material):
+                raise PlannerValidationError(
+                    f"acceptance target {step.target!r} is not grounded in the user goal "
+                    "or cited visible evidence"
+                )
+            if step.expected is not None and not _grounded_in(step.expected, expected_material):
+                raise PlannerValidationError(
+                    f"acceptance expected value {step.expected!r} is not grounded in the user goal "
+                    "or independent cited visible evidence"
+                )
+
+
+def _acceptance_grounding_material(
+    plan: Plan,
+    *,
+    state: TaskState,
+    discovery: DiscoveryBundle,
+    initial_evidence_ids: frozenset[str] | None,
+    follow_up_evidence: EvidenceRefs,
+    follow_up_content: Mapping[str, str] | None = None,
+    excluded_evidence_ids: frozenset[str] = frozenset(),
+    excluded_source_paths: frozenset[str] = frozenset(),
+    excluded_targets: frozenset[str] = frozenset(),
+) -> tuple[str, ...]:
+    content = {} if follow_up_content is None else follow_up_content
+    cited = set(plan.provenance_ids)
+    cited.update(
+        evidence_id for resource in plan.resources for evidence_id in resource.evidence_ids
+    )
+    cited.difference_update(excluded_evidence_ids)
+    visible = (
+        frozenset(item.snippet_id for item in discovery.snippets)
+        if initial_evidence_ids is None
+        else initial_evidence_ids
+    )
+    material = [_normalized_grounding_text(state.goal)]
+    for snippet in discovery.snippets:
+        if snippet.snippet_id not in cited or snippet.snippet_id not in visible:
+            continue
+        if snippet.source_path is not None:
+            if snippet.source_path.value in excluded_source_paths:
+                continue
+            if _source_path_overlaps_targets(snippet.source_path, excluded_targets):
+                continue
+        if snippet.target is not None and any(
+            _metadata_references_overlap(snippet.target.reference, reference)
+            for reference in excluded_targets
+        ):
+            continue
+        material.append(_normalized_grounding_text(snippet.text))
+        material.append(_normalized_grounding_text(snippet.reason))
+        if snippet.source_path is not None:
+            material.append(_normalized_grounding_text(snippet.source_path.value))
+        if snippet.target is not None:
+            material.append(_normalized_grounding_text(snippet.target.reference))
+    for evidence_id in cited.intersection(follow_up_evidence):
+        references = follow_up_evidence[evidence_id]
+        if _follow_up_overlaps_mutation(
+            references,
+            excluded_source_paths=excluded_source_paths,
+            excluded_targets=excluded_targets,
+        ):
+            continue
+        material.extend(_normalized_grounding_text(reference) for reference in references)
+        evidence_content = content.get(evidence_id)
+        if evidence_content is not None:
+            material.append(_normalized_grounding_text(evidence_content))
+    return tuple(item for item in material if item)
+
+
+def _follow_up_overlaps_mutation(
+    references: frozenset[str],
+    *,
+    excluded_source_paths: frozenset[str],
+    excluded_targets: frozenset[str],
+) -> bool:
+    for reference in references:
+        if reference in excluded_source_paths:
+            return True
+        if any(_metadata_references_overlap(reference, target) for target in excluded_targets):
+            return True
+        try:
+            path = SourcePath(reference)
+        except (TypeError, ValueError):
+            continue
+        if _source_path_overlaps_targets(path, excluded_targets):
+            return True
+    return False
+
+
+def _source_path_overlaps_targets(path: SourcePath, references: frozenset[str]) -> bool:
+    _, target = resolve_source_resource(path)
+    return target is not None and any(
+        _metadata_references_overlap(target.reference, reference) for reference in references
+    )
+
+
+def _metadata_references_overlap(left: str, right: str) -> bool:
+    return left == right or left.startswith(f"{right}.") or right.startswith(f"{left}.")
+
+
+def _grounded_in(value: str, material: tuple[str, ...]) -> bool:
+    needle = _normalized_grounding_text(value)
+    if not needle:
+        return _empty_expected_grounded(material)
+    bounded = needle[0].isalnum() and needle[-1].isalnum()
+    pattern = re.compile(rf"(?<!\w){re.escape(needle)}(?!\w)") if bounded else None
+    return any(
+        bool(pattern.search(item)) if pattern is not None else needle in item for item in material
+    )
+
+
+def _empty_expected_grounded(material: tuple[str, ...]) -> bool:
+    for item in material:
+        if _empty_expectation_negated(item):
+            continue
+        if '""' in item or "''" in item:
+            return True
+        if re.search(r"\b(?:empty|blank)\b", item):
+            return True
+        if re.search(r"\bclear(?:ed|ing)?\s+(?:the\s+)?(?:field|value)\b", item):
+            return True
+        if re.search(r"\bпуст\w*\b", item):
+            return True
+        if re.search(r"\bочист\w*\s+(?:поле|значение)\b", item):
+            return True
+    return False
+
+
+def _empty_expectation_negated(value: str) -> bool:
+    english = re.search(
+        r"\b(?:not|never)\b[^.!?;\n]{0,48}(?:\b(?:empty|blank|clear(?:ed|ing)?)\b|\"\"|'')",
+        value,
+    )
+    non_empty = re.search(r"\bnon[- ]?(?:empty|blank)\b", value)
+    russian = re.search(
+        r"\bне\b[^.!?;\n]{0,48}(?:\bпуст\w*\b|\bочист\w*\b|\"\"|'')",
+        value,
+    )
+    return english is not None or non_empty is not None or russian is not None
+
+
+def _normalized_grounding_text(value: str) -> str:
+    return " ".join(value.casefold().split())
 
 
 def _validate_executor_compatibility(plan: Plan) -> None:

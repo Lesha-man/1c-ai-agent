@@ -108,29 +108,36 @@ def _evidence_to_dict(item: EvidenceRef) -> dict[str, object]:
         "attempt_id": item.attempt_id,
         "operation_id": item.operation_id,
         "authoritative": item.authoritative,
+        "observation_summary": item.observation_summary,
     }
 
 
 def _evidence_from_dict(value: object) -> EvidenceRef:
     data = _mapping(value, "evidence")
-    _exact_keys(
-        data,
-        {
-            "evidence_id",
-            "kind",
-            "source",
-            "recorded_at",
-            "summary",
-            "artifact_ref",
-            "criterion_id",
-            "criterion_revision",
-            "verification_kind",
-            "attempt_id",
-            "operation_id",
-            "authoritative",
-        },
-        "evidence",
-    )
+    legacy_keys = {
+        "evidence_id",
+        "kind",
+        "source",
+        "recorded_at",
+        "summary",
+        "artifact_ref",
+        "criterion_id",
+        "criterion_revision",
+        "verification_kind",
+        "attempt_id",
+        "operation_id",
+        "authoritative",
+    }
+    actual = set(data)
+    if actual not in (legacy_keys, legacy_keys | {"observation_summary"}):
+        missing = sorted(legacy_keys - actual)
+        extra = sorted(actual - legacy_keys - {"observation_summary"})
+        details: list[str] = []
+        if missing:
+            details.append(f"missing={missing}")
+        if extra:
+            details.append(f"extra={extra}")
+        raise TaskStateError(f"evidence has unexpected shape: {', '.join(details)}")
     return EvidenceRef(
         evidence_id=_string(data["evidence_id"], "evidence_id"),
         kind=_enum(EvidenceKind, data["kind"], "evidence kind"),
@@ -146,6 +153,10 @@ def _evidence_from_dict(value: object) -> EvidenceRef:
         attempt_id=_optional_string(data["attempt_id"], "evidence attempt_id"),
         operation_id=_optional_string(data["operation_id"], "evidence operation_id"),
         authoritative=_boolean(data["authoritative"], "evidence authoritative"),
+        observation_summary=_optional_string(
+            data.get("observation_summary"),
+            "evidence observation_summary",
+        ),
     )
 
 

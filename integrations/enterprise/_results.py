@@ -57,6 +57,7 @@ def failure(
     message: str,
     *,
     duration: float = 0.0,
+    value: TestObservation | None = None,
     evidence: tuple[EvidenceRef, ...] = (),
     diagnostics: tuple[Diagnostic, ...] = (),
 ) -> OperationResult[TestObservation]:
@@ -65,6 +66,7 @@ def failure(
         status=OperationStatus.FAILED,
         duration_seconds=duration,
         scope=scope,
+        value=value,
         evidence=evidence,
         diagnostics=diagnostics,
         failure=OperationFailure(
@@ -81,6 +83,7 @@ def cancelled(
     duration: float,
     message: str,
     *,
+    value: TestObservation | None = None,
     evidence: tuple[EvidenceRef, ...] = (),
     diagnostics: tuple[Diagnostic, ...] = (),
 ) -> OperationResult[TestObservation]:
@@ -89,6 +92,7 @@ def cancelled(
         status=OperationStatus.CANCELLED,
         duration_seconds=duration,
         scope=scope,
+        value=value,
         evidence=evidence,
         diagnostics=diagnostics,
         failure=OperationFailure(
@@ -105,6 +109,7 @@ def unknown(
     duration: float,
     message: str,
     *,
+    value: TestObservation | None = None,
     evidence: tuple[EvidenceRef, ...] = (),
     diagnostics: tuple[Diagnostic, ...] = (),
 ) -> OperationResult[TestObservation]:
@@ -113,6 +118,7 @@ def unknown(
         status=OperationStatus.UNKNOWN,
         duration_seconds=duration,
         scope=scope,
+        value=value,
         evidence=evidence,
         diagnostics=diagnostics,
         failure=OperationFailure(

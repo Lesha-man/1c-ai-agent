@@ -5,6 +5,7 @@ from collections.abc import Sequence
 from time import perf_counter
 
 from agent.change_policy import MutationTarget
+from tools.acceptance import AcceptanceScenario
 from tools.metadata_inspection import MetadataInspection, MetadataInspectionRequest
 from tools.onec import (
     DEFAULT_CONTROLS,
@@ -207,6 +208,13 @@ class ChangeModeOneCTools:
         controls: OperationControls = DEFAULT_CONTROLS,
     ) -> OperationResult[TestObservation]:
         return await self._base.run_test(scenario, controls)
+
+    async def run_acceptance(
+        self,
+        scenario: AcceptanceScenario,
+        controls: OperationControls = DEFAULT_CONTROLS,
+    ) -> OperationResult[TestObservation]:
+        return await self._base.run_acceptance(scenario, controls)
 
 
 def _extension_unavailable(capability: Capability) -> Capability:

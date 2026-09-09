@@ -21,6 +21,7 @@ from tools.onec import (
     Retryability,
     TestObservation,
     TestScenarioId,
+    TestStepObservation,
 )
 
 from ._results import (
@@ -41,7 +42,7 @@ ScenarioResolver = Callable[[TestScenarioId], AcceptanceScenario | None]
 
 
 class EnterpriseAcceptanceAdapter(EnterpriseSurface):
-    """Expose versioned Enterprise acceptance scenarios through OneCTools.run_test."""
+    """Expose versioned Enterprise acceptance scenarios through repository-owned contracts."""
 
     def __init__(
         self,
@@ -109,6 +110,27 @@ class EnterpriseAcceptanceAdapter(EnterpriseSurface):
                 MutationState.NOT_MUTATED,
                 "unknown Enterprise acceptance scenario",
             )
+        return await self._run_scenario(selected, controls)
+
+    async def run_acceptance(
+        self,
+        scenario: AcceptanceScenario,
+        controls: OperationControls = DEFAULT_CONTROLS,
+    ) -> OperationResult[TestObservation]:
+        """Execute one caller-supplied, already validated semantic acceptance scenario."""
+
+        if not isinstance(scenario, AcceptanceScenario):
+            raise TypeError("run_acceptance scenario must be AcceptanceScenario")
+        if not isinstance(controls, OperationControls):
+            raise TypeError("run_acceptance controls must be OperationControls")
+        return await self._run_scenario(scenario, controls)
+
+    async def _run_scenario(
+        self,
+        selected: AcceptanceScenario,
+        controls: OperationControls,
+    ) -> OperationResult[TestObservation]:
+        scope = scenario_scope(selected.scenario_id)
         if self._closed:
             return cast(
                 OperationResult[TestObservation],
@@ -162,11 +184,18 @@ class EnterpriseAcceptanceAdapter(EnterpriseSurface):
                 "Enterprise evidence validation failed",
             )
 
-        reserved = 2 if not result.cleanup_confirmed else 1
+        observation = _observation(selected, result)
+        partial_observation = observation if observation.steps else None
+        failed_step = _failed_step_diagnostic(result)
+        reserved = (
+            1 + (1 if failed_step is not None else 0) + (0 if result.cleanup_confirmed else 1)
+        )
         diagnostics_items = [
             Diagnostic.bounded(f"enterprise.{result.outcome.value}", result.summary),
             *result.diagnostics[: max(0, MAX_DIAGNOSTICS - reserved)],
         ]
+        if failed_step is not None:
+            diagnostics_items.append(failed_step)
         if not result.cleanup_confirmed:
             diagnostics_items.append(
                 Diagnostic.bounded(
@@ -201,7 +230,7 @@ class EnterpriseAcceptanceAdapter(EnterpriseSurface):
                 status=OperationStatus.SUCCEEDED,
                 duration_seconds=result.duration_seconds,
                 scope=scope,
-                value=TestObservation(scenario=scenario, passed=True, summary=result.summary),
+                value=observation,
                 evidence=evidence,
                 diagnostics=diagnostics,
             )
@@ -211,6 +240,7 @@ class EnterpriseAcceptanceAdapter(EnterpriseSurface):
                 scope,
                 result.duration_seconds,
                 result.summary,
+                value=partial_observation,
                 evidence=evidence,
                 diagnostics=diagnostics,
             )
@@ -219,6 +249,7 @@ class EnterpriseAcceptanceAdapter(EnterpriseSurface):
                 scope,
                 result.duration_seconds,
                 result.summary,
+                value=partial_observation,
                 evidence=evidence,
                 diagnostics=diagnostics,
             )
@@ -241,6 +272,7 @@ class EnterpriseAcceptanceAdapter(EnterpriseSurface):
                 state,
                 result.summary,
                 duration=result.duration_seconds,
+                value=partial_observation,
                 evidence=evidence,
                 diagnostics=diagnostics,
             )
@@ -252,6 +284,7 @@ class EnterpriseAcceptanceAdapter(EnterpriseSurface):
                 state,
                 result.summary,
                 duration=result.duration_seconds,
+                value=partial_observation,
                 evidence=evidence,
                 diagnostics=diagnostics,
             )
@@ -268,6 +301,7 @@ class EnterpriseAcceptanceAdapter(EnterpriseSurface):
             state,
             result.summary,
             duration=result.duration_seconds,
+            value=partial_observation,
             evidence=evidence,
             diagnostics=diagnostics,
         )
@@ -303,6 +337,37 @@ class EnterpriseAcceptanceAdapter(EnterpriseSurface):
             duration=result.duration_seconds,
             diagnostics=diagnostics,
         )
+
+
+def _observation(
+    scenario: AcceptanceScenario,
+    result: EnterpriseBackendResult,
+) -> TestObservation:
+    return TestObservation(
+        scenario=scenario.scenario_id,
+        passed=result.outcome is EnterpriseOutcome.PASSED,
+        summary=result.summary,
+        steps=tuple(
+            TestStepObservation(
+                item.step_id,
+                item.passed,
+                item.summary,
+                item.observed_value,
+            )
+            for item in result.steps
+        ),
+    )
+
+
+def _failed_step_diagnostic(result: EnterpriseBackendResult) -> Diagnostic | None:
+    failed = next((item for item in reversed(result.steps) if not item.passed), None)
+    if failed is None:
+        return None
+    observed = "" if failed.observed_value is None else f"; observed={failed.observed_value!r}"
+    return Diagnostic.bounded(
+        "enterprise.failed-step",
+        f"step={failed.step_id}; {failed.summary}{observed}",
+    )
 
 
 def _remaining_controls(

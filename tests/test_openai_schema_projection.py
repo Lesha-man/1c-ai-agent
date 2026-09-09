@@ -42,6 +42,14 @@ def _string_schemas(value: object) -> tuple[Mapping[str, object], ...]:
     return tuple(found)
 
 
+def _property_schema(schema: Mapping[str, object], name: str) -> Mapping[str, object]:
+    properties = schema["properties"]
+    assert isinstance(properties, Mapping)
+    item = properties[name]
+    assert isinstance(item, Mapping)
+    return item
+
+
 def test_json_schema_min_length_is_enforced_and_emitted() -> None:
     schema = JsonSchema(JsonType.STRING, min_length=1, max_length=3)
 
@@ -53,12 +61,23 @@ def test_json_schema_min_length_is_enforced_and_emitted() -> None:
         JsonSchema(JsonType.STRING, min_length=2, max_length=1)
 
 
-def test_planner_schema_requires_non_empty_strings_before_semantic_plan_validation() -> None:
+def test_planner_schema_requires_non_empty_strings_except_explicit_empty_expected() -> None:
     schema = planner_output_schema().to_json_schema()
     strings = _string_schemas(schema)
 
+    plan = _property_schema(schema, "plan")
+    verifications = _property_schema(plan, "verification_steps")
+    verification = verifications["items"]
+    assert isinstance(verification, Mapping)
+    acceptance = _property_schema(verification, "acceptance")
+    steps = _property_schema(acceptance, "steps")
+    step = steps["items"]
+    assert isinstance(step, Mapping)
+    expected = _property_schema(step, "expected")
+
     assert strings
-    assert all(item.get("minLength") == 1 for item in strings)
+    assert expected.get("minLength") is None
+    assert all(item.get("minLength") == 1 for item in strings if item is not expected)
 
 
 def test_final_review_schema_matches_non_empty_domain_contract() -> None:

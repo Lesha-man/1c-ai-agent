@@ -181,6 +181,11 @@ def build_final_report(
             for item in attempt.verification_results
         ],
         "criteria": criteria,
+        "acceptance_observations": [
+            _acceptance_observation_payload(item)
+            for item in state.evidence
+            if item.observation_summary is not None
+        ],
         "evidence_refs": [_evidence_payload(item) for item in state.evidence],
         "plan_revisions": [
             {
@@ -292,6 +297,20 @@ def _attempt_payload(attempt: AttemptRecord) -> dict[str, object]:
             }
             for item in attempt.verification_results
         ],
+    }
+
+
+def _acceptance_observation_payload(item: EvidenceRef) -> dict[str, object]:
+    assert item.observation_summary is not None
+    return {
+        "evidence_id": item.evidence_id,
+        "criterion_id": item.criterion_id,
+        "criterion_revision": item.criterion_revision,
+        "verification_kind": (
+            None if item.verification_kind is None else item.verification_kind.value
+        ),
+        "summary": item.observation_summary,
+        "authoritative": item.authoritative,
     }
 
 

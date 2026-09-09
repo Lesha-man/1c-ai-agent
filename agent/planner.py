@@ -606,6 +606,7 @@ class Planner:
             follow_up_evidence: EvidenceRefs = {
                 item.segment_id: frozenset(item.resource_refs) for item in follow_up
             }
+            follow_up_content = {item.segment_id: item.content for item in follow_up}
             try:
                 decision, reason, plan = parse_planning_output(
                     payload,
@@ -615,6 +616,7 @@ class Planner:
                     capability_effects=capability_effects,
                     initial_evidence_ids=initial_evidence_ids,
                     follow_up_evidence=follow_up_evidence,
+                    follow_up_content=follow_up_content,
                     metadata_manifest=metadata_manifest,
                 )
             except PlannerUnsupportedError as exc:
