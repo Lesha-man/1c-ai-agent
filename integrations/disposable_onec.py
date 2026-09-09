@@ -6,9 +6,13 @@ import json
 import os
 import shutil
 import stat
+import subprocess
+import threading
 from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
+from time import monotonic, sleep
 from typing import Protocol
 from uuid import uuid4
 
@@ -30,6 +34,10 @@ _READY_MARKER = ".onec-ai-ready"
 _READY_LEGACY_VALUE = "onec-ai-disposable-test-ready-v1\n"
 _READY_PREFIX = "onec-ai-disposable-test-ready-v2:"
 _REPARSE_POINT = 0x400
+_COPY_CHUNK_BYTES = 8 * 1024 * 1024
+_CLEANUP_SHARING_VIOLATION = 32
+_CLEANUP_RETRY_SECONDS = 2.0
+_CLEANUP_RETRY_SLEEP_SECONDS = 0.05
 
 
 class DisposableOneCError(RuntimeError):
@@ -105,11 +113,17 @@ class DisposableOneCEnvironment:
         extension_factory: Callable[
             [OneCExtensionSettings], _ExtensionRestorer
         ] = OneCExtensionAdapter,
+        validated_extension_identity: bool = False,
     ) -> None:
+        if not isinstance(validated_extension_identity, bool):
+            raise TypeError("validated extension identity flag must be a boolean")
         self.settings = settings
         self._runner = runner or AsyncOwnedProcessRunner()
         self._cli_factory = cli_factory
         self._extension_factory = extension_factory
+        self._reuse_validated_extension_identity = (
+            validated_extension_identity or not settings.preexisting_extensions
+        )
 
     @property
     def infobase_path(self) -> Path:
@@ -137,6 +151,107 @@ class DisposableOneCEnvironment:
 
     async def recreate(self, controls: OperationControls) -> bool:
         return await self.ensure(controls, recreate=True)
+
+    async def clone_from_baseline(
+        self,
+        baseline_infobase: Path,
+        controls: OperationControls,
+    ) -> bool:
+        """Materialize a fresh owned TEST by copying a trusted ready file infobase."""
+
+        run = self.settings.run_root
+        if run.exists() or run.is_symlink():
+            raise DisposableOneCError("baseline clone requires a fresh disposable run root")
+        parent = run.parent
+        if not parent.is_dir():
+            raise DisposableOneCError(f"disposable run-root parent is unavailable: {parent}")
+        baseline = Path(os.path.abspath(baseline_infobase))
+        try:
+            info = baseline.lstat()
+        except OSError as exc:
+            raise DisposableOneCError("trusted baseline infobase is unavailable") from exc
+        if _is_reparse(info) or stat.S_ISLNK(info.st_mode) or not stat.S_ISDIR(info.st_mode):
+            raise DisposableOneCError("trusted baseline infobase must be a real directory")
+        if any(
+            _paths_overlap(baseline, other)
+            for other in (
+                self.settings.source_root,
+                self.settings.run_root,
+                self.settings.evidence_root,
+            )
+        ):
+            raise DisposableOneCError("trusted baseline infobase overlaps mutable task state")
+        _validate_tree_without_links(baseline)
+        baseline_file = baseline / "1Cv8.1CD"
+        try:
+            baseline_file_info = baseline_file.lstat()
+        except OSError as exc:
+            raise DisposableOneCError("trusted baseline 1Cv8.1CD is unavailable") from exc
+        if (
+            _is_reparse(baseline_file_info)
+            or stat.S_ISLNK(baseline_file_info.st_mode)
+            or not stat.S_ISREG(baseline_file_info.st_mode)
+        ):
+            raise DisposableOneCError("trusted baseline 1Cv8.1CD must be a real file")
+
+        self.settings.evidence_root.mkdir(parents=True, exist_ok=True)
+        copy_cancel = threading.Event()
+        try:
+            run.mkdir()
+            (run / _MARKER).write_text(_MARKER_VALUE, encoding="ascii")
+            copy_task = asyncio.create_task(
+                asyncio.to_thread(
+                    _copy_tree_fast,
+                    baseline,
+                    self.infobase_path,
+                    controls=controls,
+                    local_cancel=copy_cancel,
+                )
+            )
+            try:
+                await asyncio.shield(copy_task)
+            except asyncio.CancelledError:
+                copy_cancel.set()
+                try:
+                    await asyncio.shield(copy_task)
+                except (asyncio.CancelledError, OSError, TimeoutError):
+                    pass
+                raise
+            copied = self.infobase_path / "1Cv8.1CD"
+            if not copied.is_file() or copied.is_symlink():
+                raise DisposableOneCError("baseline clone did not materialize 1Cv8.1CD")
+            await self._run_phase(
+                "disable-support",
+                (
+                    "DESIGNER",
+                    "/F",
+                    str(self.infobase_path),
+                    "/ManageCfgSupport",
+                    "-disableSupport",
+                    "-force",
+                    "/DisableStartupDialogs",
+                ),
+                controls,
+            )
+            await self._restore_preexisting_extensions(controls)
+            self._validate_extension_sources()
+            self._write_ready_marker()
+            self._validate_ready_existing()
+            return True
+        except BaseException as exc:
+            if run.exists() and self._is_owned_existing():
+                try:
+                    self.cleanup()
+                except (DisposableOneCError, OSError) as cleanup_exc:
+                    exc.add_note(
+                        f"owned baseline clone cleanup also failed: {type(cleanup_exc).__name__}"
+                    )
+            raise
+
+    def validate_immutable_sources(self) -> None:
+        """Revalidate immutable extension bytes at an explicit trust boundary."""
+
+        self._validate_extension_sources(force=True)
 
     async def _create(self, controls: OperationControls) -> None:
         run = self.settings.run_root
@@ -182,7 +297,6 @@ class DisposableOneCEnvironment:
                     "fresh disposable 1C infobase failed authoritative initial UpdateDBCfg"
                 )
             await self._restore_preexisting_extensions(controls)
-            self._validate_extension_sources()
             self._write_ready_marker()
         except BaseException as exc:
             if run.exists() and self._is_owned_existing():
@@ -235,7 +349,9 @@ class DisposableOneCEnvironment:
             f"pre-existing extension '{extension.name}' failed authoritative {phase}"
         )
 
-    def _validate_extension_sources(self) -> None:
+    def _validate_extension_sources(self, *, force: bool = False) -> None:
+        if self._reuse_validated_extension_identity and not force:
+            return
         for extension in self.settings.preexisting_extensions:
             self._validate_extension_source(extension)
 
@@ -369,7 +485,122 @@ class DisposableOneCEnvironment:
             return
         self._validate_owned_root()
         _validate_tree_without_links(run)
-        shutil.rmtree(run)
+        deadline = monotonic() + _CLEANUP_RETRY_SECONDS
+        while True:
+            try:
+                shutil.rmtree(run)
+                return
+            except PermissionError as exc:
+                if (
+                    getattr(exc, "winerror", None) != _CLEANUP_SHARING_VIOLATION
+                    or monotonic() >= deadline
+                ):
+                    raise
+                sleep(_CLEANUP_RETRY_SLEEP_SECONDS)
+                if not run.exists():
+                    return
+
+
+@dataclass(frozen=True, slots=True)
+class _CopyBudget:
+    controls: OperationControls
+    timeout_deadline: float | None
+    local_cancel: threading.Event
+
+    @classmethod
+    def start(
+        cls,
+        controls: OperationControls,
+        local_cancel: threading.Event,
+    ) -> _CopyBudget:
+        timeout_deadline = (
+            None if controls.timeout_seconds is None else monotonic() + controls.timeout_seconds
+        )
+        return cls(controls, timeout_deadline, local_cancel)
+
+    def check(self) -> None:
+        cancellation = self.controls.cancellation
+        if self.local_cancel.is_set() or (cancellation is not None and cancellation.is_cancelled):
+            raise asyncio.CancelledError("baseline clone copy was cancelled")
+        if self.timeout_deadline is not None and monotonic() >= self.timeout_deadline:
+            raise TimeoutError("baseline clone copy exhausted its operation timeout")
+        deadline = self.controls.deadline
+        if deadline is not None and datetime.now(deadline.tzinfo) >= deadline:
+            raise TimeoutError("baseline clone copy exhausted its operation deadline")
+
+
+def _copy_tree_fast(
+    source: Path,
+    destination: Path,
+    *,
+    controls: OperationControls,
+    local_cancel: threading.Event,
+) -> None:
+    budget = _CopyBudget.start(controls, local_cancel)
+    budget.check()
+    robocopy = shutil.which("robocopy") if os.name == "nt" else None
+    if robocopy is None:
+        shutil.copytree(
+            source,
+            destination,
+            symlinks=False,
+            copy_function=lambda src, dst: _copy_file_cooperative(src, dst, budget),
+        )
+        budget.check()
+        return
+
+    process = subprocess.Popen(
+        (
+            robocopy,
+            str(source),
+            str(destination),
+            "/E",
+            "/COPY:DAT",
+            "/DCOPY:DAT",
+            "/R:1",
+            "/W:1",
+            "/MT:16",
+            "/NFL",
+            "/NDL",
+            "/NJH",
+            "/NJS",
+            "/NP",
+        ),
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    try:
+        while True:
+            budget.check()
+            returncode = process.poll()
+            if returncode is not None:
+                break
+            sleep(0.05)
+    except BaseException:
+        if process.poll() is None:
+            process.terminate()
+            try:
+                process.wait(timeout=2.0)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait(timeout=2.0)
+        raise
+    if returncode > 7:
+        raise OSError(f"robocopy failed with exit code {returncode}")
+
+
+def _copy_file_cooperative(source: str, destination: str, budget: _CopyBudget) -> str:
+    budget.check()
+    with open(source, "rb") as incoming, open(destination, "wb") as outgoing:
+        while True:
+            budget.check()
+            chunk = incoming.read(_COPY_CHUNK_BYTES)
+            if not chunk:
+                break
+            outgoing.write(chunk)
+    shutil.copystat(source, destination)
+    budget.check()
+    return destination
 
 
 def _validate_tree_without_links(root: Path) -> None:
@@ -380,9 +611,7 @@ def _validate_tree_without_links(root: Path) -> None:
             for entry in entries:
                 info = entry.stat(follow_symlinks=False)
                 if _is_reparse(info) or stat.S_ISLNK(info.st_mode):
-                    raise DisposableOneCError(
-                        f"refusing cleanup because disposable TEST contains a link: {entry.path}"
-                    )
+                    raise DisposableOneCError(f"tree contains an unsafe link: {entry.path}")
                 if stat.S_ISDIR(info.st_mode):
                     pending.append(Path(entry.path))
 

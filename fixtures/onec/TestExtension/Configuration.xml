@@ -36,6 +36,7 @@
 		<ChildObjects>
 			<Language>Русский</Language>
 			<CommonModule>М</CommonModule>
+			<Catalog>GoldenItem</Catalog>
 		</ChildObjects>
 	</Configuration>
 </MetaDataObject>

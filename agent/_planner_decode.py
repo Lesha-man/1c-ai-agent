@@ -34,6 +34,8 @@ from ._planner_types import (
     PlannedResourceKind,
     PlannerUnsupportedError,
     PlannerValidationError,
+    PlanStep,
+    VerificationStep,
 )
 from .discovery import DiscoveryBundle, resolve_source_resource
 from .form_intent import form_evidence_reference
@@ -64,8 +66,9 @@ def decode_plan(
 
     resources = decode_resources(value["resources"])
     _validate_resource_references(resources)
-
-    required = tuple(CapabilityName(item) for item in value["required_capabilities"])
+    implementation_steps = decode_steps(value["implementation_steps"])
+    verification_steps = decode_verifications(value["verification_steps"])
+    required = _derived_required_capabilities(implementation_steps, verification_steps)
     unavailable = sorted(item.value for item in required if item not in available_capabilities)
     if unavailable:
         raise PlannerUnsupportedError(
@@ -96,12 +99,12 @@ def decode_plan(
         change_class=PlanChangeClass(value["change_class"]),
         expected_mutation=ExpectedMutationClass(value["expected_mutation"]),
         resources=resources,
-        implementation_steps=decode_steps(value["implementation_steps"]),
+        implementation_steps=implementation_steps,
         required_capabilities=required,
         preconditions=tuple(value["preconditions"]),
         risks=tuple(value["risks"]),
         unknowns=tuple(value["unknowns"]),
-        verification_steps=decode_verifications(value["verification_steps"]),
+        verification_steps=verification_steps,
         acceptance_criteria=decode_criteria(
             value["acceptance_criteria"],
             state,
@@ -110,6 +113,34 @@ def decode_plan(
         metadata_requests=metadata_requests,
         broad_change_justification=value.get("broad_change_justification"),
     )
+
+
+def _derived_required_capabilities(
+    implementation_steps: tuple[PlanStep, ...],
+    verification_steps: tuple[VerificationStep, ...],
+) -> tuple[CapabilityName, ...]:
+    """Canonicalize the capability summary from the executable plan itself.
+
+    The model-provided required_capabilities field is redundant structured-output metadata.
+    It must never authorize, hide, or block a capability independently of the steps that
+    actually execute. Preserve deterministic first-use ordering while deduplicating.
+    """
+
+    result: list[CapabilityName] = []
+    seen: set[CapabilityName] = set()
+    for step in implementation_steps:
+        for capability in step.capabilities:
+            if capability in seen:
+                continue
+            seen.add(capability)
+            result.append(capability)
+    for verification in verification_steps:
+        verification_capability = verification.capability
+        if verification_capability is None or verification_capability in seen:
+            continue
+        seen.add(verification_capability)
+        result.append(verification_capability)
+    return tuple(result)
 
 
 def _decode_metadata_request(value: dict[str, Any]) -> MetadataPlanRequest:

@@ -72,12 +72,8 @@ class _DirectLocalRuntimeSession(_base.LocalRuntimeSession):
 
     def finalize(self, result: RuntimeRunResult) -> LocalSessionFinalization:
         finalized = super().finalize(result)
-        manifest = self.store.load_manifest()
-        diff = self.workspace.diff(manifest.baseline)
-        payload = _direct_report_payload(
-            finalized.report.to_dict(),
-            [item.path.value for item in diff.stats],
-        )
+        payload = finalized.report.to_dict()
+        payload = _direct_report_payload(payload, _finalized_base_paths(payload))
         _attach_model_profile_report(payload, self, result.state)
         _attach_planner_efficiency_report(payload, self)
         _attach_documentation_report(payload, self, result)
@@ -196,6 +192,24 @@ def _direct_report_payload(
         }
     )
     return payload
+
+
+def _finalized_base_paths(payload: dict[str, object]) -> list[str]:
+    diff = payload.get("diff")
+    if not isinstance(diff, dict):
+        raise LocalRuntimeError("final report diff payload is malformed")
+    stats = diff.get("stats")
+    if not isinstance(stats, list):
+        raise LocalRuntimeError("final report diff stats are malformed")
+    paths: list[str] = []
+    for item in stats:
+        if not isinstance(item, dict):
+            raise LocalRuntimeError("final report diff stat is malformed")
+        path = item.get("path")
+        if not isinstance(path, str) or not path:
+            raise LocalRuntimeError("final report diff stats contain a malformed path")
+        paths.append(path)
+    return paths
 
 
 def _as_direct_session(session: _base.LocalRuntimeSession) -> _DirectLocalRuntimeSession:

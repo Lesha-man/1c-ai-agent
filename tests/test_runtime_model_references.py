@@ -12,6 +12,7 @@ from agent.authoring_references import (
     AuthoringReferenceStage,
     AuthoringReferenceTarget,
 )
+from agent.retry import _corrective_schema
 from integrations.llm.scripted import ScriptedModel, ScriptedStep
 from integrations.runtime_model_references import ReferenceAwareModelGateway
 from tools.model import (
@@ -81,6 +82,33 @@ def _response() -> RawModelResponse:
     )
 
 
+def _repair_response(path: str, digest: str) -> RawModelResponse:
+    return RawModelResponse(
+        ModelFinishReason.STOP,
+        structured_output_json=json.dumps(
+            {
+                "decision": "retry",
+                "diagnosis": "current candidate needs a localized correction",
+                "justification": "replace only the unique current fragment",
+                "evidence_ids": [],
+                "edits": [
+                    {
+                        "path": path,
+                        "expected_sha256": digest,
+                        "operations": [
+                            {
+                                "old_fragment": "candidate",
+                                "replacement": "candidate-fixed",
+                            }
+                        ],
+                    }
+                ],
+                "verification_only": False,
+            }
+        ),
+    )
+
+
 def _schema() -> JsonSchema:
     return JsonSchema(
         JsonType.OBJECT,
@@ -88,7 +116,13 @@ def _schema() -> JsonSchema:
     )
 
 
-def _request(request_id: str, state_id: str, state: dict[str, object]) -> ModelRequest:
+def _request(
+    request_id: str,
+    state_id: str,
+    state: dict[str, object],
+    *,
+    repair: bool = False,
+) -> ModelRequest:
     return ModelRequest(
         request_id=request_id,
         segments=(
@@ -108,7 +142,7 @@ def _request(request_id: str, state_id: str, state: dict[str, object]) -> ModelR
                 "Добавить проверку заказа",
             ),
         ),
-        output_schema=_schema(),
+        output_schema=_corrective_schema() if repair else _schema(),
         budget=ContextBudget(max_total_chars=20_000, max_segment_chars=10_000, max_segments=5),
     )
 
@@ -170,8 +204,9 @@ async def test_reference_gateway_injects_initial_authoring_style_evidence() -> N
 
 
 @pytest.mark.asyncio
-async def test_reference_gateway_injects_repair_refs_with_smaller_budget() -> None:
+async def test_reference_gateway_injects_repair_refs_with_smaller_budget_and_patch_schema() -> None:
     digest = hashlib.sha256(b"candidate").hexdigest()
+    path = "Catalogs/Order/Ext/ObjectModule.bsl"
     request = _request(
         "repair-task-2",
         "repair-state",
@@ -179,18 +214,20 @@ async def test_reference_gateway_injects_repair_refs_with_smaller_budget() -> No
             "failed_criteria": [{"diagnostic": "Метод объекта не обнаружен ПроверитьЗаказ"}],
             "source_context": [
                 {
-                    "path": "Catalogs/Order/Ext/ObjectModule.bsl",
+                    "path": path,
                     "sha256": digest,
                     "content": "candidate",
                 }
             ],
         },
+        repair=True,
     )
-    inner = ScriptedModel((ScriptedStep(response=_response()),))
+    inner = ScriptedModel((ScriptedStep(response=_repair_response(path, digest)),))
     references = _FakeReferences()
 
-    await ReferenceAwareModelGateway(inner, references).invoke(request)
+    result = await ReferenceAwareModelGateway(inner, references).invoke(request)
 
+    assert result.succeeded
     call = references.calls[0]
     assert call["stage"] is AuthoringReferenceStage.REPAIR
     assert call["max_chars"] == 6_000
@@ -199,6 +236,13 @@ async def test_reference_gateway_injects_repair_refs_with_smaller_budget() -> No
     assert any(item.segment_id == "repair-style-references" for item in received.segments)
     policy = next(item for item in received.segments if item.segment_id == "repair-policy")
     assert "must not be returned in repair evidence_ids" in policy.content
+    assert "exact-fragment patches" in policy.content
+    schema = received.output_schema
+    assert schema is not None
+    assert "content" not in json.dumps(schema.to_json_schema(), sort_keys=True)
+    assert result.structured_output_json is not None
+    translated = json.loads(result.structured_output_json)
+    assert translated["edits"][0]["content"] == "candidate-fixed"
 
 
 @pytest.mark.asyncio

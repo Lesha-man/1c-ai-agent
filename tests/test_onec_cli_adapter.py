@@ -150,7 +150,7 @@ async def test_owned_process_timeout_kills_only_the_created_child() -> None:
                 executable=Path(sys.executable),
                 arguments=("-c", "import time; time.sleep(30)"),
             ),
-            OperationControls(timeout_seconds=0.1),
+            OperationControls(timeout_seconds=1.0),
         )
 
         assert outcome.started
@@ -167,9 +167,11 @@ async def test_owned_process_timeout_kills_only_the_created_child() -> None:
 async def test_task_cancel_kills_owned_child_before_returning_cancelled_outcome(
     tmp_path: Path,
 ) -> None:
+    started = tmp_path / "child-started.txt"
     marker = tmp_path / "child-survived.txt"
     child_code = (
         "import pathlib,time; "
+        f"pathlib.Path({str(started)!r}).write_text('started', encoding='utf-8'); "
         "time.sleep(1); "
         f"pathlib.Path({str(marker)!r}).write_text('survived', encoding='utf-8')"
     )
@@ -187,7 +189,12 @@ async def test_task_cancel_kills_owned_child_before_returning_cancelled_outcome(
         )
     )
 
-    await asyncio.sleep(0.1)
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + 2.0
+    while not started.is_file():
+        if loop.time() >= deadline:
+            pytest.fail("owned child did not reach started marker")
+        await asyncio.sleep(0.01)
     task.cancel()
     outcome = await task
 

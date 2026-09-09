@@ -4,7 +4,7 @@ import hashlib
 import json
 import math
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 
 from .retry import CorrectiveAction
@@ -13,6 +13,7 @@ from .state import EvidenceKind, EvidenceRef, TaskState, TaskStateError
 _BUDGET_SOURCE = "agent.orchestrator.repair-budget"
 _MODEL_TURN_SOURCE = "agent.orchestrator.repair-model-turn"
 _VERIFICATION_RERUN_SOURCE = "agent.orchestrator.verification-rerun"
+_TIME_BUDGET_YIELD_SOURCE = "agent.orchestrator.repair-time-budget-yield"
 
 
 @dataclass(frozen=True, slots=True)
@@ -45,6 +46,7 @@ def _ensure_repair_budget(
             started_epoch_seconds = float(
                 payload.get("started_epoch_seconds", _timestamp_seconds(item.recorded_at))
             )
+            resume_count = int(payload.get("resume_count", 0))
         except (KeyError, TypeError, ValueError, OverflowError, json.JSONDecodeError) as exc:
             raise TaskStateError("durable repair budget evidence is malformed") from exc
         if persisted_attempts != state.max_attempts:
@@ -55,10 +57,31 @@ def _ensure_repair_budget(
             or persisted_seconds <= 0
             or not math.isfinite(started_epoch_seconds)
             or started_epoch_seconds <= 0
+            or resume_count < 0
         ):
             raise TaskStateError("durable repair budget contains invalid limits")
+
+        yields = tuple(item for item in state.evidence if item.source == _TIME_BUDGET_YIELD_SOURCE)
+        if yields:
+            started_epoch_seconds = time.time()
+            payload["started_epoch_seconds"] = started_epoch_seconds
+            payload["resume_count"] = resume_count + 1
+            refreshed = replace(
+                item,
+                recorded_at=now,
+                summary=json.dumps(payload, sort_keys=True, separators=(",", ":")),
+            )
+            state = replace(
+                state,
+                evidence=tuple(
+                    refreshed if evidence.evidence_id == item.evidence_id else evidence
+                    for evidence in state.evidence
+                    if evidence.source != _TIME_BUDGET_YIELD_SOURCE
+                ),
+                updated_at=now,
+            )
         return state, RepairBudget(
-            item.recorded_at,
+            item.recorded_at if not yields else now,
             started_epoch_seconds,
             persisted_turns,
             persisted_seconds,
@@ -88,6 +111,19 @@ def _ensure_repair_budget(
         state.add_evidence(evidence, updated_at=now),
         RepairBudget(now, started_epoch_seconds, max_model_turns, max_loop_seconds),
     )
+
+
+def _record_repair_time_budget_yield(state: TaskState, *, now: str) -> TaskState:
+    index = 1 + sum(item.source == _TIME_BUDGET_YIELD_SOURCE for item in state.evidence)
+    evidence = EvidenceRef(
+        evidence_id=f"repair-time-budget-yield:{_stable_id(state.task_id)}:{index}",
+        kind=EvidenceKind.IMPLEMENTATION,
+        source=_TIME_BUDGET_YIELD_SOURCE,
+        recorded_at=now,
+        summary="repair loop yielded after exhausting its wall-time budget; refresh time on resume",
+        artifact_ref="task-state:repair-time-budget-yield",
+    )
+    return state.add_evidence(evidence, updated_at=now)
 
 
 def _record_repair_turn(

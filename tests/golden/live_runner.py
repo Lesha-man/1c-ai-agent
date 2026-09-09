@@ -347,6 +347,7 @@ async def _run_task(
         reason=" | ".join(reasons),
     )
     input_tokens, output_tokens, total_tokens, cost_usd = telemetry.model.usage()
+    cached_input_tokens, cache_write_tokens, reasoning_output_tokens = telemetry.model.cache_usage()
     return TaskBenchmarkRecord(
         task_id=task_id,
         family=family,
@@ -363,6 +364,9 @@ async def _run_task(
         model_output_tokens=output_tokens,
         model_total_tokens=total_tokens,
         model_cost_usd=cost_usd,
+        model_cached_input_tokens=cached_input_tokens,
+        model_cache_write_tokens=cache_write_tokens,
+        model_reasoning_output_tokens=reasoning_output_tokens,
         discovered_resources=discovered_resources,
         changed_resources=changed_resources,
         unrelated_change_count=unrelated,

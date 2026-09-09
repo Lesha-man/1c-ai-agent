@@ -484,13 +484,10 @@ async def test_platform_verification_binds_to_matching_criterion_kind() -> None:
 
 
 @pytest.mark.asyncio
-async def test_deferred_discovery_step_must_name_its_resource() -> None:
+async def test_final_model_output_rejects_deferred_discovery_step_at_schema_boundary() -> None:
     state = _state()
     payload = _plan(state)
     raw_plan = cast(dict[str, object], payload["plan"])
-    resource = cast(list[dict[str, object]], raw_plan["resources"])[0]
-    resource["evidence_ids"] = []
-    resource["discovery_step_id"] = "discover-1"
     steps = cast(list[dict[str, object]], raw_plan["implementation_steps"])
     steps.insert(
         0,
@@ -498,14 +495,12 @@ async def test_deferred_discovery_step_must_name_its_resource() -> None:
             "step_id": "discover-1",
             "kind": "discovery",
             "summary": "Resolve the target before editing.",
-            "resource_ids": [],
+            "resource_ids": ["resource-1"],
             "capabilities": ["read_text"],
             "depends_on": [],
             "mutates": False,
         },
     )
-    steps[1]["depends_on"] = ["discover-1"]
-    cast(list[str], raw_plan["required_capabilities"]).append("read_text")
 
     result = await Planner(
         ScriptedModel((ScriptedStep(response=_response(payload)),)),
@@ -513,7 +508,9 @@ async def test_deferred_discovery_step_must_name_its_resource() -> None:
     ).plan(state, _discovery(state), now=T1)
 
     assert result.state.status is TaskStatus.BLOCKED
-    assert "explicitly reference the resource" in result.reason
+    assert result.model_failure is not None
+    assert result.model_failure.kind is ModelFailureKind.MALFORMED_OUTPUT
+    assert "unsupported enum value" in result.reason
 
 
 def test_attempt_bearing_task_cannot_reenter_issue24_planner() -> None:

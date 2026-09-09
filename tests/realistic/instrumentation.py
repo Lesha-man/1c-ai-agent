@@ -1,0 +1,318 @@
+from __future__ import annotations
+
+import hashlib
+import re
+from dataclasses import dataclass, field
+from typing import Any, cast
+
+from agent._planner_types import PlanningResult
+from agent.discovery import DiscoveryBundle
+from agent.state import TaskState
+from integrations.local_runtime import LocalRuntimeSession
+from tools.model import DEFAULT_MODEL_CONTROLS, ModelControls
+from tools.onec import DEFAULT_CONTROLS, OperationControls
+from tools.workspace import WorkspacePath
+
+_SAFE_STAGE_TOKEN = re.compile(r"^[a-z][a-z0-9_-]{0,63}$")
+_PROCESS_EXIT = re.compile(r"(?:^|\s)exit_code=(-?[0-9]+|none)(?:\s|$)")
+_LUNA_MARKER = "[BenchmarkLunaBroken]"
+_SAFE_STAGE_REASON_PREFIXES = (
+    ("initial authoring context unavailable", "authoring-context"),
+    ("initial implementation model turn failed", "authoring-model-turn"),
+    ("invalid initial implementation model output", "authoring-invalid-output"),
+    ("initial implementation patch is outside", "authoring-path-boundary"),
+    ("source patch expected_sha256 is stale or fabricated", "authoring-sha-boundary"),
+    ("required semantic capabilities are unavailable", "capability-unavailable"),
+    (
+        "code-only executor does not support implementation capabilities",
+        "executor-implementation-capability",
+    ),
+    ("code-only executor does not support extension source edits", "executor-extension-source"),
+    ("code-only executor does not support", "executor-capability"),
+    ("code-only executor requires", "executor-contract"),
+    ("executor ", "executor-contract"),
+    ("every mutating source resource requires", "executor-plan-contract"),
+    ("partial load step must", "executor-plan-contract"),
+    ("first-attempt source edits", "executor-edit-contract"),
+    ("workspace baseline failed", "workspace-baseline"),
+    ("attempt metadata is invalid", "attempt-metadata"),
+    ("execution received a plan with unresolved discovery steps", "unresolved-discovery"),
+    ("unsupported code-only implementation capability", "implementation-capability"),
+    ("code-only attempt reached verification", "load-missing"),
+    (
+        "multiple distinct mutating enterprise verification scenarios",
+        "enterprise-scenario-boundary",
+    ),
+    ("attempt budget exhausted", "attempt-budget"),
+    ("repair loop time budget exhausted", "repair-time-budget"),
+    ("repair model-turn budget exhausted", "repair-model-budget"),
+)
+
+
+@dataclass(slots=True)
+class DiscoveryTelemetry:
+    planner_calls: int = 0
+    candidate_count: int = 0
+    snippet_count: int = 0
+    context_bytes: int = 0
+    estimated_context_tokens: int = 0
+    truncated: bool = False
+    authoring_outcomes: list[str] = field(default_factory=list)
+    executor_outcomes: list[str] = field(default_factory=list)
+    orchestrator_outcomes: list[str] = field(default_factory=list)
+    write_proposal_outcomes: list[str] = field(default_factory=list)
+    enterprise_backend_outcomes: list[str] = field(default_factory=list)
+
+    def record(self, discovery: DiscoveryBundle) -> None:
+        self.planner_calls += 1
+        self.candidate_count = max(self.candidate_count, len(discovery.candidates))
+        self.snippet_count = max(self.snippet_count, len(discovery.snippets))
+        self.context_bytes = max(self.context_bytes, discovery.context_bytes)
+        self.estimated_context_tokens = max(
+            self.estimated_context_tokens,
+            discovery.estimated_context_tokens,
+        )
+        self.truncated = self.truncated or discovery.truncated
+
+
+def _safe_stage_token(value: object) -> str:
+    token = getattr(value, "value", value)
+    if isinstance(token, str):
+        normalized = token.strip().casefold()
+        if _SAFE_STAGE_TOKEN.fullmatch(normalized) is not None:
+            return normalized
+    return "unknown"
+
+
+def _safe_stage_reason(reason: object) -> str:
+    if not isinstance(reason, str) or not reason.strip():
+        return "none"
+    lowered = reason.strip().casefold()
+    for prefix, category in _SAFE_STAGE_REASON_PREFIXES:
+        if lowered.startswith(prefix):
+            return category
+    digest = hashlib.sha256(reason.encode("utf-8", errors="replace")).hexdigest()[:12]
+    return f"other-{digest}"
+
+
+def _safe_stage_outcome(result: Any) -> str:
+    decision = _safe_stage_token(getattr(result, "decision", None))
+    reason_class = _safe_stage_reason(getattr(result, "reason", None))
+    failure = getattr(result, "model_failure", None)
+    failure_kind = (
+        _safe_stage_token(getattr(failure, "kind", None)) if failure is not None else "none"
+    )
+    return f"{decision}:{reason_class}:model-{failure_kind}"
+
+
+def _normalize_logical_text(text: str) -> str:
+    return text.removeprefix("\ufeff").replace("\r\n", "\n").replace("\r", "\n")
+
+
+def _classify_luna_write_proposal(before: str, proposed: str) -> str:
+    current = _normalize_logical_text(before)
+    candidate = _normalize_logical_text(proposed)
+    if current.count(_LUNA_MARKER) != 1:
+        return "marker-baseline-unavailable"
+    expected = current.replace(_LUNA_MARKER, "", 1)
+    if candidate == expected:
+        return "exact-marker-removal"
+    if _LUNA_MARKER in candidate:
+        return "marker-still-present"
+    return "marker-removed-with-other-changes"
+
+
+def _safe_enterprise_process_status(result: Any) -> tuple[bool, str, bool]:
+    process_status_present = False
+    process_exit_code = "unavailable"
+    stderr_present = False
+    for diagnostic in getattr(result, "diagnostics", ()):
+        code = getattr(diagnostic, "code", None)
+        message = getattr(diagnostic, "message", None)
+        if code != "enterprise.process-status" or not isinstance(message, str):
+            continue
+        process_status_present = True
+        match = _PROCESS_EXIT.search(message)
+        if match is not None:
+            process_exit_code = match.group(1)
+        stderr_present = "stderr_present=true" in message.casefold()
+        break
+    return process_status_present, process_exit_code, stderr_present
+
+
+def _stage_outcomes(telemetry: DiscoveryTelemetry, stage: str) -> list[str]:
+    if stage == "authoring":
+        return telemetry.authoring_outcomes
+    if stage == "executor":
+        return telemetry.executor_outcomes
+    if stage == "orchestrator":
+        return telemetry.orchestrator_outcomes
+    raise ValueError("unsupported realistic diagnostic stage")
+
+
+def _instrument_stage_method(
+    telemetry: DiscoveryTelemetry,
+    owner: Any,
+    attribute: str,
+    stage: str,
+    *,
+    task_id: str,
+) -> None:
+    original = getattr(owner, attribute, None) if owner is not None else None
+    if not callable(original):
+        print(
+            f"Realistic stage instrumentation: task={task_id} stage={stage} unavailable",
+            flush=True,
+        )
+        return
+
+    async def observed(*args: Any, **kwargs: Any) -> Any:
+        try:
+            result = await original(*args, **kwargs)
+        except BaseException:
+            outcome = "raised:exception:model-none"
+            _stage_outcomes(telemetry, stage).append(outcome)
+            print(
+                f"Realistic stage result: task={task_id} stage={stage} outcome={outcome}",
+                flush=True,
+            )
+            raise
+        outcome = _safe_stage_outcome(result)
+        _stage_outcomes(telemetry, stage).append(outcome)
+        print(
+            f"Realistic stage result: task={task_id} stage={stage} outcome={outcome}",
+            flush=True,
+        )
+        return result
+
+    setattr(owner, attribute, observed)
+
+
+def _instrument_write_proposal(
+    telemetry: DiscoveryTelemetry,
+    session: LocalRuntimeSession,
+    *,
+    task_id: str,
+) -> None:
+    recovery = getattr(session, "recovery", None)
+    tools = getattr(recovery, "_tools", None)
+    original = getattr(tools, "write_text", None)
+    workspace = getattr(session, "workspace", None)
+    read_bytes = getattr(workspace, "read_bytes", None)
+    if not callable(original) or not callable(read_bytes):
+        return
+
+    async def observed(path: Any, content: Any, *args: Any, **kwargs: Any) -> Any:
+        outcome = "unavailable"
+        path_value = getattr(path, "value", None)
+        if isinstance(path_value, str) and isinstance(content, str):
+            try:
+                before = read_bytes(WorkspacePath(path_value)).decode("utf-8-sig")
+            except (OSError, UnicodeError, ValueError):
+                pass
+            else:
+                outcome = _classify_luna_write_proposal(before, content)
+        telemetry.write_proposal_outcomes.append(outcome)
+        print(
+            f"Realistic write proposal: task={task_id} outcome={outcome}",
+            flush=True,
+        )
+        return await original(path, content, *args, **kwargs)
+
+    cast(Any, tools).write_text = observed
+
+
+def _instrument_enterprise_backend(
+    telemetry: DiscoveryTelemetry,
+    session: LocalRuntimeSession,
+    *,
+    task_id: str,
+) -> None:
+    enterprise = getattr(session, "enterprise", None)
+    backend = getattr(enterprise, "_backend", None)
+    original = getattr(backend, "run", None)
+    if not callable(original):
+        return
+
+    async def observed(*args: Any, **kwargs: Any) -> Any:
+        result = await original(*args, **kwargs)
+        outcome = _safe_stage_token(getattr(result, "outcome", None))
+        telemetry.enterprise_backend_outcomes.append(outcome)
+        process_status_present, process_exit_code, stderr_present = _safe_enterprise_process_status(
+            result
+        )
+        print(
+            "Realistic Enterprise backend result: "
+            f"task={task_id} outcome={outcome} "
+            f"process_status_present={str(process_status_present).lower()} "
+            f"process_exit_code={process_exit_code} "
+            f"stderr_present={str(stderr_present).lower()} "
+            f"execution_started={str(bool(getattr(result, 'execution_started', False))).lower()} "
+            f"cleanup_confirmed={str(bool(getattr(result, 'cleanup_confirmed', False))).lower()}",
+            flush=True,
+        )
+        return result
+
+    cast(Any, backend).run = observed
+
+
+def instrument_realistic_discovery(session: LocalRuntimeSession) -> DiscoveryTelemetry:
+    telemetry = DiscoveryTelemetry()
+    task_id = str(getattr(session, "task_id", "unknown"))
+    planner = getattr(session.runner, "_planner", None)
+    original = getattr(planner, "plan", None)
+    if planner is None or original is None:
+        raise TypeError("realistic benchmark session does not expose the composed planner")
+
+    async def observed_plan(
+        state: TaskState,
+        discovery: DiscoveryBundle,
+        *,
+        now: str,
+        model_controls: ModelControls = DEFAULT_MODEL_CONTROLS,
+        operation_controls: OperationControls = DEFAULT_CONTROLS,
+    ) -> PlanningResult:
+        telemetry.record(discovery)
+        return cast(
+            PlanningResult,
+            await original(
+                state,
+                discovery,
+                now=now,
+                model_controls=model_controls,
+                operation_controls=operation_controls,
+            ),
+        )
+
+    cast(Any, planner).plan = observed_plan
+
+    authoring = getattr(session.runner, "_authoring", None)
+    orchestrator = getattr(session.runner, "_orchestrator", None)
+    executor = getattr(orchestrator, "_executor", None)
+    _instrument_stage_method(
+        telemetry,
+        authoring,
+        "author",
+        "authoring",
+        task_id=task_id,
+    )
+    _instrument_stage_method(
+        telemetry,
+        executor,
+        "execute",
+        "executor",
+        task_id=task_id,
+    )
+    _instrument_stage_method(
+        telemetry,
+        orchestrator,
+        "run",
+        "orchestrator",
+        task_id=task_id,
+    )
+    _instrument_write_proposal(telemetry, session, task_id=task_id)
+    _instrument_enterprise_backend(telemetry, session, task_id=task_id)
+    return telemetry
+
+
+__all__ = ["DiscoveryTelemetry", "instrument_realistic_discovery"]

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import importlib
 import json
 from collections.abc import Mapping
@@ -38,6 +39,10 @@ _RETRYABLE_FAILURES = frozenset(
     {ModelFailureKind.RATE_LIMIT, ModelFailureKind.TIMEOUT, ModelFailureKind.UNAVAILABLE}
 )
 _ALLOWED_REASONING_EFFORTS = frozenset({"none", "minimal", "low", "medium", "high", "xhigh", "max"})
+_CACHE_STABLE_SEGMENT_KINDS = frozenset(
+    {ContextSegmentKind.SYSTEM_POLICY, ContextSegmentKind.SELECTED_SKILL}
+)
+_CACHE_IDENTITY_VERSION = 1
 
 
 class _ResponsesResource(Protocol):
@@ -256,6 +261,67 @@ def _build_client(api_key: str) -> _AsyncOpenAIClient:
     return cast(_AsyncOpenAIClient, client_type(api_key=api_key, max_retries=0))
 
 
+def _drop_unsupported_openai_schema_keywords(value: object) -> None:
+    if isinstance(value, dict):
+        value.pop("maxProperties", None)
+        for item in value.values():
+            _drop_unsupported_openai_schema_keywords(item)
+    elif isinstance(value, list):
+        for item in value:
+            _drop_unsupported_openai_schema_keywords(item)
+
+
+def _project_openai_strict_output_schema(schema: JsonSchema, value: dict[str, object]) -> None:
+    """Represent repository-optional output fields as required nullable provider fields.
+
+    OpenAI strict Structured Outputs requires every object property to appear in
+    ``required``. The repository contract intentionally has optional properties, so the
+    provider projection makes those fields nullable while response normalization removes
+    only the synthetic nulls before the provider-neutral schema validates the payload.
+    """
+
+    if schema.type is JsonType.OBJECT:
+        properties = value.get("properties")
+        if not isinstance(properties, dict):
+            raise TypeError("OpenAI output schema projection lost object properties")
+        value["required"] = [item.name for item in schema.properties]
+        for item in schema.properties:
+            projected = properties.get(item.name)
+            if not isinstance(projected, dict):
+                raise TypeError("OpenAI output schema projection lost a property")
+            _project_openai_strict_output_schema(item.schema, projected)
+            if not item.required:
+                _make_openai_nullable(projected)
+        return
+    if schema.type is JsonType.ARRAY:
+        if schema.items is None:
+            raise RuntimeError("OpenAI output schema projection lost array items")
+        items = value.get("items")
+        if not isinstance(items, dict):
+            raise TypeError("OpenAI output schema projection lost array items")
+        _project_openai_strict_output_schema(schema.items, items)
+
+
+def _make_openai_nullable(value: dict[str, object]) -> None:
+    kind = value.get("type")
+    if kind == JsonType.NULL.value:
+        return
+    if isinstance(kind, str):
+        value["type"] = [kind, JsonType.NULL.value]
+    elif isinstance(kind, list) and all(isinstance(item, str) for item in kind):
+        if JsonType.NULL.value not in kind:
+            value["type"] = [*kind, JsonType.NULL.value]
+    else:
+        raise TypeError("OpenAI output schema projection has an invalid type")
+
+    enum_values = value.get("enum")
+    if enum_values is not None:
+        if not isinstance(enum_values, list):
+            raise TypeError("OpenAI output schema projection has an invalid enum")
+        if None not in enum_values:
+            value["enum"] = [*enum_values, None]
+
+
 def _build_request_payload(
     request: ModelRequest,
     settings: OpenAIResponsesSettings,
@@ -277,6 +343,7 @@ def _build_request_payload(
         parameters = tool.arguments.to_json_schema(
             max_expansion_chars=request.budget.max_tool_schema_chars
         )
+        _drop_unsupported_openai_schema_keywords(parameters)
         tools.append(
             {
                 "type": "function",
@@ -311,7 +378,54 @@ def _build_request_payload(
         }
     if settings.reasoning_effort is not None:
         payload["reasoning"] = {"effort": settings.reasoning_effort}
+    payload["prompt_cache_key"] = _prompt_cache_key(
+        request,
+        settings,
+        tools=tools,
+        output_config=payload.get("text"),
+    )
     return payload
+
+
+def _prompt_cache_key(
+    request: ModelRequest,
+    settings: OpenAIResponsesSettings,
+    *,
+    tools: list[dict[str, object]],
+    output_config: object | None,
+) -> str:
+    stable_prefix: list[dict[str, object]] = []
+    for segment in request.segments:
+        if segment.kind not in _CACHE_STABLE_SEGMENT_KINDS and not segment.cache_stable:
+            break
+        stable_prefix.append(
+            {
+                "segment_id": segment.segment_id,
+                "kind": segment.kind.value,
+                "content": segment.content,
+                "provenance": segment.provenance,
+            }
+        )
+    identity = {
+        "version": _CACHE_IDENTITY_VERSION,
+        "provider": "openai-responses",
+        "model": settings.model,
+        "api_key_env": settings.api_key_env,
+        "store": settings.store,
+        "reasoning_effort": settings.reasoning_effort,
+        "max_output_tokens": settings.max_output_tokens,
+        "stable_prefix": stable_prefix,
+        "tools": tools,
+        "output": output_config,
+    }
+    encoded = json.dumps(
+        identity,
+        ensure_ascii=False,
+        allow_nan=False,
+        separators=(",", ":"),
+        sort_keys=True,
+    ).encode()
+    return hashlib.sha256(encoded).hexdigest()
 
 
 def _provider_output_schema(
@@ -321,15 +435,17 @@ def _provider_output_schema(
     provider_schema = schema.to_json_schema(
         max_expansion_chars=request.budget.max_output_schema_chars
     )
+    _drop_unsupported_openai_schema_keywords(provider_schema)
+    _project_openai_strict_output_schema(schema, provider_schema)
     if schema.type is JsonType.OBJECT:
-        return provider_schema, _supports_openai_strict(schema)
+        return provider_schema, True
     wrapped = {
         "type": "object",
         "properties": {_STRUCTURED_VALUE_FIELD: provider_schema},
         "required": [_STRUCTURED_VALUE_FIELD],
         "additionalProperties": False,
     }
-    return wrapped, _supports_openai_strict(schema)
+    return wrapped, True
 
 
 def _supports_openai_strict(schema: JsonSchema) -> bool:
@@ -475,15 +591,14 @@ def _normalize_provider_response(request: ModelRequest, response: object) -> Mod
         structured = "".join(output_text)
         if len(structured) > request.budget.max_structured_output_chars:
             return _malformed(usage, provider_id, "OpenAI structured output exceeded its bound")
-        if request.output_schema.type is not JsonType.OBJECT:
-            try:
-                structured = _unwrap_structured_output(structured)
-            except (TypeError, ValueError):
-                return _malformed(
-                    usage,
-                    provider_id,
-                    "OpenAI wrapped structured output was invalid",
-                )
+        try:
+            structured = _normalize_structured_output(request.output_schema, structured)
+        except (TypeError, ValueError):
+            return _malformed(
+                usage,
+                provider_id,
+                "OpenAI structured output was invalid",
+            )
     finish = ModelFinishReason.TOOL_CALLS if tool_calls else ModelFinishReason.STOP
     try:
         raw = RawModelResponse(
@@ -498,21 +613,45 @@ def _normalize_provider_response(request: ModelRequest, response: object) -> Mod
     return normalize_response(request, raw, duration_seconds=0.0)
 
 
-def _unwrap_structured_output(payload: str) -> str:
+def _normalize_structured_output(schema: JsonSchema, payload: str) -> str:
     value = json.loads(
         payload,
         parse_constant=_reject_json_constant,
         object_pairs_hook=_strict_json_object,
     )
-    if not isinstance(value, dict) or set(value) != {_STRUCTURED_VALUE_FIELD}:
-        raise ValueError("wrapped structured output must contain exactly one value field")
+    if schema.type is not JsonType.OBJECT:
+        if not isinstance(value, dict) or set(value) != {_STRUCTURED_VALUE_FIELD}:
+            raise ValueError("wrapped structured output must contain exactly one value field")
+        value = value[_STRUCTURED_VALUE_FIELD]
+    value = _strip_openai_optional_nulls(schema, value)
     return json.dumps(
-        value[_STRUCTURED_VALUE_FIELD],
+        value,
         ensure_ascii=False,
         allow_nan=False,
         separators=(",", ":"),
         sort_keys=True,
     )
+
+
+def _strip_openai_optional_nulls(schema: JsonSchema, value: object) -> object:
+    if schema.type is JsonType.OBJECT and isinstance(value, dict):
+        properties = {item.name: item for item in schema.properties}
+        normalized: dict[str, object] = {}
+        for name, item_value in value.items():
+            property_contract = properties.get(name)
+            if property_contract is None:
+                normalized[name] = item_value
+                continue
+            if item_value is None and not property_contract.required:
+                continue
+            normalized[name] = _strip_openai_optional_nulls(
+                property_contract.schema,
+                item_value,
+            )
+        return normalized
+    if schema.type is JsonType.ARRAY and isinstance(value, list) and schema.items is not None:
+        return [_strip_openai_optional_nulls(schema.items, item) for item in value]
+    return value
 
 
 def _strict_json_object(pairs: list[tuple[str, object]]) -> dict[str, object]:
@@ -608,7 +747,31 @@ def _normalize_usage(value: object) -> ModelUsage | None:
         input_tokens = _non_negative_int_field(value, "input_tokens")
         output_tokens = _non_negative_int_field(value, "output_tokens")
         total_tokens = _non_negative_int_field(value, "total_tokens")
-        return ModelUsage(input_tokens, output_tokens, total_tokens)
+        input_details = _field(value, "input_tokens_details", None)
+        output_details = _field(value, "output_tokens_details", None)
+        cached_input_tokens = (
+            _optional_non_negative_int_field(input_details, "cached_tokens")
+            if input_details is not None
+            else None
+        )
+        cache_write_tokens = (
+            _optional_non_negative_int_field(input_details, "cache_write_tokens")
+            if input_details is not None
+            else None
+        )
+        reasoning_output_tokens = (
+            _optional_non_negative_int_field(output_details, "reasoning_tokens")
+            if output_details is not None
+            else None
+        )
+        return ModelUsage(
+            input_tokens,
+            output_tokens,
+            total_tokens,
+            cached_input_tokens=cached_input_tokens,
+            cache_write_tokens=cache_write_tokens,
+            reasoning_output_tokens=reasoning_output_tokens,
+        )
     except (TypeError, ValueError):
         raise _ProviderShapeError("OpenAI usage shape was invalid") from None
 
@@ -657,4 +820,15 @@ def _non_negative_int_field(value: object, name: str) -> int:
     item = _field(value, name, None)
     if isinstance(item, bool) or not isinstance(item, int) or item < 0:
         raise _ProviderShapeError(f"OpenAI field {name} must be a non-negative integer")
+    return item
+
+
+def _optional_non_negative_int_field(value: object, name: str) -> int | None:
+    item = _field(value, name, None)
+    if item is None:
+        return None
+    if isinstance(item, bool) or not isinstance(item, int) or item < 0:
+        raise _ProviderShapeError(
+            f"OpenAI field {name} must be a non-negative integer when present"
+        )
     return item

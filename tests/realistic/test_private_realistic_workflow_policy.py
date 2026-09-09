@@ -3,7 +3,7 @@ from __future__ import annotations
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-WORKFLOW = ROOT / ".github" / "workflows" / "realistic-benchmark.yml"
+WORKFLOW = ROOT / "tests" / "realistic" / "data" / "realistic-benchmark-enabled.yml"
 PRIVATE_CF_DOC = ROOT / "docs" / "PRIVATE_CF_SOURCE.md"
 RUNNER = ROOT / "scripts" / "ci" / "run-private-realistic-paid.ps1"
 PUBLIC_SOURCE_FILES = (
@@ -190,7 +190,7 @@ def test_trusted_runner_keeps_real_keys_proxy_and_private_source_out_of_candidat
     candidate = text.index("run-realistic-benchmark.py")
     assert broker < clear_openai < clear_proxy < candidate
     assert "$sourceBefore = Get-TreeFingerprint $sourceRoot" in text
-    assert "$sourceAfter = Get-TreeFingerprint $sourceRoot" in text
+    assert "$sourceAfter = Get-TreeFingerprint `" in text
     assert "Owner CF changed during candidate execution." in text
     assert "Candidate changed the trusted prepared source." in text
     assert "trusted-realistic-summary.json" in text
@@ -201,5 +201,5 @@ def test_trusted_runner_keeps_real_keys_proxy_and_private_source_out_of_candidat
     assert "effective_profile = $EffectiveProfile" in text
     assert "extension_count = $ExtensionCount" in text
     summary = text.index("$summary = [ordered]@{")
-    cleanup = text.index("Remove-OwnedPreparedRun $runRoot $runnerTemp")
+    cleanup = text.index("Remove-OwnedPreparedRun -RunRoot $runRoot")
     assert summary < cleanup
