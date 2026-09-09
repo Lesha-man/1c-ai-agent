@@ -49,6 +49,34 @@ def _request(
     )
 
 
+def _request_with_tool_evidence(
+    *,
+    stable_contract: str,
+    dynamic_evidence: str,
+) -> ModelRequest:
+    return ModelRequest(
+        request_id="tool-evidence-cache-request",
+        segments=(
+            ContextSegment("policy", ContextSegmentKind.SYSTEM_POLICY, "stable policy"),
+            ContextSegment(
+                "capability-contract",
+                ContextSegmentKind.TOOL_EVIDENCE,
+                stable_contract,
+                provenance="repository capability manifest",
+                cache_stable=True,
+            ),
+            ContextSegment(
+                "dynamic-evidence",
+                ContextSegmentKind.TOOL_EVIDENCE,
+                dynamic_evidence,
+                provenance="task evidence",
+            ),
+            ContextSegment("goal", ContextSegmentKind.USER_GOAL, "dynamic goal"),
+        ),
+        output_schema=_output_schema(),
+    )
+
+
 def _cache_key(request: ModelRequest, settings: OpenAIResponsesSettings) -> str:
     payload = adapter_module._build_request_payload(request, settings)
     value = payload["prompt_cache_key"]
@@ -197,6 +225,38 @@ def test_prompt_cache_key_invalidates_on_profile_or_stable_prefix_change() -> No
         )
         != baseline
     )
+
+
+def test_prompt_cache_key_includes_only_explicitly_stable_tool_evidence() -> None:
+    settings = OpenAIResponsesSettings(
+        "gpt-5.6-terra",
+        reasoning_effort="high",
+        max_transport_retries=0,
+    )
+    baseline = _cache_key(
+        _request_with_tool_evidence(
+            stable_contract="capabilities:v1",
+            dynamic_evidence="task evidence one",
+        ),
+        settings,
+    )
+    changed_dynamic = _cache_key(
+        _request_with_tool_evidence(
+            stable_contract="capabilities:v1",
+            dynamic_evidence="task evidence two",
+        ),
+        settings,
+    )
+    changed_contract = _cache_key(
+        _request_with_tool_evidence(
+            stable_contract="capabilities:v2",
+            dynamic_evidence="task evidence one",
+        ),
+        settings,
+    )
+
+    assert changed_dynamic == baseline
+    assert changed_contract != baseline
 
 
 def test_openai_usage_object_details_and_zero_cache_are_preserved() -> None:

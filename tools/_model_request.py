@@ -88,6 +88,7 @@ class ContextSegment:
     kind: ContextSegmentKind
     content: str
     provenance: str | None = None
+    cache_stable: bool = False
 
     def __post_init__(self) -> None:
         _require_identifier(self.segment_id, "context segment id")
@@ -95,6 +96,8 @@ class ContextSegment:
         _require_text(self.content, "context segment content", 1_000_000)
         if self.provenance is not None:
             _require_text(self.provenance, "context segment provenance", 2048)
+        if not isinstance(self.cache_stable, bool):
+            raise TypeError("context segment cache_stable must be a boolean")
 
 
 @dataclass(frozen=True, slots=True)

@@ -6,7 +6,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from tests.golden.benchmark import TaskBenchmarkRecord
+from tests.golden.benchmark import TaskBenchmarkRecord, aggregate_records
 
 REALISTIC_SCHEMA_VERSION = 2
 REPORT_FILE = "realistic-benchmark.json"
@@ -143,6 +143,7 @@ class RealisticBenchmarkReport:
     def to_dict(self) -> dict[str, object]:
         cliff_count = sum(len(item.performance_cliffs) for item in self.tasks)
         profile, cf_sha256 = _private_source_identity(self.source)
+        model_usage = aggregate_records(tuple(item.base for item in self.tasks))["model_usage"]
         return {
             "schema_version": REALISTIC_SCHEMA_VERSION,
             "benchmark_id": self.benchmark_id,
@@ -161,6 +162,7 @@ class RealisticBenchmarkReport:
                 "verified_pass_rate": self.verified_pass_rate,
                 "multi_attempt_successes": sum(item.multi_attempt_success for item in self.tasks),
                 "performance_cliffs": cliff_count,
+                "model_usage": model_usage,
             },
             "harness_gates": self.harness_gates,
             "harness_passed": self.harness_passed,

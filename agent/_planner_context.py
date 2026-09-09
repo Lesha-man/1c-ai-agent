@@ -100,6 +100,7 @@ def build_planner_request(
             ContextSegmentKind.TOOL_EVIDENCE,
             _capability_contract_context(manifest),
             "repository OneCTools capability manifest",
+            cache_stable=True,
         )
     )
     if discovery.selected_skill_ids:
@@ -114,6 +115,16 @@ def build_planner_request(
                     separators=(",", ":"),
                 ),
                 "DiscoveryBundle.selected_skill_ids",
+            )
+        )
+    if metadata_manifest is not None:
+        segments.append(
+            ContextSegment(
+                "metadata-capabilities",
+                ContextSegmentKind.TOOL_EVIDENCE,
+                _metadata_capability_context(metadata_manifest),
+                "repository MetadataTools capability manifest",
+                cache_stable=True,
             )
         )
     segments.extend(
@@ -132,15 +143,6 @@ def build_planner_request(
             ),
         )
     )
-    if metadata_manifest is not None:
-        segments.append(
-            ContextSegment(
-                "metadata-capabilities",
-                ContextSegmentKind.TOOL_EVIDENCE,
-                _metadata_capability_context(metadata_manifest),
-                "repository MetadataTools capability manifest",
-            )
-        )
 
     visible_snippets = discovery.snippets[: budget.max_initial_evidence_segments]
     for index, snippet in enumerate(visible_snippets, start=1):

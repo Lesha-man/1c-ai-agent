@@ -1,7 +1,11 @@
 from __future__ import annotations
 
+from dataclasses import replace
+from typing import cast
+
 from tests.golden.benchmark import TaskBenchmarkRecord
 from tests.realistic.benchmark import (
+    RealisticBenchmarkReport,
     RealisticDiscoveryMetrics,
     RealisticTaskRecord,
     follow_up_candidates,
@@ -60,6 +64,24 @@ def _record(
     )
 
 
+def _report_model_usage(records: tuple[TaskBenchmarkRecord, ...]) -> dict[str, object]:
+    discovery = RealisticDiscoveryMetrics(2, 1, 1, 100, 25, False)
+    report = RealisticBenchmarkReport(
+        benchmark_id="realistic-test",
+        benchmark_version="v1",
+        product_commit="a" * 40,
+        platform_version="8.3.27.1",
+        source={"repository": "owner-real-cf", "revision": "b" * 64},
+        model={},
+        controls={},
+        tasks=tuple(RealisticTaskRecord(record, discovery, 1, ()) for record in records),
+        harness_gates={"test": True},
+        follow_up_candidates=(),
+    )
+    aggregate = cast(dict[str, object], report.to_dict()["aggregate"])
+    return cast(dict[str, object], aggregate["model_usage"])
+
+
 def test_performance_cliffs_surface_expensive_realistic_paths() -> None:
     discovery = RealisticDiscoveryMetrics(120, 3, 8, 600_000, 150_000, True)
     cliffs = performance_cliffs(
@@ -90,6 +112,72 @@ def test_follow_up_candidates_include_only_failed_tasks() -> None:
     assert len(candidates) == 1
     assert candidates[0]["task_id"] == "task-one"
     assert candidates[0]["category"] == "product-bug"
+
+
+def test_realistic_aggregate_reuses_complete_cache_usage_semantics() -> None:
+    first = replace(
+        _record(passed=True),
+        model_input_tokens=100,
+        model_cached_input_tokens=60,
+        model_cache_write_tokens=10,
+        model_output_tokens=20,
+        model_reasoning_output_tokens=5,
+        model_total_tokens=120,
+    )
+    second = replace(
+        _record(passed=True),
+        task_id="task-two",
+        model_input_tokens=50,
+        model_cached_input_tokens=20,
+        model_cache_write_tokens=5,
+        model_output_tokens=10,
+        model_reasoning_output_tokens=2,
+        model_total_tokens=60,
+    )
+
+    assert _report_model_usage((first, second)) == {
+        "input_tokens": 150,
+        "cached_input_tokens": 80,
+        "cache_write_tokens": 15,
+        "cache_read_ratio": 80 / 150,
+        "output_tokens": 30,
+        "reasoning_output_tokens": 7,
+        "total_tokens": 180,
+        "cost_usd": None,
+    }
+
+
+def test_realistic_aggregate_keeps_incomplete_cache_usage_unknown() -> None:
+    complete = replace(
+        _record(passed=True),
+        model_input_tokens=100,
+        model_cached_input_tokens=60,
+        model_cache_write_tokens=10,
+        model_output_tokens=20,
+        model_reasoning_output_tokens=5,
+        model_total_tokens=120,
+    )
+    incomplete = replace(
+        _record(passed=True),
+        task_id="task-two",
+        model_input_tokens=50,
+        model_cached_input_tokens=None,
+        model_cache_write_tokens=None,
+        model_output_tokens=10,
+        model_reasoning_output_tokens=None,
+        model_total_tokens=60,
+    )
+
+    assert _report_model_usage((complete, incomplete)) == {
+        "input_tokens": 150,
+        "cached_input_tokens": None,
+        "cache_write_tokens": None,
+        "cache_read_ratio": None,
+        "output_tokens": 30,
+        "reasoning_output_tokens": None,
+        "total_tokens": 180,
+        "cost_usd": None,
+    }
 
 
 def test_unavailable_workspace_snapshot_does_not_report_every_source_path_changed() -> None:

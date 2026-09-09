@@ -396,7 +396,7 @@ def _prompt_cache_key(
 ) -> str:
     stable_prefix: list[dict[str, object]] = []
     for segment in request.segments:
-        if segment.kind not in _CACHE_STABLE_SEGMENT_KINDS:
+        if segment.kind not in _CACHE_STABLE_SEGMENT_KINDS and not segment.cache_stable:
             break
         stable_prefix.append(
             {

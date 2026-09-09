@@ -3,6 +3,7 @@ from __future__ import annotations
 from types import SimpleNamespace
 from typing import Any, cast
 
+from integrations.local_runtime_config import LocalRuntimeConfig
 from tests.golden.instrumentation import SessionTelemetry
 from tests.realistic.runner import _task_model_usage_kwargs
 
@@ -23,16 +24,23 @@ class _ModelTelemetry:
         return self._cache_usage
 
 
+def _config() -> LocalRuntimeConfig:
+    return cast(LocalRuntimeConfig, cast(Any, SimpleNamespace(schema_version=1)))
+
+
 def _telemetry(
     usage: tuple[int | None, int | None, int | None, float | None],
     cache_usage: tuple[int | None, int | None, int | None],
 ) -> SessionTelemetry:
-    return cast(SessionTelemetry, cast(Any, SimpleNamespace(model=_ModelTelemetry(usage, cache_usage))))
+    return cast(
+        SessionTelemetry,
+        cast(Any, SimpleNamespace(model=_ModelTelemetry(usage, cache_usage))),
+    )
 
 
 def test_realistic_task_model_usage_preserves_cache_details() -> None:
     assert _task_model_usage_kwargs(
-        _telemetry((120, 30, 150, 0.0125), (80, 12, 7))
+        _config(), _telemetry((120, 30, 150, 0.0125), (80, 12, 7)), {}
     ) == {
         "model_input_tokens": 120,
         "model_output_tokens": 30,
@@ -41,12 +49,13 @@ def test_realistic_task_model_usage_preserves_cache_details() -> None:
         "model_cached_input_tokens": 80,
         "model_cache_write_tokens": 12,
         "model_reasoning_output_tokens": 7,
+        "model_stages": None,
     }
 
 
 def test_realistic_task_model_usage_preserves_unknown_cache_details() -> None:
     assert _task_model_usage_kwargs(
-        _telemetry((120, 30, 150, None), (None, None, None))
+        _config(), _telemetry((120, 30, 150, None), (None, None, None)), {}
     ) == {
         "model_input_tokens": 120,
         "model_output_tokens": 30,
@@ -55,4 +64,28 @@ def test_realistic_task_model_usage_preserves_unknown_cache_details() -> None:
         "model_cached_input_tokens": None,
         "model_cache_write_tokens": None,
         "model_reasoning_output_tokens": None,
+        "model_stages": None,
     }
+
+
+def test_realistic_task_model_usage_preserves_reported_stage_cache_details() -> None:
+    stages = {
+        "planning": {
+            "provider": "openai-responses",
+            "model": "gpt-5.6-terra",
+            "input_tokens": 120,
+            "cached_input_tokens": 80,
+            "cache_write_tokens": 12,
+            "cache_read_ratio": 80 / 120,
+            "output_tokens": 30,
+            "reasoning_output_tokens": 7,
+        }
+    }
+
+    payload = _task_model_usage_kwargs(
+        _config(),
+        _telemetry((120, 30, 150, None), (80, 12, 7)),
+        {"model_stages": stages},
+    )
+
+    assert payload["model_stages"] == stages

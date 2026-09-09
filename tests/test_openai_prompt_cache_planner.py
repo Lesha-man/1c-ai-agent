@@ -42,10 +42,14 @@ def test_planner_selected_skill_is_part_of_stable_cache_prefix() -> None:
     first = _planner_request("skill-one")
     second = _planner_request("skill-two")
 
-    assert [segment.kind for segment in first.segments[:4]] == [
+    assert [segment.kind for segment in first.segments[:5]] == [
         ContextSegmentKind.SYSTEM_POLICY,
+        ContextSegmentKind.TOOL_EVIDENCE,
         ContextSegmentKind.SELECTED_SKILL,
         ContextSegmentKind.TASK_STATE,
         ContextSegmentKind.USER_GOAL,
     ]
+    assert first.segments[1].segment_id == "planner-capability-contract"
+    assert first.segments[1].cache_stable is True
+    assert first.segments[3].cache_stable is False
     assert _cache_key(first) != _cache_key(second)

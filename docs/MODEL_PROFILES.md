@@ -29,24 +29,24 @@ Final runtime reports add `model_stages` plus aggregate `model_usage`. Each stag
 
 The OpenAI Responses adapter sends a deterministic, bounded `prompt_cache_key` derived
 from the effective model settings, the leading immutable system-policy/selected-skill
-segments, declared tools, and structured-output schema. Dynamic task goals, evidence,
-request IDs, private source contents, credentials, and raw local paths are not persisted in
-cache provenance. The complete request is still sent in its original order; the key only
-groups requests that share the same stable semantic prefix, while the provider remains
-responsible for exact-prefix cache matching.
+segments, explicitly cache-stable repository capability contracts, declared tools, and
+structured-output schema. Ordinary task/tool evidence is dynamic by default and is excluded
+from cache identity together with task goals, request IDs, private source contents,
+credentials, and raw local paths. The complete request is still sent in its original order;
+the key only groups requests that share the same stable semantic prefix, while the provider
+remains responsible for exact-prefix cache matching.
 
 Changing the model, credential environment binding, reasoning effort, storage mode, output
-limit, stable policy/skill prefix, tool declarations, or output schema invalidates the
-identity. Different provider adapters do not share this OpenAI-specific routing key.
+limit, stable policy/skill/capability prefix, tool declarations, or output schema invalidates
+the identity. Different provider adapters do not share this OpenAI-specific routing key.
 
-Runtime and Golden/realistic-compatible reports retain aggregate input/output/total token
-semantics and add optional `cached_input_tokens`, `cache_write_tokens`,
-`reasoning_output_tokens`, and `cache_read_ratio` fields per stage and in aggregate.
-A field is `null` when the provider did not report it for every contributing turn; reports
-never turn unknown cache details into zero or publish a misleading partial ratio.
-`cache_read_ratio` is cached input divided by total input only when both complete totals are
-known and total input is non-zero. Dollar cost remains `null` unless the provider supplies
-billing data.
+Runtime, Golden, and realistic reports retain aggregate input/output/total token semantics
+and add optional `cached_input_tokens`, `cache_write_tokens`, `reasoning_output_tokens`, and
+`cache_read_ratio` fields per stage and in aggregate. A field is `null` when the provider did
+not report it for every contributing turn; reports never turn unknown cache details into zero
+or publish a misleading partial ratio. `cache_read_ratio` is cached input divided by total
+input only when both complete totals are known and total input is non-zero. Dollar cost
+remains `null` unless the provider supplies billing data.
 
 Paid-budget reservations continue to charge conservative full input/output allowances before
 dispatch and settle against total provider-reported input/output tokens. Cached-input details

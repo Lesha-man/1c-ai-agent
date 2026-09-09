@@ -695,8 +695,10 @@ async def _execute_task_session(
             _phase_completed(task_id, "runtime-session", started)
 
     finalization_error: str | None = None
+    final_payload: dict[str, object] = {}
     try:
-        session.finalize(result)
+        finalization = session.finalize(result)
+        final_payload = finalization.report.to_dict()
     except Exception as exc:  # noqa: BLE001
         finalization_error = f"product final report failed: {type(exc).__name__}"
 
@@ -798,7 +800,7 @@ async def _execute_task_session(
         budget_exhausted=budget_exhausted,
         cleanup_ok=cleanup_ok,
     )
-    model_usage = legacy._task_model_usage_kwargs(telemetry)
+    model_usage = legacy._task_model_usage_kwargs(config, telemetry, final_payload)
 
     base_record = legacy.TaskBenchmarkRecord(
         task_id=task_id,

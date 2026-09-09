@@ -25,6 +25,7 @@ from integrations.onec_cli import (
 from tests.golden.benchmark import TaskBenchmarkRecord
 from tests.golden.instrumentation import SessionTelemetry, instrument_local_session
 from tests.golden.live_runner import (
+    _benchmark_task_model_stages,
     _create_output_root,
     _platform_file_version,
     _require_product_platform,
@@ -89,6 +90,7 @@ class _TaskModelUsageKwargs(TypedDict):
     model_cached_input_tokens: int | None
     model_cache_write_tokens: int | None
     model_reasoning_output_tokens: int | None
+    model_stages: dict[str, object] | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -175,7 +177,11 @@ def _operation_failure_details(result: Any) -> str:
     return "; ".join(parts)[:_MAX_PROVISIONING_DETAIL_CHARS]
 
 
-def _task_model_usage_kwargs(telemetry: SessionTelemetry) -> _TaskModelUsageKwargs:
+def _task_model_usage_kwargs(
+    config: LocalRuntimeConfig,
+    telemetry: SessionTelemetry,
+    final_payload: dict[str, object],
+) -> _TaskModelUsageKwargs:
     input_tokens, output_tokens, total_tokens, cost_usd = telemetry.model.usage()
     cached_input_tokens, cache_write_tokens, reasoning_output_tokens = telemetry.model.cache_usage()
     return {
@@ -186,6 +192,7 @@ def _task_model_usage_kwargs(telemetry: SessionTelemetry) -> _TaskModelUsageKwar
         "model_cached_input_tokens": cached_input_tokens,
         "model_cache_write_tokens": cache_write_tokens,
         "model_reasoning_output_tokens": reasoning_output_tokens,
+        "model_stages": _benchmark_task_model_stages(config, telemetry, final_payload),
     }
 
 
@@ -511,8 +518,10 @@ async def _execute_task_session(
         result = await _run_with_wall_budget(session, deadline)
 
     finalization_error: str | None = None
+    final_payload: dict[str, object] = {}
     try:
-        session.finalize(result)
+        finalization = session.finalize(result)
+        final_payload = finalization.report.to_dict()
     except Exception as exc:  # noqa: BLE001
         finalization_error = f"product final report failed: {type(exc).__name__}"
 
@@ -616,7 +625,7 @@ async def _execute_task_session(
         budget_exhausted=budget_exhausted,
         cleanup_ok=cleanup_ok,
     )
-    model_usage = _task_model_usage_kwargs(telemetry)
+    model_usage = _task_model_usage_kwargs(config, telemetry, final_payload)
 
     base_record = TaskBenchmarkRecord(
         task_id=task_id,
