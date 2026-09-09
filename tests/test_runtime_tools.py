@@ -130,9 +130,15 @@ class _Delegate:
     async def run_test(
         self, scenario: TestScenarioId, controls: OperationControls
     ) -> OperationResult[TestObservation]:
-        del scenario, controls
+        del controls
         self.calls.append("run_test")
-        return cast(OperationResult[TestObservation], _unavailable(CapabilityName.RUN_TEST))
+        return OperationResult(
+            CapabilityName.RUN_TEST,
+            OperationStatus.SUCCEEDED,
+            0.0,
+            OperationScope.full(),
+            value=TestObservation(scenario, True, f"{self.owner} semantic pass"),
+        )
 
 
 def _unavailable(name: CapabilityName) -> OperationResult[object]:
@@ -282,7 +288,9 @@ async def test_product_tools_select_interchangeable_enterprise_backends_before_e
 
     result = await tools.run_test(TestScenarioId("same-semantic-scenario"))
 
-    assert result.status is OperationStatus.UNAVAILABLE
+    assert result.succeeded
+    assert result.value is not None
+    assert result.value.scenario == TestScenarioId("same-semantic-scenario")
     assert web.calls == (["run_test"] if expected_owner == "web" else [])
     assert official.calls == (["run_test"] if expected_owner == "official" else [])
     selected = tools.backend_selection().get(CapabilityName.RUN_TEST)
