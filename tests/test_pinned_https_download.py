@@ -12,7 +12,7 @@ import pytest
 from scripts.ci import pinned_https_download as download
 
 ROOT = Path(__file__).resolve().parents[1]
-PREPARE = ROOT / "scripts" / "ci" / "prepare-enterprise-web-test.ps1"
+PREPARE = ROOT / "scripts" / "ci" / "prepare-enterprise-web-test-uncached.ps1"
 
 
 class _Response:

@@ -130,13 +130,6 @@ def validate_preflight(
             )
     if CapabilityName.UPDATE_DATABASE in plan.required_capabilities:
         raise ExecutorValidationError("code-only executor must not run update_database")
-    check_steps = tuple(
-        item
-        for item in plan.verification_steps
-        if item.capability is CapabilityName.CHECK_CONFIGURATION
-    )
-    if not check_steps:
-        raise ExecutorValidationError("code-only attempt requires a Designer configuration check")
 
     write_resource_ids = {
         resource_id

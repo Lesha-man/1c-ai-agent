@@ -308,21 +308,33 @@ async def stop_apache(
         ' }); $left | ForEach-Object { Write-Output ("remaining_httpd pid={0} path={1}" -f $_.Id,$_.Path) }; '
         "if($left.Count -gt 0){exit 2}else{exit 0}"
     )
-    outcome = await runner.run(
-        Path(powershell),
-        ("-NoProfile", "-Command", script),
-        OperationControls(timeout_seconds=15.0),
-        env=cleanup_env,
-    )
-    if not _cleanup_succeeded(outcome):
-        print(
-            f"[enterprise-cleanup] apache-stop-failed exit={outcome.exit_code} "
-            f"stdout={outcome.stdout!r} stderr={outcome.stderr!r}",
-            flush=True,
+    stop_deadline = perf_counter() + 10.0
+    while True:
+        outcome = await runner.run(
+            Path(powershell),
+            ("-NoProfile", "-Command", script),
+            OperationControls(timeout_seconds=5.0),
+            env=cleanup_env,
         )
-        return False
+        if _cleanup_succeeded(outcome):
+            break
+        if outcome.exit_code != 2:
+            print(
+                f"[enterprise-cleanup] apache-stop-failed exit={outcome.exit_code} "
+                f"stdout={outcome.stdout!r} stderr={outcome.stderr!r}",
+                flush=True,
+            )
+            return False
+        if perf_counter() >= stop_deadline:
+            print(
+                f"[enterprise-cleanup] apache-stop-timeout exit={outcome.exit_code} "
+                f"stdout={outcome.stdout!r} stderr={outcome.stderr!r}",
+                flush=True,
+            )
+            return False
+        await asyncio.sleep(0.25)
 
-    deadline = perf_counter() + 10.0
+    unlink_deadline = perf_counter() + 10.0
     while True:
         try:
             current_mode = httpd.stat().st_mode
@@ -331,7 +343,7 @@ async def stop_apache(
         except FileNotFoundError:
             return True
         except PermissionError as exc:
-            if perf_counter() >= deadline:
+            if perf_counter() >= unlink_deadline:
                 print(
                     f"[enterprise-cleanup] apache-unlink-timeout path={httpd} error={exc}",
                     flush=True,

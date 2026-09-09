@@ -264,14 +264,14 @@ def _payload(state: TaskState) -> dict[str, object]:
 
 
 def _model(payload: dict[str, object]) -> ScriptedModel:
+    response = RawModelResponse(
+        ModelFinishReason.STOP,
+        structured_output_json=json.dumps(payload),
+    )
     return ScriptedModel(
         (
-            ScriptedStep(
-                response=RawModelResponse(
-                    ModelFinishReason.STOP,
-                    structured_output_json=json.dumps(payload),
-                )
-            ),
+            ScriptedStep(response=response),
+            ScriptedStep(response=response),
         )
     )
 

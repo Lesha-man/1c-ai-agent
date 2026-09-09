@@ -56,14 +56,30 @@ state and is retried by `close()`.
 
 ## Reproducible runtime bootstrap
 
-`scripts/ci/prepare-enterprise-web-test.ps1` is the only bootstrap used by the real
-acceptance integration test. It materializes the repository's exact `cc-1c-skills`
-revision, then builds a run-owned runtime from pinned inputs:
+`scripts/ci/prepare-enterprise-web-test.ps1` is the stable bootstrap entrypoint used by
+real acceptance tests. It first tries to restore a persistent verified runtime cache on
+the self-hosted runner. On a cache miss it delegates to the reviewed byte-for-byte
+bootstrap implementation in `prepare-enterprise-web-test-uncached.ps1`, then publishes
+the resulting pinned runtime atomically for later disposable runs.
+
+The cache key is derived only from repository-owned bootstrap/pin sources. The cached
+`cc-1c-skills` and `enterprise-runtime` trees carry a full content digest; symlinks,
+junctions, reparse points, unsupported entries, partial copies and digest mismatches
+are rejected. A caller that already materialized `cc-1c-skills` may reuse the cache
+only when that complete component tree matches the cached pinned tree exactly.
+`enterprise-runtime` itself must still be absent before restore. Every acceptance run
+receives its own verified copy, so browser hardening and cleanup never mutate the
+persistent cache.
+
+The uncached implementation materializes the repository's exact `cc-1c-skills`
+revision, then builds the run-owned runtime from pinned inputs:
 
 - Node.js `22.18.0` Win64 portable ZIP, SHA-256
   `c95d8a7e1c99e669cc08c9f1176e068c1f50847c37908fcb8c35b62482366511`;
-- Playwright `1.58.2` from the pinned upstream `package-lock.json`, installed with
-  `npm ci`, with Chromium installed into the run-owned browser directory;
+- Playwright `1.56.1`. The reviewed upstream lock is required to contain its expected
+  `1.58.2` resolution before repository bootstrap rewrites it to the exact supported
+  `1.56.1` package/integrity pins and runs `npm ci`; Chromium is installed into the
+  run-owned browser directory;
 - Apache Lounge `2.4.68-260617` Win64 VS18 ZIP, SHA-256
   `eac38a9f8d21b6ba0817cd1576a3d291cc771afd3c6a210d120bdea6f4aa4aeb`.
 
@@ -71,9 +87,14 @@ The backend executes the exact `enterprise-runtime/node/node.exe`; host `node.ex
 `PATH` is never selected. The run-owned Node directory is prepended only to the
 allowlisted child environment for any downstream tool lookup.
 
-Downloads are rejected if an archive digest differs. Apache is copied per run and its
-`ServerRoot` is rewritten to that run-owned copy before publication. The bootstrap
-never installs system-wide Node, browser, or Apache components.
+Cold-cache HTTPS downloads remain bounded and digest-pinned. Transient connection
+failures use multiple bounded connection attempts rather than allowing one connect to
+consume the entire download deadline; a completed archive is still accepted only when
+its repository-pinned SHA-256 matches. After a successful cold build, later runs reuse
+the verified local cache and do not need to redownload the browser runtime merely to
+execute another acceptance scenario. Apache is copied per run and its `ServerRoot` is
+rewritten to that run-owned copy before publication. The bootstrap never installs
+system-wide Node, browser, or Apache components.
 
 The Windows runner provides the licensed 1C platform and Windows PowerShell. For web
 publication, that configured 1C installation must include the **Web server extension**

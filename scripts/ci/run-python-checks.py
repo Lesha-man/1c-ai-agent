@@ -34,12 +34,23 @@ def write_result(name: str, output: str) -> None:
     (RESULTS_DIR / name).write_text(output, encoding="utf-8")
 
 
+def _console_safe(output: str) -> str:
+    """Make captured UTF-8 diagnostics printable on legacy Windows consoles."""
+
+    encoding = sys.stdout.encoding or "utf-8"
+    return output.encode(encoding, errors="backslashreplace").decode(encoding)
+
+
 def run_check(name: str, command: list[str]) -> int:
     """Run one CI command, stream output, and persist a UTF-8 diagnostic file."""
     print(f"::group::{name}")
     completed = run_process(command)
     output = completed.stdout or ""
-    print(output, end="" if output.endswith("\n") or not output else "\n")
+    console_output = _console_safe(output)
+    print(
+        console_output,
+        end="" if console_output.endswith("\n") or not console_output else "\n",
+    )
     print("::endgroup::")
     write_result(f"{name}.txt", output)
     return completed.returncode

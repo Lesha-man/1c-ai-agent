@@ -261,6 +261,67 @@ def _build_client(api_key: str) -> _AsyncOpenAIClient:
     return cast(_AsyncOpenAIClient, client_type(api_key=api_key, max_retries=0))
 
 
+def _drop_unsupported_openai_schema_keywords(value: object) -> None:
+    if isinstance(value, dict):
+        value.pop("maxProperties", None)
+        for item in value.values():
+            _drop_unsupported_openai_schema_keywords(item)
+    elif isinstance(value, list):
+        for item in value:
+            _drop_unsupported_openai_schema_keywords(item)
+
+
+def _project_openai_strict_output_schema(schema: JsonSchema, value: dict[str, object]) -> None:
+    """Represent repository-optional output fields as required nullable provider fields.
+
+    OpenAI strict Structured Outputs requires every object property to appear in
+    ``required``. The repository contract intentionally has optional properties, so the
+    provider projection makes those fields nullable while response normalization removes
+    only the synthetic nulls before the provider-neutral schema validates the payload.
+    """
+
+    if schema.type is JsonType.OBJECT:
+        properties = value.get("properties")
+        if not isinstance(properties, dict):
+            raise TypeError("OpenAI output schema projection lost object properties")
+        value["required"] = [item.name for item in schema.properties]
+        for item in schema.properties:
+            projected = properties.get(item.name)
+            if not isinstance(projected, dict):
+                raise TypeError("OpenAI output schema projection lost a property")
+            _project_openai_strict_output_schema(item.schema, projected)
+            if not item.required:
+                _make_openai_nullable(projected)
+        return
+    if schema.type is JsonType.ARRAY:
+        if schema.items is None:
+            raise RuntimeError("OpenAI output schema projection lost array items")
+        items = value.get("items")
+        if not isinstance(items, dict):
+            raise TypeError("OpenAI output schema projection lost array items")
+        _project_openai_strict_output_schema(schema.items, items)
+
+
+def _make_openai_nullable(value: dict[str, object]) -> None:
+    kind = value.get("type")
+    if kind == JsonType.NULL.value:
+        return
+    if isinstance(kind, str):
+        value["type"] = [kind, JsonType.NULL.value]
+    elif isinstance(kind, list) and all(isinstance(item, str) for item in kind):
+        if JsonType.NULL.value not in kind:
+            value["type"] = [*kind, JsonType.NULL.value]
+    else:
+        raise TypeError("OpenAI output schema projection has an invalid type")
+
+    enum_values = value.get("enum")
+    if enum_values is not None:
+        if not isinstance(enum_values, list):
+            raise TypeError("OpenAI output schema projection has an invalid enum")
+        if None not in enum_values:
+            value["enum"] = [*enum_values, None]
+
+
 def _build_request_payload(
     request: ModelRequest,
     settings: OpenAIResponsesSettings,
@@ -282,6 +343,7 @@ def _build_request_payload(
         parameters = tool.arguments.to_json_schema(
             max_expansion_chars=request.budget.max_tool_schema_chars
         )
+        _drop_unsupported_openai_schema_keywords(parameters)
         tools.append(
             {
                 "type": "function",
@@ -373,15 +435,17 @@ def _provider_output_schema(
     provider_schema = schema.to_json_schema(
         max_expansion_chars=request.budget.max_output_schema_chars
     )
+    _drop_unsupported_openai_schema_keywords(provider_schema)
+    _project_openai_strict_output_schema(schema, provider_schema)
     if schema.type is JsonType.OBJECT:
-        return provider_schema, _supports_openai_strict(schema)
+        return provider_schema, True
     wrapped = {
         "type": "object",
         "properties": {_STRUCTURED_VALUE_FIELD: provider_schema},
         "required": [_STRUCTURED_VALUE_FIELD],
         "additionalProperties": False,
     }
-    return wrapped, _supports_openai_strict(schema)
+    return wrapped, True
 
 
 def _supports_openai_strict(schema: JsonSchema) -> bool:
@@ -527,15 +591,14 @@ def _normalize_provider_response(request: ModelRequest, response: object) -> Mod
         structured = "".join(output_text)
         if len(structured) > request.budget.max_structured_output_chars:
             return _malformed(usage, provider_id, "OpenAI structured output exceeded its bound")
-        if request.output_schema.type is not JsonType.OBJECT:
-            try:
-                structured = _unwrap_structured_output(structured)
-            except (TypeError, ValueError):
-                return _malformed(
-                    usage,
-                    provider_id,
-                    "OpenAI wrapped structured output was invalid",
-                )
+        try:
+            structured = _normalize_structured_output(request.output_schema, structured)
+        except (TypeError, ValueError):
+            return _malformed(
+                usage,
+                provider_id,
+                "OpenAI structured output was invalid",
+            )
     finish = ModelFinishReason.TOOL_CALLS if tool_calls else ModelFinishReason.STOP
     try:
         raw = RawModelResponse(
@@ -550,21 +613,45 @@ def _normalize_provider_response(request: ModelRequest, response: object) -> Mod
     return normalize_response(request, raw, duration_seconds=0.0)
 
 
-def _unwrap_structured_output(payload: str) -> str:
+def _normalize_structured_output(schema: JsonSchema, payload: str) -> str:
     value = json.loads(
         payload,
         parse_constant=_reject_json_constant,
         object_pairs_hook=_strict_json_object,
     )
-    if not isinstance(value, dict) or set(value) != {_STRUCTURED_VALUE_FIELD}:
-        raise ValueError("wrapped structured output must contain exactly one value field")
+    if schema.type is not JsonType.OBJECT:
+        if not isinstance(value, dict) or set(value) != {_STRUCTURED_VALUE_FIELD}:
+            raise ValueError("wrapped structured output must contain exactly one value field")
+        value = value[_STRUCTURED_VALUE_FIELD]
+    value = _strip_openai_optional_nulls(schema, value)
     return json.dumps(
-        value[_STRUCTURED_VALUE_FIELD],
+        value,
         ensure_ascii=False,
         allow_nan=False,
         separators=(",", ":"),
         sort_keys=True,
     )
+
+
+def _strip_openai_optional_nulls(schema: JsonSchema, value: object) -> object:
+    if schema.type is JsonType.OBJECT and isinstance(value, dict):
+        properties = {item.name: item for item in schema.properties}
+        normalized: dict[str, object] = {}
+        for name, item_value in value.items():
+            property_contract = properties.get(name)
+            if property_contract is None:
+                normalized[name] = item_value
+                continue
+            if item_value is None and not property_contract.required:
+                continue
+            normalized[name] = _strip_openai_optional_nulls(
+                property_contract.schema,
+                item_value,
+            )
+        return normalized
+    if schema.type is JsonType.ARRAY and isinstance(value, list) and schema.items is not None:
+        return [_strip_openai_optional_nulls(schema.items, item) for item in value]
+    return value
 
 
 def _strict_json_object(pairs: list[tuple[str, object]]) -> dict[str, object]:

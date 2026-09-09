@@ -10,7 +10,7 @@ from agent._orchestrator_types import OrchestrationResult
 from agent._planner_types import Plan
 from agent.change_policy import ChangeMode, MutationTarget
 from agent.orchestrator import RepairOrchestrator
-from agent.report import FinalReport, ToolReportProvenance, persist_final_report
+from agent.report import FinalReport, ToolReportProvenance, build_final_report, persist_final_report
 from agent.runtime import RuntimeRunResult
 from agent.runtime_store import TaskRunStore
 from agent.state import TaskState
@@ -20,7 +20,8 @@ from tools.workspace import Workspace
 from . import local_runtime_base as _base
 from .change_mode import ChangeModeError, ChangeTargetStore, PolicyAwareInitialAuthor
 from .change_mode_tools import ChangeModeOneCTools
-from .disposable_onec import DisposableOneCEnvironment
+from .disposable_onec import DisposableOneCEnvironment, DisposableOneCError
+from .extension_scoped_workspace import ExtensionScopedRuntimeWorkspace
 from .local_runtime_config import LocalRuntimeConfig, LocalTaskPaths
 from .onec_cli import resolve_onec_executable
 from .onec_extension import OneCExtensionAdapter, OneCExtensionSettings
@@ -154,8 +155,31 @@ class LocalRuntimeSession(_base.LocalRuntimeSession):
         return await super().run(now=now)
 
     def finalize(self, result: RuntimeRunResult) -> _base.LocalSessionFinalization:
-        finalized = super().finalize(result)
-        payload = finalized.report.to_dict()
+        if isinstance(self.workspace, ScopedRuntimeWorkspace):
+            try:
+                self.environment.validate_immutable_sources()
+            except DisposableOneCError as exc:
+                raise _base.LocalRuntimeError(
+                    "effective extension source validation failed before final report"
+                ) from exc
+            manifest = self.store.load_manifest()
+            diff, diff_scopes = self.workspace.diff_with_scope_summary(manifest.baseline)
+            payload = build_final_report(
+                result.state,
+                diff,
+                self.model_provenance,
+                tool_provenance=self.tool_provenance,
+                runtime_blocked=result.runtime_blocked,
+                ambiguous_mutation=result.ambiguous_mutation,
+                runtime_reason=result.reason,
+            ).to_dict()
+        else:
+            finalized = super().finalize(result)
+            payload = finalized.report.to_dict()
+            diff_scopes = {
+                MutationTarget.BASE_CONFIGURATION.value: {"changed_files": 0, "paths": []},
+                MutationTarget.EXTENSION.value: {"changed_files": 0, "paths": []},
+            }
         target = ChangeTargetStore(self.paths.task_dir).load()
         mode = getattr(self.config, "change_mode", ChangeMode.DIRECT)
         mutation_target = (
@@ -168,13 +192,6 @@ class LocalRuntimeSession(_base.LocalRuntimeSession):
             for attempt in attempts:
                 if isinstance(attempt, dict):
                     attempt["mutation_target"] = mutation_target
-        if isinstance(self.workspace, ScopedRuntimeWorkspace):
-            diff_scopes = self.workspace.diff_scope_summary(self.store.load_manifest().baseline)
-        else:
-            diff_scopes = {
-                MutationTarget.BASE_CONFIGURATION.value: {"changed_files": 0, "paths": []},
-                MutationTarget.EXTENSION.value: {"changed_files": 0, "paths": []},
-            }
         payload.update(
             {
                 "change_mode": mode.value,
@@ -188,6 +205,9 @@ class LocalRuntimeSession(_base.LocalRuntimeSession):
                         "plan_id": target.plan_id,
                         "plan_revision": target.plan_revision,
                     }
+                ),
+                "extension_bindings": (
+                    [] if target is None else [item.to_dict() for item in target.extension_bindings]
                 ),
                 "diff_scopes": diff_scopes,
             }
@@ -225,7 +245,7 @@ def create_new_local_session(
 
     copy_extension_source(config.extension_source_root, extension_source)
     try:
-        workspace = ScopedRuntimeWorkspace(
+        workspace = ExtensionScopedRuntimeWorkspace(
             config.workspace_root,
             extension_source,
             base_state_root=paths.workspace_state_root,
@@ -284,7 +304,7 @@ def resume_local_session(
             "resume task path does not match configured task-root identity"
         )
     manifest = store.load_manifest()
-    workspace = ScopedRuntimeWorkspace.reopen(
+    workspace = ExtensionScopedRuntimeWorkspace.reopen(
         config.workspace_root,
         extension_source,
         base_state_root=paths.workspace_state_root,
@@ -346,13 +366,16 @@ def _upgrade_session(
         session.store,
         mode=session.config.change_mode,
         allow_direct_fallback=session.config.allow_direct_fallback,
+        preexisting_extensions=session.environment.settings.preexisting_extensions,
     )
     base_orchestrator = cast(RepairOrchestrator, runner._orchestrator)
+    base_orchestrator._source_search_invalidator = recovery.invalidate_source_search
     extension_orchestrator = RepairOrchestrator(
         cast(OneCTools, tools),
         workspace,
         base_orchestrator._retry,
         disposable_fixture_reconciler=recovery,
+        source_search_invalidator=recovery.invalidate_source_search,
     )
     runner._orchestrator = _RoutingOrchestrator(
         base_orchestrator,
