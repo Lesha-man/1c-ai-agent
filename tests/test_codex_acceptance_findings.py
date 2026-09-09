@@ -178,6 +178,7 @@ async def test_follow_up_content_from_mutating_source_cannot_be_expected_oracle(
                 )
             ),
             ScriptedStep(response=_response(payload)),
+            ScriptedStep(response=_response(payload)),
         )
     )
     discovery = replace(
@@ -194,6 +195,7 @@ async def test_follow_up_content_from_mutating_source_cannot_be_expected_oracle(
     assert result.state.status is TaskStatus.BLOCKED
     assert result.plan is None
     assert "independent cited visible evidence" in result.reason
+    assert len(model.received_requests) == 3
     assert raw_tools.mutations == []
 
 

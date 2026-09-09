@@ -61,12 +61,12 @@ def failure(
     evidence: tuple[EvidenceRef, ...] = (),
     diagnostics: tuple[Diagnostic, ...] = (),
 ) -> OperationResult[TestObservation]:
-    del value
     return OperationResult(
         operation=CapabilityName.RUN_TEST,
         status=OperationStatus.FAILED,
         duration_seconds=duration,
         scope=scope,
+        value=value,
         evidence=evidence,
         diagnostics=diagnostics,
         failure=OperationFailure(
@@ -87,12 +87,12 @@ def cancelled(
     evidence: tuple[EvidenceRef, ...] = (),
     diagnostics: tuple[Diagnostic, ...] = (),
 ) -> OperationResult[TestObservation]:
-    del value
     return OperationResult(
         operation=CapabilityName.RUN_TEST,
         status=OperationStatus.CANCELLED,
         duration_seconds=duration,
         scope=scope,
+        value=value,
         evidence=evidence,
         diagnostics=diagnostics,
         failure=OperationFailure(
@@ -113,12 +113,12 @@ def unknown(
     evidence: tuple[EvidenceRef, ...] = (),
     diagnostics: tuple[Diagnostic, ...] = (),
 ) -> OperationResult[TestObservation]:
-    del value
     return OperationResult(
         operation=CapabilityName.RUN_TEST,
         status=OperationStatus.UNKNOWN,
         duration_seconds=duration,
         scope=scope,
+        value=value,
         evidence=evidence,
         diagnostics=diagnostics,
         failure=OperationFailure(
