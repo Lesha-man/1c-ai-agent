@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from time import perf_counter
-from typing import Any, cast
+from typing import Any, TypedDict, cast
 
 from agent.change_policy import ChangeMode
 from agent.runtime import RuntimeRunResult
@@ -79,6 +79,16 @@ _MAX_PROVISIONING_DETAIL_CHARS = 2048
 _MAX_PROVISIONING_DIAGNOSTICS = 3
 _MAX_PROVISIONING_MESSAGE_CHARS = 512
 _TASK_BUDGET_REASON = "realistic task end-to-end wall-time budget exhausted"
+
+
+class _TaskModelUsageKwargs(TypedDict):
+    model_input_tokens: int | None
+    model_output_tokens: int | None
+    model_total_tokens: int | None
+    model_cost_usd: float | None
+    model_cached_input_tokens: int | None
+    model_cache_write_tokens: int | None
+    model_reasoning_output_tokens: int | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -163,6 +173,20 @@ def _operation_failure_details(result: Any) -> str:
             f"{_bounded_provisioning_text(diagnostic.message)}"
         )
     return "; ".join(parts)[:_MAX_PROVISIONING_DETAIL_CHARS]
+
+
+def _task_model_usage_kwargs(telemetry: SessionTelemetry) -> _TaskModelUsageKwargs:
+    input_tokens, output_tokens, total_tokens, cost_usd = telemetry.model.usage()
+    cached_input_tokens, cache_write_tokens, reasoning_output_tokens = telemetry.model.cache_usage()
+    return {
+        "model_input_tokens": input_tokens,
+        "model_output_tokens": output_tokens,
+        "model_total_tokens": total_tokens,
+        "model_cost_usd": cost_usd,
+        "model_cached_input_tokens": cached_input_tokens,
+        "model_cache_write_tokens": cache_write_tokens,
+        "model_reasoning_output_tokens": reasoning_output_tokens,
+    }
 
 
 def _target_root_source_path(target_path: str) -> SourcePath:
@@ -592,7 +616,7 @@ async def _execute_task_session(
         budget_exhausted=budget_exhausted,
         cleanup_ok=cleanup_ok,
     )
-    input_tokens, output_tokens, total_tokens, cost_usd = telemetry.model.usage()
+    model_usage = _task_model_usage_kwargs(telemetry)
 
     base_record = TaskBenchmarkRecord(
         task_id=task_id,
@@ -606,10 +630,7 @@ async def _execute_task_session(
         retries=max(0, attempts - 1),
         planner_model_turns=telemetry.planner_model_turns,
         model_turns=telemetry.model.turns,
-        model_input_tokens=input_tokens,
-        model_output_tokens=output_tokens,
-        model_total_tokens=total_tokens,
-        model_cost_usd=cost_usd,
+        **model_usage,
         discovered_resources=discovered_resources,
         changed_resources=changed_resources,
         unrelated_change_count=unrelated,

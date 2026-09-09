@@ -798,7 +798,7 @@ async def _execute_task_session(
         budget_exhausted=budget_exhausted,
         cleanup_ok=cleanup_ok,
     )
-    input_tokens, output_tokens, total_tokens, cost_usd = telemetry.model.usage()
+    model_usage = legacy._task_model_usage_kwargs(telemetry)
 
     base_record = legacy.TaskBenchmarkRecord(
         task_id=task_id,
@@ -812,10 +812,7 @@ async def _execute_task_session(
         retries=max(0, attempts - 1),
         planner_model_turns=telemetry.planner_model_turns,
         model_turns=telemetry.model.turns,
-        model_input_tokens=input_tokens,
-        model_output_tokens=output_tokens,
-        model_total_tokens=total_tokens,
-        model_cost_usd=cost_usd,
+        **model_usage,
         discovered_resources=discovered_resources,
         changed_resources=changed_resources,
         unrelated_change_count=unrelated,
