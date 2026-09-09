@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Mapping
 from pathlib import PurePosixPath
 
 from tools.model import (
@@ -31,9 +32,7 @@ def select_prefetch_call(
     if candidate.ambiguous or candidate.dependency_depth != 0:
         return None
     if any(
-        other.dependency_depth == 0
-        and not other.ambiguous
-        and other.score >= candidate.score
+        other.dependency_depth == 0 and not other.ambiguous and other.score >= candidate.score
         for other in discovery.candidates[1:]
     ):
         return None
@@ -62,10 +61,7 @@ def select_prefetch_call(
             _canonical_arguments(arguments),
         )
 
-    if (
-        path.casefold().endswith(".bsl")
-        and CapabilityName.READ_TEXT in available_capabilities
-    ):
+    if path.casefold().endswith(".bsl") and CapabilityName.READ_TEXT in available_capabilities:
         return RawToolCall(
             "prefetch-source-1",
             CapabilityName.READ_TEXT.value,
@@ -91,9 +87,7 @@ def validated_prefetch_intent(
     if not result.succeeded:
         failure = result.failure
         detail = "unknown validation failure" if failure is None else failure.message
-        raise PlannerValidationError(
-            f"planner deterministic prefetch validation failed: {detail}"
-        )
+        raise PlannerValidationError(f"planner deterministic prefetch validation failed: {detail}")
     if len(result.tool_calls) != 1:
         raise PlannerValidationError(
             "planner deterministic prefetch did not produce exactly one validated read-only call"
@@ -101,7 +95,7 @@ def validated_prefetch_intent(
     return result.tool_calls[0]
 
 
-def _canonical_arguments(payload: dict[str, object]) -> str:
+def _canonical_arguments(payload: Mapping[str, object]) -> str:
     return json.dumps(
         payload,
         ensure_ascii=False,

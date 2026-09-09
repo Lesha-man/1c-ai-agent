@@ -104,7 +104,10 @@ async def execute_follow_up(
 
     evidence_id = f"followup-{call.call_id}"
     payload["evidence_id"] = evidence_id
-    bounded, context_truncated = _bounded_payload(payload, max_chars=max_chars)
+    bounded, context_truncated = _bounded_payload_with_truncation(
+        payload,
+        max_chars=max_chars,
+    )
     if semantically_truncated or context_truncated:
         refs.clear()
     evidence = FollowUpEvidence(
@@ -242,7 +245,16 @@ def _attach_failure(payload: dict[str, object], result: OperationResult[Any]) ->
         }
 
 
-def _bounded_payload(payload: dict[str, object], *, max_chars: int) -> tuple[str, bool]:
+def _bounded_payload(payload: dict[str, object], *, max_chars: int) -> str:
+    content, _ = _bounded_payload_with_truncation(payload, max_chars=max_chars)
+    return content
+
+
+def _bounded_payload_with_truncation(
+    payload: dict[str, object],
+    *,
+    max_chars: int,
+) -> tuple[str, bool]:
     content = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
     if len(content) <= max_chars:
         return content, False

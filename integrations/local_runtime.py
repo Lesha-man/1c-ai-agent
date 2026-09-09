@@ -526,7 +526,9 @@ def _attach_planner_efficiency_report(
     payload: dict[str, object],
     session: _base.LocalRuntimeSession,
 ) -> None:
-    efficiency = planner_efficiency_report_payload(session.runner._planner)
+    runner = getattr(session, "runner", None)
+    planner = getattr(runner, "_planner", None)
+    efficiency = planner_efficiency_report_payload(planner)
     if efficiency is None:
         return
     payload["planner_efficiency"] = efficiency

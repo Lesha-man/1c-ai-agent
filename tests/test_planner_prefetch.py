@@ -20,6 +20,8 @@ from agent.discovery import (
 from agent.planner import Planner
 from agent.state import TaskState, TaskStatus
 from integrations.llm import ScriptedModel, ScriptedStep
+from tests.test_planner import NOW, FakeTools, _bundle, _plan, _response, _state, _tools
+from tests.test_planner_documentation import FakeDocumentation, _snippet
 from tools.metadata_inspection import (
     MetadataInspection,
     MetadataInspectionProvenance,
@@ -48,9 +50,6 @@ from tools.onec import (
     TextSnapshot,
 )
 from tools.onec_docs import DocumentationResult, DocumentationStatus
-
-from tests.test_planner import FakeTools, NOW, _bundle, _plan, _response, _state, _tools
-from tests.test_planner_documentation import FakeDocumentation, _snippet
 
 _SOURCE_PREFETCH_ID = "followup-prefetch-source-1"
 _METADATA_PREFETCH_ID = "followup-prefetch-metadata-1"
@@ -194,9 +193,7 @@ def _metadata_bundle(state: TaskState) -> DiscoveryBundle:
 async def test_strong_source_prefetch_allows_one_paid_model_turn() -> None:
     state = _state()
     tools, raw = _tools()
-    model = ScriptedModel(
-        (ScriptedStep(response=_response(_plan(state, evidence=_SOURCE_PREFETCH_ID))),)
-    )
+    model = ScriptedModel((ScriptedStep(response=_response(_plan(state, evidence=_SOURCE_PREFETCH_ID))),))
 
     result = await Planner(model, tools).plan(state, _bundle(state), now=NOW)
 
@@ -338,9 +335,7 @@ async def test_metadata_prefetch_and_selected_skill_are_visible_before_first_pai
     assert len(model.received_requests) == 1
     assert {_METADATA_PREFETCH_ID, "selected-skills"}.issubset(_segment_ids(model))
     prefetch = next(
-        item
-        for item in model.received_requests[0].segments
-        if item.segment_id == _METADATA_PREFETCH_ID
+        item for item in model.received_requests[0].segments if item.segment_id == _METADATA_PREFETCH_ID
     )
     assert _METADATA_TARGET.reference in prefetch.content
     assert _METADATA_SOURCE.value in prefetch.content
@@ -386,9 +381,7 @@ async def test_ambiguous_source_still_uses_model_requested_follow_up() -> None:
 async def test_prefetch_budget_exhaustion_blocks_before_paid_model_turn() -> None:
     state = _state()
     tools, raw = _tools()
-    model = ScriptedModel(
-        (ScriptedStep(response=_response(_plan(state, evidence=_SOURCE_PREFETCH_ID))),)
-    )
+    model = ScriptedModel((ScriptedStep(response=_response(_plan(state, evidence=_SOURCE_PREFETCH_ID))),))
 
     result = await Planner(
         model,
@@ -400,7 +393,7 @@ async def test_prefetch_budget_exhaustion_blocks_before_paid_model_turn() -> Non
     assert result.state.status is TaskStatus.BLOCKED
     assert result.model_turns == 0
     assert result.follow_up_calls == 0
-    assert model.received_requests == []
+    assert model.received_requests == ()
     assert "budget" in result.reason
     assert raw.searches == []
     assert raw.mutations == []
@@ -410,9 +403,7 @@ async def test_prefetch_budget_exhaustion_blocks_before_paid_model_turn() -> Non
 async def test_cancelled_prefetch_stops_before_paid_model_turn() -> None:
     state = _state()
     raw_tools = _CancelledSourceTools()
-    model = ScriptedModel(
-        (ScriptedStep(response=_response(_plan(state, evidence=_SOURCE_PREFETCH_ID))),)
-    )
+    model = ScriptedModel((ScriptedStep(response=_response(_plan(state, evidence=_SOURCE_PREFETCH_ID))),))
 
     result = await Planner(model, cast(OneCTools, raw_tools)).plan(
         state,
@@ -424,7 +415,7 @@ async def test_cancelled_prefetch_stops_before_paid_model_turn() -> None:
     assert result.state.status is TaskStatus.CANCELLED
     assert result.model_turns == 0
     assert result.follow_up_calls == 1
-    assert model.received_requests == []
+    assert model.received_requests == ()
     assert raw_tools.searches == []
     assert raw_tools.mutations == []
 
@@ -459,4 +450,22 @@ async def test_duplicate_prefetched_read_request_remains_fail_closed() -> None:
     assert _SOURCE_PREFETCH_ID in _segment_ids(model)
     assert "duplicate follow-up" in result.reason
     assert raw.searches == []
+    assert raw.mutations == []
+
+
+@pytest.mark.asyncio
+async def test_prefetch_does_not_unlock_semantic_repair_for_uncited_evidence() -> None:
+    state = _state()
+    tools, raw = _tools()
+    invalid = _plan(state, evidence="unknown-evidence", enterprise=False)
+    model = ScriptedModel((ScriptedStep(response=_response(invalid)),))
+
+    result = await Planner(model, tools).plan(state, _bundle(state), now=NOW)
+
+    assert result.decision is PlanningDecision.BLOCKED
+    assert result.state.status is TaskStatus.BLOCKED
+    assert result.model_turns == 1
+    assert result.follow_up_calls == 1
+    assert len(model.received_requests) == 1
+    assert "unknown evidence" in result.reason
     assert raw.mutations == []

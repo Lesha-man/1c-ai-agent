@@ -112,7 +112,9 @@ class _PlannerReadTelemetryTools:
         request: MetadataInspectionRequest,
         controls: OperationControls = DEFAULT_CONTROLS,
     ) -> OperationResult[MetadataInspection]:
-        result = await cast(MetadataInspectionTools, self._inner).inspect_metadata(request, controls)
+        result = await cast(MetadataInspectionTools, self._inner).inspect_metadata(
+            request, controls
+        )
         self._telemetry.record_source_call(CapabilityName.INSPECT_METADATA)
         return result
 

@@ -9,7 +9,7 @@ import pytest
 from agent._planner_types import PlannerBudget, PlanningDecision
 from agent.planner import Planner
 from integrations.llm import ScriptedModel, ScriptedStep
-from tests.test_planner import FakeTools, NOW, _bundle, _plan, _response, _state
+from tests.test_planner import NOW, FakeTools, _bundle, _plan, _response, _state
 from tools.onec import (
     CapabilityName,
     OneCTools,
@@ -49,9 +49,7 @@ class _LargeSourceTools(FakeTools):
 async def test_truncated_prefetch_cannot_authorize_mutating_resource() -> None:
     state = _state()
     tools = cast(OneCTools, _LargeSourceTools())
-    model = ScriptedModel(
-        (ScriptedStep(response=_response(_plan(state, evidence=_PREFETCH_ID))),)
-    )
+    model = ScriptedModel((ScriptedStep(response=_response(_plan(state, evidence=_PREFETCH_ID))),))
 
     result = await Planner(
         model,
@@ -65,9 +63,7 @@ async def test_truncated_prefetch_cannot_authorize_mutating_resource() -> None:
     assert "not linked" in result.reason
     assert len(model.received_requests) == 1
     prefetch = next(
-        item
-        for item in model.received_requests[0].segments
-        if item.segment_id == _PREFETCH_ID
+        item for item in model.received_requests[0].segments if item.segment_id == _PREFETCH_ID
     )
     bounded = json.loads(prefetch.content)
     assert bounded["context_truncated"] is True

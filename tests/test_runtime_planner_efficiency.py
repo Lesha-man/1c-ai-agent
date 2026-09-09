@@ -32,9 +32,7 @@ _PREFETCH_ID = "followup-prefetch-source-1"
 async def test_runtime_planner_efficiency_counts_deterministic_source_prefetch() -> None:
     state = _state()
     tools, raw = _tools()
-    model = ScriptedModel(
-        (ScriptedStep(response=_response(_plan(state, evidence=_PREFETCH_ID))),)
-    )
+    model = ScriptedModel((ScriptedStep(response=_response(_plan(state, evidence=_PREFETCH_ID))),))
     planner = instrument_runtime_planner_efficiency(Planner(model, tools))
 
     result = await planner.plan(state, _bundle(state), now=NOW)
@@ -106,9 +104,7 @@ async def test_runtime_planner_efficiency_attributes_documentation_separately() 
             ScriptedStep(response=_response(_plan(state))),
         )
     )
-    planner = instrument_runtime_planner_efficiency(
-        Planner(model, tools, documentation=docs)
-    )
+    planner = instrument_runtime_planner_efficiency(Planner(model, tools, documentation=docs))
 
     result = await planner.plan(state, _bundle(state), now=NOW)
     payload = planner_efficiency_report_payload(planner)
@@ -128,9 +124,7 @@ async def test_runtime_planner_efficiency_attributes_documentation_separately() 
 async def test_runtime_planner_efficiency_composes_with_golden_instrumentation() -> None:
     state = _state()
     tools, raw = _tools()
-    model = ScriptedModel(
-        (ScriptedStep(response=_response(_plan(state, evidence=_PREFETCH_ID))),)
-    )
+    model = ScriptedModel((ScriptedStep(response=_response(_plan(state, evidence=_PREFETCH_ID))),))
     planner = instrument_runtime_planner_efficiency(Planner(model, tools))
     telemetry = SessionTelemetry()
     session = SimpleNamespace(runner=SimpleNamespace(_planner=planner))
@@ -152,9 +146,7 @@ async def test_runtime_planner_efficiency_composes_with_golden_instrumentation()
 
 
 def test_runtime_report_exposes_planner_efficiency_at_task_and_planning_stage() -> None:
-    planner = instrument_runtime_planner_efficiency(
-        Planner(ScriptedModel(()), _tools()[0])
-    )
+    planner = instrument_runtime_planner_efficiency(Planner(ScriptedModel(()), _tools()[0]))
     planner.telemetry.model_turns = 2
     planner.telemetry.follow_up_calls = 1
     planner.telemetry.record_source_call(CapabilityName.READ_TEXT)

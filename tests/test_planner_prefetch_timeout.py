@@ -8,7 +8,7 @@ import pytest
 from agent._planner_types import PlanningDecision
 from agent.planner import Planner
 from integrations.llm import ScriptedModel, ScriptedStep
-from tests.test_planner import FakeTools, NOW, _bundle, _state
+from tests.test_planner import NOW, FakeTools, _bundle, _state
 from tools.model import ModelFinishReason, RawModelResponse
 from tools.onec import (
     CapabilityName,
@@ -90,9 +90,7 @@ async def test_prefetch_preserves_timeout_controls_and_failure_evidence() -> Non
     assert raw_tools.mutations == []
     assert len(model.received_requests) == 1
     prefetch = next(
-        item
-        for item in model.received_requests[0].segments
-        if item.segment_id == _PREFETCH_ID
+        item for item in model.received_requests[0].segments if item.segment_id == _PREFETCH_ID
     )
     payload = json.loads(prefetch.content)
     assert payload["status"] == "failed"

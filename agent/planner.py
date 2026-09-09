@@ -119,6 +119,7 @@ class Planner:
         seen_call_ids: set[str] = set()
         seen_documentation_requests: set[tuple[object, ...]] = set()
         seen_evidence_ids: set[str] = set()
+        semantic_repair_follow_up_ids: set[str] = set()
         known_documentation_locators: set[str] = set()
         semantic_corrections = 0
         semantic_validation_feedback: str | None = None
@@ -416,6 +417,7 @@ class Planner:
                     source_follow_up_chars += follow_up_result.chars
                     follow_up.append(follow_up_result.evidence)
                     seen_evidence_ids.add(follow_up_result.evidence.segment_id)
+                    semantic_repair_follow_up_ids.add(follow_up_result.evidence.segment_id)
                     if follow_up_result.cancelled:
                         return self._non_plan_result(
                             planning_state,
@@ -638,7 +640,11 @@ class Planner:
                     semantic_corrections < _MAX_SEMANTIC_CORRECTIONS
                     and turn < self._budget.max_model_turns
                     and (
-                        any(item.resource_refs for item in follow_up)
+                        any(
+                            item.segment_id in semantic_repair_follow_up_ids
+                            and item.resource_refs
+                            for item in follow_up
+                        )
                         or _plan_cites_initial_resource_evidence(payload, initial_evidence_ids)
                         or _direct_metadata_repair_has_initial_resource_evidence(
                             payload,
