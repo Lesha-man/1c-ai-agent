@@ -38,7 +38,14 @@ from tools.onec import (
 )
 
 
-def _model_result(*, input_tokens: int = 10, output_tokens: int = 5) -> ModelTurnResult:
+def _model_result(
+    *,
+    input_tokens: int = 10,
+    output_tokens: int = 5,
+    cached_input_tokens: int | None = 6,
+    cache_write_tokens: int | None = 2,
+    reasoning_output_tokens: int | None = 3,
+) -> ModelTurnResult:
     return ModelTurnResult._succeeded(
         duration_seconds=0.25,
         finish_reason=ModelFinishReason.STOP,
@@ -48,6 +55,9 @@ def _model_result(*, input_tokens: int = 10, output_tokens: int = 5) -> ModelTur
             input_tokens=input_tokens,
             output_tokens=output_tokens,
             total_tokens=input_tokens + output_tokens,
+            cached_input_tokens=cached_input_tokens,
+            cache_write_tokens=cache_write_tokens,
+            reasoning_output_tokens=reasoning_output_tokens,
         ),
         provider_request_id="req-1",
     )
@@ -247,6 +257,10 @@ async def test_instrumentation_records_model_tool_and_consumed_documentation() -
 
     assert telemetry.model.turns == 1
     assert telemetry.model.usage() == (10, 5, 15, None)
+    assert telemetry.model.payload()["cached_input_tokens"] == 6
+    assert telemetry.model.payload()["cache_write_tokens"] == 2
+    assert telemetry.model.payload()["cache_read_ratio"] == 0.6
+    assert telemetry.model.payload()["reasoning_output_tokens"] == 3
     assert ledger.dispatched_calls == 1
     assert ledger.charged_input_tokens == 10
     assert ledger.charged_output_tokens == 5
@@ -312,6 +326,8 @@ async def test_paid_budget_is_shared_across_stage_profiles() -> None:
     assert telemetry.model.turns == 1
     stages = telemetry.model_stage_payload()
     assert stages["planning"]["turns"] == 1
+    assert stages["planning"]["cached_input_tokens"] == 6
+    assert stages["planning"]["cache_read_ratio"] == 0.6
     assert stages["final_review"]["turns"] == 0
     assert ledger.dispatched_calls == 1
     assert ledger.prevented_calls == 1
@@ -358,3 +374,23 @@ async def test_declared_designer_fault_corrupts_only_first_initial_authoring() -
     assert telemetry.fault_injected
     assert first.edits[0].content.endswith("Если Тогда\n")
     assert not second.edits[0].content.endswith("Если Тогда\n")
+
+
+def test_model_telemetry_does_not_report_partial_cache_totals() -> None:
+    telemetry = instrument_local_session(_session())
+    telemetry.model.record(_model_result())
+    telemetry.model.record(
+        _model_result(
+            cached_input_tokens=None,
+            cache_write_tokens=None,
+            reasoning_output_tokens=None,
+        )
+    )
+
+    payload = telemetry.model.payload()
+
+    assert payload["input_tokens"] == 20
+    assert payload["cached_input_tokens"] is None
+    assert payload["cache_write_tokens"] is None
+    assert payload["cache_read_ratio"] is None
+    assert payload["reasoning_output_tokens"] is None

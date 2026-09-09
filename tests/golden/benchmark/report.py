@@ -19,6 +19,7 @@ from .models import (
     BenchmarkReport,
     BenchmarkThresholds,
     TaskBenchmarkRecord,
+    _cache_read_ratio,
 )
 
 
@@ -35,9 +36,28 @@ def aggregate_records(records: tuple[TaskBenchmarkRecord, ...]) -> dict[str, obj
     wall = [item.wall_seconds for item in records]
     docs = tuple(item.documentation for item in records if item.documentation is not None)
     categories = Counter(item.failure_category for item in records if not item.verified_pass)
+    model_records = tuple(item for item in records if item.model_turns > 0)
+    input_tokens = _sum_optional(item.model_input_tokens for item in records)
+    complete_input_tokens = _sum_complete_optional(
+        item.model_input_tokens for item in model_records
+    )
+    cached_input_tokens = _sum_complete_optional(
+        item.model_cached_input_tokens for item in model_records
+    )
     token_fields = {
-        "input_tokens": _sum_optional(item.model_input_tokens for item in records),
+        "input_tokens": input_tokens,
+        "cached_input_tokens": cached_input_tokens,
+        "cache_write_tokens": _sum_complete_optional(
+            item.model_cache_write_tokens for item in model_records
+        ),
+        "cache_read_ratio": _cache_read_ratio(
+            complete_input_tokens,
+            cached_input_tokens,
+        ),
         "output_tokens": _sum_optional(item.model_output_tokens for item in records),
+        "reasoning_output_tokens": _sum_complete_optional(
+            item.model_reasoning_output_tokens for item in model_records
+        ),
         "total_tokens": _sum_optional(item.model_total_tokens for item in records),
         "cost_usd": _sum_optional_float(item.model_cost_usd for item in records),
     }
@@ -202,6 +222,13 @@ def _operation_total(
 def _sum_optional(values: Iterable[int | None]) -> int | None:
     observed = [item for item in values if item is not None]
     return None if not observed else sum(observed)
+
+
+def _sum_complete_optional(values: Iterable[int | None]) -> int | None:
+    items = tuple(values)
+    if not items or any(item is None for item in items):
+        return None
+    return sum(cast(int, item) for item in items)
 
 
 def _sum_optional_float(values: Iterable[float | None]) -> float | None:

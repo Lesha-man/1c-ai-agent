@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import importlib
 import json
 from collections.abc import Mapping
@@ -38,6 +39,10 @@ _RETRYABLE_FAILURES = frozenset(
     {ModelFailureKind.RATE_LIMIT, ModelFailureKind.TIMEOUT, ModelFailureKind.UNAVAILABLE}
 )
 _ALLOWED_REASONING_EFFORTS = frozenset({"none", "minimal", "low", "medium", "high", "xhigh", "max"})
+_CACHE_STABLE_SEGMENT_KINDS = frozenset(
+    {ContextSegmentKind.SYSTEM_POLICY, ContextSegmentKind.SELECTED_SKILL}
+)
+_CACHE_IDENTITY_VERSION = 1
 
 
 class _ResponsesResource(Protocol):
@@ -373,7 +378,54 @@ def _build_request_payload(
         }
     if settings.reasoning_effort is not None:
         payload["reasoning"] = {"effort": settings.reasoning_effort}
+    payload["prompt_cache_key"] = _prompt_cache_key(
+        request,
+        settings,
+        tools=tools,
+        output_config=payload.get("text"),
+    )
     return payload
+
+
+def _prompt_cache_key(
+    request: ModelRequest,
+    settings: OpenAIResponsesSettings,
+    *,
+    tools: list[dict[str, object]],
+    output_config: object | None,
+) -> str:
+    stable_prefix: list[dict[str, object]] = []
+    for segment in request.segments:
+        if segment.kind not in _CACHE_STABLE_SEGMENT_KINDS and not segment.cache_stable:
+            break
+        stable_prefix.append(
+            {
+                "segment_id": segment.segment_id,
+                "kind": segment.kind.value,
+                "content": segment.content,
+                "provenance": segment.provenance,
+            }
+        )
+    identity = {
+        "version": _CACHE_IDENTITY_VERSION,
+        "provider": "openai-responses",
+        "model": settings.model,
+        "api_key_env": settings.api_key_env,
+        "store": settings.store,
+        "reasoning_effort": settings.reasoning_effort,
+        "max_output_tokens": settings.max_output_tokens,
+        "stable_prefix": stable_prefix,
+        "tools": tools,
+        "output": output_config,
+    }
+    encoded = json.dumps(
+        identity,
+        ensure_ascii=False,
+        allow_nan=False,
+        separators=(",", ":"),
+        sort_keys=True,
+    ).encode()
+    return hashlib.sha256(encoded).hexdigest()
 
 
 def _provider_output_schema(
@@ -695,7 +747,31 @@ def _normalize_usage(value: object) -> ModelUsage | None:
         input_tokens = _non_negative_int_field(value, "input_tokens")
         output_tokens = _non_negative_int_field(value, "output_tokens")
         total_tokens = _non_negative_int_field(value, "total_tokens")
-        return ModelUsage(input_tokens, output_tokens, total_tokens)
+        input_details = _field(value, "input_tokens_details", None)
+        output_details = _field(value, "output_tokens_details", None)
+        cached_input_tokens = (
+            _optional_non_negative_int_field(input_details, "cached_tokens")
+            if input_details is not None
+            else None
+        )
+        cache_write_tokens = (
+            _optional_non_negative_int_field(input_details, "cache_write_tokens")
+            if input_details is not None
+            else None
+        )
+        reasoning_output_tokens = (
+            _optional_non_negative_int_field(output_details, "reasoning_tokens")
+            if output_details is not None
+            else None
+        )
+        return ModelUsage(
+            input_tokens,
+            output_tokens,
+            total_tokens,
+            cached_input_tokens=cached_input_tokens,
+            cache_write_tokens=cache_write_tokens,
+            reasoning_output_tokens=reasoning_output_tokens,
+        )
     except (TypeError, ValueError):
         raise _ProviderShapeError("OpenAI usage shape was invalid") from None
 
@@ -744,4 +820,15 @@ def _non_negative_int_field(value: object, name: str) -> int:
     item = _field(value, name, None)
     if isinstance(item, bool) or not isinstance(item, int) or item < 0:
         raise _ProviderShapeError(f"OpenAI field {name} must be a non-negative integer")
+    return item
+
+
+def _optional_non_negative_int_field(value: object, name: str) -> int | None:
+    item = _field(value, name, None)
+    if item is None:
+        return None
+    if isinstance(item, bool) or not isinstance(item, int) or item < 0:
+        raise _ProviderShapeError(
+            f"OpenAI field {name} must be a non-negative integer when present"
+        )
     return item

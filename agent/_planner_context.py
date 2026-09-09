@@ -92,19 +92,7 @@ def build_planner_request(
             ContextSegmentKind.SYSTEM_POLICY,
             policy,
             "repository planner policy",
-        ),
-        ContextSegment(
-            "task-state",
-            ContextSegmentKind.TASK_STATE,
-            _task_state_context(state),
-            "TaskState durable planning seam",
-        ),
-        ContextSegment(
-            "user-goal",
-            ContextSegmentKind.USER_GOAL,
-            state.goal,
-            "TaskState.goal",
-        ),
+        )
     ]
     segments.append(
         ContextSegment(
@@ -112,6 +100,7 @@ def build_planner_request(
             ContextSegmentKind.TOOL_EVIDENCE,
             _capability_contract_context(manifest),
             "repository OneCTools capability manifest",
+            cache_stable=True,
         )
     )
     if discovery.selected_skill_ids:
@@ -135,8 +124,25 @@ def build_planner_request(
                 ContextSegmentKind.TOOL_EVIDENCE,
                 _metadata_capability_context(metadata_manifest),
                 "repository MetadataTools capability manifest",
+                cache_stable=True,
             )
         )
+    segments.extend(
+        (
+            ContextSegment(
+                "task-state",
+                ContextSegmentKind.TASK_STATE,
+                _task_state_context(state),
+                "TaskState durable planning seam",
+            ),
+            ContextSegment(
+                "user-goal",
+                ContextSegmentKind.USER_GOAL,
+                state.goal,
+                "TaskState.goal",
+            ),
+        )
+    )
 
     visible_snippets = discovery.snippets[: budget.max_initial_evidence_segments]
     for index, snippet in enumerate(visible_snippets, start=1):
