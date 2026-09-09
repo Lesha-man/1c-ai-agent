@@ -63,6 +63,7 @@ async def execute_follow_up(
 
     args = call.arguments()
     refs: set[str] = set()
+    semantically_truncated = False
     if call.name is CapabilityName.SEARCH_CODE:
         query = _string_argument(args, "query")
         search_result = await tools.search_code(query, controls)
@@ -91,6 +92,7 @@ async def execute_follow_up(
         provenance = f"inspect_metadata:{request.target.reference}:{ownership_hint}"
         if inspection_result.succeeded and inspection_result.value is not None:
             inspection = inspection_result.value
+            semantically_truncated = inspection.truncated
             provenance += (
                 f":{inspection.ownership.value}:{inspection.provenance.source_revision}:"
                 f"{inspection.provenance.source_sha256}"
@@ -102,7 +104,12 @@ async def execute_follow_up(
 
     evidence_id = f"followup-{call.call_id}"
     payload["evidence_id"] = evidence_id
-    bounded = _bounded_payload(payload, max_chars=max_chars)
+    bounded, context_truncated = _bounded_payload_with_truncation(
+        payload,
+        max_chars=max_chars,
+    )
+    if semantically_truncated or context_truncated:
+        refs.clear()
     evidence = FollowUpEvidence(
         segment_id=evidence_id,
         content=bounded,
@@ -239,9 +246,18 @@ def _attach_failure(payload: dict[str, object], result: OperationResult[Any]) ->
 
 
 def _bounded_payload(payload: dict[str, object], *, max_chars: int) -> str:
+    content, _ = _bounded_payload_with_truncation(payload, max_chars=max_chars)
+    return content
+
+
+def _bounded_payload_with_truncation(
+    payload: dict[str, object],
+    *,
+    max_chars: int,
+) -> tuple[str, bool]:
     content = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
     if len(content) <= max_chars:
-        return content
+        return content, False
     digest = hashlib.sha256(content.encode("utf-8")).hexdigest()
     evidence_id = payload.get("evidence_id")
     prefix_chars = max_chars
@@ -260,7 +276,7 @@ def _bounded_payload(payload: dict[str, object], *, max_chars: int) -> str:
             separators=(",", ":"),
         )
         if len(bounded) <= max_chars:
-            return bounded
+            return bounded, True
         prefix_chars -= max(1, len(bounded) - max_chars)
     raise PlannerValidationError("planner follow-up budget cannot encode truncation metadata")
 

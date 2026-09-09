@@ -130,7 +130,7 @@ async def test_direct_code_semantic_failure_gets_initial_evidence_repair_turn() 
     assert result.decision is PlanningDecision.PLAN
     assert result.state.status is TaskStatus.EXECUTING
     assert result.model_turns == 2
-    assert result.follow_up_calls == 0
+    assert result.follow_up_calls == 1
     assert len(model.received_requests) == 2
     policy = next(
         segment
