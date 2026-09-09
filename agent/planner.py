@@ -33,6 +33,7 @@ from ._planner_documentation import (
     parse_documentation_request,
 )
 from ._planner_parse import parse_planning_output
+from ._planner_prefetch import select_prefetch_call, validated_prefetch_intent
 from ._planner_state import (
     apply_non_plan_decision,
     apply_plan,
@@ -118,6 +119,7 @@ class Planner:
         seen_call_ids: set[str] = set()
         seen_documentation_requests: set[tuple[object, ...]] = set()
         seen_evidence_ids: set[str] = set()
+        semantic_repair_follow_up_ids: set[str] = set()
         known_documentation_locators: set[str] = set()
         semantic_corrections = 0
         semantic_validation_feedback: str | None = None
@@ -183,6 +185,75 @@ class Planner:
             )
             documentation_chars = sum(len(item.content) for item in cached_evidence)
             known_documentation_locators.update(item.canonical_locator for item in cached)
+
+        prefetch_call = select_prefetch_call(discovery, available)
+        if prefetch_call is not None:
+            remaining = self._budget.max_follow_up_evidence_chars - source_follow_up_chars
+            if remaining <= 0:
+                return self._blocked_result(
+                    planning_state,
+                    "planner source prefetch evidence budget exhausted",
+                    now=now,
+                    model_turns=0,
+                    follow_up_calls=documentation_calls,
+                )
+            try:
+                validation_request = build_planner_request(
+                    state=planning_state,
+                    discovery=discovery,
+                    tools=self._tools,
+                    follow_up=tuple(follow_up),
+                    turn=1,
+                    budget=self._budget,
+                    metadata_manifest=metadata_manifest,
+                )
+                call = validated_prefetch_intent(validation_request, prefetch_call)
+                tool_signature = (call.name, call.arguments_json)
+                if tool_signature in seen_calls or call.call_id in seen_call_ids:
+                    return self._blocked_result(
+                        planning_state,
+                        "planner rejected duplicate deterministic prefetch evidence",
+                        now=now,
+                        model_turns=0,
+                        follow_up_calls=documentation_calls,
+                    )
+                seen_calls.add(tool_signature)
+                seen_call_ids.add(call.call_id)
+                follow_up_result = await execute_follow_up(
+                    self._tools,
+                    call,
+                    operation_controls,
+                    max_chars=remaining,
+                )
+            except ModelContractError as exc:
+                return self._blocked_result(
+                    planning_state,
+                    f"planner prefetch context/schema budget failed: {exc}",
+                    now=now,
+                    model_turns=0,
+                    follow_up_calls=documentation_calls,
+                )
+            except PlannerValidationError as exc:
+                return self._blocked_result(
+                    planning_state,
+                    str(exc),
+                    now=now,
+                    model_turns=0,
+                    follow_up_calls=documentation_calls,
+                )
+            source_follow_up_calls += 1
+            source_follow_up_chars += follow_up_result.chars
+            follow_up.append(follow_up_result.evidence)
+            seen_evidence_ids.add(follow_up_result.evidence.segment_id)
+            if follow_up_result.cancelled:
+                return self._non_plan_result(
+                    planning_state,
+                    PlanningDecision.CANCELLED,
+                    "planner deterministic prefetch was cancelled",
+                    now=now,
+                    model_turns=0,
+                    follow_up_calls=source_follow_up_calls + documentation_calls,
+                )
 
         graceful = graceful_resource_limits_enabled()
         for turn in range(1, self._budget.max_model_turns + 1):
@@ -346,6 +417,7 @@ class Planner:
                     source_follow_up_chars += follow_up_result.chars
                     follow_up.append(follow_up_result.evidence)
                     seen_evidence_ids.add(follow_up_result.evidence.segment_id)
+                    semantic_repair_follow_up_ids.add(follow_up_result.evidence.segment_id)
                     if follow_up_result.cancelled:
                         return self._non_plan_result(
                             planning_state,
@@ -570,7 +642,10 @@ class Planner:
                     semantic_corrections < _MAX_SEMANTIC_CORRECTIONS
                     and turn < self._budget.max_model_turns
                     and (
-                        any(item.resource_refs for item in follow_up)
+                        any(
+                            item.segment_id in semantic_repair_follow_up_ids and item.resource_refs
+                            for item in follow_up
+                        )
                         or _plan_cites_initial_resource_evidence(payload, initial_evidence_ids)
                         or _direct_metadata_repair_has_initial_resource_evidence(
                             payload,
