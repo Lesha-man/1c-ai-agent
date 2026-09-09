@@ -641,8 +641,7 @@ class Planner:
                     and turn < self._budget.max_model_turns
                     and (
                         any(
-                            item.segment_id in semantic_repair_follow_up_ids
-                            and item.resource_refs
+                            item.segment_id in semantic_repair_follow_up_ids and item.resource_refs
                             for item in follow_up
                         )
                         or _plan_cites_initial_resource_evidence(payload, initial_evidence_ids)

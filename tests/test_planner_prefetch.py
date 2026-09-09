@@ -193,7 +193,9 @@ def _metadata_bundle(state: TaskState) -> DiscoveryBundle:
 async def test_strong_source_prefetch_allows_one_paid_model_turn() -> None:
     state = _state()
     tools, raw = _tools()
-    model = ScriptedModel((ScriptedStep(response=_response(_plan(state, evidence=_SOURCE_PREFETCH_ID))),))
+    model = ScriptedModel(
+        (ScriptedStep(response=_response(_plan(state, evidence=_SOURCE_PREFETCH_ID))),)
+    )
 
     result = await Planner(model, tools).plan(state, _bundle(state), now=NOW)
 
@@ -335,7 +337,9 @@ async def test_metadata_prefetch_and_selected_skill_are_visible_before_first_pai
     assert len(model.received_requests) == 1
     assert {_METADATA_PREFETCH_ID, "selected-skills"}.issubset(_segment_ids(model))
     prefetch = next(
-        item for item in model.received_requests[0].segments if item.segment_id == _METADATA_PREFETCH_ID
+        item
+        for item in model.received_requests[0].segments
+        if item.segment_id == _METADATA_PREFETCH_ID
     )
     assert _METADATA_TARGET.reference in prefetch.content
     assert _METADATA_SOURCE.value in prefetch.content
@@ -381,7 +385,9 @@ async def test_ambiguous_source_still_uses_model_requested_follow_up() -> None:
 async def test_prefetch_budget_exhaustion_blocks_before_paid_model_turn() -> None:
     state = _state()
     tools, raw = _tools()
-    model = ScriptedModel((ScriptedStep(response=_response(_plan(state, evidence=_SOURCE_PREFETCH_ID))),))
+    model = ScriptedModel(
+        (ScriptedStep(response=_response(_plan(state, evidence=_SOURCE_PREFETCH_ID))),)
+    )
 
     result = await Planner(
         model,
@@ -403,7 +409,9 @@ async def test_prefetch_budget_exhaustion_blocks_before_paid_model_turn() -> Non
 async def test_cancelled_prefetch_stops_before_paid_model_turn() -> None:
     state = _state()
     raw_tools = _CancelledSourceTools()
-    model = ScriptedModel((ScriptedStep(response=_response(_plan(state, evidence=_SOURCE_PREFETCH_ID))),))
+    model = ScriptedModel(
+        (ScriptedStep(response=_response(_plan(state, evidence=_SOURCE_PREFETCH_ID))),)
+    )
 
     result = await Planner(model, cast(OneCTools, raw_tools)).plan(
         state,
