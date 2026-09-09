@@ -23,12 +23,15 @@ Agent core
 (planner / orchestrator / verifier / retry / task state)
    |
    v
-Stable internal OneCTools API
+Stable semantic OneCTools capabilities
+   |
+   v
+Explicit backend selection + durable provenance
    |
    +--> cc-1c-skills adapter
    +--> 1C_mcp adapter
    +--> Designer/CLI adapter
-   +--> Enterprise test adapter
+   +--> Enterprise test backend(s)
    +--> Git workspace adapter
    |
    v
@@ -66,6 +69,7 @@ Owns Windows/1C bootstrap and integration-test lifecycle scripts.
 - Real 1C tests run only against disposable TEST infobases.
 - Every failed attempt keeps diagnostics and the diff needed for the next reasoning step.
 - The agent core depends only on internal capability interfaces.
+- Backend selection is explicit and fail-closed; selected provider, revision and capability surface are bound to resume identity and final provenance.
 - Prefer partial object/module operations over full configuration round-trips when the platform/tooling supports them.
 - A destructive integration test must start from a clean fixture and must clean up after itself.
 

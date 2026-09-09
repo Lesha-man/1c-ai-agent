@@ -11,6 +11,16 @@ from typing import cast
 from integrations.metadata_inspection import inspect_metadata_source
 from integrations.onec_mcp.source_layout import metadata_root_source_path
 from tools.acceptance import AcceptanceScenario, AcceptanceTools
+from tools.backends import (
+    BackendSelectionPolicy,
+    BackendTrust,
+    CapabilityBackendSelection,
+    OneCToolBackend,
+    ToolBackendDescriptor,
+    ToolBackendIdentity,
+    ToolBackendSelectionManifest,
+    select_backend,
+)
 from tools.metadata_inspection import (
     MetadataInspection,
     MetadataInspectionError,
@@ -57,11 +67,75 @@ class ProductOneCTools:
         cli: OneCTools,
         workspace: Workspace,
         enterprise: OneCTools | None = None,
+        source_backend_identity: ToolBackendIdentity | None = None,
+        platform_backend_identity: ToolBackendIdentity | None = None,
+        workspace_backend_identity: ToolBackendIdentity | None = None,
+        enterprise_backend_identity: ToolBackendIdentity | None = None,
+        enterprise_backends: tuple[OneCToolBackend, ...] = (),
+        enterprise_selection_policy: BackendSelectionPolicy | None = None,
     ) -> None:
+        if enterprise is not None and enterprise_backends:
+            raise ValueError("enterprise and enterprise_backends are mutually exclusive")
+        if enterprise is None and enterprise_backend_identity is not None:
+            raise ValueError("enterprise_backend_identity requires enterprise")
+        if not isinstance(enterprise_backends, tuple) or any(
+            not isinstance(item, OneCToolBackend) for item in enterprise_backends
+        ):
+            raise TypeError("enterprise_backends must be OneCToolBackend values")
+        if enterprise_selection_policy is None:
+            enterprise_selection_policy = BackendSelectionPolicy()
+        if not isinstance(enterprise_selection_policy, BackendSelectionPolicy):
+            raise TypeError("enterprise_selection_policy must be BackendSelectionPolicy")
+        if enterprise_backends:
+            selection = select_backend(
+                CapabilityName.RUN_TEST,
+                tuple(item.descriptor for item in enterprise_backends),
+                enterprise_selection_policy,
+            )
+            selected = next(
+                item
+                for item in enterprise_backends
+                if item.identity.backend_id == selection.backend.identity.backend_id
+            )
+            enterprise = selected.tools
+            enterprise_backend_identity = selected.identity
         self._mcp = mcp
         self._cli = cli
         self._workspace = workspace
         self._enterprise = enterprise
+        self._source_backend_identity = source_backend_identity or _default_backend_identity(
+            "source",
+            mcp,
+            BackendTrust.EXTERNAL,
+        )
+        self._platform_backend_identity = platform_backend_identity or _default_backend_identity(
+            "platform",
+            cli,
+            BackendTrust.OFFICIAL,
+        )
+        self._workspace_backend_identity = (
+            workspace_backend_identity
+            or ToolBackendIdentity(
+                "repository-workspace",
+                "repository",
+                "workspace-contract-v1",
+                f"{type(workspace).__module__}.{type(workspace).__qualname__}",
+                BackendTrust.REPOSITORY,
+            )
+        )
+        self._enterprise_backend_identity = (
+            enterprise_backend_identity
+            if enterprise_backend_identity is not None
+            else (
+                None
+                if enterprise is None
+                else _default_backend_identity(
+                    "enterprise",
+                    enterprise,
+                    BackendTrust.EXTERNAL,
+                )
+            )
+        )
         extension_root = getattr(workspace, "extension_root", None)
         self._extension_source_root = extension_root if isinstance(extension_root, Path) else None
         self._extension_source_revision = (
@@ -135,6 +209,71 @@ class ProductOneCTools:
                 ),
             )
         )
+
+    def backend_selection(self) -> ToolBackendSelectionManifest:
+        """Return the exact capability owners used by this runtime composition."""
+
+        effective = self.capabilities()
+        source = ToolBackendDescriptor(
+            self._source_backend_identity,
+            self._mcp.capabilities(),
+        )
+        platform = ToolBackendDescriptor(
+            self._platform_backend_identity,
+            self._cli.capabilities(),
+        )
+        workspace_capability = effective.require(CapabilityName.WRITE_TEXT)
+        workspace = ToolBackendDescriptor(
+            self._workspace_backend_identity,
+            CapabilityManifest((workspace_capability,)),
+        )
+        owners: tuple[
+            tuple[ToolBackendDescriptor, tuple[CapabilityName, ...]],
+            ...,
+        ] = (
+            (
+                source,
+                (
+                    CapabilityName.SEARCH_CODE,
+                    CapabilityName.READ_TEXT,
+                    CapabilityName.INSPECT_METADATA,
+                    CapabilityName.DUMP_OBJECTS,
+                    CapabilityName.LOAD_CHANGES,
+                ),
+            ),
+            (
+                platform,
+                (
+                    CapabilityName.CHECK_CONFIGURATION,
+                    CapabilityName.UPDATE_DATABASE,
+                ),
+            ),
+            (workspace, (CapabilityName.WRITE_TEXT,)),
+        )
+        if self._enterprise is not None and self._enterprise_backend_identity is not None:
+            owners = (
+                *owners,
+                (
+                    ToolBackendDescriptor(
+                        self._enterprise_backend_identity,
+                        self._enterprise.capabilities(),
+                    ),
+                    (CapabilityName.RUN_TEST,),
+                ),
+            )
+        selections: list[CapabilityBackendSelection] = []
+        for backend, capabilities in owners:
+            for name in capabilities:
+                advertised = effective.get(name)
+                provider_capability = backend.capabilities.get(name)
+                if (
+                    advertised is not None
+                    and advertised.available
+                    and provider_capability is not None
+                    and provider_capability.available
+                ):
+                    selections.append(CapabilityBackendSelection(name, backend))
+        return ToolBackendSelectionManifest(tuple(selections))
 
     async def search_code(
         self,
@@ -416,6 +555,21 @@ class ProductOneCTools:
                 _unavailable_run_test_result(scenario.scenario_id),
             )
         return await cast(AcceptanceTools, self._enterprise).run_acceptance(scenario, controls)
+
+
+def _default_backend_identity(
+    role: str,
+    tools: OneCTools,
+    trust: BackendTrust,
+) -> ToolBackendIdentity:
+    implementation = f"{type(tools).__module__}.{type(tools).__qualname__}"
+    return ToolBackendIdentity(
+        f"configured-{role}",
+        implementation,
+        "runtime-configured",
+        implementation,
+        trust,
+    )
 
 
 def _load_paths_with_parent_confirmation(

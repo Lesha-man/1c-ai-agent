@@ -4,6 +4,14 @@
 
 The agent may reason about operations such as `dump_objects`, `load_changes`, `check_configuration`, and `run_test`. It must not know `1C_mcp` server/tool names, Designer command-line switches, provider SDK response objects, local executable paths, or transport JSON.
 
+## Backend selection
+
+A concrete runtime composes `OneCTools` implementations as capability backends. Each backend has a bounded, non-secret identity (backend ID, provider, revision, implementation and trust classification) plus a digest of its normalized `CapabilityManifest`. `ProductOneCTools.backend_selection()` records the exact owner chosen for every available semantic capability.
+
+Selection happens before execution. When more than one implementation advertises the same semantic capability, an explicit `BackendSelectionPolicy` chooses by stable backend ID and admitted trust level. Missing, unavailable, disallowed or ambiguous candidates fail closed; an execution failure never triggers an implicit switch to a weaker backend. The selected manifest is included in runtime identity, so resume rejects behavior-significant provider, revision or capability-surface drift.
+
+Enterprise acceptance is the first multi-provider plug point: the existing web implementation remains valid while another implementation can be selected for the same `RUN_TEST` semantics. Project-owned test frameworks can add their semantic capability below this seam without introducing framework-native commands into planner or orchestrator code. Regardless of backend, workspace containment, disposable-TEST mutation policy, normalized results and repository-owned verification remain authoritative.
+
 ## Operation model
 
 Every operation returns a typed `OperationResult[T]` with:

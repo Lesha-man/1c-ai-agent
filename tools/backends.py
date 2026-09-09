@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import Protocol, runtime_checkable
 
-from .onec import Capability, CapabilityManifest, CapabilityName
+from .onec import Capability, CapabilityManifest, CapabilityName, OneCTools
 
 _BACKEND_ID = re.compile(r"[a-z0-9][a-z0-9._-]{0,127}")
 _MAX_IDENTITY_TEXT_CHARS = 256
@@ -85,6 +85,24 @@ class ToolBackendDescriptor:
             **self.identity.to_dict(),
             "capability_digest": self.capability_digest,
         }
+
+
+@dataclass(frozen=True, slots=True)
+class OneCToolBackend:
+    """A concrete OneCTools implementation paired with its durable identity."""
+
+    tools: OneCTools
+    identity: ToolBackendIdentity
+
+    def __post_init__(self) -> None:
+        if not callable(getattr(self.tools, "capabilities", None)):
+            raise TypeError("backend tools must expose OneCTools capabilities")
+        if not isinstance(self.identity, ToolBackendIdentity):
+            raise TypeError("backend identity must be ToolBackendIdentity")
+
+    @property
+    def descriptor(self) -> ToolBackendDescriptor:
+        return ToolBackendDescriptor(self.identity, self.tools.capabilities())
 
 
 @dataclass(frozen=True, slots=True)
@@ -173,7 +191,7 @@ class BackendSelectionPolicy:
 def select_backend(
     capability: CapabilityName,
     candidates: tuple[ToolBackendDescriptor, ...],
-    policy: BackendSelectionPolicy = BackendSelectionPolicy(),
+    policy: BackendSelectionPolicy | None = None,
 ) -> CapabilityBackendSelection:
     """Select one admitted backend before execution; ambiguity fails closed."""
 
@@ -183,6 +201,8 @@ def select_backend(
         not isinstance(item, ToolBackendDescriptor) for item in candidates
     ):
         raise TypeError("backend candidates must be ToolBackendDescriptor values")
+    if policy is None:
+        policy = BackendSelectionPolicy()
     if not isinstance(policy, BackendSelectionPolicy):
         raise TypeError("backend selection policy must be BackendSelectionPolicy")
     ids = tuple(item.identity.backend_id for item in candidates)
@@ -250,6 +270,7 @@ __all__ = [
     "BackendSelectionPolicy",
     "BackendTrust",
     "CapabilityBackendSelection",
+    "OneCToolBackend",
     "ToolBackendDescriptor",
     "ToolBackendIdentity",
     "ToolBackendSelectionManifest",
