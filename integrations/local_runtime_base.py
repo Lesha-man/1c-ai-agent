@@ -248,13 +248,32 @@ class LocalRuntimeSession:
 
     @property
     def tool_provenance(self) -> tuple[ToolReportProvenance, ...]:
+        recovery = getattr(self, "recovery", None)
+        backend_selection = getattr(recovery, "backend_selection", None)
+        if not isinstance(backend_selection, ToolBackendSelectionManifest):
+            return (
+                ToolReportProvenance("source/read/dump/load", MCP_REPOSITORY, MCP_REVISION),
+                ToolReportProvenance("metadata-authoring", SKILLS_REPOSITORY, SKILLS_REVISION),
+                ToolReportProvenance("form-authoring", SKILLS_REPOSITORY, SKILLS_REVISION),
+                ToolReportProvenance("check/update", "official 1C CLI/Designer"),
+                ToolReportProvenance(
+                    "enterprise-acceptance",
+                    SKILLS_REPOSITORY,
+                    SKILLS_REVISION,
+                ),
+                ToolReportProvenance("workspace-write", "repository workspace adapter"),
+            )
         selected = tuple(
             ToolReportProvenance(
                 item.capability.value,
                 item.backend.identity.provider,
                 item.backend.identity.revision,
+                backend_id=item.backend.identity.backend_id,
+                implementation=item.backend.identity.implementation,
+                capability_digest=item.backend.capability_digest,
+                trust=item.backend.identity.trust.value,
             )
-            for item in self.recovery.backend_selection.selections
+            for item in backend_selection.selections
         )
         return selected + (
             ToolReportProvenance("metadata-authoring", SKILLS_REPOSITORY, SKILLS_REVISION),

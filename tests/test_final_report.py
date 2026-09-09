@@ -39,7 +39,15 @@ def _model() -> ModelReportProvenance:
 
 def _tools() -> tuple[ToolReportProvenance, ...]:
     return (
-        ToolReportProvenance("source/read/dump/load", "Adam-Rubinstein/1C_mcp", "a" * 40),
+        ToolReportProvenance(
+            "source/read/dump/load",
+            "Adam-Rubinstein/1C_mcp",
+            "a" * 40,
+            backend_id="onec-mcp-source",
+            implementation="integrations.onec_mcp.OneCMcpTools",
+            capability_digest="b" * 64,
+            trust="external",
+        ),
         ToolReportProvenance("check/update", "official 1C CLI/Designer"),
     )
 
@@ -92,6 +100,9 @@ def test_final_report_omits_raw_patch_diagnostics_and_summaries() -> None:
     assert payload["changed_resources"] == [PATH.value]
     assert payload["model_provenance"]["model"] == "gpt-example"
     assert payload["tool_provenance"][0]["provider"] == "Adam-Rubinstein/1C_mcp"
+    assert payload["tool_provenance"][0]["backend_id"] == "onec-mcp-source"
+    assert payload["tool_provenance"][0]["capability_digest"] == "b" * 64
+    assert "backend_id" not in payload["tool_provenance"][1]
     assert "Model: openai-responses/gpt-example" in human
     assert "source/read/dump/load=Adam-Rubinstein/1C_mcp" in human
 

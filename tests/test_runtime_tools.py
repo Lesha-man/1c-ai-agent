@@ -268,11 +268,7 @@ async def test_product_tools_select_interchangeable_enterprise_backends_before_e
                 f"{backend_id} provider",
                 "1",
                 f"{backend_id} adapter",
-                (
-                    BackendTrust.REPOSITORY
-                    if backend_id == "web"
-                    else BackendTrust.OFFICIAL
-                ),
+                (BackendTrust.REPOSITORY if backend_id == "web" else BackendTrust.OFFICIAL),
             ),
         )
 
@@ -281,14 +277,12 @@ async def test_product_tools_select_interchangeable_enterprise_backends_before_e
         cli=cast(OneCTools, delegate),
         workspace=cast(Workspace, FakeWorkspace()),
         enterprise_backends=(backend("web", web), backend("official", official)),
-        enterprise_selection_policy=BackendSelectionPolicy(
-            preferred_backend_ids=(preferred,)
-        ),
+        enterprise_selection_policy=BackendSelectionPolicy(preferred_backend_ids=(preferred,)),
     )
 
     result = await tools.run_test(TestScenarioId("same-semantic-scenario"))
 
-    assert result.capability is CapabilityName.RUN_TEST
+    assert result.status is OperationStatus.UNAVAILABLE
     assert web.calls == (["run_test"] if expected_owner == "web" else [])
     assert official.calls == (["run_test"] if expected_owner == "official" else [])
     selected = tools.backend_selection().get(CapabilityName.RUN_TEST)

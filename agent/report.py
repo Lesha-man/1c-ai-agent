@@ -38,12 +38,44 @@ class ToolReportProvenance:
     capability: str
     provider: str
     revision: str | None = None
+    backend_id: str | None = None
+    implementation: str | None = None
+    capability_digest: str | None = None
+    trust: str | None = None
 
     def __post_init__(self) -> None:
         if not self.capability.strip() or not self.provider.strip():
             raise ValueError("tool report provenance requires capability and provider")
         if self.revision is not None and not self.revision.strip():
             raise ValueError("tool revision must be non-empty when provided")
+        for value, field in (
+            (self.backend_id, "tool backend_id"),
+            (self.implementation, "tool implementation"),
+            (self.trust, "tool trust"),
+        ):
+            if value is not None and (
+                not value.strip()
+                or len(value) > 256
+                or any(marker in value for marker in ("\x00", "\r", "\n"))
+            ):
+                raise ValueError(f"{field} is outside its bound")
+        if self.capability_digest is not None and (
+            len(self.capability_digest) != 64
+            or any(character not in "0123456789abcdef" for character in self.capability_digest)
+        ):
+            raise ValueError("tool capability_digest must be a lowercase SHA-256")
+
+    def to_dict(self) -> dict[str, object]:
+        payload: dict[str, object] = {
+            "capability": self.capability,
+            "provider": self.provider,
+            "revision": self.revision,
+        }
+        for field in ("backend_id", "implementation", "capability_digest", "trust"):
+            value = getattr(self, field)
+            if value is not None:
+                payload[field] = value
+        return payload
 
 
 @dataclass(frozen=True, slots=True)
@@ -201,14 +233,7 @@ def build_final_report(
             "model": model.model,
             "sdk_version": model.sdk_version,
         },
-        "tool_provenance": [
-            {
-                "capability": item.capability,
-                "provider": item.provider,
-                "revision": item.revision,
-            }
-            for item in tool_provenance
-        ],
+        "tool_provenance": [item.to_dict() for item in tool_provenance],
         "blocker": _blocker_payload(state),
         "failure": _failure_payload(state),
         "mutation_resolutions": [

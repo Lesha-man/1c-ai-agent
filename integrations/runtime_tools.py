@@ -113,15 +113,12 @@ class ProductOneCTools:
             cli,
             BackendTrust.OFFICIAL,
         )
-        self._workspace_backend_identity = (
-            workspace_backend_identity
-            or ToolBackendIdentity(
-                "repository-workspace",
-                "repository",
-                "workspace-contract-v1",
-                f"{type(workspace).__module__}.{type(workspace).__qualname__}",
-                BackendTrust.REPOSITORY,
-            )
+        self._workspace_backend_identity = workspace_backend_identity or ToolBackendIdentity(
+            "repository-workspace",
+            "repository",
+            "workspace-contract-v1",
+            f"{type(workspace).__module__}.{type(workspace).__qualname__}",
+            BackendTrust.REPOSITORY,
         )
         self._enterprise_backend_identity = (
             enterprise_backend_identity
