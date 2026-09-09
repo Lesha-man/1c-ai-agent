@@ -38,6 +38,7 @@ from agent.state import (
     TaskState,
     TaskStatus,
 )
+from tools.backends import BackendTrust, ToolBackendIdentity, ToolBackendSelectionManifest
 from tools.onec import OperationControls
 from tools.workspace import Workspace
 
@@ -124,6 +125,10 @@ class _LocalRecovery(InterruptedRunRecovery):
     @property
     def mcp(self) -> EffectiveSourceTools:
         return self._bindings.mcp
+
+    @property
+    def backend_selection(self) -> ToolBackendSelectionManifest:
+        return self._tools.backend_selection()
 
     def invalidate_source_search(self) -> None:
         self._bindings.invalidate_source_search()
@@ -243,13 +248,36 @@ class LocalRuntimeSession:
 
     @property
     def tool_provenance(self) -> tuple[ToolReportProvenance, ...]:
-        return (
-            ToolReportProvenance("source/read/dump/load", MCP_REPOSITORY, MCP_REVISION),
+        recovery = getattr(self, "recovery", None)
+        backend_selection = getattr(recovery, "backend_selection", None)
+        if not isinstance(backend_selection, ToolBackendSelectionManifest):
+            return (
+                ToolReportProvenance("source/read/dump/load", MCP_REPOSITORY, MCP_REVISION),
+                ToolReportProvenance("metadata-authoring", SKILLS_REPOSITORY, SKILLS_REVISION),
+                ToolReportProvenance("form-authoring", SKILLS_REPOSITORY, SKILLS_REVISION),
+                ToolReportProvenance("check/update", "official 1C CLI/Designer"),
+                ToolReportProvenance(
+                    "enterprise-acceptance",
+                    SKILLS_REPOSITORY,
+                    SKILLS_REVISION,
+                ),
+                ToolReportProvenance("workspace-write", "repository workspace adapter"),
+            )
+        selected = tuple(
+            ToolReportProvenance(
+                item.capability.value,
+                item.backend.identity.provider,
+                item.backend.identity.revision,
+                backend_id=item.backend.identity.backend_id,
+                implementation=item.backend.identity.implementation,
+                capability_digest=item.backend.capability_digest,
+                trust=item.backend.identity.trust.value,
+            )
+            for item in backend_selection.selections
+        )
+        return selected + (
             ToolReportProvenance("metadata-authoring", SKILLS_REPOSITORY, SKILLS_REVISION),
             ToolReportProvenance("form-authoring", SKILLS_REPOSITORY, SKILLS_REVISION),
-            ToolReportProvenance("check/update", "official 1C CLI/Designer"),
-            ToolReportProvenance("enterprise-acceptance", SKILLS_REPOSITORY, SKILLS_REVISION),
-            ToolReportProvenance("workspace-write", "repository workspace adapter"),
         )
 
     async def ensure_environment(self) -> bool:
@@ -564,12 +592,44 @@ def _build_effective_session(
         evidence_root=enterprise_evidence,
         scenario_resolver=resolve_managed_form_scenario,
     )
+    source_backend = ToolBackendIdentity(
+        "onec-mcp-source",
+        MCP_REPOSITORY,
+        MCP_REVISION,
+        "integrations.onec_mcp.OneCMcpTools",
+        BackendTrust.EXTERNAL,
+    )
+    platform_backend = ToolBackendIdentity(
+        "official-onec-platform",
+        "1C:Enterprise",
+        _platform_backend_revision(executable),
+        "integrations.onec_cli.OneCCliAdapter",
+        BackendTrust.OFFICIAL,
+    )
+    workspace_backend = ToolBackendIdentity(
+        "repository-workspace",
+        "Lesha-man/1c-ai-agent",
+        "workspace-contract-v1",
+        "tools.workspace.Workspace",
+        BackendTrust.REPOSITORY,
+    )
+    enterprise_backend = ToolBackendIdentity(
+        "cc1c-web-enterprise",
+        SKILLS_REPOSITORY,
+        SKILLS_REVISION,
+        "integrations.enterprise.LocalCc1cWebTestBackend",
+        BackendTrust.EXTERNAL,
+    )
     tools = (
         CopyOnWriteProductOneCTools(
             mcp=bindings.mcp,
             cli=bindings.cli,
             workspace=workspace,
             enterprise=enterprise,
+            source_backend_identity=source_backend,
+            platform_backend_identity=platform_backend,
+            workspace_backend_identity=workspace_backend,
+            enterprise_backend_identity=enterprise_backend,
         )
         if isinstance(workspace, CopyOnWriteFilesystemWorkspace)
         else ProductOneCTools(
@@ -577,6 +637,10 @@ def _build_effective_session(
             cli=bindings.cli,
             workspace=workspace,
             enterprise=enterprise,
+            source_backend_identity=source_backend,
+            platform_backend_identity=platform_backend,
+            workspace_backend_identity=workspace_backend,
+            enterprise_backend_identity=enterprise_backend,
         )
     )
     model = create_runtime_model(
@@ -606,7 +670,7 @@ def _build_effective_session(
             source_search_invalidator=recovery.invalidate_source_search,
         ),
         workspace,
-        _effective_runtime_identity(config, executable),
+        _effective_runtime_identity(config, executable, tools),
         interrupted_recovery=recovery,
     )
     request = DiscoveryRequest(goal, _search_terms(goal), skill_context)
@@ -689,14 +753,21 @@ def _cleanup_effective_extension_snapshot(paths: LocalTaskPaths) -> None:
 def _effective_runtime_identity(
     config: LocalRuntimeConfig,
     onec_executable: Path,
+    tools: ProductOneCTools,
 ) -> RuntimeIdentity:
     payload = dict(config.identity_payload())
     payload["resolved_onec_executable"] = str(onec_executable.resolve(strict=True))
+    payload["tool_backends"] = tools.backend_selection().to_dict()
     return RuntimeIdentity(
         config_fingerprint(payload),
         config.source_origin,
         config.source_revision,
     )
+
+
+def _platform_backend_revision(onec_executable: Path) -> str:
+    version_directory = onec_executable.parent.parent.name.strip()
+    return version_directory or "configured-executable"
 
 
 def _build_onec_bindings(

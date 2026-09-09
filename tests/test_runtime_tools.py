@@ -7,6 +7,12 @@ import pytest
 
 from integrations.runtime_tools import ProductOneCTools
 from tests.executor_test_support import ORIGINAL, PATH, UPDATED, FakeWorkspace
+from tools.backends import (
+    BackendSelectionPolicy,
+    BackendTrust,
+    OneCToolBackend,
+    ToolBackendIdentity,
+)
 from tools.onec import (
     Capability,
     CapabilityManifest,
@@ -124,9 +130,15 @@ class _Delegate:
     async def run_test(
         self, scenario: TestScenarioId, controls: OperationControls
     ) -> OperationResult[TestObservation]:
-        del scenario, controls
+        del controls
         self.calls.append("run_test")
-        return cast(OperationResult[TestObservation], _unavailable(CapabilityName.RUN_TEST))
+        return OperationResult(
+            CapabilityName.RUN_TEST,
+            OperationStatus.SUCCEEDED,
+            0.0,
+            OperationScope.full(),
+            value=TestObservation(scenario, True, f"{self.owner} semantic pass"),
+        )
 
 
 def _unavailable(name: CapabilityName) -> OperationResult[object]:
@@ -239,3 +251,73 @@ def test_product_tools_explicitly_report_missing_enterprise_capability() -> None
     assert capability is not None
     assert not capability.available
     assert "not configured" in (capability.unavailable_reason or "")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("preferred", "expected_owner"),
+    (("web", "web"), ("official", "official")),
+)
+async def test_product_tools_select_interchangeable_enterprise_backends_before_execution(
+    preferred: str,
+    expected_owner: str,
+) -> None:
+    delegate = _Delegate("shared")
+    web = _Delegate("web")
+    official = _Delegate("official")
+
+    def backend(backend_id: str, implementation: _Delegate) -> OneCToolBackend:
+        return OneCToolBackend(
+            cast(OneCTools, implementation),
+            ToolBackendIdentity(
+                backend_id,
+                f"{backend_id} provider",
+                "1",
+                f"{backend_id} adapter",
+                (BackendTrust.REPOSITORY if backend_id == "web" else BackendTrust.OFFICIAL),
+            ),
+        )
+
+    tools = ProductOneCTools(
+        mcp=cast(OneCTools, delegate),
+        cli=cast(OneCTools, delegate),
+        workspace=cast(Workspace, FakeWorkspace()),
+        enterprise_backends=(backend("web", web), backend("official", official)),
+        enterprise_selection_policy=BackendSelectionPolicy(preferred_backend_ids=(preferred,)),
+    )
+
+    result = await tools.run_test(TestScenarioId("same-semantic-scenario"))
+
+    assert result.succeeded
+    assert result.value is not None
+    assert result.value.scenario == TestScenarioId("same-semantic-scenario")
+    assert web.calls == (["run_test"] if expected_owner == "web" else [])
+    assert official.calls == (["run_test"] if expected_owner == "official" else [])
+    selected = tools.backend_selection().get(CapabilityName.RUN_TEST)
+    assert selected is not None
+    assert selected.backend.identity.backend_id == expected_owner
+
+
+def test_product_tools_reject_ambiguous_enterprise_backends_without_fallback() -> None:
+    delegate = _Delegate("shared")
+
+    def backend(backend_id: str) -> OneCToolBackend:
+        implementation = _Delegate(backend_id)
+        return OneCToolBackend(
+            cast(OneCTools, implementation),
+            ToolBackendIdentity(
+                backend_id,
+                "provider",
+                "1",
+                "adapter",
+                BackendTrust.REPOSITORY,
+            ),
+        )
+
+    with pytest.raises(ValueError, match="ambiguous"):
+        ProductOneCTools(
+            mcp=cast(OneCTools, delegate),
+            cli=cast(OneCTools, delegate),
+            workspace=cast(Workspace, FakeWorkspace()),
+            enterprise_backends=(backend("first"), backend("second")),
+        )
