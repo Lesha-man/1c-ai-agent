@@ -58,9 +58,7 @@ async def test_stage_instrumentation_marks_dispatched_exception_usage_unknown() 
 
         cast(Any, runtime).invoke = explode
         with pytest.raises(RuntimeError, match="transport exploded"):
-            await session.models.model(ModelStage.PLANNING).invoke(
-                cast(Any, None), cast(Any, None)
-            )
+            await session.models.model(ModelStage.PLANNING).invoke(cast(Any, None), cast(Any, None))
 
     assert telemetry.model.turns == 2
     assert telemetry.model.cache_usage() == (None, None, None)
