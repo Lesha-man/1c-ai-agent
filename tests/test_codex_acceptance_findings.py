@@ -180,10 +180,14 @@ async def test_follow_up_content_from_mutating_source_cannot_be_expected_oracle(
             ScriptedStep(response=_response(payload)),
         )
     )
+    discovery = replace(
+        _bundle(state),
+        unresolved_questions=("Independent specification lookup is required.",),
+    )
 
     result = await Planner(model, cast(OneCTools, raw_tools)).plan(
         state,
-        _bundle(state),
+        discovery,
         now=NOW,
     )
 

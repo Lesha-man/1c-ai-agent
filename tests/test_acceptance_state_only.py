@@ -19,9 +19,7 @@ async def test_planner_accepts_state_only_field_assertion_without_ui_actions() -
     raw_plan = cast(dict[str, object], payload["plan"])
     verification = cast(list[dict[str, object]], raw_plan["verification_steps"])[0]
     acceptance = cast(dict[str, object], verification["acceptance"])
-    acceptance["preconditions"] = [
-        "The fixture document is already open in disposable TEST."
-    ]
+    acceptance["preconditions"] = ["The fixture document is already open in disposable TEST."]
     acceptance["steps"] = [
         {
             "step_id": "value",

@@ -33,8 +33,13 @@ _MODEL_STEP_KINDS = (
 )
 _MODEL_STEP_KIND_SET = frozenset(_MODEL_STEP_KINDS)
 
-_ID = JsonSchema(JsonType.STRING, max_length=128)
-_TEXT = JsonSchema(JsonType.STRING, max_length=_MAX_ACCEPTANCE_TEXT_CHARS)
+_ID = JsonSchema(JsonType.STRING, min_length=1, max_length=128)
+_TEXT = JsonSchema(
+    JsonType.STRING,
+    min_length=1,
+    max_length=_MAX_ACCEPTANCE_TEXT_CHARS,
+)
+_EXPECTED_TEXT = JsonSchema(JsonType.STRING, max_length=_MAX_ACCEPTANCE_TEXT_CHARS)
 _STEP_SCHEMA = JsonSchema(
     JsonType.OBJECT,
     properties=(
@@ -44,11 +49,12 @@ _STEP_SCHEMA = JsonSchema(
             JsonSchema(
                 JsonType.STRING,
                 enum_values=tuple(item.value for item in _MODEL_STEP_KINDS),
+                min_length=1,
                 max_length=64,
             ),
         ),
         JsonProperty("target", _TEXT, required=False),
-        JsonProperty("expected", _TEXT, required=False),
+        JsonProperty("expected", _EXPECTED_TEXT, required=False),
     ),
     max_properties=4,
 )
@@ -57,13 +63,17 @@ _ACCEPTANCE_SCHEMA = JsonSchema(
     properties=(
         JsonProperty(
             "name",
-            JsonSchema(JsonType.STRING, max_length=_MAX_ACCEPTANCE_NAME_CHARS),
+            JsonSchema(
+                JsonType.STRING,
+                min_length=1,
+                max_length=_MAX_ACCEPTANCE_NAME_CHARS,
+            ),
         ),
         JsonProperty(
             "preconditions",
             JsonSchema(
                 JsonType.ARRAY,
-                items=JsonSchema(JsonType.STRING, max_length=1024),
+                items=JsonSchema(JsonType.STRING, min_length=1, max_length=1024),
                 max_items=_MAX_ACCEPTANCE_PRECONDITIONS,
             ),
         ),

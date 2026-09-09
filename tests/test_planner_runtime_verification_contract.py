@@ -20,6 +20,7 @@ def test_parser_rejects_required_static_without_assertion_provider() -> None:
     criteria = cast(list[dict[str, object]], plan["acceptance_criteria"])
     verifications[0]["kind"] = "static"
     verifications[0]["capability"] = "check_configuration"
+    verifications[0].pop("acceptance", None)
     criteria[0]["verification_kind"] = "static"
 
     manifest = tools.capabilities()
