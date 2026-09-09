@@ -14,6 +14,7 @@ from ._orchestrator_types import OrchestrationResult
 from ._planner_types import Plan, PlanningDecision, PlanningResult
 from .authoring import InitialAuthoringDecision, InitialAuthoringResult
 from .discovery import DiscoveryBundle, DiscoveryRequest
+from .resource_limits import graceful_resource_limits_enabled
 from .runtime_store import (
     MutationWindowStatus,
     RuntimeManifest,
@@ -177,8 +178,6 @@ class TaskRunner:
             updated_at=now,
         )
         store.initialize(state, manifest)
-        # The exact baseline was captured by this process. Until a mutation boundary,
-        # cheap filesystem metadata is sufficient to detect ordinary external changes.
         self._validated_checkpoint = baseline
         return state
 
@@ -308,11 +307,16 @@ class TaskRunner:
                 continue
             return executed
 
-        return RuntimeRunResult(
-            state,
-            "runtime cycle budget exhausted before a terminal outcome",
-            runtime_blocked=True,
-        )
+        reason = "runtime cycle budget exhausted before a terminal outcome"
+        if graceful_resource_limits_enabled() and state.status is TaskStatus.PLANNING:
+            yielded = state.transition(
+                TaskStatus.NEEDS_HUMAN,
+                updated_at=now(),
+                blocker=Blocker(BlockerKind.RESOURCE_LIMIT, reason),
+            )
+            stable = await self._persist_read_only_state(store, yielded, now=now())
+            return stable or RuntimeRunResult(yielded, reason)
+        return RuntimeRunResult(state, reason, runtime_blocked=True)
 
     async def _prepare_resume(
         self,

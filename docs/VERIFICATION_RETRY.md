@@ -39,9 +39,12 @@ mutation.
 ## Corrective context and model output
 
 `agent.retry.RetryController` applies deterministic safety gates before invoking the
-model. It stops before a model turn for attempt exhaustion, repeated deterministic
-failure signatures, equivalent-state cycles, unsupported/blocked verification, or
-unreconciled unknown mutation.
+model. It stops before a model turn for ordinary execution-attempt exhaustion, repeated
+deterministic failure signatures, equivalent-state cycles, unsupported/blocked
+verification, or unreconciled unknown mutation. A retryable, proven non-mutating
+Enterprise startup failure is the narrow exception to execution-attempt exhaustion:
+it may consume the separately bounded repair decision needed to request a
+verification-only rerun, but it may not authorize another source-edit attempt.
 
 The model receives a bounded context containing:
 
@@ -83,7 +86,9 @@ anchor; an in-process monotonic clock supplies the complementary current-run lim
 
 Verification-only reruns have a separate bounded evidence count. They are allowed only
 when the structured model decision explicitly requests one and deterministic failed
-criteria do not require a source correction.
+criteria do not require a source correction. A failed Enterprise startup operation is
+eligible only when its normalized outcome proves `retryability=safe` and a non-mutating
+final state; ambiguous mutation state still requires reconciliation instead.
 
 ## Unknown mutation and disposable TEST policy
 
@@ -116,7 +121,8 @@ Deterministic tests cover first-attempt success, Designer failure followed by so
 correction, Enterprise behavioral failure followed by correction, no-op rejection,
 attempt exhaustion, unsupported verification, unknown mutation blocking/reconciliation
 requirements, repeated failure signatures, equivalent-state cycles, and persisted time
-budget exhaustion.
+budget exhaustion. They also cover a retryable non-mutating Enterprise startup failure
+using one verification-only rerun without consuming another execution attempt.
 
 The real-1C integration regression uses a fresh disposable fixture infobase. It loads a
 deliberately invalid module implementation, observes a real Designer failure, applies

@@ -42,6 +42,18 @@ _CHILD_DIRS = {
 }
 
 
+def canonical_metadata_root_paths(name: str) -> tuple[SourcePath, ...]:
+    """Return canonical top-level exported-source paths for one metadata object name."""
+
+    result: list[SourcePath] = []
+    for directory in sorted(_OBJECT_DIRS, key=str.casefold):
+        try:
+            result.append(SourcePath(f"{directory}/{name}.xml"))
+        except ValueError:
+            return ()
+    return tuple(result)
+
+
 def resolve_source_resource(path: SourcePath) -> tuple[str, ConfigurationTarget | None]:
     parts = path.value.split("/")
     layer = "main"

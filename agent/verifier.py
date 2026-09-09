@@ -47,6 +47,7 @@ from .state import (
 )
 
 _MAX_SUMMARY = 1800
+_UNKNOWN_ENTERPRISE_SCENARIO = "unknown Enterprise acceptance scenario"
 _NON_MUTATING_FAILURES = frozenset(
     {
         FailureKind.INVALID_INPUT,
@@ -477,6 +478,19 @@ class AcceptanceVerifier:
                 authoritative=False,
                 artifact_ref=None,
             )
+        if expected is CapabilityName.RUN_TEST and _is_unknown_enterprise_scenario(result):
+            return self._record_acceptance(
+                state,
+                verification_id=step.verification_id,
+                verification_kind=step.kind,
+                criterion_id=criterion_id,
+                criterion_revision=criterion_revision,
+                now=now,
+                outcome=VerificationOutcome.UNSUPPORTED,
+                diagnostic=_UNKNOWN_ENTERPRISE_SCENARIO,
+                authoritative=False,
+                artifact_ref=None,
+            )
         mapped = {
             OperationStatus.SUCCEEDED: VerificationOutcome.PASSED,
             OperationStatus.FAILED: VerificationOutcome.FAILED,
@@ -660,6 +674,18 @@ def _structured_observation_summary(result: OperationResult[Any]) -> str | None:
 def _capability_available(tools: OneCTools, name: CapabilityName) -> bool:
     item = tools.capabilities().get(name)
     return item is not None and item.available
+
+
+def _is_unknown_enterprise_scenario(result: OperationResult[Any]) -> bool:
+    failure = result.failure
+    return (
+        result.operation is CapabilityName.RUN_TEST
+        and result.status is OperationStatus.FAILED
+        and failure is not None
+        and failure.kind is FailureKind.INVALID_INPUT
+        and failure.mutation_state is ToolMutationState.NOT_MUTATED
+        and failure.message == _UNKNOWN_ENTERPRISE_SCENARIO
+    )
 
 
 def _record_verification_operation(

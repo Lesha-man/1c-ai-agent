@@ -7,6 +7,7 @@ from time import perf_counter
 
 from tools.onec import MutationState, OperationControls
 
+from ._cc1c_browser_mode import select_run_owned_full_chromium_headless
 from ._cc1c_evidence import capture_failure_screenshot
 from ._cc1c_execution import normalize_web_execution
 from ._cc1c_lifecycle import (
@@ -15,13 +16,13 @@ from ._cc1c_lifecycle import (
     publish,
     remaining_controls,
     remove_generated_web_test_artifacts,
-    restore_run_owned_web_runtime,
     stop_apache,
     wait_for_browser_exit,
 )
 from ._cc1c_paths import require_child, require_real_directory, require_real_file
 from ._cc1c_process import WindowsOwnedTreeRunner, _timeout_seconds
 from ._cc1c_protocol import _compile_scenario
+from ._cc1c_runtime_restore import restore_pinned_runtime_state
 from ._cc1c_source import Cc1cWebTestSettings, _port_available
 from ._cc1c_terminal import process_terminal
 from ._types import EnterpriseBackendResult, EnterpriseOutcome
@@ -125,7 +126,9 @@ class Cc1cWebTestBackend:
             )
 
         self._runtime_restore_required = True
-        if not harden_run_owned_web_runtime(self._settings.runtime_root):
+        if not harden_run_owned_web_runtime(
+            self._settings.runtime_root
+        ) or not select_run_owned_full_chromium_headless(self._settings.runtime_root):
             return await self._finish(
                 EnterpriseBackendResult(
                     outcome=EnterpriseOutcome.PROTOCOL_ERROR,
@@ -235,7 +238,7 @@ class Cc1cWebTestBackend:
         artifact_clean = remove_generated_web_test_artifacts(self._web_test_dir)
 
         if self._runtime_restore_required:
-            runtime_clean = restore_run_owned_web_runtime(
+            runtime_clean = restore_pinned_runtime_state(
                 self._settings.runtime_root,
                 self._settings.cc_skills_root,
             )

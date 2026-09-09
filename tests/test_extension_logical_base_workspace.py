@@ -1,0 +1,55 @@
+from __future__ import annotations
+
+from pathlib import Path
+
+from agent.change_policy import MutationTarget
+from integrations.extension_scoped_workspace import ExtensionScopedRuntimeWorkspace
+from tools.workspace import WorkspacePath
+
+
+def _workspace(tmp_path: Path) -> tuple[ExtensionScopedRuntimeWorkspace, Path, Path]:
+    base = tmp_path / "base"
+    extension = tmp_path / "extension"
+    base.mkdir()
+    extension.mkdir()
+    (base / "module.bsl").write_bytes(b"base\n")
+    (extension / "module.bsl").write_bytes(b"extension\n")
+    workspace = ExtensionScopedRuntimeWorkspace(
+        base,
+        extension,
+        base_state_root=tmp_path / "base-state",
+        extension_state_root=tmp_path / "extension-state",
+    )
+    return workspace, base, extension
+
+
+def test_extension_workspace_exposes_base_as_read_only_logical_context(tmp_path: Path) -> None:
+    workspace, _, _ = _workspace(tmp_path)
+    path = WorkspacePath("module.bsl")
+    workspace.bind_target(MutationTarget.EXTENSION)
+
+    assert workspace.read_bytes(path) == b"extension\n"
+    assert workspace.read_logical_bytes(path) == b"base\n"
+    assert workspace.read_logical_bytes(WorkspacePath("missing.bsl")) is None
+
+
+def test_reopened_extension_workspace_keeps_logical_base_reader(tmp_path: Path) -> None:
+    workspace, base, extension = _workspace(tmp_path)
+    baseline = workspace.create_task_baseline()
+    workspace.bind_policy("1" * 64, MutationTarget.EXTENSION)
+    checkpoint = workspace.create_attempt_snapshot()
+
+    reopened = ExtensionScopedRuntimeWorkspace.reopen(
+        base,
+        extension,
+        base_state_root=tmp_path / "base-state",
+        extension_state_root=tmp_path / "extension-state",
+        workspace_id=workspace.workspace_id,
+        snapshots=(baseline, checkpoint),
+        task_baseline=baseline,
+    )
+    reopened.bind_policy("1" * 64, MutationTarget.EXTENSION)
+
+    assert isinstance(reopened, ExtensionScopedRuntimeWorkspace)
+    assert reopened.read_bytes(WorkspacePath("module.bsl")) == b"extension\n"
+    assert reopened.read_logical_bytes(WorkspacePath("module.bsl")) == b"base\n"

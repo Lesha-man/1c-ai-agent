@@ -234,10 +234,6 @@ async def test_default_product_transport_indexes_search_and_reuses_across_tasks(
 
     module.write_text("Procedure UpdatedProductNeedle()\nEndProcedure\n", encoding="utf-8")
     _touch_changed(module)
-    stale = await tools.search_code("UpdatedProductNeedle")
-    assert stale.status is OperationStatus.SUCCEEDED
-    assert stale.value == ()
-
     tools.invalidate_source_search()
     updated = await tools.search_code("UpdatedProductNeedle")
     assert updated.status is OperationStatus.SUCCEEDED

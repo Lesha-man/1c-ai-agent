@@ -19,8 +19,9 @@ from urllib.parse import urlsplit
 _CHUNK_BYTES = 1024 * 1024
 _MAX_DOWNLOAD_BYTES = 512 * 1024 * 1024
 _MAX_TIMEOUT_SECONDS = 600.0
-_MAX_TRANSPORT_ATTEMPTS = 2
-_TRANSPORT_RETRY_DELAY_SECONDS = 0.25
+_MAX_TRANSPORT_ATTEMPTS = 6
+_MAX_OPEN_ATTEMPT_SECONDS = 20.0
+_TRANSPORT_RETRY_DELAY_SECONDS = 0.5
 _USER_AGENT = "onec-ai-agent-enterprise-bootstrap"
 _TRANSIENT_URLERROR_REASONS = (
     TimeoutError,
@@ -95,10 +96,11 @@ def _open_with_transport_retry(
 ) -> _DownloadResponse:
     for attempt in range(_MAX_TRANSPORT_ATTEMPTS):
         remaining = _remaining_seconds(deadline)
+        open_timeout = min(remaining, _MAX_OPEN_ATTEMPT_SECONDS)
         try:
             return cast(
                 _DownloadResponse,
-                urllib.request.urlopen(request, timeout=remaining, context=context),
+                urllib.request.urlopen(request, timeout=open_timeout, context=context),
             )
         except urllib.error.HTTPError:
             raise

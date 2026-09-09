@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from tools.acceptance_scenarios import CODE_ONLY_SMOKE_SCENARIO_ID
 from tools.forms import parse_managed_form_test_scenario
 from tools.onec import TestScenarioId
 
@@ -7,6 +8,15 @@ from .scenario import AcceptanceScenario, AcceptanceStep, AcceptanceStepKind
 
 
 def resolve_managed_form_scenario(scenario: TestScenarioId) -> AcceptanceScenario | None:
+    if scenario == CODE_ONLY_SMOKE_SCENARIO_ID:
+        return AcceptanceScenario(
+            scenario_id=scenario,
+            name="Code-only change keeps the Enterprise client startable",
+            preconditions=("code-only source edit loaded into the disposable TEST infobase",),
+            steps=(AcceptanceStep("ready", AcceptanceStepKind.WEB_CLIENT_READY),),
+            timeout_seconds=120.0,
+        )
+
     request = parse_managed_form_test_scenario(scenario)
     if request is None:
         return None

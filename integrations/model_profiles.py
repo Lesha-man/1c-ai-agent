@@ -79,17 +79,36 @@ class ModelStageUsage:
     output_tokens: int = 0
     total_tokens: int = 0
     cost_usd: float = 0.0
+    cached_input_tokens: int = 0
+    cache_write_tokens: int = 0
+    reasoning_output_tokens: int = 0
     input_tokens_observed: bool = False
     output_tokens_observed: bool = False
     total_tokens_observed: bool = False
     cost_observed: bool = False
+    cached_input_tokens_observed: bool = False
+    cache_write_tokens_observed: bool = False
+    reasoning_output_tokens_observed: bool = False
+    input_tokens_complete: bool = True
+    cached_input_tokens_complete: bool = True
+    cache_write_tokens_complete: bool = True
+    reasoning_output_tokens_complete: bool = True
     latency_seconds: float = 0.0
+
+    def record_missing_result(self) -> None:
+        self.input_tokens_complete = False
+        self.cached_input_tokens_complete = False
+        self.cache_write_tokens_complete = False
+        self.reasoning_output_tokens_complete = False
 
     def record_result(self, result: ModelTurnResult) -> None:
         usage = result.usage
         if usage is None:
+            self.record_missing_result()
             return
-        if usage.input_tokens is not None:
+        if usage.input_tokens is None:
+            self.input_tokens_complete = False
+        else:
             self.input_tokens += usage.input_tokens
             self.input_tokens_observed = True
         if usage.output_tokens is not None:
@@ -101,12 +120,85 @@ class ModelStageUsage:
         if usage.cost_usd is not None:
             self.cost_usd += usage.cost_usd
             self.cost_observed = True
+        if usage.cached_input_tokens is None:
+            self.cached_input_tokens_complete = False
+        else:
+            self.cached_input_tokens += usage.cached_input_tokens
+            self.cached_input_tokens_observed = True
+        if usage.cache_write_tokens is None:
+            self.cache_write_tokens_complete = False
+        else:
+            self.cache_write_tokens += usage.cache_write_tokens
+            self.cache_write_tokens_observed = True
+        if usage.reasoning_output_tokens is None:
+            self.reasoning_output_tokens_complete = False
+        else:
+            self.reasoning_output_tokens += usage.reasoning_output_tokens
+            self.reasoning_output_tokens_observed = True
+
+    def merge(self, other: ModelStageUsage) -> None:
+        self.turns += other.turns
+        self.latency_seconds += other.latency_seconds
+        for value_name, observed_name in (
+            ("input_tokens", "input_tokens_observed"),
+            ("output_tokens", "output_tokens_observed"),
+            ("total_tokens", "total_tokens_observed"),
+            ("cost_usd", "cost_observed"),
+            ("cached_input_tokens", "cached_input_tokens_observed"),
+            ("cache_write_tokens", "cache_write_tokens_observed"),
+            ("reasoning_output_tokens", "reasoning_output_tokens_observed"),
+        ):
+            if getattr(other, observed_name):
+                setattr(
+                    self,
+                    value_name,
+                    getattr(self, value_name) + getattr(other, value_name),
+                )
+                setattr(self, observed_name, True)
+        if other.turns:
+            self.input_tokens_complete = self.input_tokens_complete and other.input_tokens_complete
+            self.cached_input_tokens_complete = (
+                self.cached_input_tokens_complete and other.cached_input_tokens_complete
+            )
+            self.cache_write_tokens_complete = (
+                self.cache_write_tokens_complete and other.cache_write_tokens_complete
+            )
+            self.reasoning_output_tokens_complete = (
+                self.reasoning_output_tokens_complete and other.reasoning_output_tokens_complete
+            )
 
     def usage_payload(self) -> dict[str, object]:
+        cached_input_tokens = (
+            self.cached_input_tokens
+            if self.cached_input_tokens_observed and self.cached_input_tokens_complete
+            else None
+        )
+        cache_write_tokens = (
+            self.cache_write_tokens
+            if self.cache_write_tokens_observed and self.cache_write_tokens_complete
+            else None
+        )
+        reasoning_output_tokens = (
+            self.reasoning_output_tokens
+            if self.reasoning_output_tokens_observed and self.reasoning_output_tokens_complete
+            else None
+        )
+        cache_read_ratio = (
+            cached_input_tokens / self.input_tokens
+            if cached_input_tokens is not None
+            and self.input_tokens_observed
+            and self.input_tokens_complete
+            and self.input_tokens > 0
+            else None
+        )
         return {
             "turns": self.turns,
             "input_tokens": self.input_tokens if self.input_tokens_observed else None,
+            "cached_input_tokens": cached_input_tokens,
+            "cache_write_tokens": cache_write_tokens,
+            "cache_read_ratio": cache_read_ratio,
             "output_tokens": self.output_tokens if self.output_tokens_observed else None,
+            "reasoning_output_tokens": reasoning_output_tokens,
             "total_tokens": self.total_tokens if self.total_tokens_observed else None,
             "cost_usd": self.cost_usd if self.cost_observed else None,
             "latency_seconds": self.latency_seconds,
@@ -149,6 +241,12 @@ class StageModelGateway:
         started = monotonic()
         try:
             result = await runtime_model.invoke(request, controls)
+        except asyncio.CancelledError:
+            self.usage.record_missing_result()
+            raise
+        except Exception:
+            self.usage.record_missing_result()
+            raise
         finally:
             self.usage.latency_seconds += max(0.0, monotonic() - started)
         self.usage.record_result(result)
@@ -284,20 +382,7 @@ class RuntimeModelPool:
                 "client_created": model is not None,
                 **usage.usage_payload(),
             }
-            aggregate.turns += usage.turns
-            aggregate.latency_seconds += usage.latency_seconds
-            if usage.input_tokens_observed:
-                aggregate.input_tokens += usage.input_tokens
-                aggregate.input_tokens_observed = True
-            if usage.output_tokens_observed:
-                aggregate.output_tokens += usage.output_tokens
-                aggregate.output_tokens_observed = True
-            if usage.total_tokens_observed:
-                aggregate.total_tokens += usage.total_tokens
-                aggregate.total_tokens_observed = True
-            if usage.cost_observed:
-                aggregate.cost_usd += usage.cost_usd
-                aggregate.cost_observed = True
+            aggregate.merge(usage)
         return {
             "stages": stages,
             "aggregate": aggregate.usage_payload(),

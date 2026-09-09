@@ -3,7 +3,7 @@ from __future__ import annotations
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-WORKFLOW = ROOT / ".github" / "workflows" / "realistic-benchmark.yml"
+WORKFLOW = ROOT / "tests" / "realistic" / "data" / "realistic-benchmark-enabled.yml"
 ONEC_SMOKE = ROOT / ".github" / "workflows" / "onec-smoke.yml"
 LOCAL_RUNNER = "runs-on: [self-hosted, Windows, X64, onec, integration]"
 

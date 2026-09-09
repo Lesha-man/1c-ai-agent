@@ -4,7 +4,7 @@ from ._cc1c_evidence import result_with_evidence
 from ._cc1c_process import TreeProcessOutcome
 from ._cc1c_protocol import _parse_web_test_output
 from ._cc1c_source import Cc1cWebTestSettings
-from ._cc1c_terminal import process_diagnostics, process_terminal
+from ._cc1c_terminal import _print_process_diagnostics, process_diagnostics, process_terminal
 from ._types import EnterpriseBackendResult, EnterpriseOutcome
 from .scenario import AcceptanceScenario
 
@@ -129,6 +129,8 @@ def _protocol_or_browser_failure(
         if outcome is EnterpriseOutcome.BROWSER_ERROR
         else "pinned web-test returned malformed structured output"
     )
+    diagnostics = process_diagnostics(execution, summary)
+    _print_process_diagnostics(outcome, diagnostics)
     return result_with_evidence(
         settings,
         scenario,
@@ -137,5 +139,5 @@ def _protocol_or_browser_failure(
         summary,
         (),
         execution_started=True,
-        diagnostics=process_diagnostics(execution, summary),
+        diagnostics=diagnostics,
     )

@@ -9,6 +9,7 @@ from time import perf_counter
 from typing import cast
 
 from integrations.metadata_inspection import inspect_metadata_source
+from integrations.onec_mcp.source_layout import metadata_root_source_path
 from tools.acceptance import AcceptanceScenario, AcceptanceTools
 from tools.metadata_inspection import (
     MetadataInspection,
@@ -36,6 +37,7 @@ from tools.onec import (
     ResourceKind,
     ResourceRef,
     Retryability,
+    ScopeKind,
     SearchMatch,
     SourcePath,
     TestObservation,
@@ -379,7 +381,8 @@ class ProductOneCTools:
         scope: OperationScope,
         controls: OperationControls = DEFAULT_CONTROLS,
     ) -> OperationResult[None]:
-        return await self._mcp.load_changes(paths, scope, controls)
+        confirmed_paths = _load_paths_with_parent_confirmation(paths, scope)
+        return await self._mcp.load_changes(confirmed_paths, scope, controls)
 
     async def check_configuration(
         self,
@@ -413,6 +416,29 @@ class ProductOneCTools:
                 _unavailable_run_test_result(scenario.scenario_id),
             )
         return await cast(AcceptanceTools, self._enterprise).run_acceptance(scenario, controls)
+
+
+def _load_paths_with_parent_confirmation(
+    paths: Sequence[SourcePath],
+    scope: OperationScope,
+) -> tuple[SourcePath, ...]:
+    requested = tuple(paths)
+    if scope.kind is not ScopeKind.PARTIAL:
+        return requested
+
+    roots: list[SourcePath] = []
+    for resource in scope.resources:
+        if resource.kind is not ResourceKind.METADATA_OBJECT:
+            return requested
+        parts = resource.identifier.split(".")
+        if len(parts) != 2:
+            continue
+        try:
+            root = metadata_root_source_path(ConfigurationTarget(parts[0], parts[1]))
+        except ValueError:
+            continue
+        roots.append(root)
+    return tuple(dict.fromkeys((*roots, *requested)))
 
 
 def _capability(manifest: CapabilityManifest, name: CapabilityName) -> Capability:
