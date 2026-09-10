@@ -45,6 +45,7 @@ from tests.test_metadata_executor import (
     _state_and_plan as metadata_state_and_plan,
 )
 from tools.metadata import (
+    AddAttributeRequest,
     MetadataAttestationResult,
     MetadataAttributeAttestation,
     MetadataOperationName,
@@ -340,7 +341,7 @@ class _CanonicalizingPlatform(FakePlatformTools):
 class _CanonicalMetadataTools(FakeMetadataTools):
     async def attest_attribute(
         self,
-        request: object,
+        request: AddAttributeRequest,
         controls: OperationControls,
     ) -> MetadataAttestationResult:
         del controls
