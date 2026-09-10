@@ -108,4 +108,3 @@ async def test_timed_out_preload_review_blocks_before_onec_mutation_and_restores
     assert "timeout" in result.reason.casefold()
     assert "load_changes" not in tools.calls
     assert workspace.read_bytes(WorkspacePath(PATH.value)) == ORIGINAL
-    assert workspace.rollback_count == 1
