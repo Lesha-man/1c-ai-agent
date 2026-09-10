@@ -4,6 +4,7 @@ from typing import cast
 
 import pytest
 
+from agent.final_review_runtime import final_review_report_payload
 from agent.orchestrator import OrchestrationDecision, RepairOrchestrator
 from agent.retry import RetryController
 from agent.state import TaskStatus
@@ -24,6 +25,7 @@ from tools.onec import (
     OneCTools,
     OperationControls,
     OperationResult,
+    Retryability,
 )
 from tools.workspace import Workspace, WorkspacePath
 
@@ -46,6 +48,7 @@ class VerificationFailsOnceTools(FakeTools):
             return _failure(
                 CapabilityName.CHECK_CONFIGURATION,
                 FailureKind.CONFIGURATION_CHECK,
+                retryability=Retryability.NEVER,
             )
         return await super().check_configuration(controls)
 
@@ -84,3 +87,5 @@ async def test_authoritative_failure_repairs_then_requires_fresh_review_pass() -
     assert review_indices[0] < load_indices[0]
     assert review_indices[1] < load_indices[1]
     assert workspace.read_bytes(WorkspacePath(PATH.value)).decode() == REPAIRED
+    summary = final_review_report_payload(result.state)
+    assert summary["verification_failures_requiring_repair"] == 1
