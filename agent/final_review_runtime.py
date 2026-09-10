@@ -312,6 +312,12 @@ class FinalReviewGate:
                 self._workspace,
                 mutation_target=self._mutation_target,
             )
+            reviewed_binding = _candidate_binding(
+                state,
+                plan,
+                self._workspace,
+                mutation_target=self._mutation_target,
+            )
         except (FinalReviewError, WorkspaceError, ValueError) as exc:
             reason = f"adversarial review context unavailable: {str(exc)[:1200]}"
             return BeforeLoadReviewResult(
@@ -336,6 +342,24 @@ class FinalReviewGate:
             observed_snapshot,
             mutation_target=self._mutation_target,
         )
+        if stale_reason is None:
+            try:
+                current_binding = _candidate_binding(
+                    state,
+                    plan,
+                    self._workspace,
+                    mutation_target=self._mutation_target,
+                )
+            except (FinalReviewError, WorkspaceError, ValueError) as exc:
+                stale_reason = (
+                    f"adversarial review binding unavailable: {str(exc)[:1200]}"
+                )
+            else:
+                if current_binding != reviewed_binding:
+                    stale_reason = (
+                        "adversarial review candidate changed before PASS binding; "
+                        "the stale decision cannot authorize expensive verification"
+                    )
         if stale_reason is not None:
             stale = _blocked_result(candidate, stale_reason)
             recorded = record_final_review(
@@ -359,25 +383,9 @@ class FinalReviewGate:
             now=now,
         )
         if invocation.result.decision is FinalReviewDecision.PASS:
-            try:
-                binding = _candidate_binding(
-                    recorded.state,
-                    plan,
-                    self._workspace,
-                    mutation_target=self._mutation_target,
-                )
-            except (FinalReviewError, WorkspaceError, ValueError) as exc:
-                reason = f"adversarial review binding unavailable: {str(exc)[:1200]}"
-                return BeforeLoadReviewResult(
-                    recorded.state,
-                    False,
-                    True,
-                    reason,
-                    hashlib.sha256(reason.casefold().encode()).hexdigest(),
-                )
             bound = _record_review_binding(
                 recorded.state,
-                binding=binding,
+                binding=reviewed_binding,
                 plan=plan,
                 decision_evidence_id=recorded.decision_evidence_id,
                 review_fingerprint=invocation.result.candidate_fingerprint,
@@ -385,7 +393,7 @@ class FinalReviewGate:
             )
             authorized = self.record_expensive_invocation(
                 bound,
-                binding=binding,
+                binding=reviewed_binding,
                 now=now,
             )
             return BeforeLoadReviewResult(
