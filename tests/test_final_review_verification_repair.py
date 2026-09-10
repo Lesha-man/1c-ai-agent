@@ -96,7 +96,12 @@ async def test_authoritative_failure_repairs_then_requires_fresh_review_pass() -
 
     result = await orchestrator.run(state, plan, (_edit(),), now=lambda: NOW)
 
-    assert result.decision is OrchestrationDecision.COMPLETED
+    assert result.decision is OrchestrationDecision.COMPLETED, (
+        result.reason,
+        tuple(tools.calls),
+        repair_model.calls,
+        review_model.calls,
+    )
     assert result.state.status is TaskStatus.COMPLETED
     assert len(result.state.attempts) == 2
     assert result.state.attempts[0].failure_diagnosis is not None
