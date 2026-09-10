@@ -18,6 +18,7 @@ from tools.workspace import (
 )
 
 from ._executor_ops import BeforeLoadReviewResult
+from ._planner_identity import canonical_plan_digest
 from ._planner_types import Plan
 from .final_review import (
     MAX_FINAL_REVIEW_CONTEXT_CHARS,
@@ -447,7 +448,10 @@ class FinalReviewGate:
             None,
         )
         if latest_decision is None or not latest_decision.evidence_id.endswith(":pass"):
-            return None, "authoritative verification requires the latest adversarial review to PASS"
+            return (
+                None,
+                "authoritative verification requires the latest adversarial review to PASS",
+            )
         binding = _matching_review_binding(
             state,
             plan,
@@ -475,7 +479,7 @@ class FinalReviewGate:
         return state.add_evidence(
             EvidenceRef(
                 evidence_id=f"expensive-verification:{binding[:16]}:{count}",
-                kind=EvidenceKind.VERIFICATION,
+                kind=EvidenceKind.ACCEPTANCE,
                 source=_EXPENSIVE_INVOCATION_SOURCE,
                 recorded_at=now,
                 summary=(
@@ -502,7 +506,7 @@ class FinalReviewGate:
         return state.add_evidence(
             EvidenceRef(
                 evidence_id=f"authoritative-verification:{binding[:16]}:{count}",
-                kind=EvidenceKind.VERIFICATION,
+                kind=EvidenceKind.ACCEPTANCE,
                 source=_AUTHORITATIVE_INVOCATION_SOURCE,
                 recorded_at=now,
                 summary=f"candidate_fingerprint={binding}; invocation={count}",
@@ -800,7 +804,7 @@ def _candidate_binding(
         "mutation_target": mutation_target,
         "plan_id": plan.plan_id,
         "plan_revision": plan.revision,
-        "plan_sha256": hashlib.sha256(repr(plan).encode("utf-8")).hexdigest(),
+        "plan_sha256": canonical_plan_digest(plan),
         "baseline": baseline.snapshot_id.value,
         "patch_sha256": hashlib.sha256(task_diff.patch.encode("utf-8")).hexdigest(),
         "patch_truncated": task_diff.truncated,
@@ -1079,6 +1083,11 @@ def build_final_review_candidate(
             "final-review-verification",
             FinalReviewEvidenceKind.VERIFICATION,
             {
+                "stage": (
+                    "authoritative_verification"
+                    if report.results
+                    else "cheap_development_checks"
+                ),
                 "results": [
                     {
                         "criterion_id": item.criterion_id,
@@ -1276,8 +1285,12 @@ def final_review_report_payload(
         item for item in state.evidence if item.source == _AUTHORITATIVE_INVOCATION_SOURCE
     ]
     review_finding_rounds = sum(item.evidence_id.endswith(":findings") for item in decisions)
+    expensive_attempt_ids = {
+        item.attempt_id for item in expensive_invocations if item.attempt_id is not None
+    }
     verification_repairs = sum(
-        item.status is AttemptStatus.FAILED
+        item.attempt_id in expensive_attempt_ids
+        and item.status is AttemptStatus.FAILED
         and bool(item.failure_diagnosis)
         and "final_review=" not in (item.failure_diagnosis or "")
         for item in state.attempts

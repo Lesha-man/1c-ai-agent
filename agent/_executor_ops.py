@@ -65,8 +65,6 @@ class BeforeLoadReview(Protocol):
     ) -> BeforeLoadReviewResult: ...
 
 
-
-
 async def execute_write(
     tools: OneCTools,
     workspace: Workspace,
@@ -270,13 +268,26 @@ async def execute_load(
                 rollback=False,
                 blocked=True,
             )
-        state = record_diff_evidence(state, attempt_id=attempt_id, diff=review_diff, now=now)
+        state = record_diff_evidence(
+            state,
+            attempt_id=attempt_id,
+            diff=review_diff,
+            now=now,
+        )
         reviewed = await before_load_review(state, plan, now=now, controls=controls)
         state = reviewed.state
         if not reviewed.passed:
+            review_diagnostic = (
+                reviewed.reason
+                if reviewed.blocked
+                else (
+                    "final adversarial review found blocking correctness defects; "
+                    f"detail={reviewed.reason}"
+                )
+            )
             reason = (
                 f"failure_signature={reviewed.failure_signature}; "
-                f"final_review={reviewed.reason}"
+                f"final_review={review_diagnostic}"
             )
             return await finish_failure(
                 workspace,

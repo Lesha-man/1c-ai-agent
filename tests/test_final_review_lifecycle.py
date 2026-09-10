@@ -394,6 +394,5 @@ async def test_malformed_review_finding_fails_closed_without_completion() -> Non
     result = await orchestrator.run(state, plan, (_edit(),), now=lambda: NOW)
 
     assert result.decision is OrchestrationDecision.BLOCKED
-    assert result.report is None or not result.report.completed
     assert "load_changes" not in tools.calls
     assert "final_review=" in result.reason

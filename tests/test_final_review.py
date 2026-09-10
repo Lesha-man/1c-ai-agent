@@ -107,7 +107,7 @@ def test_request_is_bound_to_current_fingerprint_and_contains_no_mutating_tools(
     assert payload["candidate_fingerprint"] == candidate.fingerprint
     assert payload["changed_resources"] == list(candidate.changed_resources)
     assert any(
-        "final adversarial correctness reviewer" in item.content for item in request.segments
+        "adversarial correctness reviewer" in item.content for item in request.segments
     )
 
 
