@@ -351,9 +351,7 @@ class FinalReviewGate:
                     mutation_target=self._mutation_target,
                 )
             except (FinalReviewError, WorkspaceError, ValueError) as exc:
-                stale_reason = (
-                    f"adversarial review binding unavailable: {str(exc)[:1200]}"
-                )
+                stale_reason = f"adversarial review binding unavailable: {str(exc)[:1200]}"
             else:
                 if current_binding != reviewed_binding:
                     stale_reason = (
@@ -500,9 +498,7 @@ class FinalReviewGate:
         binding: str,
         now: str,
     ) -> TaskState:
-        count = 1 + sum(
-            item.source == _AUTHORITATIVE_INVOCATION_SOURCE for item in state.evidence
-        )
+        count = 1 + sum(item.source == _AUTHORITATIVE_INVOCATION_SOURCE for item in state.evidence)
         return state.add_evidence(
             EvidenceRef(
                 evidence_id=f"authoritative-verification:{binding[:16]}:{count}",
@@ -696,13 +692,12 @@ class FinalReviewGate:
         )
 
 
-
-
 def _all_current_operations_succeeded(state: TaskState) -> bool:
     attempt = state.current_attempt
     return attempt is not None and all(
         outcome.status is ToolOutcomeStatus.SUCCEEDED for outcome in attempt.tool_outcomes
     )
+
 
 def _development_review_precondition_failure(state: TaskState) -> str | None:
     if state.status is not TaskStatus.EXECUTING:
@@ -878,6 +873,7 @@ def _matching_review_binding(
         ):
             return item
     return None
+
 
 def _prepare_final_review_candidate(
     state: TaskState,
@@ -1083,7 +1079,9 @@ def build_final_review_candidate(
             "final-review-verification",
             FinalReviewEvidenceKind.VERIFICATION,
             {
-                "stage": "authoritative_verification" if report.results else "cheap_development_checks",
+                "stage": "authoritative_verification"
+                if report.results
+                else "cheap_development_checks",
                 "results": [
                     {
                         "criterion_id": item.criterion_id,
