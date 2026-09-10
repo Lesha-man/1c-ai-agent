@@ -266,7 +266,7 @@ async def execute_load(
                 task_baseline=task_baseline,
                 attempt_snapshot=attempt_snapshot,
                 mutations=mutations,
-                rollback=False,
+                rollback=True,
                 blocked=True,
             )
         state = record_diff_evidence(
@@ -315,7 +315,7 @@ async def execute_load(
                 task_baseline=task_baseline,
                 attempt_snapshot=attempt_snapshot,
                 mutations=mutations,
-                rollback=False,
+                rollback=reviewed.blocked,
                 blocked=reviewed.blocked,
             )
     result = await tools.load_changes(paths, scope, controls)
