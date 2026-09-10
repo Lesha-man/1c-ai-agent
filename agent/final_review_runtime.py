@@ -7,9 +7,11 @@ from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from typing import Protocol, runtime_checkable
 
+from tools.metadata import metadata_root_source_path
 from tools.model import ModelControls, ModelGateway
-from tools.onec import DEFAULT_CONTROLS, OperationControls
+from tools.onec import DEFAULT_CONTROLS, CapabilityName, OperationControls
 from tools.workspace import (
+    ChangeKind,
     Workspace,
     WorkspaceDiff,
     WorkspaceError,
@@ -34,6 +36,7 @@ from .final_review import (
     build_final_review_request,
     parse_final_review_output,
 )
+from .plan_codec import plan_to_dict
 from .state import (
     MAX_EVIDENCE_SUMMARY_CHARS,
     AttemptStatus,
@@ -72,6 +75,7 @@ _EXPENSIVE_CAPABILITIES = frozenset(
     }
 )
 _RELEVANT_EVIDENCE_MARKERS = ("discovery", "documentation", "metadata", "skill")
+_SCOPED_WORKSPACE_PREFIX = "scoped-v1."
 
 
 @runtime_checkable
@@ -173,7 +177,11 @@ class FinalReviewAcceptanceVerifier:
         assertions: Mapping[str, VerificationAssertion] | None = None,
         controls: OperationControls = DEFAULT_CONTROLS,
     ) -> VerificationReport:
-        binding, problem = self._gate.authorize_authoritative_verification(state, plan)
+        binding, problem = await asyncio.to_thread(
+            self._gate.authorize_authoritative_verification,
+            state,
+            plan,
+        )
         if problem is not None:
             return _context_blocked_report(state, problem, now=now)
         assert binding is not None
@@ -192,7 +200,8 @@ class FinalReviewAcceptanceVerifier:
         if not authoritative.completed:
             return authoritative
 
-        _, stale_problem = self._gate.authorize_authoritative_verification(
+        _, stale_problem = await asyncio.to_thread(
+            self._gate.authorize_authoritative_verification,
             authoritative.state,
             plan,
         )
@@ -242,7 +251,8 @@ class FinalReviewGate:
         """Review the current cumulative source candidate before the first expensive call."""
 
         try:
-            current_binding = _candidate_binding(
+            current_binding = await asyncio.to_thread(
+                _candidate_binding,
                 state,
                 plan,
                 self._workspace,
@@ -305,14 +315,16 @@ class FinalReviewGate:
 
         cheap_report = VerificationReport(state, (), False, "")
         try:
-            candidate, observed_snapshot = _prepare_final_review_candidate(
+            candidate, observed_snapshot = await asyncio.to_thread(
+                _prepare_final_review_candidate,
                 state,
                 plan,
                 cheap_report,
                 self._workspace,
                 mutation_target=self._mutation_target,
             )
-            reviewed_binding = _candidate_binding(
+            reviewed_binding = await asyncio.to_thread(
+                _candidate_binding,
                 state,
                 plan,
                 self._workspace,
@@ -333,7 +345,8 @@ class FinalReviewGate:
             round_number=round_number,
             controls=_model_controls(controls),
         )
-        stale_reason = _review_candidate_stale_reason(
+        stale_reason = await asyncio.to_thread(
+            _review_candidate_stale_reason,
             state,
             plan,
             cheap_report,
@@ -344,7 +357,8 @@ class FinalReviewGate:
         )
         if stale_reason is None:
             try:
-                current_binding = _candidate_binding(
+                current_binding = await asyncio.to_thread(
+                    _candidate_binding,
                     state,
                     plan,
                     self._workspace,
@@ -456,12 +470,21 @@ class FinalReviewGate:
             candidate_binding=current,
             decision_evidence_id=latest_decision.evidence_id,
         )
-        if binding is None:
-            return None, (
-                "authoritative verification requires a current exact-candidate review PASS; "
-                "the durable review binding is missing or stale"
-            )
-        return current, None
+        if binding is not None:
+            return current, None
+        if _trusted_metadata_representation_transition(
+            state,
+            plan,
+            self._workspace,
+            candidate_binding=current,
+            decision_evidence_id=latest_decision.evidence_id,
+            mutation_target=self._mutation_target,
+        ):
+            return current, None
+        return None, (
+            "authoritative verification requires a current exact-candidate review PASS; "
+            "the durable review binding is missing or stale"
+        )
 
     def record_expensive_invocation(
         self,
@@ -540,7 +563,8 @@ class FinalReviewGate:
             )
 
         try:
-            candidate, observed_snapshot = _prepare_final_review_candidate(
+            candidate, observed_snapshot = await asyncio.to_thread(
+                _prepare_final_review_candidate,
                 state,
                 plan,
                 report,
@@ -565,7 +589,10 @@ class FinalReviewGate:
         refreshed: FinalReviewCandidate | None = None
         if observed_snapshot is not None and isinstance(self._workspace, _ObservedReviewWorkspace):
             try:
-                still_current = self._workspace.quick_snapshot_matches(observed_snapshot)
+                still_current = await asyncio.to_thread(
+                    self._workspace.quick_snapshot_matches,
+                    observed_snapshot,
+                )
             except (WorkspaceError, ValueError) as exc:
                 reason = (
                     f"final review candidate changed while review was running: {str(exc)[:1000]}"
@@ -593,7 +620,8 @@ class FinalReviewGate:
                 )
             if still_current is None:
                 try:
-                    refreshed = build_final_review_candidate(
+                    refreshed = await asyncio.to_thread(
+                        build_final_review_candidate,
                         state,
                         plan,
                         report,
@@ -615,7 +643,8 @@ class FinalReviewGate:
                     )
         else:
             try:
-                refreshed = build_final_review_candidate(
+                refreshed = await asyncio.to_thread(
+                    build_final_review_candidate,
                     state,
                     plan,
                     report,
@@ -760,6 +789,21 @@ def _review_candidate_stale_reason(
     return None
 
 
+def _snapshot_file_for_diff_path(
+    snapshot: WorkspaceSnapshot,
+    path: str,
+) -> object | None:
+    by_path = {item.path.value: item for item in snapshot.files}
+    direct = by_path.get(path)
+    if direct is not None:
+        return direct
+    if snapshot.workspace_id.startswith(_SCOPED_WORKSPACE_PREFIX) and not path.startswith(
+        ("base_configuration/", "extension/")
+    ):
+        return by_path.get(f"base_configuration/{path}")
+    return None
+
+
 def _candidate_binding(
     state: TaskState,
     plan: Plan,
@@ -771,17 +815,29 @@ def _candidate_binding(
     task_diff = workspace.diff(baseline, max_patch_chars=_MAX_WORKSPACE_PATCH_CHARS)
     if not task_diff.stats:
         raise FinalReviewError("reviewed candidate has no cumulative task diff")
+    current_snapshot = workspace.create_attempt_snapshot()
     resources: list[dict[str, object]] = []
     for stat in task_diff.stats:
         path = stat.path.value
-        try:
-            raw = workspace.read_bytes(WorkspacePath(path))
-        except (WorkspaceError, ValueError):
+        current_file = _snapshot_file_for_diff_path(current_snapshot, path)
+        if stat.kind is ChangeKind.DELETED:
+            if current_file is not None:
+                raise FinalReviewError(
+                    f"candidate diff marks {path} deleted but current snapshot still contains it"
+                )
             current_sha256: str | None = None
             current_size = 0
         else:
-            current_sha256 = hashlib.sha256(raw).hexdigest()
-            current_size = len(raw)
+            if current_file is None:
+                raise FinalReviewError(
+                    f"candidate binding cannot resolve exact current bytes for {path}"
+                )
+            current_sha256 = current_file.sha256
+            current_size = current_file.size
+            if current_size != stat.after_size:
+                raise FinalReviewError(
+                    f"candidate diff/current snapshot size mismatch for {path}"
+                )
         resources.append(
             {
                 "path": path,
@@ -793,7 +849,7 @@ def _candidate_binding(
             }
         )
     payload = {
-        "schema_version": 1,
+        "schema_version": 2,
         "task_id": state.task_id,
         "goal": state.goal,
         "mutation_target": mutation_target,
@@ -801,6 +857,7 @@ def _candidate_binding(
         "plan_revision": plan.revision,
         "plan_sha256": canonical_plan_digest(plan),
         "baseline": baseline.snapshot_id.value,
+        "current_snapshot": current_snapshot.snapshot_id.value,
         "patch_sha256": hashlib.sha256(task_diff.patch.encode("utf-8")).hexdigest(),
         "patch_truncated": task_diff.truncated,
         "resources": resources,
@@ -812,6 +869,28 @@ def _candidate_binding(
         separators=(",", ":"),
     )
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def _review_binding_for_decision(
+    state: TaskState,
+    plan: Plan,
+    *,
+    decision_evidence_id: str,
+) -> EvidenceRef | None:
+    for item in reversed(state.evidence):
+        if item.source != _REVIEW_BINDING_SOURCE:
+            continue
+        try:
+            payload = json.loads(item.summary)
+        except (TypeError, json.JSONDecodeError):
+            continue
+        if (
+            payload.get("decision_evidence_id") == decision_evidence_id
+            and payload.get("plan_id") == plan.plan_id
+            and payload.get("plan_revision") == plan.revision
+        ):
+            return item
+    return None
 
 
 def _record_review_binding(
@@ -858,21 +937,141 @@ def _matching_review_binding(
     candidate_binding: str,
     decision_evidence_id: str,
 ) -> EvidenceRef | None:
-    for item in reversed(state.evidence):
-        if item.source != _REVIEW_BINDING_SOURCE:
-            continue
-        try:
-            payload = json.loads(item.summary)
-        except (TypeError, json.JSONDecodeError):
+    item = _review_binding_for_decision(
+        state,
+        plan,
+        decision_evidence_id=decision_evidence_id,
+    )
+    if item is None:
+        return None
+    try:
+        payload = json.loads(item.summary)
+    except (TypeError, json.JSONDecodeError):
+        return None
+    return item if payload.get("candidate_fingerprint") == candidate_binding else None
+
+
+def _summary_fields(summary: str) -> dict[str, str]:
+    fields: dict[str, str] = {}
+    for raw in summary.split("; "):
+        key, separator, value = raw.partition("=")
+        if separator:
+            fields[key] = value
+    return fields
+
+
+def _target_relative_path(value: str, mutation_target: str) -> str:
+    prefix = f"{mutation_target}/"
+    return value[len(prefix) :] if value.startswith(prefix) else value
+
+
+def _is_target_metadata_path(value: str, expected_root: str, mutation_target: str) -> bool:
+    relative = _target_relative_path(value, mutation_target)
+    if relative == expected_root:
+        return True
+    subtree = expected_root.removesuffix(".xml") + "/"
+    return relative.startswith(subtree)
+
+
+def _trusted_metadata_representation_transition(
+    state: TaskState,
+    plan: Plan,
+    workspace: Workspace,
+    *,
+    candidate_binding: str,
+    decision_evidence_id: str,
+    mutation_target: str,
+) -> bool:
+    del candidate_binding
+    if plan.change_class.value != "metadata" or len(plan.metadata_requests) != 1:
+        return False
+    review_binding = _review_binding_for_decision(
+        state,
+        plan,
+        decision_evidence_id=decision_evidence_id,
+    )
+    attempt = state.current_attempt
+    if review_binding is None or attempt is None or attempt.status is not AttemptStatus.SUCCEEDED:
+        return False
+    if not attempt.tool_outcomes or any(
+        outcome.status is not ToolOutcomeStatus.SUCCEEDED for outcome in attempt.tool_outcomes
+    ):
+        return False
+    required = {
+        CapabilityName.LOAD_CHANGES,
+        CapabilityName.CHECK_CONFIGURATION,
+        CapabilityName.UPDATE_DATABASE,
+        CapabilityName.DUMP_OBJECTS,
+    }
+    if not required.issubset({outcome.capability for outcome in attempt.tool_outcomes}):
+        return False
+    expected_root = metadata_root_source_path(plan.metadata_requests[0].request.target).value
+    if not attempt.changed_resources or any(
+        not _is_target_metadata_path(value, expected_root, mutation_target)
+        for value in attempt.changed_resources
+    ):
+        return False
+
+    try:
+        decision_index = next(
+            index
+            for index, item in enumerate(state.evidence)
+            if item.evidence_id == decision_evidence_id
+        )
+        binding_index = next(
+            index
+            for index, item in enumerate(state.evidence)
+            if item.evidence_id == review_binding.evidence_id
+        )
+    except StopIteration:
+        return False
+    if binding_index < decision_index:
+        return False
+
+    final_source: tuple[int, EvidenceRef] | None = None
+    attestation: tuple[int, EvidenceRef] | None = None
+    for index, item in enumerate(state.evidence):
+        if item.attempt_id != attempt.attempt_id:
             continue
         if (
-            payload.get("candidate_fingerprint") == candidate_binding
-            and payload.get("decision_evidence_id") == decision_evidence_id
-            and payload.get("plan_id") == plan.plan_id
-            and payload.get("plan_revision") == plan.revision
+            item.source == "workspace.source-hash"
+            and item.operation_id is not None
+            and item.operation_id.endswith(":final-source")
         ):
-            return item
-    return None
+            final_source = (index, item)
+        elif item.source == "MetadataTools.attest_attribute":
+            attestation = (index, item)
+    if final_source is None or attestation is None:
+        return False
+    final_index, final_evidence = final_source
+    attestation_index, attestation_evidence = attestation
+    if min(final_index, attestation_index) <= binding_index:
+        return False
+
+    source_fields = _summary_fields(final_evidence.summary)
+    attestation_fields = _summary_fields(attestation_evidence.summary)
+    final_sha = source_fields.get("after_sha256")
+    if (
+        source_fields.get("path") != expected_root
+        or not final_sha
+        or attestation_fields.get("source") != expected_root
+        or attestation_fields.get("source_sha256") != final_sha
+        or not attestation_fields.get("tool_attestation")
+    ):
+        return False
+
+    try:
+        current_snapshot = workspace.create_attempt_snapshot()
+    except (WorkspaceError, ValueError):
+        return False
+    expected_snapshot_path = expected_root
+    if current_snapshot.workspace_id.startswith(_SCOPED_WORKSPACE_PREFIX):
+        expected_snapshot_path = f"{mutation_target}/{expected_root}"
+    current_file = next(
+        (item for item in current_snapshot.files if item.path.value == expected_snapshot_path),
+        None,
+    )
+    return current_file is not None and current_file.sha256 == final_sha
 
 
 def _prepare_final_review_candidate(
@@ -884,6 +1083,7 @@ def _prepare_final_review_candidate(
     mutation_target: str,
 ) -> tuple[FinalReviewCandidate, WorkspaceSnapshot | None]:
     if not isinstance(workspace, _ObservedReviewWorkspace):
+        current_snapshot = workspace.create_attempt_snapshot()
         return (
             build_final_review_candidate(
                 state,
@@ -891,6 +1091,7 @@ def _prepare_final_review_candidate(
                 report,
                 workspace,
                 mutation_target=mutation_target,
+                current_snapshot=current_snapshot,
             ),
             None,
         )
@@ -907,12 +1108,12 @@ def _prepare_final_review_candidate(
         workspace,
         mutation_target=mutation_target,
         task_diff=task_diff,
+        current_snapshot=current_snapshot,
     )
     if workspace.quick_snapshot_matches(current_snapshot) is True:
         return candidate, current_snapshot
 
-    # Observation was unavailable or the source moved while candidate context was built.
-    # Re-enter the legacy exact path rather than authorizing a metadata-only shortcut.
+    fresh_snapshot = workspace.create_attempt_snapshot()
     return (
         build_final_review_candidate(
             state,
@@ -920,6 +1121,7 @@ def _prepare_final_review_candidate(
             report,
             workspace,
             mutation_target=mutation_target,
+            current_snapshot=fresh_snapshot,
         ),
         None,
     )
@@ -954,6 +1156,24 @@ def _select_review_supporting_evidence(
     return (*cited, *supplemental[-remaining:]), False
 
 
+def _read_resource_excerpt(
+    workspace: Workspace,
+    resource: str,
+    mutation_target: str,
+) -> str | None:
+    path = resource
+    if mutation_target == "extension" and resource.startswith("extension/"):
+        path = resource.removeprefix("extension/")
+    elif mutation_target == "base_configuration" and resource.startswith("base_configuration/"):
+        path = resource.removeprefix("base_configuration/")
+    elif resource.startswith(("extension/", "base_configuration/")):
+        return None
+    try:
+        return _text_excerpt(workspace.read_bytes(WorkspacePath(path)))
+    except (ValueError, WorkspaceError):
+        return None
+
+
 def build_final_review_candidate(
     state: TaskState,
     plan: Plan,
@@ -962,12 +1182,15 @@ def build_final_review_candidate(
     *,
     mutation_target: str,
     task_diff: WorkspaceDiff | None = None,
+    current_snapshot: WorkspaceSnapshot | None = None,
 ) -> FinalReviewCandidate:
     baseline = workspace.create_task_baseline()
     if task_diff is None:
         task_diff = workspace.diff(baseline, max_patch_chars=_MAX_WORKSPACE_PATCH_CHARS)
     elif task_diff.base_snapshot != baseline.snapshot_id:
         raise FinalReviewError("final-review diff does not belong to the current task baseline")
+    if current_snapshot is None:
+        current_snapshot = workspace.create_attempt_snapshot()
     changed_all = tuple(item.path.value for item in task_diff.stats)
     if not changed_all:
         raise FinalReviewError("verified candidate has no cumulative task diff")
@@ -979,6 +1202,7 @@ def build_final_review_candidate(
     if task_diff.truncated:
         truncation.append("workspace-diff-hard-bound")
 
+    serialized_plan = plan_to_dict(plan)
     evidence = [
         _evidence(
             "final-review-plan",
@@ -1009,29 +1233,35 @@ def build_final_review_candidate(
                     for item in state.acceptance_criteria
                     if item.required
                 ],
+                "verification_steps": serialized_plan["verification_steps"],
             },
             f"Plan:{plan.plan_id}@{plan.revision}",
-            6_000,
+            8_000,
             truncation,
             "plan-context-bound",
         )
     ]
 
+    stat_by_path = {item.path.value: item for item in task_diff.stats}
     snapshots: list[dict[str, object]] = []
     for resource in changed:
+        stat = stat_by_path[resource]
         snapshot: dict[str, object] = {"path": resource}
-        try:
-            raw = workspace.read_bytes(WorkspacePath(resource))
-        except (ValueError, WorkspaceError):
-            snapshot["current_state"] = "deleted-or-unreadable"
+        current_file = _snapshot_file_for_diff_path(current_snapshot, resource)
+        if stat.kind is ChangeKind.DELETED:
+            snapshot["current_state"] = "deleted"
+        elif current_file is None:
+            snapshot["current_state"] = "unresolved-current-snapshot"
         else:
             snapshot.update(
                 {
-                    "current_sha256": hashlib.sha256(raw).hexdigest(),
-                    "current_size": len(raw),
-                    "current_excerpt": _text_excerpt(raw),
+                    "current_sha256": current_file.sha256,
+                    "current_size": current_file.size,
                 }
             )
+            excerpt = _read_resource_excerpt(workspace, resource, mutation_target)
+            if excerpt is not None:
+                snapshot["current_excerpt"] = excerpt
         snapshots.append(snapshot)
 
     durable_diffs = [item for item in state.evidence if item.source == "workspace.diff"]
@@ -1044,6 +1274,7 @@ def build_final_review_candidate(
             FinalReviewEvidenceKind.DIFF,
             {
                 "base_snapshot": task_diff.base_snapshot.value,
+                "current_snapshot": current_snapshot.snapshot_id.value,
                 "patch_sha256": hashlib.sha256(task_diff.patch.encode()).hexdigest(),
                 "patch": task_diff.patch,
                 "workspace_diff_truncated": task_diff.truncated,
@@ -1103,7 +1334,7 @@ def build_final_review_candidate(
                     if item.required
                 ],
             },
-            "current authoritative VerificationReport + TaskState criteria",
+            "current VerificationReport + TaskState criteria; stage field defines authority",
             6_000,
             truncation,
             "verification-context-bound",
@@ -1272,6 +1503,14 @@ def final_review_report_payload(
     decisions = [item for item in state.evidence if item.source == _REVIEW_DECISION_SOURCE]
     findings = [item for item in state.evidence if item.source == _REVIEW_FINDING_SOURCE]
     context_blocks = [item for item in state.evidence if item.source == _REVIEW_CONTEXT_SOURCE]
+    terminal = next(
+        (
+            item
+            for item in reversed(state.evidence)
+            if item.source in {_REVIEW_DECISION_SOURCE, _REVIEW_CONTEXT_SOURCE}
+        ),
+        None,
+    )
     expensive_invocations = [
         item for item in state.evidence if item.source == _EXPENSIVE_INVOCATION_SOURCE
     ]
@@ -1290,10 +1529,12 @@ def final_review_report_payload(
         for item in state.attempts
     )
     verdict = "not_run"
-    if decisions:
-        verdict = decisions[-1].evidence_id.rsplit(":", 1)[-1]
-    elif context_blocks:
-        verdict = "blocked"
+    if terminal is not None:
+        verdict = (
+            "blocked"
+            if terminal.source == _REVIEW_CONTEXT_SOURCE
+            else terminal.evidence_id.rsplit(":", 1)[-1]
+        )
     payload: dict[str, object] = {
         "schema_version": 1,
         "exercised": bool(decisions or context_blocks),
@@ -1303,13 +1544,7 @@ def final_review_report_payload(
         "re_review_count": max(0, len(decisions) - 1),
         "decision_evidence_ids": [item.evidence_id for item in decisions[-4:]],
         "context_block_count": len(context_blocks),
-        "final_decision_summary": (
-            decisions[-1].summary
-            if decisions
-            else context_blocks[-1].summary
-            if context_blocks
-            else None
-        ),
+        "final_decision_summary": None if terminal is None else terminal.summary,
         "finding_count": len(findings),
         "development_iterations": len(state.attempts),
         "findings_caught_before_expensive_verification": len(findings),
