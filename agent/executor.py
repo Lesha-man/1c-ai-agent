@@ -5,7 +5,13 @@ import hashlib
 from tools.onec import DEFAULT_CONTROLS, CapabilityName, OneCTools, OperationControls, SourcePath
 from tools.workspace import Workspace, WorkspaceError, WorkspacePath
 
-from ._executor_ops import WriteSuccess, execute_check, execute_load, execute_write
+from ._executor_ops import (
+    BeforeLoadReview,
+    WriteSuccess,
+    execute_check,
+    execute_load,
+    execute_write,
+)
 from ._executor_record import (
     MAX_DIFF_PATCH_CHARS,
     add_snapshot_evidence,
@@ -43,9 +49,16 @@ from .state import (
 class CodeExecutor:
     """Mechanical bounded executor for one code-only BSL attempt."""
 
-    def __init__(self, tools: OneCTools, workspace: Workspace) -> None:
+    def __init__(
+        self,
+        tools: OneCTools,
+        workspace: Workspace,
+        *,
+        before_load_review: BeforeLoadReview | None = None,
+    ) -> None:
         self._tools = tools
         self._workspace = workspace
+        self._before_load_review = before_load_review
 
     async def execute(
         self,
@@ -180,6 +193,7 @@ class CodeExecutor:
                         self._tools,
                         self._workspace,
                         working,
+                        plan=plan,
                         paths=step_paths,
                         scope=load_scope,
                         attempt_id=attempt_id,
@@ -189,6 +203,7 @@ class CodeExecutor:
                         task_baseline=task_baseline,
                         attempt_snapshot=attempt_snapshot,
                         mutations=tuple(mutations),
+                        before_load_review=self._before_load_review,
                     )
                     if isinstance(load_result, ExecutionResult):
                         return load_result

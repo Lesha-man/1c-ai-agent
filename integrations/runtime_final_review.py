@@ -23,7 +23,7 @@ def attach_runtime_final_review(
     workspace: Workspace,
     model: ModelGateway,
 ) -> None:
-    """Install final review on the concrete repair orchestrator(s) before wrappers are added."""
+    """Install one review gate before executor load and deterministic completion."""
 
     if isinstance(orchestrator, RepairOrchestrator):
         _attach(
@@ -65,6 +65,7 @@ def _attach(
 ) -> None:
     current = getattr(orchestrator, "_verifier", None)
     if isinstance(current, FinalReviewAcceptanceVerifier):
+        orchestrator.bind_before_load_review(current._gate.run_before_load)
         return
     from agent.verifier import AcceptanceVerifier
 
@@ -88,6 +89,7 @@ def _attach(
         reviewer,
         mutation_target=mutation_target,
     )
+    orchestrator.bind_before_load_review(gate.run_before_load)
     cast(Any, orchestrator)._verifier = FinalReviewAcceptanceVerifier(current, gate)
 
 

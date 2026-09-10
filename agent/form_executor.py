@@ -32,6 +32,7 @@ from tools.onec import (
 from tools.onec import MutationState as ToolMutationState
 from tools.workspace import Workspace
 
+from ._executor_ops import BeforeLoadReview
 from ._executor_types import ExecutionResult
 from ._executor_validate import result_scope_safety
 from ._form_executor_core import FormExecutor as _CoreFormExecutor
@@ -210,10 +211,18 @@ class _FormScopedTools:
 class FormExecutor:
     """Semantic form executor with exact native Form child dump/load translation."""
 
-    def __init__(self, form_tools: FormTools, tools: OneCTools, workspace: Workspace) -> None:
+    def __init__(
+        self,
+        form_tools: FormTools,
+        tools: OneCTools,
+        workspace: Workspace,
+        *,
+        before_load_review: BeforeLoadReview | None = None,
+    ) -> None:
         self._form_tools = form_tools
         self._tools = tools
         self._workspace = workspace
+        self._before_load_review = before_load_review
 
     async def execute(
         self,
@@ -229,6 +238,7 @@ class FormExecutor:
                 self._form_tools,
                 self._tools,
                 self._workspace,
+                before_load_review=self._before_load_review,
             ).execute(
                 state,
                 plan,
@@ -243,6 +253,7 @@ class FormExecutor:
                 self._form_tools,
                 self._tools,
                 self._workspace,
+                before_load_review=self._before_load_review,
             ).execute(
                 state,
                 plan,
@@ -256,6 +267,7 @@ class FormExecutor:
             cast(FormTools, observed),
             scoped,
             self._workspace,
+            before_load_review=self._before_load_review,
         ).execute(
             state,
             plan,

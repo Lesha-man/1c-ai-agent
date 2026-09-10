@@ -25,7 +25,7 @@ from tools.onec import (
 from tools.onec import MutationState as ToolMutationState
 from tools.workspace import Workspace, WorkspaceError, WorkspacePath, WorkspaceSnapshot
 
-from ._executor_ops import execute_load
+from ._executor_ops import BeforeLoadReview, execute_load
 from ._executor_record import (
     MAX_DIFF_PATCH_CHARS,
     add_snapshot_evidence,
@@ -80,10 +80,13 @@ class MetadataExecutor:
         metadata_tools: MetadataTools,
         tools: OneCTools,
         workspace: Workspace,
+        *,
+        before_load_review: BeforeLoadReview | None = None,
     ) -> None:
         self._metadata_tools = metadata_tools
         self._tools = tools
         self._workspace = workspace
+        self._before_load_review = before_load_review
 
     async def execute(
         self,
@@ -341,6 +344,7 @@ class MetadataExecutor:
             self._tools,
             self._workspace,
             working,
+            plan=plan,
             paths=(mutation.path,),
             scope=scope,
             attempt_id=attempt_id,
@@ -350,6 +354,7 @@ class MetadataExecutor:
             task_baseline=task_baseline,
             attempt_snapshot=attempt_snapshot,
             mutations=(mutation,),
+            before_load_review=self._before_load_review,
         )
         if isinstance(load, ExecutionResult):
             return load

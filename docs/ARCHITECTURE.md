@@ -66,6 +66,7 @@ Owns Windows/1C bootstrap and integration-test lifecycle scripts.
 
 - A successful file edit or configuration load is never enough to mark a task complete.
 - Completion requires explicit verification evidence for every acceptance criterion.
+- Expensive 1C verification starts only after the current cumulative candidate and plan revision have an adversarial review PASS; completion then checks the same durable binding without a redundant model review.
 - Real 1C tests run only against disposable TEST infobases.
 - Every failed attempt keeps diagnostics and the diff needed for the next reasoning step.
 - The agent core depends only on internal capability interfaces.

@@ -17,6 +17,7 @@ from tools.workspace import (
     WorkspaceSnapshot,
 )
 
+from ._executor_ops import BeforeLoadReviewResult
 from ._planner_types import Plan
 from .final_review import (
     MAX_FINAL_REVIEW_CONTEXT_CHARS,
@@ -41,6 +42,7 @@ from .state import (
     MutationState,
     TaskState,
     TaskStatus,
+    ToolOutcomeStatus,
 )
 from .verifier import (
     AcceptanceVerifier,
@@ -57,6 +59,17 @@ _MAX_RESOURCE_EXCERPT_CHARS = 1_200
 _REVIEW_DECISION_SOURCE = "agent.final-review.decision"
 _REVIEW_FINDING_SOURCE = "agent.final-review.finding"
 _REVIEW_CONTEXT_SOURCE = "agent.final-review.context"
+_REVIEW_BINDING_SOURCE = "agent.development-review.binding"
+_EXPENSIVE_INVOCATION_SOURCE = "agent.expensive-verification.invocation"
+_AUTHORITATIVE_INVOCATION_SOURCE = "agent.authoritative-verification.invocation"
+_EXPENSIVE_CAPABILITIES = frozenset(
+    {
+        "load_changes",
+        "check_configuration",
+        "update_database",
+        "run_test",
+    }
+)
 _RELEVANT_EVIDENCE_MARKERS = ("discovery", "documentation", "metadata", "skill")
 
 
@@ -144,7 +157,7 @@ class FinalReviewer:
 
 
 class FinalReviewAcceptanceVerifier:
-    """Canonical acceptance verifier followed by one adversarial final-review gate."""
+    """Exact review authorization followed by authoritative verification and completion."""
 
     def __init__(self, inner: AcceptanceVerifier, gate: FinalReviewGate) -> None:
         self._inner = inner
@@ -159,8 +172,17 @@ class FinalReviewAcceptanceVerifier:
         assertions: Mapping[str, VerificationAssertion] | None = None,
         controls: OperationControls = DEFAULT_CONTROLS,
     ) -> VerificationReport:
-        authoritative = await self._inner.verify(
+        binding, problem = self._gate.authorize_authoritative_verification(state, plan)
+        if problem is not None:
+            return _context_blocked_report(state, problem, now=now)
+        assert binding is not None
+        invoked = self._gate.record_authoritative_invocation(
             state,
+            binding=binding,
+            now=now,
+        )
+        authoritative = await self._inner.verify(
+            invoked,
             plan,
             now=now,
             assertions=assertions,
@@ -169,32 +191,25 @@ class FinalReviewAcceptanceVerifier:
         if not authoritative.completed:
             return authoritative
 
-        # AcceptanceVerifier intentionally owns the canonical completion invariant.
-        # Its terminal object is kept in-memory only; expose the same verified state
-        # as VERIFYING until the review of this exact candidate passes.
+        _, stale_problem = self._gate.authorize_authoritative_verification(
+            authoritative.state,
+            plan,
+        )
+        if stale_problem is None:
+            return authoritative
+
+        # AcceptanceVerifier's terminal value has not escaped this in-memory wrapper.
+        # Re-open it only to durably explain why completion is fail-closed.
         review_state = replace(
             authoritative.state,
             status=TaskStatus.VERIFYING,
             updated_at=now,
         )
-        review_report = VerificationReport(
-            review_state,
-            authoritative.results,
-            False,
-            authoritative.failure_signature,
-        )
-        reviewed = await self._gate.run(
-            review_state,
-            plan,
-            review_report,
-            now=now,
-            controls=controls,
-        )
-        return reviewed.report
+        return _context_blocked_report(review_state, stale_problem, now=now)
 
 
 class FinalReviewGate:
-    """Adversarial gate over one already-authoritatively-verified candidate."""
+    """Reusable exact-candidate gate, with the legacy post-verification entry retained."""
 
     def __init__(
         self,
@@ -214,6 +229,287 @@ class FinalReviewGate:
         self._reviewer = reviewer
         self._mutation_target = mutation_target.strip()
         self._max_review_rounds = max_review_rounds
+
+    async def run_before_load(
+        self,
+        state: TaskState,
+        plan: Plan,
+        *,
+        now: str,
+        controls: OperationControls = DEFAULT_CONTROLS,
+    ) -> BeforeLoadReviewResult:
+        """Review the current cumulative source candidate before the first expensive call."""
+
+        try:
+            current_binding = _candidate_binding(
+                state,
+                plan,
+                self._workspace,
+                mutation_target=self._mutation_target,
+            )
+        except (FinalReviewError, WorkspaceError, ValueError):
+            current_binding = None
+        latest_decision = next(
+            (
+                item
+                for item in reversed(state.evidence)
+                if item.source == _REVIEW_DECISION_SOURCE
+            ),
+            None,
+        )
+        if (
+            state.status is TaskStatus.EXECUTING
+            and state.current_attempt is not None
+            and not _has_unresolved_unknown_mutation(state)
+            and _all_current_operations_succeeded(state)
+            and current_binding is not None
+            and latest_decision is not None
+            and latest_decision.evidence_id.endswith(":pass")
+            and _matching_review_binding(
+                state,
+                plan,
+                candidate_binding=current_binding,
+                decision_evidence_id=latest_decision.evidence_id,
+            )
+            is not None
+        ):
+            authorized = self.record_expensive_invocation(
+                state,
+                binding=current_binding,
+                now=now,
+            )
+            return BeforeLoadReviewResult(
+                authorized,
+                True,
+                False,
+                "unchanged candidate retains its current adversarial review PASS",
+                "",
+            )
+
+        precondition = _development_review_precondition_failure(state)
+        if precondition is not None:
+            return BeforeLoadReviewResult(
+                state,
+                False,
+                True,
+                precondition,
+                hashlib.sha256(precondition.casefold().encode()).hexdigest(),
+            )
+        round_number = 1 + sum(item.source == _REVIEW_DECISION_SOURCE for item in state.evidence)
+        if round_number > self._max_review_rounds:
+            reason = "adversarial review round budget exhausted before verification"
+            return BeforeLoadReviewResult(
+                state,
+                False,
+                True,
+                reason,
+                hashlib.sha256(reason.encode()).hexdigest(),
+            )
+
+        cheap_report = VerificationReport(state, (), False, "")
+        try:
+            candidate, observed_snapshot = _prepare_final_review_candidate(
+                state,
+                plan,
+                cheap_report,
+                self._workspace,
+                mutation_target=self._mutation_target,
+            )
+        except (FinalReviewError, WorkspaceError, ValueError) as exc:
+            reason = f"adversarial review context unavailable: {str(exc)[:1200]}"
+            return BeforeLoadReviewResult(
+                state,
+                False,
+                True,
+                reason,
+                hashlib.sha256(reason.casefold().encode()).hexdigest(),
+            )
+
+        invocation = await self._reviewer.review(
+            candidate,
+            round_number=round_number,
+            controls=_model_controls(controls),
+        )
+        stale_reason = _review_candidate_stale_reason(
+            state,
+            plan,
+            cheap_report,
+            self._workspace,
+            candidate,
+            observed_snapshot,
+            mutation_target=self._mutation_target,
+        )
+        if stale_reason is not None:
+            stale = _blocked_result(candidate, stale_reason)
+            recorded = record_final_review(
+                state,
+                stale,
+                round_number=round_number,
+                now=now,
+            )
+            return BeforeLoadReviewResult(
+                recorded.state,
+                False,
+                True,
+                stale_reason,
+                hashlib.sha256(stale_reason.casefold().encode()).hexdigest(),
+            )
+
+        recorded = record_final_review(
+            state,
+            invocation.result,
+            round_number=round_number,
+            now=now,
+        )
+        if invocation.result.decision is FinalReviewDecision.PASS:
+            try:
+                binding = _candidate_binding(
+                    recorded.state,
+                    plan,
+                    self._workspace,
+                    mutation_target=self._mutation_target,
+                )
+            except (FinalReviewError, WorkspaceError, ValueError) as exc:
+                reason = f"adversarial review binding unavailable: {str(exc)[:1200]}"
+                return BeforeLoadReviewResult(
+                    recorded.state,
+                    False,
+                    True,
+                    reason,
+                    hashlib.sha256(reason.casefold().encode()).hexdigest(),
+                )
+            bound = _record_review_binding(
+                recorded.state,
+                binding=binding,
+                plan=plan,
+                decision_evidence_id=recorded.decision_evidence_id,
+                review_fingerprint=invocation.result.candidate_fingerprint,
+                now=now,
+            )
+            authorized = self.record_expensive_invocation(
+                bound,
+                binding=binding,
+                now=now,
+            )
+            return BeforeLoadReviewResult(
+                authorized,
+                True,
+                False,
+                invocation.result.reason,
+                "",
+            )
+
+        if invocation.result.decision is FinalReviewDecision.FINDINGS:
+            signature = hashlib.sha256(
+                "|".join(sorted(item.signature for item in invocation.result.findings)).encode()
+            ).hexdigest()
+            return BeforeLoadReviewResult(
+                recorded.state,
+                False,
+                False,
+                invocation.result.reason,
+                signature,
+            )
+
+        reason = invocation.result.reason
+        return BeforeLoadReviewResult(
+            recorded.state,
+            False,
+            True,
+            reason,
+            hashlib.sha256(("review-blocked:" + reason.casefold()).encode()).hexdigest(),
+        )
+
+    def authorize_authoritative_verification(
+        self,
+        state: TaskState,
+        plan: Plan,
+    ) -> tuple[str | None, str | None]:
+        """Return the exact current PASS binding or a fail-closed diagnostic."""
+
+        if _has_unresolved_unknown_mutation(state):
+            return None, "authoritative verification cannot start with unresolved unknown mutation"
+        try:
+            current = _candidate_binding(
+                state,
+                plan,
+                self._workspace,
+                mutation_target=self._mutation_target,
+            )
+        except (FinalReviewError, WorkspaceError, ValueError) as exc:
+            return None, f"current adversarial-review binding is unavailable: {str(exc)[:1200]}"
+        latest_decision = next(
+            (
+                item
+                for item in reversed(state.evidence)
+                if item.source == _REVIEW_DECISION_SOURCE
+            ),
+            None,
+        )
+        if latest_decision is None or not latest_decision.evidence_id.endswith(":pass"):
+            return None, "authoritative verification requires the latest adversarial review to PASS"
+        binding = _matching_review_binding(
+            state,
+            plan,
+            candidate_binding=current,
+            decision_evidence_id=latest_decision.evidence_id,
+        )
+        if binding is None:
+            return None, (
+                "authoritative verification requires a current exact-candidate review PASS; "
+                "the durable review binding is missing or stale"
+            )
+        return current, None
+
+    def record_expensive_invocation(
+        self,
+        state: TaskState,
+        *,
+        binding: str,
+        now: str,
+    ) -> TaskState:
+        attempt = state.current_attempt
+        if attempt is None:
+            raise FinalReviewError("expensive verification requires an in-progress attempt")
+        count = 1 + sum(item.source == _EXPENSIVE_INVOCATION_SOURCE for item in state.evidence)
+        return state.add_evidence(
+            EvidenceRef(
+                evidence_id=f"expensive-verification:{binding[:16]}:{count}",
+                kind=EvidenceKind.VERIFICATION,
+                source=_EXPENSIVE_INVOCATION_SOURCE,
+                recorded_at=now,
+                summary=(
+                    f"candidate_fingerprint={binding}; invocation={count}; "
+                    f"attempt_id={attempt.attempt_id}"
+                ),
+                artifact_ref=f"expensive-verification:sha256:{binding}:invocation:{count}",
+                attempt_id=attempt.attempt_id,
+                operation_id="expensive-verification",
+            ),
+            updated_at=now,
+        )
+
+    def record_authoritative_invocation(
+        self,
+        state: TaskState,
+        *,
+        binding: str,
+        now: str,
+    ) -> TaskState:
+        count = 1 + sum(
+            item.source == _AUTHORITATIVE_INVOCATION_SOURCE for item in state.evidence
+        )
+        return state.add_evidence(
+            EvidenceRef(
+                evidence_id=f"authoritative-verification:{binding[:16]}:{count}",
+                kind=EvidenceKind.VERIFICATION,
+                source=_AUTHORITATIVE_INVOCATION_SOURCE,
+                recorded_at=now,
+                summary=f"candidate_fingerprint={binding}; invocation={count}",
+                artifact_ref=f"authoritative-verification:sha256:{binding}:invocation:{count}",
+            ),
+            updated_at=now,
+        )
 
     async def run(
         self,
@@ -395,6 +691,189 @@ class FinalReviewGate:
             invocation.model_turn_consumed,
         )
 
+
+
+
+def _all_current_operations_succeeded(state: TaskState) -> bool:
+    attempt = state.current_attempt
+    return attempt is not None and all(
+        outcome.status is ToolOutcomeStatus.SUCCEEDED for outcome in attempt.tool_outcomes
+    )
+
+def _development_review_precondition_failure(state: TaskState) -> str | None:
+    if state.status is not TaskStatus.EXECUTING:
+        return "adversarial development review requires an executing TaskState"
+    attempt = state.current_attempt
+    if attempt is None:
+        return "adversarial development review requires an in-progress attempt"
+    if not attempt.changed_resources or not attempt.diff_evidence_ids:
+        return "adversarial development review requires current cheap diff evidence"
+    if _has_unresolved_unknown_mutation(state):
+        return "adversarial development review cannot run with unresolved unknown mutation"
+    if not attempt.tool_outcomes:
+        return "adversarial development review requires current cheap operation evidence"
+    for outcome in attempt.tool_outcomes:
+        if outcome.capability.value in _EXPENSIVE_CAPABILITIES:
+            return (
+                "adversarial development review must run before load, Designer, database, "
+                "Enterprise, or browser verification"
+            )
+        if outcome.status is not ToolOutcomeStatus.SUCCEEDED:
+            return "adversarial development review requires all current cheap operations to pass"
+    return None
+
+
+def _review_candidate_stale_reason(
+    state: TaskState,
+    plan: Plan,
+    report: VerificationReport,
+    workspace: Workspace,
+    candidate: FinalReviewCandidate,
+    observed_snapshot: WorkspaceSnapshot | None,
+    *,
+    mutation_target: str,
+) -> str | None:
+    refreshed: FinalReviewCandidate | None = None
+    try:
+        if observed_snapshot is not None and isinstance(workspace, _ObservedReviewWorkspace):
+            still_current = workspace.quick_snapshot_matches(observed_snapshot)
+            if still_current is True:
+                return None
+            if still_current is False:
+                return (
+                    "adversarial review candidate changed while review was running; "
+                    "the stale decision cannot authorize expensive verification"
+                )
+        refreshed = build_final_review_candidate(
+            state,
+            plan,
+            report,
+            workspace,
+            mutation_target=mutation_target,
+        )
+    except (FinalReviewError, WorkspaceError, ValueError) as exc:
+        return f"adversarial review candidate changed while review was running: {str(exc)[:1000]}"
+    if refreshed.fingerprint != candidate.fingerprint:
+        return (
+            "adversarial review candidate changed while review was running; "
+            "the stale decision cannot authorize expensive verification"
+        )
+    return None
+
+
+def _candidate_binding(
+    state: TaskState,
+    plan: Plan,
+    workspace: Workspace,
+    *,
+    mutation_target: str,
+) -> str:
+    baseline = workspace.create_task_baseline()
+    task_diff = workspace.diff(baseline, max_patch_chars=_MAX_WORKSPACE_PATCH_CHARS)
+    if not task_diff.stats:
+        raise FinalReviewError("reviewed candidate has no cumulative task diff")
+    resources: list[dict[str, object]] = []
+    for stat in task_diff.stats:
+        path = stat.path.value
+        try:
+            raw = workspace.read_bytes(WorkspacePath(path))
+        except (WorkspaceError, ValueError):
+            current_sha256: str | None = None
+            current_size = 0
+        else:
+            current_sha256 = hashlib.sha256(raw).hexdigest()
+            current_size = len(raw)
+        resources.append(
+            {
+                "path": path,
+                "kind": stat.kind.value,
+                "before_size": stat.before_size,
+                "after_size": stat.after_size,
+                "current_sha256": current_sha256,
+                "current_size": current_size,
+            }
+        )
+    payload = {
+        "schema_version": 1,
+        "task_id": state.task_id,
+        "goal": state.goal,
+        "mutation_target": mutation_target,
+        "plan_id": plan.plan_id,
+        "plan_revision": plan.revision,
+        "plan_sha256": hashlib.sha256(repr(plan).encode("utf-8")).hexdigest(),
+        "baseline": baseline.snapshot_id.value,
+        "patch_sha256": hashlib.sha256(task_diff.patch.encode("utf-8")).hexdigest(),
+        "patch_truncated": task_diff.truncated,
+        "resources": resources,
+    }
+    canonical = json.dumps(
+        payload,
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+    )
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def _record_review_binding(
+    state: TaskState,
+    *,
+    binding: str,
+    plan: Plan,
+    decision_evidence_id: str,
+    review_fingerprint: str,
+    now: str,
+) -> TaskState:
+    summary = json.dumps(
+        {
+            "candidate_fingerprint": binding,
+            "decision_evidence_id": decision_evidence_id,
+            "plan_id": plan.plan_id,
+            "plan_revision": plan.revision,
+            "review_fingerprint": review_fingerprint,
+        },
+        sort_keys=True,
+        separators=(",", ":"),
+    )
+    return _add_review_evidence(
+        state,
+        EvidenceRef(
+            evidence_id=(
+                f"development-review-binding:{binding[:16]}:"
+                f"{hashlib.sha256(decision_evidence_id.encode()).hexdigest()[:8]}"
+            ),
+            kind=EvidenceKind.IMPLEMENTATION,
+            source=_REVIEW_BINDING_SOURCE,
+            recorded_at=now,
+            summary=summary,
+            artifact_ref=f"development-review:sha256:{binding}",
+        ),
+        now=now,
+    )
+
+
+def _matching_review_binding(
+    state: TaskState,
+    plan: Plan,
+    *,
+    candidate_binding: str,
+    decision_evidence_id: str,
+) -> EvidenceRef | None:
+    for item in reversed(state.evidence):
+        if item.source != _REVIEW_BINDING_SOURCE:
+            continue
+        try:
+            payload = json.loads(item.summary)
+        except (TypeError, json.JSONDecodeError):
+            continue
+        if (
+            payload.get("candidate_fingerprint") == candidate_binding
+            and payload.get("decision_evidence_id") == decision_evidence_id
+            and payload.get("plan_id") == plan.plan_id
+            and payload.get("plan_revision") == plan.revision
+        ):
+            return item
+    return None
 
 def _prepare_final_review_candidate(
     state: TaskState,
@@ -790,6 +1269,19 @@ def final_review_report_payload(
     decisions = [item for item in state.evidence if item.source == _REVIEW_DECISION_SOURCE]
     findings = [item for item in state.evidence if item.source == _REVIEW_FINDING_SOURCE]
     context_blocks = [item for item in state.evidence if item.source == _REVIEW_CONTEXT_SOURCE]
+    expensive_invocations = [
+        item for item in state.evidence if item.source == _EXPENSIVE_INVOCATION_SOURCE
+    ]
+    authoritative_invocations = [
+        item for item in state.evidence if item.source == _AUTHORITATIVE_INVOCATION_SOURCE
+    ]
+    review_finding_rounds = sum(item.evidence_id.endswith(":findings") for item in decisions)
+    verification_repairs = sum(
+        item.status is AttemptStatus.FAILED
+        and bool(item.failure_diagnosis)
+        and "final_review=" not in (item.failure_diagnosis or "")
+        for item in state.attempts
+    )
     verdict = "not_run"
     if decisions:
         verdict = decisions[-1].evidence_id.rsplit(":", 1)[-1]
@@ -812,6 +1304,12 @@ def final_review_report_payload(
             else None
         ),
         "finding_count": len(findings),
+        "development_iterations": len(state.attempts),
+        "findings_caught_before_expensive_verification": len(findings),
+        "expensive_verification_invocations": len(expensive_invocations),
+        "authoritative_acceptance_invocations": len(authoritative_invocations),
+        "expensive_verification_avoided_by_review": review_finding_rounds,
+        "verification_failures_requiring_repair": verification_repairs,
         "finding_summaries_truncated": len(findings) > 16,
         "omitted_finding_summaries": max(0, len(findings) - 16),
         "findings": [
@@ -1003,6 +1501,8 @@ def _mark_attempt_review_failure(
     diagnostic: str,
     now: str,
 ) -> TaskState:
+    if not state.attempts:
+        return state
     latest = state.attempts[-1]
     marker = f"failure_signature={signature}; final_review={diagnostic[:1200]}"
     diagnosis = latest.failure_diagnosis

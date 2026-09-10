@@ -16,6 +16,7 @@ from tools.onec import (
 )
 from tools.workspace import Workspace
 
+from ._executor_ops import BeforeLoadReview
 from ._executor_types import ExecutionDecision, SourceEdit
 from ._orchestrator_budget import (
     RepairBudget,
@@ -101,6 +102,15 @@ class RepairOrchestrator(_RepairStopMixin):
         self._max_loop_seconds = max_loop_seconds
         self._disposable_fixture_reconciler = disposable_fixture_reconciler
         self._source_search_invalidator = source_search_invalidator
+
+    def bind_before_load_review(self, review: BeforeLoadReview) -> None:
+        """Bind one shared exact-candidate gate to every expensive executor path."""
+
+        self._executor._before_load_review = review
+        if self._metadata_executor is not None:
+            self._metadata_executor._delegate._before_load_review = review
+        if self._form_executor is not None:
+            self._form_executor._before_load_review = review
 
     async def run(
         self,

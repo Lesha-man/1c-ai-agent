@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 from dataclasses import dataclass
+from typing import Protocol
 
 from tools.onec import (
     CapabilityName,
@@ -18,6 +19,7 @@ from ._executor_record import (
     finish_failure,
     finish_tool_failure,
     load_failure_can_restore_source,
+    record_diff_evidence,
     record_operation,
     record_source_mutation_evidence,
 )
@@ -25,6 +27,7 @@ from ._executor_types import ExecutionResult, SourceEdit, SourceMutation
 from ._executor_validate import result_scope_safety, unexpected_diff_paths
 from ._executor_workspace import diff as workspace_diff
 from ._executor_workspace import read_bytes as workspace_read_bytes
+from ._planner_types import Plan
 from .mutation import (
     DatabaseUpdateRequirement,
     MutationClass,
@@ -38,6 +41,30 @@ from .state import BlockerKind, TaskState
 class WriteSuccess:
     state: TaskState
     mutation: SourceMutation
+
+
+@dataclass(frozen=True, slots=True)
+class BeforeLoadReviewResult:
+    """Result of the exact-candidate review that must precede expensive 1C work."""
+
+    state: TaskState
+    passed: bool
+    blocked: bool
+    reason: str
+    failure_signature: str
+
+
+class BeforeLoadReview(Protocol):
+    async def __call__(
+        self,
+        state: TaskState,
+        plan: Plan,
+        *,
+        now: str,
+        controls: OperationControls,
+    ) -> BeforeLoadReviewResult: ...
+
+
 
 
 async def execute_write(
@@ -211,6 +238,7 @@ async def execute_load(
     workspace: Workspace,
     state: TaskState,
     *,
+    plan: Plan,
     paths: tuple[SourcePath, ...],
     scope: OperationScope,
     attempt_id: str,
@@ -220,7 +248,48 @@ async def execute_load(
     task_baseline: WorkspaceSnapshot,
     attempt_snapshot: WorkspaceSnapshot,
     mutations: tuple[SourceMutation, ...],
+    before_load_review: BeforeLoadReview | None = None,
 ) -> TaskState | ExecutionResult:
+    if before_load_review is not None:
+        try:
+            review_diff = await workspace_diff(
+                workspace,
+                attempt_snapshot,
+                max_patch_chars=MAX_DIFF_PATCH_CHARS,
+            )
+        except WorkspaceError as exc:
+            return await finish_failure(
+                workspace,
+                state,
+                attempt_id=attempt_id,
+                now=now,
+                reason=f"pre-verification workspace diff failed: {exc}",
+                task_baseline=task_baseline,
+                attempt_snapshot=attempt_snapshot,
+                mutations=mutations,
+                rollback=False,
+                blocked=True,
+            )
+        state = record_diff_evidence(state, attempt_id=attempt_id, diff=review_diff, now=now)
+        reviewed = await before_load_review(state, plan, now=now, controls=controls)
+        state = reviewed.state
+        if not reviewed.passed:
+            reason = (
+                f"failure_signature={reviewed.failure_signature}; "
+                f"final_review={reviewed.reason}"
+            )
+            return await finish_failure(
+                workspace,
+                state,
+                attempt_id=attempt_id,
+                now=now,
+                reason=reason,
+                task_baseline=task_baseline,
+                attempt_snapshot=attempt_snapshot,
+                mutations=mutations,
+                rollback=False,
+                blocked=reviewed.blocked,
+            )
     result = await tools.load_changes(paths, scope, controls)
     state, evidence_ids = record_operation(
         state,
