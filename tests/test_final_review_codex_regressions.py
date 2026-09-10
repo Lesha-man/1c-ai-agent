@@ -13,13 +13,14 @@ from agent.change_policy import MutationTarget
 from agent.executor import CodeExecutor, ExecutionDecision
 from agent.final_review_runtime import (
     FinalReviewAcceptanceVerifier,
-    FinalReviewGate,
     FinalReviewer,
+    FinalReviewGate,
     _candidate_binding,
     build_final_review_candidate,
     final_review_report_payload,
 )
 from agent.metadata_executor import MetadataExecutor
+from agent.planner import Plan
 from agent.retry import build_corrective_context
 from agent.state import TaskState
 from agent.verifier import AcceptanceVerifier, VerificationReport, execution_failure_report
@@ -35,13 +36,18 @@ from tests.executor_test_support import (
     _state_and_plan,
 )
 from tests.test_metadata_executor import (
+    OTHER_WS,
     PROVENANCE,
     SOURCE_WS,
     TARGET,
     FakeMetadataTools,
     FakePlatformTools,
     MetadataWorkspace,
+)
+from tests.test_metadata_executor import (
     _request as metadata_request,
+)
+from tests.test_metadata_executor import (
     _state_and_plan as metadata_state_and_plan,
 )
 from tools.metadata import (
@@ -125,7 +131,7 @@ async def test_blocked_preload_review_rolls_back_candidate() -> None:
 
     async def blocked_review(
         reviewed_state: TaskState,
-        reviewed_plan: object,
+        reviewed_plan: Plan,
         *,
         now: str,
         controls: OperationControls,
@@ -364,8 +370,13 @@ class _CanonicalMetadataTools(FakeMetadataTools):
         )
 
 
-@pytest.mark.asyncio
-async def test_metadata_canonical_redump_retains_review_authorization() -> None:
+async def _canonical_metadata_execution() -> tuple[
+    MetadataWorkspace,
+    _CanonicalizingPlatform,
+    Plan,
+    FinalReviewGate,
+    TaskState,
+]:
     workspace = MetadataWorkspace()
     metadata = _CanonicalMetadataTools(workspace)
     platform = _CanonicalizingPlatform(workspace)
@@ -375,7 +386,6 @@ async def test_metadata_canonical_redump_retains_review_authorization() -> None:
         FinalReviewer(_ReviewModel("pass")),
         mutation_target="base_configuration",
     )
-
     execution = await MetadataExecutor(
         cast(MetadataTools, metadata),
         cast(OneCTools, platform),
@@ -388,12 +398,34 @@ async def test_metadata_canonical_redump_retains_review_authorization() -> None:
         attempt_id="metadata-canonical-1",
         now=NOW,
     )
-
     assert execution.decision is ExecutionDecision.SUCCEEDED
     assert workspace.read_bytes(SOURCE_WS) == _CANONICAL_XML
+    return workspace, platform, plan, gate, execution.state
+
+
+@pytest.mark.asyncio
+async def test_metadata_canonical_redump_retains_review_authorization() -> None:
+    workspace, platform, plan, gate, state = await _canonical_metadata_execution()
+
     report = await FinalReviewAcceptanceVerifier(
         AcceptanceVerifier(cast(OneCTools, platform)),
         gate,
-    ).verify(execution.state, plan, now=NOW)
+    ).verify(state, plan, now=NOW)
 
+    assert workspace.read_bytes(SOURCE_WS) == _CANONICAL_XML
     assert report.completed
+
+
+@pytest.mark.asyncio
+async def test_metadata_transition_rejects_unattested_workspace_drift() -> None:
+    workspace, platform, plan, gate, state = await _canonical_metadata_execution()
+    workspace.write_bytes(OTHER_WS, b"<Catalog />\n")
+
+    report = await FinalReviewAcceptanceVerifier(
+        AcceptanceVerifier(cast(OneCTools, platform)),
+        gate,
+    ).verify(state, plan, now=NOW)
+
+    assert not report.completed
+    assert report.results[0].outcome.value == "blocked"
+    assert "exact-candidate review PASS" in report.results[0].diagnostic
