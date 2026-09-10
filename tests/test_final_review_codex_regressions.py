@@ -130,15 +130,15 @@ async def test_blocked_preload_review_rolls_back_candidate() -> None:
     state, plan = _state_and_plan()
 
     async def blocked_review(
-        reviewed_state: TaskState,
-        reviewed_plan: Plan,
+        state: TaskState,
+        plan: Plan,
         *,
         now: str,
         controls: OperationControls,
     ) -> BeforeLoadReviewResult:
-        del reviewed_plan, now, controls
+        del plan, now, controls
         return BeforeLoadReviewResult(
-            reviewed_state,
+            state,
             False,
             True,
             "review infrastructure blocked",
