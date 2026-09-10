@@ -989,7 +989,7 @@ def _trusted_metadata_representation_transition(
         plan,
         decision_evidence_id=decision_evidence_id,
     )
-    attempt = state.current_attempt
+    attempt = state.attempts[-1] if state.attempts else None
     if review_binding is None or attempt is None or attempt.status is not AttemptStatus.SUCCEEDED:
         return False
     if not attempt.tool_outcomes or any(
@@ -1029,6 +1029,7 @@ def _trusted_metadata_representation_transition(
 
     final_source: tuple[int, EvidenceRef] | None = None
     attestation: tuple[int, EvidenceRef] | None = None
+    final_snapshot: tuple[int, EvidenceRef] | None = None
     for index, item in enumerate(state.evidence):
         if item.attempt_id != attempt.attempt_id:
             continue
@@ -1040,28 +1041,38 @@ def _trusted_metadata_representation_transition(
             final_source = (index, item)
         elif item.source == "MetadataTools.attest_attribute":
             attestation = (index, item)
-    if final_source is None or attestation is None:
+        elif item.source == "workspace.metadata-final-snapshot":
+            final_snapshot = (index, item)
+    if final_source is None or attestation is None or final_snapshot is None:
         return False
     final_index, final_evidence = final_source
     attestation_index, attestation_evidence = attestation
-    if min(final_index, attestation_index) <= binding_index:
+    snapshot_index, snapshot_evidence = final_snapshot
+    if min(final_index, attestation_index, snapshot_index) <= binding_index:
         return False
 
     source_fields = _summary_fields(final_evidence.summary)
     attestation_fields = _summary_fields(attestation_evidence.summary)
+    snapshot_fields = _summary_fields(snapshot_evidence.summary)
     final_sha = source_fields.get("after_sha256")
+    final_snapshot_sha = snapshot_fields.get("snapshot_sha256")
     if (
         source_fields.get("path") != expected_root
         or not final_sha
         or attestation_fields.get("source") != expected_root
         or attestation_fields.get("source_sha256") != final_sha
         or not attestation_fields.get("tool_attestation")
+        or snapshot_fields.get("source") != expected_root
+        or snapshot_fields.get("source_sha256") != final_sha
+        or not final_snapshot_sha
     ):
         return False
 
     try:
         current_snapshot = workspace.create_attempt_snapshot()
     except (WorkspaceError, ValueError):
+        return False
+    if current_snapshot.snapshot_id.value != final_snapshot_sha:
         return False
     expected_snapshot_path = expected_root
     if current_snapshot.workspace_id.startswith(_SCOPED_WORKSPACE_PREFIX):
