@@ -576,12 +576,47 @@ def build_corrective_context(
         for item in state.evidence
         if "mutation" in item.source.casefold()
     ][-4:]
+    failed_evidence_ids = {
+        evidence_id
+        for item in report.results
+        if item.outcome is not VerificationOutcome.PASSED
+        for evidence_id in item.evidence_ids
+    }
+    latest_review_decision = next(
+        (
+            item
+            for item in reversed(state.evidence)
+            if item.source == "agent.final-review.decision"
+        ),
+        None,
+    )
+    if latest_review_decision is not None and latest_review_decision.evidence_id.endswith(
+        ":findings"
+    ):
+        prefix = f"{latest_review_decision.evidence_id}:finding:"
+        failed_evidence_ids.update(
+            item.evidence_id
+            for item in state.evidence
+            if item.source == "agent.final-review.finding"
+            and item.evidence_id.startswith(prefix)
+        )
+    failure_evidence = [
+        {
+            "evidence_id": item.evidence_id,
+            "source": item.source,
+            "summary": item.summary[:_MAX_DIAG],
+            "artifact_ref": item.artifact_ref,
+        }
+        for item in state.evidence
+        if item.evidence_id in failed_evidence_ids
+    ][-12:]
     payload: dict[str, Any] = {
         "task_id": state.task_id,
         "plan_id": plan.plan_id,
         "plan_revision": plan.revision,
         "failure_signature": report.failure_signature,
         "failed_criteria": failed,
+        "failure_evidence": failure_evidence,
         "attempts": attempts,
         "source_context": sources,
         "mutation": mutation,
@@ -594,11 +629,13 @@ def build_corrective_context(
     content = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
     if len(content) > _MAX_CONTEXT:
         payload["attempts"] = attempts[-2:]
+        payload["failure_evidence"] = failure_evidence[-8:]
         payload["selected_skill_provenance"] = skills[-2:]
         payload["mutation_classification"] = mutation_classification[-2:]
         content = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
     if len(content) > _MAX_CONTEXT:
         payload["attempts"] = attempts[-1:]
+        payload["failure_evidence"] = failure_evidence[-4:]
         payload["current_diff_evidence"] = diff_evidence[-1:]
         payload["selected_skill_provenance"] = []
         payload["mutation_classification"] = []
