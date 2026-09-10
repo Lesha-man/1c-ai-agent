@@ -36,7 +36,14 @@ from tools.model import (
     RawModelResponse,
     normalize_response,
 )
-from tools.onec import OneCTools, OperationControls, OperationResult, OperationScope, ResourceRef, SourcePath
+from tools.onec import (
+    OneCTools,
+    OperationControls,
+    OperationResult,
+    OperationScope,
+    ResourceRef,
+    SourcePath,
+)
 from tools.workspace import Workspace, WorkspacePath
 
 ROOT = Path(__file__).resolve().parents[2]
