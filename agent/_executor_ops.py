@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import hashlib
 from dataclasses import dataclass
 from typing import Protocol
@@ -274,7 +275,24 @@ async def execute_load(
             diff=review_diff,
             now=now,
         )
-        reviewed = await before_load_review(state, plan, now=now, controls=controls)
+        try:
+            reviewed = await before_load_review(state, plan, now=now, controls=controls)
+        except asyncio.CancelledError:
+            return await finish_failure(
+                workspace,
+                state,
+                attempt_id=attempt_id,
+                now=now,
+                reason=(
+                    "pre-load adversarial review cancelled before load_changes; "
+                    "no 1C mutation was started by the executor"
+                ),
+                task_baseline=task_baseline,
+                attempt_snapshot=attempt_snapshot,
+                mutations=mutations,
+                rollback=True,
+                cancelled=True,
+            )
         state = reviewed.state
         if not reviewed.passed:
             review_diagnostic = (
