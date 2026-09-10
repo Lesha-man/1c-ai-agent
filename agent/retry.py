@@ -583,11 +583,7 @@ def build_corrective_context(
         for evidence_id in item.evidence_ids
     }
     latest_review_decision = next(
-        (
-            item
-            for item in reversed(state.evidence)
-            if item.source == "agent.final-review.decision"
-        ),
+        (item for item in reversed(state.evidence) if item.source == "agent.final-review.decision"),
         None,
     )
     if latest_review_decision is not None and latest_review_decision.evidence_id.endswith(
@@ -597,8 +593,7 @@ def build_corrective_context(
         failed_evidence_ids.update(
             item.evidence_id
             for item in state.evidence
-            if item.source == "agent.final-review.finding"
-            and item.evidence_id.startswith(prefix)
+            if item.source == "agent.final-review.finding" and item.evidence_id.startswith(prefix)
         )
     failure_evidence = [
         {
