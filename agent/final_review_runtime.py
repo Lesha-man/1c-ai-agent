@@ -12,6 +12,7 @@ from tools.model import ModelControls, ModelGateway
 from tools.onec import DEFAULT_CONTROLS, CapabilityName, OperationControls
 from tools.workspace import (
     ChangeKind,
+    SnapshotFile,
     Workspace,
     WorkspaceDiff,
     WorkspaceError,
@@ -792,7 +793,7 @@ def _review_candidate_stale_reason(
 def _snapshot_file_for_diff_path(
     snapshot: WorkspaceSnapshot,
     path: str,
-) -> object | None:
+) -> SnapshotFile | None:
     by_path = {item.path.value: item for item in snapshot.files}
     direct = by_path.get(path)
     if direct is not None:
@@ -835,9 +836,7 @@ def _candidate_binding(
             current_sha256 = current_file.sha256
             current_size = current_file.size
             if current_size != stat.after_size:
-                raise FinalReviewError(
-                    f"candidate diff/current snapshot size mismatch for {path}"
-                )
+                raise FinalReviewError(f"candidate diff/current snapshot size mismatch for {path}")
         resources.append(
             {
                 "path": path,
@@ -962,7 +961,7 @@ def _summary_fields(summary: str) -> dict[str, str]:
 
 def _target_relative_path(value: str, mutation_target: str) -> str:
     prefix = f"{mutation_target}/"
-    return value[len(prefix) :] if value.startswith(prefix) else value
+    return value.removeprefix(prefix)
 
 
 def _is_target_metadata_path(value: str, expected_root: str, mutation_target: str) -> bool:
