@@ -543,6 +543,22 @@ class MetadataExecutor:
                 blocked=True,
                 blocker_evidence=verify_dump_evidence,
             )
+        try:
+            post_verify_dump_snapshot = await create_attempt_snapshot(self._workspace)
+        except WorkspaceError as exc:
+            return await finish_failure(
+                self._workspace,
+                working,
+                attempt_id=attempt_id,
+                now=now,
+                reason=f"post-verification dump snapshot failed: {exc}",
+                task_baseline=task_baseline,
+                attempt_snapshot=attempt_snapshot,
+                mutations=(mutation,),
+                rollback=False,
+                blocked=True,
+                blocker_evidence=verify_dump_evidence,
+            )
 
         attestation = await self._metadata_tools.attest_attribute(request, controls)
         working, attestation_evidence = _record_metadata_attestation(
@@ -571,6 +587,37 @@ class MetadataExecutor:
                 mutations=(mutation,),
                 rollback=False,
                 cancelled=cancelled,
+                blocked=True,
+                blocker_evidence=attestation_evidence,
+            )
+
+        try:
+            final_snapshot = await create_attempt_snapshot(self._workspace)
+        except WorkspaceError as exc:
+            return await finish_failure(
+                self._workspace,
+                working,
+                attempt_id=attempt_id,
+                now=now,
+                reason=f"post-attestation workspace snapshot failed: {exc}",
+                task_baseline=task_baseline,
+                attempt_snapshot=attempt_snapshot,
+                mutations=(mutation,),
+                rollback=False,
+                blocked=True,
+                blocker_evidence=attestation_evidence,
+            )
+        if final_snapshot.snapshot_id != post_verify_dump_snapshot.snapshot_id:
+            return await finish_failure(
+                self._workspace,
+                working,
+                attempt_id=attempt_id,
+                now=now,
+                reason="workspace changed while semantic metadata attestation was running",
+                task_baseline=task_baseline,
+                attempt_snapshot=attempt_snapshot,
+                mutations=(mutation,),
+                rollback=False,
                 blocked=True,
                 blocker_evidence=attestation_evidence,
             )
@@ -649,6 +696,22 @@ class MetadataExecutor:
             attempt_id=attempt_id,
             diff=final_diff,
             now=now,
+        )
+        working = working.add_evidence(
+            EvidenceRef(
+                evidence_id=f"{attempt_id}:7:final-snapshot",
+                kind=EvidenceKind.IMPLEMENTATION,
+                source="workspace.metadata-final-snapshot",
+                recorded_at=now,
+                summary=(
+                    f"snapshot_sha256={final_snapshot.snapshot_id.value}; "
+                    f"source={receipt.source_path.value}; source_sha256={final_sha}"
+                ),
+                artifact_ref=f"workspace-snapshot:sha256:{final_snapshot.snapshot_id.value}",
+                attempt_id=attempt_id,
+                operation_id=f"{attempt_id}:7:final-snapshot",
+            ),
+            updated_at=now,
         )
 
         current_attempt = working.current_attempt
