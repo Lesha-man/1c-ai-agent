@@ -286,8 +286,7 @@ async def execute_load(
                 )
             )
             reason = (
-                f"failure_signature={reviewed.failure_signature}; "
-                f"final_review={review_diagnostic}"
+                f"failure_signature={reviewed.failure_signature}; final_review={review_diagnostic}"
             )
             return await finish_failure(
                 workspace,

@@ -251,11 +251,7 @@ class FinalReviewGate:
         except (FinalReviewError, WorkspaceError, ValueError):
             current_binding = None
         latest_decision = next(
-            (
-                item
-                for item in reversed(state.evidence)
-                if item.source == _REVIEW_DECISION_SOURCE
-            ),
+            (item for item in reversed(state.evidence) if item.source == _REVIEW_DECISION_SOURCE),
             None,
         )
         if (
@@ -440,11 +436,7 @@ class FinalReviewGate:
         except (FinalReviewError, WorkspaceError, ValueError) as exc:
             return None, f"current adversarial-review binding is unavailable: {str(exc)[:1200]}"
         latest_decision = next(
-            (
-                item
-                for item in reversed(state.evidence)
-                if item.source == _REVIEW_DECISION_SOURCE
-            ),
+            (item for item in reversed(state.evidence) if item.source == _REVIEW_DECISION_SOURCE),
             None,
         )
         if latest_decision is None or not latest_decision.evidence_id.endswith(":pass"):
@@ -479,7 +471,7 @@ class FinalReviewGate:
         return state.add_evidence(
             EvidenceRef(
                 evidence_id=f"expensive-verification:{binding[:16]}:{count}",
-                kind=EvidenceKind.ACCEPTANCE,
+                kind=EvidenceKind.IMPLEMENTATION,
                 source=_EXPENSIVE_INVOCATION_SOURCE,
                 recorded_at=now,
                 summary=(
@@ -506,7 +498,7 @@ class FinalReviewGate:
         return state.add_evidence(
             EvidenceRef(
                 evidence_id=f"authoritative-verification:{binding[:16]}:{count}",
-                kind=EvidenceKind.ACCEPTANCE,
+                kind=EvidenceKind.IMPLEMENTATION,
                 source=_AUTHORITATIVE_INVOCATION_SOURCE,
                 recorded_at=now,
                 summary=f"candidate_fingerprint={binding}; invocation={count}",
@@ -1083,11 +1075,7 @@ def build_final_review_candidate(
             "final-review-verification",
             FinalReviewEvidenceKind.VERIFICATION,
             {
-                "stage": (
-                    "authoritative_verification"
-                    if report.results
-                    else "cheap_development_checks"
-                ),
+                "stage": "authoritative_verification" if report.results else "cheap_development_checks",
                 "results": [
                     {
                         "criterion_id": item.criterion_id,

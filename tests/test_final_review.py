@@ -106,9 +106,7 @@ def test_request_is_bound_to_current_fingerprint_and_contains_no_mutating_tools(
     payload = json.loads(state.content)
     assert payload["candidate_fingerprint"] == candidate.fingerprint
     assert payload["changed_resources"] == list(candidate.changed_resources)
-    assert any(
-        "adversarial correctness reviewer" in item.content for item in request.segments
-    )
+    assert any("adversarial correctness reviewer" in item.content for item in request.segments)
 
 
 def test_long_task_id_does_not_overflow_model_request_id() -> None:
