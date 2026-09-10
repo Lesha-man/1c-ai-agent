@@ -258,15 +258,11 @@ def _material_repair_problem(
     except (KeyError, TypeError, json.JSONDecodeError):
         return "final re-review attempt history is malformed"
     if not isinstance(attempts, list) or len(attempts) < 2:
-        return "final re-review requires a new attempt after the prior review finding"
+        return "final re-review requires a new material attempt after the prior review"
     previous = attempts[:-1]
     latest = attempts[-1]
     if not isinstance(latest, dict) or any(not isinstance(item, dict) for item in previous):
         return "final re-review attempt history is malformed"
-    if not any(
-        _FINDING_REPAIR_MARKER in str(item.get("failure_diagnosis") or "") for item in previous
-    ):
-        return "final re-review is allowed only after an actionable finding caused repair"
     if _FINDING_REPAIR_MARKER in str(latest.get("failure_diagnosis") or ""):
         return "final re-review cannot reuse the same attempt as the prior review finding"
     changed_resources = latest.get("changed_resources")

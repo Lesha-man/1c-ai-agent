@@ -274,7 +274,7 @@ async def test_re_review_is_blocked_without_new_material_repair_attempt() -> Non
     )
 
     assert invocation.result.decision is FinalReviewDecision.BLOCKED
-    assert "new attempt" in invocation.result.reason
+    assert "new material attempt" in invocation.result.reason
     assert model.calls == 0
 
 
@@ -307,3 +307,62 @@ async def test_re_review_is_allowed_after_new_material_repair_attempt() -> None:
 
     assert invocation.result.decision is FinalReviewDecision.PASS
     assert model.calls == 1
+
+
+@pytest.mark.asyncio
+async def test_re_review_is_allowed_after_authoritative_failure_material_repair() -> None:
+    workspace = FakeWorkspace()
+    tools = ReadOnlyTools(workspace)
+    model = PassModel()
+    reviewer = ReadOnlyFinalReviewer(model, cast(OneCTools, tools))
+
+    invocation = await reviewer.review(
+        _candidate(
+            [
+                {
+                    "changed_resources": [PATH.value],
+                    "failure_diagnosis": (
+                        "failure_signature=abc; criterion-designer=failed:configuration_check failed"
+                    ),
+                },
+                {
+                    "changed_resources": [PATH.value],
+                    "failure_diagnosis": None,
+                },
+            ]
+        ),
+        round_number=2,
+        controls=DEFAULT_MODEL_CONTROLS,
+    )
+
+    assert invocation.result.decision is FinalReviewDecision.PASS
+    assert model.calls == 1
+
+
+@pytest.mark.asyncio
+async def test_re_review_is_blocked_for_new_attempt_without_material_change() -> None:
+    workspace = FakeWorkspace()
+    tools = ReadOnlyTools(workspace)
+    model = PassModel()
+    reviewer = ReadOnlyFinalReviewer(model, cast(OneCTools, tools))
+
+    invocation = await reviewer.review(
+        _candidate(
+            [
+                {
+                    "changed_resources": [PATH.value],
+                    "failure_diagnosis": "failure_signature=abc; criterion-designer=failed",
+                },
+                {
+                    "changed_resources": [],
+                    "failure_diagnosis": None,
+                },
+            ]
+        ),
+        round_number=2,
+        controls=DEFAULT_MODEL_CONTROLS,
+    )
+
+    assert invocation.result.decision is FinalReviewDecision.BLOCKED
+    assert "material repair" in invocation.result.reason
+    assert model.calls == 0
