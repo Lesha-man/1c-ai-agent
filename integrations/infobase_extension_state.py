@@ -178,16 +178,14 @@ class ProductInfobaseIntake:
                     verifier.cleanup()
                 except (InfobaseIntakeError, OSError) as cleanup_exc:
                     exc.add_note(
-                        "stability capture cleanup also failed: "
-                        f"{type(cleanup_exc).__name__}"
+                        f"stability capture cleanup also failed: {type(cleanup_exc).__name__}"
                     )
             if self.settings.capture_root.exists():
                 try:
                     self._primary.cleanup()
                 except (InfobaseIntakeError, OSError) as cleanup_exc:
                     exc.add_note(
-                        "primary capture cleanup also failed: "
-                        f"{type(cleanup_exc).__name__}"
+                        f"primary capture cleanup also failed: {type(cleanup_exc).__name__}"
                     )
             raise
 

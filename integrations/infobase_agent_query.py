@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import json
-import os
 import shutil
 import socket
 import subprocess
@@ -91,8 +90,8 @@ def _designer_arguments(
 
 def _exec(client: Any, command: str) -> str:
     _stdin, stdout, stderr = client.exec_command(command, timeout=_COMMAND_TIMEOUT_SECONDS)
-    raw_out = stdout.read().decode("utf-8", errors="replace")
-    raw_err = stderr.read().decode("utf-8", errors="replace")
+    raw_out = cast(bytes, stdout.read()).decode("utf-8", errors="replace")
+    raw_err = cast(bytes, stderr.read()).decode("utf-8", errors="replace")
     status = stdout.channel.recv_exit_status()
     if status != 0 or raw_err.strip():
         raise AgentQueryError("Designer agent command failed")
@@ -264,15 +263,10 @@ def query(
         client = _connect(payload, port, host_key, process)
         _exec(client, "options set --show-prompt=no --output-format=json")
         _require_success(_exec(client, "common connect-ib"))
-        try:
-            result = _extension_info(
-                _exec(client, "config extensions properties get --all-extensions")
-            )
-        finally:
-            try:
-                _exec(client, "common disconnect-ib")
-            except Exception:
-                pass
+        result = _extension_info(
+            _exec(client, "config extensions properties get --all-extensions")
+        )
+        _require_success(_exec(client, "common disconnect-ib"))
         return result
     finally:
         if client is not None:
@@ -292,7 +286,13 @@ def main(argv: list[str]) -> int:
         return 2
     try:
         result = query(Path(argv[1]), Path(argv[2]), Path(argv[3]))
-    except Exception:
+    except (
+        AgentQueryError,
+        OSError,
+        ValueError,
+        subprocess.SubprocessError,
+        paramiko.SSHException,
+    ):
         return 1
     sys.stdout.write(json.dumps(result, ensure_ascii=False, sort_keys=True, separators=(",", ":")))
     return 0
