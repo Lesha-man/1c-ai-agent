@@ -285,13 +285,8 @@ def _read_runtime_input(capture: PreparedInfobaseCapture) -> PreparedInfobaseRun
         )
     if not isinstance(platform_build, str) or _PLATFORM_BUILD.fullmatch(platform_build) is None:
         raise InfobaseRuntimeInputError("selected-infobase runtime platform build is invalid")
-    if (
-        not isinstance(baseline_fingerprint, str)
-        or _SHA256.fullmatch(baseline_fingerprint) is None
-    ):
-        raise InfobaseRuntimeInputError(
-            "selected-infobase runtime baseline fingerprint is invalid"
-        )
+    if not isinstance(baseline_fingerprint, str) or _SHA256.fullmatch(baseline_fingerprint) is None:
+        raise InfobaseRuntimeInputError("selected-infobase runtime baseline fingerprint is invalid")
     try:
         return PreparedInfobaseRuntimeInput(
             capture,
