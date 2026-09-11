@@ -1,0 +1,298 @@
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+from typing import Any, cast
+
+import paramiko  # type: ignore[import-untyped]
+
+_SCHEMA_VERSION = 1
+_HOST = "127.0.0.1"
+_STARTUP_TIMEOUT_SECONDS = 15.0
+_COMMAND_TIMEOUT_SECONDS = 30.0
+
+
+class AgentQueryError(RuntimeError):
+    pass
+
+
+def _read_secret(path: Path) -> dict[str, object]:
+    try:
+        raw: object = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+        raise AgentQueryError("agent input is unavailable") from exc
+    finally:
+        try:
+            path.unlink(missing_ok=True)
+        except OSError:
+            pass
+    if not isinstance(raw, dict) or any(not isinstance(key, str) for key in raw):
+        raise AgentQueryError("agent input schema is invalid")
+    payload = cast(dict[str, object], raw)
+    if payload.get("schema_version") != _SCHEMA_VERSION:
+        raise AgentQueryError("agent input schema is invalid")
+    return payload
+
+
+def _require_text(payload: dict[str, object], name: str, *, allow_empty: bool = False) -> str:
+    value = payload.get(name)
+    if not isinstance(value, str) or (not allow_empty and not value):
+        raise AgentQueryError("agent input schema is invalid")
+    if "\x00" in value or "\r" in value or "\n" in value:
+        raise AgentQueryError("agent input contains an unsafe string")
+    return value
+
+
+def _pick_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+        probe.bind((_HOST, 0))
+        return int(probe.getsockname()[1])
+
+
+def _designer_arguments(
+    payload: dict[str, object],
+    port: int,
+    host_key: Path,
+    base_dir: Path,
+) -> list[str]:
+    transport = _require_text(payload, "transport")
+    endpoint = _require_text(payload, "endpoint")
+    username = _require_text(payload, "username", allow_empty=True)
+    password = _require_text(payload, "password", allow_empty=True)
+    if password and not username:
+        raise AgentQueryError("agent input credentials are invalid")
+    if transport == "file":
+        connection = ["/F", endpoint]
+    elif transport == "client_server":
+        connection = ["/S", endpoint]
+    else:
+        raise AgentQueryError("agent input transport is invalid")
+    del username, password
+    return [
+        "DESIGNER",
+        *connection,
+        "/AgentMode",
+        "/AgentPort",
+        str(port),
+        "/AgentListenAddress",
+        _HOST,
+        "/AgentSSHHostKey",
+        str(host_key),
+        "/AgentBaseDir",
+        str(base_dir),
+    ]
+
+
+def _exec(client: Any, command: str) -> str:
+    _stdin, stdout, stderr = client.exec_command(command, timeout=_COMMAND_TIMEOUT_SECONDS)
+    raw_out = stdout.read().decode("utf-8", errors="replace")
+    raw_err = stderr.read().decode("utf-8", errors="replace")
+    status = stdout.channel.recv_exit_status()
+    if status != 0 or raw_err.strip():
+        raise AgentQueryError("Designer agent command failed")
+    return raw_out.strip()
+
+
+def _messages(raw: str) -> list[dict[str, object]]:
+    try:
+        payload: object = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        raise AgentQueryError("Designer agent returned invalid JSON") from exc
+    if not isinstance(payload, list):
+        raise AgentQueryError("Designer agent JSON response is invalid")
+    messages: list[dict[str, object]] = []
+    for item in payload:
+        if not isinstance(item, dict) or any(not isinstance(key, str) for key in item):
+            raise AgentQueryError("Designer agent JSON message is invalid")
+        messages.append(cast(dict[str, object], item))
+    return messages
+
+
+def _require_success(raw: str) -> list[dict[str, object]]:
+    messages = _messages(raw)
+    if any(item.get("type") in {"error", "canceled"} for item in messages):
+        raise AgentQueryError("Designer agent operation failed")
+    if not any(item.get("type") == "success" for item in messages):
+        raise AgentQueryError("Designer agent operation did not confirm success")
+    return messages
+
+
+def _normal_key(value: str) -> str:
+    return "".join(character for character in value.casefold() if character.isalnum())
+
+
+def _body_map(body: object) -> dict[str, object]:
+    if not isinstance(body, dict) or any(not isinstance(key, str) for key in body):
+        raise AgentQueryError("Designer agent extension-info body is invalid")
+    return {_normal_key(str(key)): value for key, value in body.items()}
+
+
+def _field(body: dict[str, object], *names: str) -> object | None:
+    for name in names:
+        key = _normal_key(name)
+        if key in body:
+            return body[key]
+    return None
+
+
+def _bool_value(value: object, label: str) -> bool:
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        normalized = value.strip().casefold()
+        if normalized in {"yes", "true", "1"}:
+            return True
+        if normalized in {"no", "false", "0"}:
+            return False
+    raise AgentQueryError(f"Designer agent {label} value is unsupported")
+
+
+def _optional_text(value: object, label: str) -> str | None:
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise AgentQueryError(f"Designer agent {label} value is unsupported")
+    stripped = value.strip()
+    return stripped or None
+
+
+def _extension_info(raw: str) -> dict[str, object]:
+    messages = _require_success(raw)
+    extensions: list[dict[str, object]] = []
+    for item in messages:
+        if item.get("type") != "extension-info":
+            continue
+        body = _body_map(item.get("body"))
+        name = _field(body, "name", "extension", "extension-name")
+        active = _field(body, "active")
+        safe_mode = _field(body, "safe-mode", "safe_mode")
+        scope = _field(body, "scope")
+        security_profile = _field(
+            body,
+            "security-profile-name",
+            "security_profile_name",
+            "security-profile",
+        )
+        unsafe_action = _field(
+            body,
+            "unsafe-action-protection",
+            "unsafe_action_protection",
+        )
+        if not isinstance(name, str) or not name.strip():
+            raise AgentQueryError("Designer agent extension name is invalid")
+        if not isinstance(scope, str) or not scope.strip():
+            raise AgentQueryError("Designer agent extension scope is invalid")
+        extensions.append(
+            {
+                "name": name.strip(),
+                "active": _bool_value(active, "active"),
+                "safe_mode_kind": "boolean",
+                "safe_mode": _bool_value(safe_mode, "safe-mode"),
+                "safe_mode_profile": _optional_text(security_profile, "security profile"),
+                "unsafe_action_protection": _bool_value(unsafe_action, "unsafe-action"),
+                "scope": scope.strip(),
+            }
+        )
+    return {"schema_version": _SCHEMA_VERSION, "extensions": extensions}
+
+
+def _connect(
+    payload: dict[str, object],
+    port: int,
+    host_key: Any,
+    process: subprocess.Popen[bytes],
+) -> Any:
+    username = _require_text(payload, "username", allow_empty=True)
+    password = _require_text(payload, "password", allow_empty=True)
+    client = paramiko.SSHClient()
+    client.set_missing_host_key_policy(paramiko.RejectPolicy())
+    client.get_host_keys().add(f"[{_HOST}]:{port}", host_key.get_name(), host_key)
+    deadline = time.monotonic() + _STARTUP_TIMEOUT_SECONDS
+    last_error: Exception | None = None
+    while time.monotonic() < deadline:
+        if process.poll() is not None:
+            raise AgentQueryError("Designer agent exited before SSH became ready")
+        try:
+            client.connect(
+                hostname=_HOST,
+                port=port,
+                username=username,
+                password=password,
+                allow_agent=False,
+                look_for_keys=False,
+                timeout=1.0,
+                banner_timeout=2.0,
+                auth_timeout=2.0,
+            )
+            return client
+        except (OSError, paramiko.SSHException) as exc:
+            last_error = exc
+            time.sleep(0.1)
+    raise AgentQueryError("Designer agent SSH did not become ready") from last_error
+
+
+def query(onec_executable: Path, secret_path: Path) -> dict[str, object]:
+    payload = _read_secret(secret_path)
+    run_root = Path(tempfile.mkdtemp(prefix=".onec-ai-agent-mode-"))
+    process: subprocess.Popen[bytes] | None = None
+    client: Any | None = None
+    try:
+        host_key_path = run_root / "host-key.pem"
+        host_key = paramiko.RSAKey.generate(2048)
+        host_key.write_private_key_file(str(host_key_path))
+        agent_base = run_root / "agent-base"
+        agent_base.mkdir()
+        port = _pick_port()
+        process = subprocess.Popen(
+            [str(onec_executable), *_designer_arguments(payload, port, host_key_path, agent_base)],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            shell=False,
+        )
+        client = _connect(payload, port, host_key, process)
+        _exec(client, "options set --show-prompt=no --output-format=json")
+        _require_success(_exec(client, "common connect-ib"))
+        try:
+            result = _extension_info(
+                _exec(client, "config extensions properties get --all-extensions")
+            )
+        finally:
+            try:
+                _exec(client, "common disconnect-ib")
+            except Exception:
+                pass
+        return result
+    finally:
+        if client is not None:
+            client.close()
+        if process is not None and process.poll() is None:
+            process.terminate()
+            try:
+                process.wait(timeout=5.0)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait(timeout=5.0)
+        shutil.rmtree(run_root, ignore_errors=True)
+
+
+def main(argv: list[str]) -> int:
+    if len(argv) != 3:
+        return 2
+    try:
+        result = query(Path(argv[1]), Path(argv[2]))
+    except Exception:
+        return 1
+    sys.stdout.write(json.dumps(result, ensure_ascii=False, sort_keys=True, separators=(",", ":")))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv))

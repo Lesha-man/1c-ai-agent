@@ -1,12 +1,13 @@
 from __future__ import annotations
 
 import json
+import sys
 from pathlib import Path
 
 import pytest
 
 from integrations.infobase_extension_state import (
-    PowerShellExtensionAttachmentInspector,
+    AgentModeExtensionAttachmentInspector,
     create_product_infobase_intake,
 )
 from integrations.infobase_intake import (
@@ -31,6 +32,7 @@ class _Runner:
         termination_confirmed: bool = True,
         exit_code: int | None = 0,
         stdout_truncated: bool = False,
+        stderr_truncated: bool = False,
     ) -> None:
         self.payload = payload
         self.cancelled = cancelled
@@ -38,6 +40,7 @@ class _Runner:
         self.termination_confirmed = termination_confirmed
         self.exit_code = exit_code
         self.stdout_truncated = stdout_truncated
+        self.stderr_truncated = stderr_truncated
         self.requests: list[ProcessRequest] = []
         self.secret_paths: list[Path] = []
         self.secret_payloads: list[dict[str, object]] = []
@@ -57,6 +60,7 @@ class _Runner:
             timed_out=self.timed_out,
             termination_confirmed=self.termination_confirmed,
             stdout_truncated=self.stdout_truncated,
+            stderr_truncated=self.stderr_truncated,
         )
 
 
@@ -79,6 +83,7 @@ def _state(
     safe_mode_kind: str = "boolean",
     safe_mode: bool | None = True,
     safe_mode_profile: str | None = None,
+    unsafe_action_protection: bool | None = True,
     scope: str = "Infobase",
 ) -> dict[str, object]:
     return {
@@ -87,19 +92,19 @@ def _state(
         "safe_mode_kind": safe_mode_kind,
         "safe_mode": safe_mode,
         "safe_mode_profile": safe_mode_profile,
+        "unsafe_action_protection": unsafe_action_protection,
         "scope": scope,
     }
 
 
 @pytest.mark.asyncio
-async def test_inspector_returns_exact_safe_attachment_state_without_command_line_credentials(
+async def test_inspector_uses_owned_agent_helper_without_command_line_credentials(
     tmp_path: Path,
 ) -> None:
     runner = _Runner({"schema_version": 1, "extensions": [_state()]})
-    inspector = PowerShellExtensionAttachmentInspector(
-        runner,
-        powershell_executable=Path("powershell.exe"),
-    )
+    executable = tmp_path / "1cv8.exe"
+    executable.write_bytes(b"stub")
+    inspector = AgentModeExtensionAttachmentInspector(executable, runner)
     credentials = InfobaseCredentials("capture-user", "super-secret")
     selected = _selected(tmp_path)
 
@@ -114,17 +119,15 @@ async def test_inspector_returns_exact_safe_attachment_state_without_command_lin
         ("Existing", True, True)
     ]
     request = runner.requests[0]
-    assert request.arguments[:4] == (
-        "-NoProfile",
-        "-NonInteractive",
-        "-ExecutionPolicy",
-        "Bypass",
-    )
+    assert request.executable == Path(sys.executable)
+    assert request.arguments[:2] == ("-m", "integrations.infobase_agent_query")
     joined = "\n".join(request.arguments)
     assert "super-secret" not in joined
     assert "capture-user" not in joined
     assert selected.file_path is not None
     assert str(selected.file_path) not in joined
+    assert "powershell" not in joined.casefold()
+    assert "comconnector" not in joined.casefold()
     secret_payload = runner.secret_payloads[0]
     assert secret_payload["username"] == "capture-user"
     assert secret_payload["password"] == "super-secret"
@@ -134,9 +137,11 @@ async def test_inspector_returns_exact_safe_attachment_state_without_command_lin
 
 
 @pytest.mark.asyncio
-async def test_client_server_inspector_uses_same_typed_path(tmp_path: Path) -> None:
+async def test_client_server_inspector_uses_same_typed_agent_path(tmp_path: Path) -> None:
     runner = _Runner({"schema_version": 1, "extensions": [_state()]})
-    inspector = PowerShellExtensionAttachmentInspector(runner)
+    executable = tmp_path / "1cv8.exe"
+    executable.write_bytes(b"stub")
+    inspector = AgentModeExtensionAttachmentInspector(executable, runner)
     selected = SelectedInfobase(
         "Shared DEV",
         InfobasePurpose.DEV_TEST,
@@ -174,6 +179,7 @@ async def test_client_server_inspector_uses_same_typed_path(tmp_path: Path) -> N
             "safe-mode",
         ),
         (_state(safe_mode=False), "safe-mode"),
+        (_state(unsafe_action_protection=False), "unsafe-action"),
         (_state(scope="DataArea"), "data-separation"),
     ],
 )
@@ -183,7 +189,9 @@ async def test_inspector_rejects_attachment_state_runtime_cannot_reproduce(
     message: str,
 ) -> None:
     runner = _Runner({"schema_version": 1, "extensions": [entry]})
-    inspector = PowerShellExtensionAttachmentInspector(runner)
+    executable = tmp_path / "1cv8.exe"
+    executable.write_bytes(b"stub")
+    inspector = AgentModeExtensionAttachmentInspector(executable, runner)
 
     with pytest.raises(InfobaseIntakeError, match=message):
         await inspector.inspect(
@@ -214,7 +222,9 @@ async def test_inspector_fails_closed_on_malformed_duplicate_or_mismatched_state
     payload: dict[str, object],
 ) -> None:
     runner = _Runner(payload)
-    inspector = PowerShellExtensionAttachmentInspector(runner)
+    executable = tmp_path / "1cv8.exe"
+    executable.write_bytes(b"stub")
+    inspector = AgentModeExtensionAttachmentInspector(executable, runner)
 
     with pytest.raises(InfobaseIntakeError):
         await inspector.inspect(
@@ -243,13 +253,19 @@ async def test_inspector_fails_closed_on_malformed_duplicate_or_mismatched_state
             {"schema_version": 1, "extensions": [_state()]},
             stdout_truncated=True,
         ),
+        _Runner(
+            {"schema_version": 1, "extensions": [_state()]},
+            stderr_truncated=True,
+        ),
     ],
 )
 async def test_inspector_requires_clean_bounded_process_completion(
     tmp_path: Path,
     runner: _Runner,
 ) -> None:
-    inspector = PowerShellExtensionAttachmentInspector(runner)
+    executable = tmp_path / "1cv8.exe"
+    executable.write_bytes(b"stub")
+    inspector = AgentModeExtensionAttachmentInspector(executable, runner)
 
     with pytest.raises(InfobaseIntakeError):
         await inspector.inspect(
@@ -263,7 +279,7 @@ async def test_inspector_requires_clean_bounded_process_completion(
     assert all(not path.exists() for path in runner.secret_paths)
 
 
-def test_product_factory_wires_repository_owned_inspector(tmp_path: Path) -> None:
+def test_product_factory_wires_repository_owned_agent_inspector(tmp_path: Path) -> None:
     executable = tmp_path / "1cv8.exe"
     executable.write_bytes(b"stub")
     settings = InfobaseIntakeSettings(

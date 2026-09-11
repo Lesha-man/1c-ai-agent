@@ -1,9 +1,9 @@
 from __future__ import annotations
 
-import base64
 import json
 import os
 import re
+import sys
 import tempfile
 from pathlib import Path
 from uuid import uuid4
@@ -33,97 +33,22 @@ _SUPPORTED_SCOPE_NAMES = frozenset(
     {"infobase", "informationbase", "информационнаябаза", "информационная база"}
 )
 _SECRET_PREFIX = ".onec-ai-connection-"
-
-_POWERSHELL = r"""
-$ErrorActionPreference = "Stop"
-$secretPath = $args[0]
-if ([String]::IsNullOrWhiteSpace($secretPath)) { throw "attachment input is unavailable" }
-$payload = $null
-try {
-    $raw = [IO.File]::ReadAllText($secretPath, [Text.Encoding]::UTF8)
-    $payload = $raw | ConvertFrom-Json
-}
-finally {
-    Remove-Item -LiteralPath $secretPath -Force -ErrorAction SilentlyContinue
-}
-if ($null -eq $payload) { throw "attachment input is unavailable" }
-function Quote-OneC([string]$value) { return '"' + $value.Replace('"', '""') + '"' }
-$connectionString = ""
-if ([string]$payload.transport -eq "file") {
-    $connectionString = "File=" + (Quote-OneC ([string]$payload.endpoint)) + ";"
-}
-elseif ([string]$payload.transport -eq "client_server") {
-    $reference = [string]$payload.endpoint
-    $separator = $reference.IndexOf('\')
-    if ($separator -le 0 -or $separator -ge ($reference.Length - 1)) {
-        throw "client-server reference is not server\infobase"
-    }
-    $server = $reference.Substring(0, $separator)
-    $infobase = $reference.Substring($separator + 1)
-    $connectionString = "Srvr=" + (Quote-OneC $server) + ";Ref=" + (Quote-OneC $infobase) + ";"
-}
-else { throw "unsupported infobase transport" }
-if (-not [String]::IsNullOrEmpty([string]$payload.username)) {
-    $connectionString += "Usr=" + (Quote-OneC ([string]$payload.username)) + ";"
-}
-if (-not [String]::IsNullOrEmpty([string]$payload.password)) {
-    $connectionString += "Pwd=" + (Quote-OneC ([string]$payload.password)) + ";"
-}
-$connector = $null
-$connection = $null
-try {
-    $connector = New-Object -ComObject "V83.COMConnector"
-    $connection = $connector.Connect($connectionString)
-    $items = @()
-    foreach ($extension in @($connection.ConfigurationExtensions.Get())) {
-        $safe = $extension.SafeMode
-        $safeKind = "unsupported"
-        $safeBoolean = $null
-        $safeProfile = $null
-        if ($safe -is [bool]) {
-            $safeKind = "boolean"
-            $safeBoolean = [bool]$safe
-        }
-        elseif ($safe -is [string]) {
-            $safeKind = "profile"
-            $safeProfile = [string]$safe
-        }
-        $items += [ordered]@{
-            name = [string]$extension.Name
-            active = [bool]$extension.Active
-            safe_mode_kind = $safeKind
-            safe_mode = $safeBoolean
-            safe_mode_profile = $safeProfile
-            scope = [string]$extension.Scope
-        }
-    }
-    [ordered]@{
-        schema_version = 1
-        extensions = @($items | Sort-Object { $_.name.ToLowerInvariant() }, name)
-    } | ConvertTo-Json -Compress -Depth 5
-}
-finally {
-    if ($null -ne $connection) {
-        [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($connection)
-    }
-    if ($null -ne $connector) {
-        [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($connector)
-    }
-}
-""".strip()
+_HELPER_MODULE = "integrations.infobase_agent_query"
 
 
-class PowerShellExtensionAttachmentInspector:
-    """Read-only official 1C extension-state inspector for a trusted selected infobase."""
+class AgentModeExtensionAttachmentInspector:
+    """Read extension attachment state through Designer Agent Mode, never app runtime code."""
 
     def __init__(
         self,
+        onec_executable: Path,
         runner: ProcessRunner | None = None,
         *,
-        powershell_executable: Path = Path("powershell.exe"),
+        python_executable: Path = Path(sys.executable),
     ) -> None:
+        self._onec = Path(onec_executable)
         self._runner = runner or AsyncOwnedProcessRunner()
-        self._powershell = powershell_executable
+        self._python = Path(python_executable)
 
     async def inspect(
         self,
@@ -137,16 +62,12 @@ class PowerShellExtensionAttachmentInspector:
             return ()
         secret_path = _stage_secret_payload(selected, credentials)
         try:
-            encoded_script = base64.b64encode(_POWERSHELL.encode("utf-16-le")).decode("ascii")
             request = ProcessRequest(
-                self._powershell,
+                self._python,
                 (
-                    "-NoProfile",
-                    "-NonInteractive",
-                    "-ExecutionPolicy",
-                    "Bypass",
-                    "-EncodedCommand",
-                    encoded_script,
+                    "-m",
+                    _HELPER_MODULE,
+                    str(self._onec),
                     str(secret_path),
                 ),
             )
@@ -154,17 +75,25 @@ class PowerShellExtensionAttachmentInspector:
                 outcome = await self._runner.run(request, controls)
             except ProcessStartupError as exc:
                 raise InfobaseIntakeError(
-                    "1C extension attachment inspector could not start"
+                    "1C Designer agent extension-state inspector could not start"
                 ) from exc
             if outcome.cancelled:
-                raise InfobaseIntakeError("1C extension attachment inspection was cancelled")
+                raise InfobaseIntakeError(
+                    "1C Designer agent extension-state inspection was cancelled"
+                )
             if outcome.timed_out or not outcome.termination_confirmed:
                 raise InfobaseIntakeError(
-                    "1C extension attachment inspection did not terminate cleanly"
+                    "1C Designer agent extension-state inspection did not terminate cleanly"
                 )
-            if not outcome.started or outcome.exit_code != 0 or outcome.stdout_truncated:
+            if (
+                not outcome.started
+                or outcome.exit_code != 0
+                or outcome.stdout_truncated
+                or outcome.stderr_truncated
+            ):
                 raise InfobaseIntakeError(
-                    "1C extension attachment inspection failed without authoritative state"
+                    "1C Designer agent extension-state inspection failed "
+                    "without authoritative state"
                 )
             states = _parse_output(outcome.stdout)
             actual = {item.name.casefold() for item in states}
@@ -189,7 +118,7 @@ class ProductInfobaseIntake:
         settings: InfobaseIntakeSettings,
         *,
         runner: ProcessRunner,
-        extension_inspector: PowerShellExtensionAttachmentInspector,
+        extension_inspector: AgentModeExtensionAttachmentInspector,
     ) -> None:
         self.settings = settings
         self._runner = runner
@@ -259,14 +188,15 @@ def create_product_infobase_intake(
     settings: InfobaseIntakeSettings,
     *,
     runner: ProcessRunner | None = None,
-    powershell_executable: Path = Path("powershell.exe"),
+    python_executable: Path = Path(sys.executable),
 ) -> ProductInfobaseIntake:
-    """Compose Product Alpha intake with attachment and stability attestation."""
+    """Compose Product Alpha intake with Agent Mode attachment and stability attestation."""
 
     shared_runner = runner or AsyncOwnedProcessRunner()
-    inspector = PowerShellExtensionAttachmentInspector(
+    inspector = AgentModeExtensionAttachmentInspector(
+        settings.onec_executable,
         shared_runner,
-        powershell_executable=powershell_executable,
+        python_executable=python_executable,
     )
     return ProductInfobaseIntake(
         settings,
@@ -346,6 +276,7 @@ def _parse_output(raw: str) -> tuple[ExtensionAttachmentState, ...]:
         safe_kind = value.get("safe_mode_kind")
         safe_mode = value.get("safe_mode")
         safe_profile = value.get("safe_mode_profile")
+        unsafe_action_protection = value.get("unsafe_action_protection")
         scope = value.get("scope")
         if not isinstance(name, str) or _IDENTIFIER.fullmatch(name) is None:
             raise InfobaseIntakeError("1C extension attachment name is invalid")
@@ -360,6 +291,10 @@ def _parse_output(raw: str) -> tuple[ExtensionAttachmentState, ...]:
         if safe_kind != "boolean" or safe_mode is not True or safe_profile is not None:
             raise InfobaseIntakeError(
                 f"configuration extension '{name}' uses an unsupported safe-mode policy"
+            )
+        if unsafe_action_protection is not True:
+            raise InfobaseIntakeError(
+                f"configuration extension '{name}' disables unsafe-action protection"
             )
         if not isinstance(scope, str) or scope.strip().casefold() not in _SUPPORTED_SCOPE_NAMES:
             raise InfobaseIntakeError(
@@ -386,7 +321,7 @@ def _normalize_expected_names(names: tuple[str, ...]) -> tuple[str, ...]:
 
 
 __all__ = [
-    "PowerShellExtensionAttachmentInspector",
+    "AgentModeExtensionAttachmentInspector",
     "ProductInfobaseIntake",
     "create_product_infobase_intake",
 ]
