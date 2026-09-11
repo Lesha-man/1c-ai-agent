@@ -9,12 +9,16 @@ import stat
 from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
-from typing import Protocol
+from typing import Protocol, cast
 from uuid import uuid4
 
 from tools.onec import OperationControls
 
-from .effective_configuration import ExistingExtensionInput, source_tree_fingerprint
+from .effective_configuration import (
+    EffectiveConfigurationError,
+    ExistingExtensionInput,
+    source_tree_fingerprint,
+)
 from .onec_cli.process import AsyncOwnedProcessRunner, ProcessRequest, ProcessRunner
 
 _CAPTURE_SCHEMA_VERSION = 1
@@ -23,6 +27,7 @@ _CAPTURE_MARKER_VALUE = "onec-ai-infobase-capture-v1\n"
 _CAPTURE_MANIFEST = "capture.json"
 _IDENTIFIER = re.compile(r"[A-Za-zА-Яа-яЁё_][A-Za-zА-Яа-яЁё0-9_]{0,127}")
 _SAFE_LABEL = re.compile(r"[A-Za-zА-Яа-яЁё0-9][A-Za-zА-Яа-яЁё0-9 _.-]{0,127}")
+_SHA256 = re.compile(r"[0-9a-f]{64}")
 _REPARSE_POINT = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
 
 
@@ -65,20 +70,23 @@ class SelectedInfobase:
     client_server_ref: str | None = None
 
     def __post_init__(self) -> None:
-        display_name = self.display_name.strip()
-        if _SAFE_LABEL.fullmatch(display_name) is None:
+        display = self.display_name.strip()
+        if _SAFE_LABEL.fullmatch(display) is None:
             raise ValueError("selected infobase display name is invalid")
         if not isinstance(self.purpose, InfobasePurpose):
             raise TypeError("selected infobase purpose must be an InfobasePurpose")
         if not isinstance(self.transport, InfobaseTransport):
             raise TypeError("selected infobase transport must be an InfobaseTransport")
-        object.__setattr__(self, "display_name", display_name)
+        object.__setattr__(self, "display_name", display)
 
         if self.transport is InfobaseTransport.FILE:
             if self.file_path is None or self.client_server_ref is not None:
                 raise ValueError("file infobase requires only file_path")
-            path = Path(os.path.realpath(os.path.abspath(self.file_path)))
-            object.__setattr__(self, "file_path", path)
+            object.__setattr__(
+                self,
+                "file_path",
+                Path(os.path.realpath(os.path.abspath(self.file_path))),
+            )
             return
 
         if self.file_path is not None or self.client_server_ref is None:
@@ -99,7 +107,7 @@ class SelectedInfobase:
             if self.transport is InfobaseTransport.FILE
             else self.client_server_ref
         )
-        payload = json.dumps(
+        encoded = json.dumps(
             {
                 "schema_version": 1,
                 "transport": self.transport.value,
@@ -107,8 +115,8 @@ class SelectedInfobase:
             },
             sort_keys=True,
             separators=(",", ":"),
-        )
-        return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+        ).encode("utf-8")
+        return hashlib.sha256(encoded).hexdigest()
 
     def designer_connection_arguments(
         self,
@@ -264,6 +272,7 @@ class InfobaseIntake:
                 raise InfobaseIntakeError(
                     "capture/evidence state must be outside the selected DEV/TEST infobase"
                 )
+
         self.settings.evidence_root.mkdir(parents=True, exist_ok=True)
         try:
             root.mkdir()
@@ -291,7 +300,7 @@ class InfobaseIntake:
             names = _extension_names(extensions_root)
             states = await self._attachment_states(selected, credentials, names, controls)
             extensions = _captured_extensions(extensions_root, states)
-            base_fingerprint = source_tree_fingerprint(base)
+            base_fingerprint = _fingerprint(base, "captured base source")
             capture_fingerprint = _capture_fingerprint(
                 selected.destination_identity,
                 base_fingerprint,
@@ -325,17 +334,21 @@ class InfobaseIntake:
         if not _owned_capture_root(root):
             raise InfobaseIntakeError("capture ownership marker is missing or invalid")
         _validate_tree_without_links(root)
-        path = root / _CAPTURE_MANIFEST
         try:
-            raw = json.loads(path.read_text(encoding="utf-8"))
+            raw_obj: object = json.loads((root / _CAPTURE_MANIFEST).read_text(encoding="utf-8"))
         except (OSError, UnicodeError, json.JSONDecodeError) as exc:
             raise InfobaseIntakeError("capture manifest is unavailable or invalid") from exc
-        prepared = _parse_manifest(root, raw)
-        if source_tree_fingerprint(prepared.base_source_root) != prepared.base_source_fingerprint:
+        prepared = _parse_manifest(root, raw_obj)
+        if _fingerprint(prepared.base_source_root, "captured base source") != (
+            prepared.base_source_fingerprint
+        ):
             raise InfobaseIntakeError("captured base source changed after intake")
         for extension in prepared.extensions:
             expected = extension.source_fingerprint
-            if expected is None or source_tree_fingerprint(extension.source_root) != expected:
+            if expected is None or _fingerprint(
+                extension.source_root,
+                f"captured extension '{extension.name}'",
+            ) != expected:
                 raise InfobaseIntakeError(
                     f"captured extension '{extension.name}' changed after intake"
                 )
@@ -387,16 +400,16 @@ class InfobaseIntake:
                 )
             key = state.name.casefold()
             if key in by_name:
-                raise InfobaseIntakeError("extension attachment inspector returned duplicate names")
+                raise InfobaseIntakeError(
+                    "extension attachment inspector returned duplicate names"
+                )
             by_name[key] = state
-        expected = {name.casefold() for name in names}
-        if set(by_name) != expected:
+        if set(by_name) != {name.casefold() for name in names}:
             raise InfobaseIntakeError(
                 "dumped extension set differs from authoritative attachment state"
             )
         ordered = tuple(by_name[name.casefold()] for name in names)
-        unsupported = [item.name for item in ordered if not item.active or not item.safe_mode]
-        if unsupported:
+        if any(not item.active or not item.safe_mode for item in ordered):
             raise InfobaseIntakeError(
                 "selected infobase contains an extension attachment state that Product Alpha "
                 "cannot reproduce safely"
@@ -417,19 +430,16 @@ class InfobaseIntake:
         evidence.mkdir(parents=True)
         log = evidence / "onec.log"
         result = evidence / "onec.result"
-        semantic: tuple[str, ...] = (
-            "/DumpConfigToFiles",
-            str(destination),
-            *(("-AllExtensions",) if all_extensions else ()),
-            "-Format",
-            "Hierarchical",
-        )
         request = ProcessRequest(
             self.settings.onec_executable,
             (
                 "DESIGNER",
                 *selected.designer_connection_arguments(credentials),
-                *semantic,
+                "/DumpConfigToFiles",
+                str(destination),
+                *(("-AllExtensions",) if all_extensions else ()),
+                "-Format",
+                "Hierarchical",
                 "/Out",
                 str(log),
                 "/DumpResult",
@@ -444,8 +454,7 @@ class InfobaseIntake:
             raise InfobaseIntakeError(
                 f"selected infobase {label} capture did not terminate cleanly"
             )
-        native = _native_result(result)
-        if not outcome.started or outcome.exit_code != 0 or native != 0:
+        if not outcome.started or outcome.exit_code != 0 or _native_result(result) != 0:
             raise InfobaseIntakeError(
                 f"selected infobase {label} capture failed authoritative Designer export"
             )
@@ -458,11 +467,12 @@ class InfobaseIntake:
         root = selected.file_path
         if not _real_directory(root):
             raise InfobaseIntakeError("selected file infobase is unavailable or unsafe")
-        database = root / "1Cv8.1CD"
         try:
-            info = database.lstat()
+            info = (root / "1Cv8.1CD").lstat()
         except OSError as exc:
-            raise InfobaseIntakeError("selected file infobase does not contain 1Cv8.1CD") from exc
+            raise InfobaseIntakeError(
+                "selected file infobase does not contain 1Cv8.1CD"
+            ) from exc
         if _link_like(info) or not stat.S_ISREG(info.st_mode):
             raise InfobaseIntakeError("selected 1Cv8.1CD must be a real file")
 
@@ -475,24 +485,33 @@ def _captured_extensions(
     for state in states:
         source = root / state.name
         _require_hierarchical_source(source, f"extension {state.name}")
-        fingerprint = source_tree_fingerprint(source)
-        items.append(
-            ExistingExtensionInput(
-                state.name,
-                source,
-                f"selected-infobase-extension:{state.name}",
-                fingerprint,
-                state.active,
-                state.safe_mode,
-                fingerprint,
+        fingerprint = _fingerprint(source, f"extension {state.name}")
+        try:
+            items.append(
+                ExistingExtensionInput(
+                    state.name,
+                    source,
+                    f"selected-infobase-extension:{state.name}",
+                    fingerprint,
+                    state.active,
+                    state.safe_mode,
+                    fingerprint,
+                )
             )
-        )
+        except (TypeError, ValueError, EffectiveConfigurationError) as exc:
+            raise InfobaseIntakeError(
+                f"captured extension '{state.name}' cannot form effective-state input"
+            ) from exc
     return tuple(items)
 
 
 def _extension_names(root: Path) -> tuple[str, ...]:
     names: list[str] = []
-    for child in sorted(root.iterdir(), key=lambda item: (item.name.casefold(), item.name)):
+    try:
+        children = sorted(root.iterdir(), key=lambda item: (item.name.casefold(), item.name))
+    except OSError as exc:
+        raise InfobaseIntakeError("captured extension source cannot be enumerated") from exc
+    for child in children:
         try:
             info = child.lstat()
         except OSError as exc:
@@ -510,13 +529,19 @@ def _extension_names(root: Path) -> tuple[str, ...]:
 def _require_hierarchical_source(root: Path, label: str) -> None:
     if not _real_directory(root):
         raise InfobaseIntakeError(f"{label} source was not materialized")
-    configuration = root / "Configuration.xml"
     try:
-        info = configuration.lstat()
+        info = (root / "Configuration.xml").lstat()
     except OSError as exc:
         raise InfobaseIntakeError(f"{label} source lacks Configuration.xml") from exc
     if _link_like(info) or not stat.S_ISREG(info.st_mode):
         raise InfobaseIntakeError(f"{label} Configuration.xml is unsafe")
+
+
+def _fingerprint(root: Path, label: str) -> str:
+    try:
+        return source_tree_fingerprint(root)
+    except EffectiveConfigurationError as exc:
+        raise InfobaseIntakeError(f"{label} cannot be fingerprinted safely") from exc
 
 
 def _capture_fingerprint(
@@ -524,13 +549,12 @@ def _capture_fingerprint(
     base_fingerprint: str,
     extensions: tuple[ExistingExtensionInput, ...],
 ) -> str:
-    payload = {
-        "destination_identity": destination_identity,
-        "base_source_fingerprint": base_fingerprint,
-        "extensions": [item.manifest_payload() for item in extensions],
-    }
     encoded = json.dumps(
-        payload,
+        {
+            "destination_identity": destination_identity,
+            "base_source_fingerprint": base_fingerprint,
+            "extensions": [item.manifest_payload() for item in extensions],
+        },
         ensure_ascii=False,
         sort_keys=True,
         separators=(",", ":"),
@@ -565,66 +589,68 @@ def _persist_manifest(prepared: PreparedInfobaseCapture) -> None:
             pass
 
 
-def _parse_manifest(root: Path, raw: object) -> PreparedInfobaseCapture:
-    if not isinstance(raw, dict) or raw.get("schema_version") != _CAPTURE_SCHEMA_VERSION:
+def _parse_manifest(root: Path, raw_obj: object) -> PreparedInfobaseCapture:
+    raw = _string_object_dict(raw_obj, "capture manifest")
+    if raw.get("schema_version") != _CAPTURE_SCHEMA_VERSION:
         raise InfobaseIntakeError("capture manifest schema is invalid")
-    selected = raw.get("selected_infobase")
-    base = raw.get("base")
-    extensions = raw.get("extensions")
-    capture_fingerprint = raw.get("capture_fingerprint")
-    if not isinstance(selected, dict) or not isinstance(base, dict) or not isinstance(
-        extensions, list
-    ):
-        raise InfobaseIntakeError("capture manifest structure is invalid")
+    selected = _string_object_dict(raw.get("selected_infobase"), "selected infobase")
+    base = _string_object_dict(raw.get("base"), "capture base")
+    extensions_obj = raw.get("extensions")
+    if not isinstance(extensions_obj, list):
+        raise InfobaseIntakeError("capture manifest extensions are invalid")
+
     display_name = selected.get("display_name")
-    destination_identity = selected.get("destination_identity")
-    transport_raw = selected.get("transport")
-    base_relative = base.get("relative_root")
-    base_fingerprint = base.get("source_fingerprint")
-    if (
-        not isinstance(display_name, str)
-        or _SAFE_LABEL.fullmatch(display_name) is None
-        or not _digest(destination_identity)
-        or base_relative != "base"
-        or not _digest(base_fingerprint)
-        or not _digest(capture_fingerprint)
-    ):
-        raise InfobaseIntakeError("capture manifest identity is invalid")
+    if not isinstance(display_name, str) or _SAFE_LABEL.fullmatch(display_name) is None:
+        raise InfobaseIntakeError("capture manifest display identity is invalid")
+    destination_identity = _require_digest(
+        selected.get("destination_identity"),
+        "capture destination identity",
+    )
+    base_fingerprint = _require_digest(
+        base.get("source_fingerprint"),
+        "capture base fingerprint",
+    )
+    capture_fingerprint = _require_digest(
+        raw.get("capture_fingerprint"),
+        "capture fingerprint",
+    )
+    if base.get("relative_root") != "base":
+        raise InfobaseIntakeError("capture manifest base root is invalid")
     try:
-        transport = InfobaseTransport(transport_raw)
+        transport = InfobaseTransport(selected.get("transport"))
     except (TypeError, ValueError) as exc:
         raise InfobaseIntakeError("capture manifest transport is invalid") from exc
 
     parsed_extensions: list[ExistingExtensionInput] = []
-    for value in extensions:
-        if not isinstance(value, dict):
-            raise InfobaseIntakeError("capture manifest extension entry is invalid")
-        name = value.get("name")
-        relative = value.get("relative_root")
-        origin = value.get("source_origin")
-        revision = value.get("source_revision")
-        fingerprint = value.get("source_fingerprint")
-        active = value.get("active")
-        safe_mode = value.get("safe_mode")
-        if (
-            not isinstance(name, str)
-            or _IDENTIFIER.fullmatch(name) is None
-            or relative != f"extensions/{name}"
-            or not isinstance(origin, str)
-            or not origin
-            or not isinstance(revision, str)
-            or not revision
-            or not _digest(fingerprint)
-            or active is not True
-            or safe_mode is not True
-        ):
-            raise InfobaseIntakeError("capture manifest extension state is invalid")
-        source = root / "extensions" / name
+    seen: set[str] = set()
+    for item_obj in extensions_obj:
+        item = _string_object_dict(item_obj, "capture extension")
+        name = item.get("name")
+        if not isinstance(name, str) or _IDENTIFIER.fullmatch(name) is None:
+            raise InfobaseIntakeError("capture manifest extension name is invalid")
+        key = name.casefold()
+        if key in seen:
+            raise InfobaseIntakeError("capture manifest extension names are duplicated")
+        seen.add(key)
+        if item.get("relative_root") != f"extensions/{name}":
+            raise InfobaseIntakeError("capture manifest extension root is invalid")
+        origin = item.get("source_origin")
+        revision = item.get("source_revision")
+        if not isinstance(origin, str) or not origin:
+            raise InfobaseIntakeError("capture manifest extension origin is invalid")
+        if not isinstance(revision, str) or not revision:
+            raise InfobaseIntakeError("capture manifest extension revision is invalid")
+        fingerprint = _require_digest(
+            item.get("source_fingerprint"),
+            "capture extension fingerprint",
+        )
+        if item.get("active") is not True or item.get("safe_mode") is not True:
+            raise InfobaseIntakeError("capture manifest extension state is unsupported")
         try:
             parsed_extensions.append(
                 ExistingExtensionInput(
                     name,
-                    source,
+                    root / "extensions" / name,
                     origin,
                     revision,
                     True,
@@ -632,7 +658,7 @@ def _parse_manifest(root: Path, raw: object) -> PreparedInfobaseCapture:
                     fingerprint,
                 )
             )
-        except (TypeError, ValueError) as exc:
+        except (TypeError, ValueError, EffectiveConfigurationError) as exc:
             raise InfobaseIntakeError("capture manifest extension is invalid") from exc
 
     return PreparedInfobaseCapture(
@@ -647,16 +673,24 @@ def _parse_manifest(root: Path, raw: object) -> PreparedInfobaseCapture:
     )
 
 
+def _string_object_dict(value: object, label: str) -> dict[str, object]:
+    if not isinstance(value, dict) or any(not isinstance(key, str) for key in value):
+        raise InfobaseIntakeError(f"{label} structure is invalid")
+    return cast(dict[str, object], value)
+
+
+def _require_digest(value: object, label: str) -> str:
+    if not isinstance(value, str) or _SHA256.fullmatch(value) is None:
+        raise InfobaseIntakeError(f"{label} is invalid")
+    return value
+
+
 def _native_result(path: Path) -> int | None:
     try:
         text = path.read_text(encoding="utf-8-sig").strip()
         return int(text) if text else None
     except (OSError, UnicodeError, ValueError):
         return None
-
-
-def _digest(value: object) -> bool:
-    return isinstance(value, str) and re.fullmatch(r"[0-9a-f]{64}", value) is not None
 
 
 def _owned_capture_root(root: Path) -> bool:

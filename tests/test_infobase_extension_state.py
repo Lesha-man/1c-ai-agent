@@ -1,0 +1,260 @@
+from __future__ import annotations
+
+import base64
+import json
+from pathlib import Path
+
+import pytest
+
+from integrations.infobase_extension_state import (
+    PowerShellExtensionAttachmentInspector,
+    create_product_infobase_intake,
+)
+from integrations.infobase_intake import (
+    InfobaseCredentials,
+    InfobaseIntakeError,
+    InfobaseIntakeSettings,
+    InfobasePurpose,
+    InfobaseTransport,
+    SelectedInfobase,
+)
+from integrations.onec_cli.process import ProcessOutcome, ProcessRequest
+from tools.onec import OperationControls
+
+
+class _Runner:
+    def __init__(
+        self,
+        payload: dict[str, object],
+        *,
+        cancelled: bool = False,
+        timed_out: bool = False,
+        termination_confirmed: bool = True,
+        exit_code: int | None = 0,
+        stdout_truncated: bool = False,
+    ) -> None:
+        self.payload = payload
+        self.cancelled = cancelled
+        self.timed_out = timed_out
+        self.termination_confirmed = termination_confirmed
+        self.exit_code = exit_code
+        self.stdout_truncated = stdout_truncated
+        self.requests: list[ProcessRequest] = []
+
+    async def run(self, request: ProcessRequest, controls: OperationControls) -> ProcessOutcome:
+        del controls
+        self.requests.append(request)
+        return ProcessOutcome(
+            started=True,
+            exit_code=self.exit_code,
+            duration_seconds=0.01,
+            stdout=json.dumps(self.payload, ensure_ascii=False),
+            cancelled=self.cancelled,
+            timed_out=self.timed_out,
+            termination_confirmed=self.termination_confirmed,
+            stdout_truncated=self.stdout_truncated,
+        )
+
+
+def _selected(tmp_path: Path) -> SelectedInfobase:
+    root = tmp_path / "selected"
+    root.mkdir()
+    (root / "1Cv8.1CD").write_bytes(b"fixture")
+    return SelectedInfobase(
+        "Developer TEST",
+        InfobasePurpose.DEV_TEST,
+        InfobaseTransport.FILE,
+        file_path=root,
+    )
+
+
+def _state(
+    name: str = "Existing",
+    *,
+    active: bool = True,
+    safe_mode_kind: str = "boolean",
+    safe_mode: bool | None = True,
+    safe_mode_profile: str | None = None,
+    scope: str = "Infobase",
+) -> dict[str, object]:
+    return {
+        "name": name,
+        "active": active,
+        "safe_mode_kind": safe_mode_kind,
+        "safe_mode": safe_mode,
+        "safe_mode_profile": safe_mode_profile,
+        "scope": scope,
+    }
+
+
+@pytest.mark.asyncio
+async def test_inspector_returns_exact_safe_attachment_state_without_plaintext_credentials(
+    tmp_path: Path,
+) -> None:
+    runner = _Runner({"schema_version": 1, "extensions": [_state()]})
+    inspector = PowerShellExtensionAttachmentInspector(
+        runner,
+        powershell_executable=Path("powershell.exe"),
+    )
+    credentials = InfobaseCredentials("capture-user", "super-secret")
+
+    states = await inspector.inspect(
+        _selected(tmp_path),
+        credentials,
+        ("Existing",),
+        OperationControls(timeout_seconds=30),
+    )
+
+    assert [(item.name, item.active, item.safe_mode) for item in states] == [
+        ("Existing", True, True)
+    ]
+    request = runner.requests[0]
+    assert request.arguments[:4] == (
+        "-NoProfile",
+        "-NonInteractive",
+        "-ExecutionPolicy",
+        "Bypass",
+    )
+    joined = "\n".join(request.arguments)
+    assert "super-secret" not in joined
+    assert "capture-user" not in joined
+    secret_payload = json.loads(base64.b64decode(request.arguments[-1]).decode("utf-8"))
+    assert secret_payload["username"] == "capture-user"
+    assert secret_payload["password"] == "super-secret"
+    assert secret_payload["transport"] == "file"
+
+
+@pytest.mark.asyncio
+async def test_client_server_inspector_uses_same_typed_path(tmp_path: Path) -> None:
+    runner = _Runner({"schema_version": 1, "extensions": [_state()]})
+    inspector = PowerShellExtensionAttachmentInspector(runner)
+    selected = SelectedInfobase(
+        "Shared DEV",
+        InfobasePurpose.DEV_TEST,
+        InfobaseTransport.CLIENT_SERVER,
+        client_server_ref="srv-1\\DevBase",
+    )
+
+    await inspector.inspect(
+        selected,
+        InfobaseCredentials(),
+        ("Existing",),
+        OperationControls(timeout_seconds=30),
+    )
+
+    payload = json.loads(base64.b64decode(runner.requests[0].arguments[-1]).decode("utf-8"))
+    assert payload["transport"] == "client_server"
+    assert payload["endpoint"] == "srv-1\\DevBase"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("entry", "message"),
+    [
+        (_state(active=False), "inactive"),
+        (
+            _state(
+                safe_mode_kind="profile",
+                safe_mode=None,
+                safe_mode_profile="RestrictedProfile",
+            ),
+            "safe-mode",
+        ),
+        (_state(safe_mode=False), "safe-mode"),
+        (_state(scope="DataArea"), "data-separation"),
+    ],
+)
+async def test_inspector_rejects_attachment_state_runtime_cannot_reproduce(
+    tmp_path: Path,
+    entry: dict[str, object],
+    message: str,
+) -> None:
+    runner = _Runner({"schema_version": 1, "extensions": [entry]})
+    inspector = PowerShellExtensionAttachmentInspector(runner)
+
+    with pytest.raises(InfobaseIntakeError, match=message):
+        await inspector.inspect(
+            _selected(tmp_path),
+            InfobaseCredentials(),
+            ("Existing",),
+            OperationControls(timeout_seconds=30),
+        )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"schema_version": 2, "extensions": []},
+        {"schema_version": 1, "extensions": "bad"},
+        {
+            "schema_version": 1,
+            "extensions": [_state("Existing"), _state("existing")],
+        },
+        {"schema_version": 1, "extensions": [_state("Different")]},
+    ],
+)
+async def test_inspector_fails_closed_on_malformed_duplicate_or_mismatched_state(
+    tmp_path: Path,
+    payload: dict[str, object],
+) -> None:
+    runner = _Runner(payload)
+    inspector = PowerShellExtensionAttachmentInspector(runner)
+
+    with pytest.raises(InfobaseIntakeError):
+        await inspector.inspect(
+            _selected(tmp_path),
+            InfobaseCredentials(),
+            ("Existing",),
+            OperationControls(timeout_seconds=30),
+        )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "runner",
+    [
+        _Runner({"schema_version": 1, "extensions": [_state()]}, cancelled=True),
+        _Runner({"schema_version": 1, "extensions": [_state()]}, timed_out=True),
+        _Runner(
+            {"schema_version": 1, "extensions": [_state()]},
+            timed_out=True,
+            termination_confirmed=False,
+        ),
+        _Runner({"schema_version": 1, "extensions": [_state()]}, exit_code=1),
+        _Runner(
+            {"schema_version": 1, "extensions": [_state()]},
+            stdout_truncated=True,
+        ),
+    ],
+)
+async def test_inspector_requires_clean_bounded_process_completion(
+    tmp_path: Path,
+    runner: _Runner,
+) -> None:
+    inspector = PowerShellExtensionAttachmentInspector(runner)
+
+    with pytest.raises(InfobaseIntakeError):
+        await inspector.inspect(
+            _selected(tmp_path),
+            InfobaseCredentials(),
+            ("Existing",),
+            OperationControls(timeout_seconds=30),
+        )
+
+
+def test_product_factory_wires_repository_owned_inspector(tmp_path: Path) -> None:
+    executable = tmp_path / "1cv8.exe"
+    executable.write_bytes(b"stub")
+    settings = InfobaseIntakeSettings(
+        executable,
+        tmp_path / "capture",
+        tmp_path / "evidence",
+    )
+
+    intake = create_product_infobase_intake(
+        settings,
+        runner=_Runner({"schema_version": 1, "extensions": []}),
+    )
+
+    assert intake.settings == settings

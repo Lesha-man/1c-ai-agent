@@ -49,14 +49,9 @@ class _Runner:
 
 
 class _Inspector:
-    def __init__(
-        self,
-        states: tuple[ExtensionAttachmentState, ...],
-    ) -> None:
+    def __init__(self, states: tuple[ExtensionAttachmentState, ...]) -> None:
         self.states = states
-        self.calls: list[
-            tuple[SelectedInfobase, InfobaseCredentials, tuple[str, ...]]
-        ] = []
+        self.calls: list[tuple[SelectedInfobase, InfobaseCredentials, tuple[str, ...]]] = []
 
     async def inspect(
         self,
@@ -101,7 +96,8 @@ async def test_file_infobase_capture_materializes_internal_source_without_mutati
     tmp_path: Path,
 ) -> None:
     selected = _file_infobase(tmp_path)
-    database = selected.file_path / "1Cv8.1CD"  # type: ignore[operator]
+    assert selected.file_path is not None
+    database = selected.file_path / "1Cv8.1CD"
     before = database.read_bytes()
     runner = _Runner()
     intake = InfobaseIntake(_settings(tmp_path), runner=runner)
@@ -126,9 +122,7 @@ async def test_file_infobase_capture_materializes_internal_source_without_mutati
 
 
 @pytest.mark.asyncio
-async def test_client_server_capture_keeps_credentials_out_of_manifest(
-    tmp_path: Path,
-) -> None:
+async def test_client_server_capture_keeps_credentials_out_of_manifest(tmp_path: Path) -> None:
     selected = SelectedInfobase(
         "Shared DEV",
         InfobasePurpose.DEV_TEST,

@@ -1,0 +1,269 @@
+from __future__ import annotations
+
+import base64
+import json
+import re
+from pathlib import Path
+
+from tools.onec import OperationControls
+
+from .infobase_intake import (
+    ExtensionAttachmentState,
+    InfobaseCredentials,
+    InfobaseIntake,
+    InfobaseIntakeError,
+    InfobaseIntakeSettings,
+    InfobaseTransport,
+    SelectedInfobase,
+)
+from .onec_cli.process import AsyncOwnedProcessRunner, ProcessRequest, ProcessRunner, ProcessStartupError
+
+_SCHEMA_VERSION = 1
+_IDENTIFIER = re.compile(r"[A-Za-zА-Яа-яЁё_][A-Za-zА-Яа-яЁё0-9_]{0,127}")
+_SUPPORTED_SCOPE_NAMES = frozenset(
+    {"infobase", "informationbase", "информационнаябаза", "информационная база"}
+)
+
+_POWERSHELL = r'''
+$ErrorActionPreference = "Stop"
+$raw = $args[0]
+if ([String]::IsNullOrWhiteSpace($raw)) { throw "attachment input is unavailable" }
+$payload = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($raw)) | ConvertFrom-Json
+function Quote-OneC([string]$value) { return '"' + $value.Replace('"', '""') + '"' }
+$connectionString = ""
+if ([string]$payload.transport -eq "file") {
+    $connectionString = "File=" + (Quote-OneC ([string]$payload.endpoint)) + ";"
+}
+elseif ([string]$payload.transport -eq "client_server") {
+    $reference = [string]$payload.endpoint
+    $separator = $reference.IndexOf('\')
+    if ($separator -le 0 -or $separator -ge ($reference.Length - 1)) {
+        throw "client-server reference is not server\infobase"
+    }
+    $server = $reference.Substring(0, $separator)
+    $infobase = $reference.Substring($separator + 1)
+    $connectionString = "Srvr=" + (Quote-OneC $server) + ";Ref=" + (Quote-OneC $infobase) + ";"
+}
+else { throw "unsupported infobase transport" }
+if (-not [String]::IsNullOrEmpty([string]$payload.username)) {
+    $connectionString += "Usr=" + (Quote-OneC ([string]$payload.username)) + ";"
+}
+if (-not [String]::IsNullOrEmpty([string]$payload.password)) {
+    $connectionString += "Pwd=" + (Quote-OneC ([string]$payload.password)) + ";"
+}
+$connector = $null
+$connection = $null
+try {
+    $connector = New-Object -ComObject "V83.COMConnector"
+    $connection = $connector.Connect($connectionString)
+    $items = @()
+    foreach ($extension in @($connection.ConfigurationExtensions.Get())) {
+        $safe = $extension.SafeMode
+        $safeKind = "unsupported"
+        $safeBoolean = $null
+        $safeProfile = $null
+        if ($safe -is [bool]) {
+            $safeKind = "boolean"
+            $safeBoolean = [bool]$safe
+        }
+        elseif ($safe -is [string]) {
+            $safeKind = "profile"
+            $safeProfile = [string]$safe
+        }
+        $items += [ordered]@{
+            name = [string]$extension.Name
+            active = [bool]$extension.Active
+            safe_mode_kind = $safeKind
+            safe_mode = $safeBoolean
+            safe_mode_profile = $safeProfile
+            scope = [string]$extension.Scope
+        }
+    }
+    [ordered]@{
+        schema_version = 1
+        extensions = @($items | Sort-Object { $_.name.ToLowerInvariant() }, name)
+    } | ConvertTo-Json -Compress -Depth 5
+}
+finally {
+    if ($null -ne $connection) {
+        [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($connection)
+    }
+    if ($null -ne $connector) {
+        [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($connector)
+    }
+}
+'''.strip()
+
+
+class PowerShellExtensionAttachmentInspector:
+    """Read-only official 1C extension-state inspector for a trusted selected infobase."""
+
+    def __init__(
+        self,
+        runner: ProcessRunner | None = None,
+        *,
+        powershell_executable: Path = Path("powershell.exe"),
+    ) -> None:
+        self._runner = runner or AsyncOwnedProcessRunner()
+        self._powershell = powershell_executable
+
+    async def inspect(
+        self,
+        selected: SelectedInfobase,
+        credentials: InfobaseCredentials,
+        names: tuple[str, ...],
+        controls: OperationControls,
+    ) -> tuple[ExtensionAttachmentState, ...]:
+        expected = _normalize_expected_names(names)
+        if not expected:
+            return ()
+        payload = _secret_payload(selected, credentials)
+        encoded_script = base64.b64encode(_POWERSHELL.encode("utf-16-le")).decode("ascii")
+        request = ProcessRequest(
+            self._powershell,
+            (
+                "-NoProfile",
+                "-NonInteractive",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-EncodedCommand",
+                encoded_script,
+                payload,
+            ),
+        )
+        try:
+            outcome = await self._runner.run(request, controls)
+        except ProcessStartupError as exc:
+            raise InfobaseIntakeError("1C extension attachment inspector could not start") from exc
+        if outcome.cancelled:
+            raise InfobaseIntakeError("1C extension attachment inspection was cancelled")
+        if outcome.timed_out or not outcome.termination_confirmed:
+            raise InfobaseIntakeError(
+                "1C extension attachment inspection did not terminate cleanly"
+            )
+        if not outcome.started or outcome.exit_code != 0 or outcome.stdout_truncated:
+            raise InfobaseIntakeError(
+                "1C extension attachment inspection failed without authoritative state"
+            )
+        states = _parse_output(outcome.stdout)
+        actual = {item.name.casefold() for item in states}
+        if actual != {item.casefold() for item in expected}:
+            raise InfobaseIntakeError(
+                "authoritative attachment state differs from dumped extension set"
+            )
+        by_name = {item.name.casefold(): item for item in states}
+        return tuple(by_name[name.casefold()] for name in expected)
+
+
+def create_product_infobase_intake(
+    settings: InfobaseIntakeSettings,
+    *,
+    runner: ProcessRunner | None = None,
+    powershell_executable: Path = Path("powershell.exe"),
+) -> InfobaseIntake:
+    """Compose Product Alpha intake with the repository-owned attachment inspector."""
+
+    shared_runner = runner or AsyncOwnedProcessRunner()
+    return InfobaseIntake(
+        settings,
+        runner=shared_runner,
+        extension_inspector=PowerShellExtensionAttachmentInspector(
+            shared_runner,
+            powershell_executable=powershell_executable,
+        ),
+    )
+
+
+def _secret_payload(selected: SelectedInfobase, credentials: InfobaseCredentials) -> str:
+    if selected.transport is InfobaseTransport.FILE:
+        assert selected.file_path is not None
+        endpoint = str(selected.file_path)
+    else:
+        assert selected.client_server_ref is not None
+        endpoint = selected.client_server_ref
+        separator = endpoint.find("\\")
+        if separator <= 0 or separator == len(endpoint) - 1:
+            raise InfobaseIntakeError(
+                "client-server infobase reference must be server\\infobase"
+            )
+    raw = json.dumps(
+        {
+            "schema_version": _SCHEMA_VERSION,
+            "transport": selected.transport.value,
+            "endpoint": endpoint,
+            "username": credentials.username,
+            "password": credentials.password,
+        },
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+    ).encode("utf-8")
+    return base64.b64encode(raw).decode("ascii")
+
+
+def _parse_output(raw: str) -> tuple[ExtensionAttachmentState, ...]:
+    if not raw.strip():
+        raise InfobaseIntakeError("1C extension attachment inspector returned no state")
+    try:
+        payload = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        raise InfobaseIntakeError(
+            "1C extension attachment inspector returned invalid JSON"
+        ) from exc
+    if (
+        not isinstance(payload, dict)
+        or payload.get("schema_version") != _SCHEMA_VERSION
+        or not isinstance(payload.get("extensions"), list)
+    ):
+        raise InfobaseIntakeError("1C extension attachment inspector schema is invalid")
+
+    result: list[ExtensionAttachmentState] = []
+    seen: set[str] = set()
+    for value in payload["extensions"]:
+        if not isinstance(value, dict):
+            raise InfobaseIntakeError("1C extension attachment state entry is invalid")
+        name = value.get("name")
+        active = value.get("active")
+        safe_kind = value.get("safe_mode_kind")
+        safe_mode = value.get("safe_mode")
+        safe_profile = value.get("safe_mode_profile")
+        scope = value.get("scope")
+        if not isinstance(name, str) or _IDENTIFIER.fullmatch(name) is None:
+            raise InfobaseIntakeError("1C extension attachment name is invalid")
+        key = name.casefold()
+        if key in seen:
+            raise InfobaseIntakeError("1C extension attachment state contains duplicate names")
+        seen.add(key)
+        if active is not True:
+            raise InfobaseIntakeError(
+                f"configuration extension '{name}' is inactive and cannot be reproduced safely"
+            )
+        if safe_kind != "boolean" or safe_mode is not True or safe_profile is not None:
+            raise InfobaseIntakeError(
+                f"configuration extension '{name}' uses an unsupported safe-mode policy"
+            )
+        if not isinstance(scope, str) or scope.strip().casefold() not in _SUPPORTED_SCOPE_NAMES:
+            raise InfobaseIntakeError(
+                f"configuration extension '{name}' uses unsupported data-separation scope"
+            )
+        result.append(ExtensionAttachmentState(name, True, True))
+    return tuple(sorted(result, key=lambda item: (item.name.casefold(), item.name)))
+
+
+def _normalize_expected_names(names: tuple[str, ...]) -> tuple[str, ...]:
+    if not isinstance(names, tuple):
+        raise InfobaseIntakeError("expected extension names must be a tuple")
+    seen: set[str] = set()
+    result: list[str] = []
+    for name in names:
+        if not isinstance(name, str) or _IDENTIFIER.fullmatch(name) is None:
+            raise InfobaseIntakeError("expected extension name is invalid")
+        key = name.casefold()
+        if key in seen:
+            raise InfobaseIntakeError("expected extension names contain duplicates")
+        seen.add(key)
+        result.append(name)
+    return tuple(sorted(result, key=lambda item: (item.casefold(), item)))
+
+
+__all__ = ["PowerShellExtensionAttachmentInspector", "create_product_infobase_intake"]
