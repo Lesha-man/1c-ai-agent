@@ -14,6 +14,7 @@ from integrations.disposable_onec import (
     DisposableOneCSettings,
 )
 from integrations.onec_cli.process import ProcessOutcome, ProcessRequest
+from tests.test_disposable_onec import _Updater
 from tools.onec import OperationControls
 
 
@@ -59,7 +60,11 @@ async def test_baseline_clone_disables_support_before_ready(tmp_path: Path) -> N
     settings = _settings(tmp_path)
     baseline = _baseline(tmp_path)
     runner = _Runner()
-    environment = DisposableOneCEnvironment(settings, runner=runner)
+    environment = DisposableOneCEnvironment(
+        settings,
+        runner=runner,
+        cli_factory=lambda _settings: _Updater(),
+    )
 
     created = await environment.clone_from_baseline(
         baseline,
@@ -90,7 +95,11 @@ async def test_baseline_clone_forwards_operation_timeout_to_copy(
     settings = _settings(tmp_path)
     baseline = _baseline(tmp_path)
     runner = _Runner()
-    environment = DisposableOneCEnvironment(settings, runner=runner)
+    environment = DisposableOneCEnvironment(
+        settings,
+        runner=runner,
+        cli_factory=lambda _settings: _Updater(),
+    )
     observed: list[tuple[float | None, bool]] = []
 
     def observed_copy(

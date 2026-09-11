@@ -6,12 +6,12 @@ from pathlib import Path
 
 from agent.change_policy import ChangeMode
 from integrations.effective_configuration import ExistingExtensionInput, source_tree_fingerprint
-from integrations.infobase_intake import PreparedInfobaseCapture, InfobaseTransport
+from integrations.infobase_intake import InfobaseTransport, PreparedInfobaseCapture
 from integrations.infobase_runtime import local_runtime_config_from_capture
-from integrations.local_runtime_config import load_local_runtime_config
+from integrations.local_runtime_config import LocalRuntimeConfig, load_local_runtime_config
 
 
-def _template(tmp_path: Path):
+def _template(tmp_path: Path) -> LocalRuntimeConfig:
     workspace = tmp_path / "legacy-workspace"
     mcp = tmp_path / "mcp"
     skills = tmp_path / "skills"

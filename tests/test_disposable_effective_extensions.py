@@ -48,6 +48,10 @@ class _Runner:
 
 
 class _Updater:
+    async def check_configuration(self, controls: OperationControls) -> OperationResult[None]:
+        del controls
+        return _success(CapabilityName.CHECK_CONFIGURATION)
+
     async def update_database(self, controls: OperationControls) -> OperationResult[None]:
         del controls
         return _success(CapabilityName.UPDATE_DATABASE)
