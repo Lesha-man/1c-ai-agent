@@ -17,6 +17,7 @@ from .infobase_intake import (
     InfobaseIntakeError,
     InfobaseIntakeSettings,
     InfobaseTransport,
+    PreparedInfobaseCapture,
     SelectedInfobase,
 )
 from .onec_cli.process import (
@@ -180,22 +181,97 @@ class PowerShellExtensionAttachmentInspector:
                 raise InfobaseIntakeError("transient 1C connection secret cleanup failed") from exc
 
 
+class ProductInfobaseIntake:
+    """Product intake that requires two identical read-only captures before use."""
+
+    def __init__(
+        self,
+        settings: InfobaseIntakeSettings,
+        *,
+        runner: ProcessRunner,
+        extension_inspector: PowerShellExtensionAttachmentInspector,
+    ) -> None:
+        self.settings = settings
+        self._runner = runner
+        self._extension_inspector = extension_inspector
+        self._primary = InfobaseIntake(
+            settings,
+            runner=runner,
+            extension_inspector=extension_inspector,
+        )
+
+    async def prepare(
+        self,
+        selected: SelectedInfobase,
+        credentials: InfobaseCredentials,
+        controls: OperationControls,
+    ) -> PreparedInfobaseCapture:
+        verifier: InfobaseIntake | None = None
+        try:
+            primary = await self._primary.prepare(selected, credentials, controls)
+            token = uuid4().hex
+            verification_settings = InfobaseIntakeSettings(
+                self.settings.onec_executable,
+                self.settings.capture_root.with_name(
+                    f".{self.settings.capture_root.name}.stability-{token}"
+                ),
+                self.settings.evidence_root / f"stability-{token}",
+            )
+            verifier = InfobaseIntake(
+                verification_settings,
+                runner=self._runner,
+                extension_inspector=self._extension_inspector,
+            )
+            repeated = await verifier.prepare(selected, credentials, controls)
+            if repeated.capture_fingerprint != primary.capture_fingerprint:
+                raise InfobaseIntakeError(
+                    "selected infobase changed during capture stability attestation"
+                )
+            verifier.cleanup()
+            return primary
+        except BaseException as exc:
+            if verifier is not None and verifier.settings.capture_root.exists():
+                try:
+                    verifier.cleanup()
+                except (InfobaseIntakeError, OSError) as cleanup_exc:
+                    exc.add_note(
+                        "stability capture cleanup also failed: "
+                        f"{type(cleanup_exc).__name__}"
+                    )
+            if self.settings.capture_root.exists():
+                try:
+                    self._primary.cleanup()
+                except (InfobaseIntakeError, OSError) as cleanup_exc:
+                    exc.add_note(
+                        "primary capture cleanup also failed: "
+                        f"{type(cleanup_exc).__name__}"
+                    )
+            raise
+
+    def reopen(self) -> PreparedInfobaseCapture:
+        return self._primary.reopen()
+
+    def cleanup(self) -> None:
+        self._primary.cleanup()
+
+
 def create_product_infobase_intake(
     settings: InfobaseIntakeSettings,
     *,
     runner: ProcessRunner | None = None,
     powershell_executable: Path = Path("powershell.exe"),
-) -> InfobaseIntake:
-    """Compose Product Alpha intake with the repository-owned attachment inspector."""
+) -> ProductInfobaseIntake:
+    """Compose Product Alpha intake with attachment and stability attestation."""
 
     shared_runner = runner or AsyncOwnedProcessRunner()
-    return InfobaseIntake(
+    inspector = PowerShellExtensionAttachmentInspector(
+        shared_runner,
+        powershell_executable=powershell_executable,
+    )
+    return ProductInfobaseIntake(
         settings,
         runner=shared_runner,
-        extension_inspector=PowerShellExtensionAttachmentInspector(
-            shared_runner,
-            powershell_executable=powershell_executable,
-        ),
+        extension_inspector=inspector,
     )
 
 
@@ -309,4 +385,8 @@ def _normalize_expected_names(names: tuple[str, ...]) -> tuple[str, ...]:
     return tuple(sorted(result, key=lambda item: (item.casefold(), item)))
 
 
-__all__ = ["PowerShellExtensionAttachmentInspector", "create_product_infobase_intake"]
+__all__ = [
+    "PowerShellExtensionAttachmentInspector",
+    "ProductInfobaseIntake",
+    "create_product_infobase_intake",
+]
