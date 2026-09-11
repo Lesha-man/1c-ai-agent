@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
 import sys
 import tempfile
 from pathlib import Path
@@ -33,6 +34,7 @@ _SUPPORTED_SCOPE_NAMES = frozenset(
     {"infobase", "informationbase", "информационнаябаза", "информационная база"}
 )
 _SECRET_PREFIX = ".onec-ai-connection-"
+_AGENT_PREFIX = ".onec-ai-agent-mode-"
 _HELPER_MODULE = "integrations.infobase_agent_query"
 
 
@@ -61,6 +63,7 @@ class AgentModeExtensionAttachmentInspector:
         if not expected:
             return ()
         secret_path = _stage_secret_payload(selected, credentials)
+        agent_root = Path(tempfile.mkdtemp(prefix=_AGENT_PREFIX))
         try:
             request = ProcessRequest(
                 self._python,
@@ -68,6 +71,7 @@ class AgentModeExtensionAttachmentInspector:
                     "-m",
                     _HELPER_MODULE,
                     str(self._onec),
+                    str(agent_root),
                     str(secret_path),
                 ),
             )
@@ -104,10 +108,20 @@ class AgentModeExtensionAttachmentInspector:
             by_name = {item.name.casefold(): item for item in states}
             return tuple(by_name[name.casefold()] for name in expected)
         finally:
+            cleanup_errors: list[OSError] = []
             try:
                 secret_path.unlink(missing_ok=True)
             except OSError as exc:
-                raise InfobaseIntakeError("transient 1C connection secret cleanup failed") from exc
+                cleanup_errors.append(exc)
+            if agent_root.exists():
+                try:
+                    shutil.rmtree(agent_root)
+                except OSError as exc:
+                    cleanup_errors.append(exc)
+            if cleanup_errors:
+                raise InfobaseIntakeError(
+                    "transient 1C Agent Mode state cleanup failed"
+                ) from cleanup_errors[0]
 
 
 class ProductInfobaseIntake:

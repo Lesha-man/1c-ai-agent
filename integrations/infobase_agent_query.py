@@ -6,7 +6,6 @@ import shutil
 import socket
 import subprocess
 import sys
-import tempfile
 import time
 from pathlib import Path
 from typing import Any, cast
@@ -238,9 +237,14 @@ def _connect(
     raise AgentQueryError("Designer agent SSH did not become ready") from last_error
 
 
-def query(onec_executable: Path, secret_path: Path) -> dict[str, object]:
+def query(
+    onec_executable: Path,
+    run_root: Path,
+    secret_path: Path,
+) -> dict[str, object]:
     payload = _read_secret(secret_path)
-    run_root = Path(tempfile.mkdtemp(prefix=".onec-ai-agent-mode-"))
+    if not run_root.is_dir():
+        raise AgentQueryError("owned Agent Mode run root is unavailable")
     process: subprocess.Popen[bytes] | None = None
     client: Any | None = None
     try:
@@ -284,10 +288,10 @@ def query(onec_executable: Path, secret_path: Path) -> dict[str, object]:
 
 
 def main(argv: list[str]) -> int:
-    if len(argv) != 3:
+    if len(argv) != 4:
         return 2
     try:
-        result = query(Path(argv[1]), Path(argv[2]))
+        result = query(Path(argv[1]), Path(argv[2]), Path(argv[3]))
     except Exception:
         return 1
     sys.stdout.write(json.dumps(result, ensure_ascii=False, sort_keys=True, separators=(",", ":")))
