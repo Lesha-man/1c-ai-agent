@@ -2,8 +2,11 @@ from __future__ import annotations
 
 import base64
 import json
+import os
 import re
+import tempfile
 from pathlib import Path
+from uuid import uuid4
 
 from tools.onec import OperationControls
 
@@ -28,12 +31,21 @@ _IDENTIFIER = re.compile(r"[A-Za-zА-Яа-яЁё_][A-Za-zА-Яа-яЁё0-9_]{0,1
 _SUPPORTED_SCOPE_NAMES = frozenset(
     {"infobase", "informationbase", "информационнаябаза", "информационная база"}
 )
+_SECRET_PREFIX = ".onec-ai-connection-"
 
 _POWERSHELL = r"""
 $ErrorActionPreference = "Stop"
-$raw = $args[0]
-if ([String]::IsNullOrWhiteSpace($raw)) { throw "attachment input is unavailable" }
-$payload = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($raw)) | ConvertFrom-Json
+$secretPath = $args[0]
+if ([String]::IsNullOrWhiteSpace($secretPath)) { throw "attachment input is unavailable" }
+$payload = $null
+try {
+    $raw = [IO.File]::ReadAllText($secretPath, [Text.Encoding]::UTF8)
+    $payload = $raw | ConvertFrom-Json
+}
+finally {
+    Remove-Item -LiteralPath $secretPath -Force -ErrorAction SilentlyContinue
+}
+if ($null -eq $payload) { throw "attachment input is unavailable" }
 function Quote-OneC([string]$value) { return '"' + $value.Replace('"', '""') + '"' }
 $connectionString = ""
 if ([string]$payload.transport -eq "file") {
@@ -122,42 +134,52 @@ class PowerShellExtensionAttachmentInspector:
         expected = _normalize_expected_names(names)
         if not expected:
             return ()
-        payload = _secret_payload(selected, credentials)
-        encoded_script = base64.b64encode(_POWERSHELL.encode("utf-16-le")).decode("ascii")
-        request = ProcessRequest(
-            self._powershell,
-            (
-                "-NoProfile",
-                "-NonInteractive",
-                "-ExecutionPolicy",
-                "Bypass",
-                "-EncodedCommand",
-                encoded_script,
-                payload,
-            ),
-        )
+        secret_path = _stage_secret_payload(selected, credentials)
         try:
-            outcome = await self._runner.run(request, controls)
-        except ProcessStartupError as exc:
-            raise InfobaseIntakeError("1C extension attachment inspector could not start") from exc
-        if outcome.cancelled:
-            raise InfobaseIntakeError("1C extension attachment inspection was cancelled")
-        if outcome.timed_out or not outcome.termination_confirmed:
-            raise InfobaseIntakeError(
-                "1C extension attachment inspection did not terminate cleanly"
+            encoded_script = base64.b64encode(_POWERSHELL.encode("utf-16-le")).decode("ascii")
+            request = ProcessRequest(
+                self._powershell,
+                (
+                    "-NoProfile",
+                    "-NonInteractive",
+                    "-ExecutionPolicy",
+                    "Bypass",
+                    "-EncodedCommand",
+                    encoded_script,
+                    str(secret_path),
+                ),
             )
-        if not outcome.started or outcome.exit_code != 0 or outcome.stdout_truncated:
-            raise InfobaseIntakeError(
-                "1C extension attachment inspection failed without authoritative state"
-            )
-        states = _parse_output(outcome.stdout)
-        actual = {item.name.casefold() for item in states}
-        if actual != {item.casefold() for item in expected}:
-            raise InfobaseIntakeError(
-                "authoritative attachment state differs from dumped extension set"
-            )
-        by_name = {item.name.casefold(): item for item in states}
-        return tuple(by_name[name.casefold()] for name in expected)
+            try:
+                outcome = await self._runner.run(request, controls)
+            except ProcessStartupError as exc:
+                raise InfobaseIntakeError(
+                    "1C extension attachment inspector could not start"
+                ) from exc
+            if outcome.cancelled:
+                raise InfobaseIntakeError("1C extension attachment inspection was cancelled")
+            if outcome.timed_out or not outcome.termination_confirmed:
+                raise InfobaseIntakeError(
+                    "1C extension attachment inspection did not terminate cleanly"
+                )
+            if not outcome.started or outcome.exit_code != 0 or outcome.stdout_truncated:
+                raise InfobaseIntakeError(
+                    "1C extension attachment inspection failed without authoritative state"
+                )
+            states = _parse_output(outcome.stdout)
+            actual = {item.name.casefold() for item in states}
+            if actual != {item.casefold() for item in expected}:
+                raise InfobaseIntakeError(
+                    "authoritative attachment state differs from dumped extension set"
+                )
+            by_name = {item.name.casefold(): item for item in states}
+            return tuple(by_name[name.casefold()] for name in expected)
+        finally:
+            try:
+                secret_path.unlink(missing_ok=True)
+            except OSError as exc:
+                raise InfobaseIntakeError(
+                    "transient 1C connection secret cleanup failed"
+                ) from exc
 
 
 def create_product_infobase_intake(
@@ -179,6 +201,27 @@ def create_product_infobase_intake(
     )
 
 
+def _stage_secret_payload(
+    selected: SelectedInfobase,
+    credentials: InfobaseCredentials,
+) -> Path:
+    payload = _secret_payload(selected, credentials).encode("utf-8")
+    path = Path(tempfile.gettempdir()) / f"{_SECRET_PREFIX}{uuid4().hex}.json"
+    try:
+        descriptor = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+        with os.fdopen(descriptor, "wb") as stream:
+            stream.write(payload)
+            stream.flush()
+            os.fsync(stream.fileno())
+    except OSError as exc:
+        try:
+            path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise InfobaseIntakeError("could not stage transient 1C connection secret") from exc
+    return path
+
+
 def _secret_payload(selected: SelectedInfobase, credentials: InfobaseCredentials) -> str:
     if selected.transport is InfobaseTransport.FILE:
         assert selected.file_path is not None
@@ -189,7 +232,7 @@ def _secret_payload(selected: SelectedInfobase, credentials: InfobaseCredentials
         separator = endpoint.find("\\")
         if separator <= 0 or separator == len(endpoint) - 1:
             raise InfobaseIntakeError("client-server infobase reference must be server\\infobase")
-    raw = json.dumps(
+    return json.dumps(
         {
             "schema_version": _SCHEMA_VERSION,
             "transport": selected.transport.value,
@@ -200,8 +243,7 @@ def _secret_payload(selected: SelectedInfobase, credentials: InfobaseCredentials
         ensure_ascii=False,
         sort_keys=True,
         separators=(",", ":"),
-    ).encode("utf-8")
-    return base64.b64encode(raw).decode("ascii")
+    )
 
 
 def _parse_output(raw: str) -> tuple[ExtensionAttachmentState, ...]:
