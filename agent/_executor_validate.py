@@ -150,6 +150,15 @@ def validate_preflight(
     ]
     if len(load_steps) != 1:
         raise ExecutorValidationError("code-only executor requires exactly one partial load step")
+    load_seen = False
+    for step in plan.implementation_steps:
+        for capability in step.capabilities:
+            if capability is CapabilityName.LOAD_CHANGES:
+                load_seen = True
+            elif capability is CapabilityName.WRITE_TEXT and load_seen:
+                raise ExecutorValidationError(
+                    "all planned source writes must precede the partial load/review boundary"
+                )
     mutating = tuple(item for item in plan.resources if item.mutating)
     if not mutating or any(item.kind is not PlannedResourceKind.SOURCE_PATH for item in mutating):
         raise ExecutorValidationError("code-only executor requires mutating source-path resources")

@@ -24,7 +24,7 @@ from tools.onec import (
 from tools.onec import MutationState as ToolMutationState
 from tools.workspace import Workspace, WorkspaceError, WorkspaceSnapshot
 
-from ._executor_ops import execute_load
+from ._executor_ops import BeforeLoadReview, execute_load
 from ._executor_record import (
     MAX_DIFF_PATCH_CHARS,
     add_snapshot_evidence,
@@ -71,10 +71,18 @@ FormResult: TypeAlias = FormAnalysisResult | FormEditResult | FormAttestationRes
 class FormExecutor:
     """Mechanical executor for one semantic managed-form InputField edit."""
 
-    def __init__(self, form_tools: FormTools, tools: OneCTools, workspace: Workspace) -> None:
+    def __init__(
+        self,
+        form_tools: FormTools,
+        tools: OneCTools,
+        workspace: Workspace,
+        *,
+        before_load_review: BeforeLoadReview | None = None,
+    ) -> None:
         self._form_tools = form_tools
         self._tools = tools
         self._workspace = workspace
+        self._before_load_review = before_load_review
 
     async def execute(
         self,
@@ -378,6 +386,7 @@ class FormExecutor:
             self._tools,
             self._workspace,
             working,
+            plan=plan,
             paths=(form_path,),
             scope=scope,
             attempt_id=attempt_id,
@@ -387,6 +396,7 @@ class FormExecutor:
             task_baseline=task_baseline,
             attempt_snapshot=attempt_snapshot,
             mutations=(mutation,),
+            before_load_review=self._before_load_review,
         )
         if isinstance(load, ExecutionResult):
             return load

@@ -4,6 +4,7 @@ from tools.metadata import MetadataOperationName, MetadataTools
 from tools.onec import DEFAULT_CONTROLS, OneCTools, OperationControls
 from tools.workspace import Workspace
 
+from ._executor_ops import BeforeLoadReview
 from ._executor_types import ExecutionResult
 from ._planner_types import Plan
 from .metadata_executor import MetadataExecutor, _blocked_before_attempt
@@ -18,8 +19,15 @@ class MetadataPlanExecutor:
         metadata_tools: MetadataTools,
         tools: OneCTools,
         workspace: Workspace,
+        *,
+        before_load_review: BeforeLoadReview | None = None,
     ) -> None:
-        self._delegate = MetadataExecutor(metadata_tools, tools, workspace)
+        self._delegate = MetadataExecutor(
+            metadata_tools,
+            tools,
+            workspace,
+            before_load_review=before_load_review,
+        )
 
     async def execute(
         self,

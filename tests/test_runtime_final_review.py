@@ -91,6 +91,7 @@ def test_attach_runtime_final_review_wraps_direct_and_routed_verifiers() -> None
     direct = _orchestrator(workspace)
     attach_runtime_final_review(direct, cast(Workspace, workspace), NeverModel())
     assert isinstance(direct._verifier, FinalReviewAcceptanceVerifier)
+    assert direct._executor._before_load_review is not None
 
     base = _orchestrator(workspace)
     extension = _orchestrator(workspace)
@@ -101,6 +102,8 @@ def test_attach_runtime_final_review_wraps_direct_and_routed_verifiers() -> None
     )
     assert isinstance(base._verifier, FinalReviewAcceptanceVerifier)
     assert isinstance(extension._verifier, FinalReviewAcceptanceVerifier)
+    assert base._executor._before_load_review is not None
+    assert extension._executor._before_load_review is not None
 
 
 def test_attach_runtime_final_review_rejects_unknown_orchestrator() -> None:

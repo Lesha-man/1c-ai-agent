@@ -47,8 +47,14 @@ REPAIRED = "Procedure Calculation()\n    Result = 3;\nEndProcedure\n"
 
 
 class SequencedReviewModel:
-    def __init__(self, decisions: tuple[str, ...]) -> None:
+    def __init__(
+        self,
+        decisions: tuple[str, ...],
+        *,
+        call_log: list[str] | None = None,
+    ) -> None:
         self._decisions = deque(decisions)
+        self._call_log = call_log
         self.calls = 0
 
     async def invoke(
@@ -58,6 +64,8 @@ class SequencedReviewModel:
     ) -> ModelTurnResult:
         del controls
         self.calls += 1
+        if self._call_log is not None:
+            self._call_log.append("adversarial_review")
         decision = self._decisions.popleft()
         state_segment = next(
             item for item in request.segments if item.kind is ContextSegmentKind.TASK_STATE
@@ -145,7 +153,7 @@ async def test_finding_repairs_reverifies_and_requires_fresh_review_pass() -> No
     tools = FakeTools(workspace)
     state, plan = _state_and_plan()
     repair_model = RepairModel()
-    review_model = SequencedReviewModel(("findings", "pass"))
+    review_model = SequencedReviewModel(("findings", "pass"), call_log=tools.calls)
     orchestrator = RepairOrchestrator(
         cast(OneCTools, tools),
         cast(Workspace, workspace),
@@ -167,11 +175,72 @@ async def test_finding_repairs_reverifies_and_requires_fresh_review_pass() -> No
     assert workspace.read_bytes(WorkspacePath(PATH.value)).decode() == REPAIRED
     assert repair_model.calls == 1
     assert review_model.calls == 2
+    assert tools.calls.count("load_changes") == 1
+    assert tools.calls.index("load_changes") > max(
+        index for index, call in enumerate(tools.calls) if call == "adversarial_review"
+    )
     summary = final_review_report_payload(result.state)
     assert summary["verdict"] == "pass"
     assert summary["rounds"] == 2
     assert summary["re_review_count"] == 1
     assert summary["finding_count"] == 1
+
+
+@pytest.mark.asyncio
+async def test_clean_candidate_reviews_once_before_expensive_verification() -> None:
+    workspace = FakeWorkspace()
+    tools = FakeTools(workspace)
+    state, plan = _state_and_plan()
+    review_model = SequencedReviewModel(("pass",), call_log=tools.calls)
+    orchestrator = RepairOrchestrator(
+        cast(OneCTools, tools),
+        cast(Workspace, workspace),
+        RetryController(RepairModel()),
+    )
+    attach_runtime_final_review(
+        orchestrator,
+        cast(Workspace, workspace),
+        review_model,
+    )
+
+    result = await orchestrator.run(state, plan, (_edit(),), now=lambda: NOW)
+
+    assert result.decision is OrchestrationDecision.COMPLETED
+    assert review_model.calls == 1
+    assert tools.calls.count("load_changes") == 1
+    assert tools.calls.index("adversarial_review") < tools.calls.index("load_changes")
+    summary = final_review_report_payload(result.state)
+    assert summary["expensive_verification_invocations"] == 1
+    assert summary["expensive_verification_avoided_by_review"] == 0
+
+
+@pytest.mark.asyncio
+async def test_material_source_mutation_invalidates_review_binding() -> None:
+    workspace = FakeWorkspace()
+    tools = FakeTools(workspace)
+    state, plan = _state_and_plan()
+    review_model = SequencedReviewModel(("pass",))
+    gate = FinalReviewGate(
+        cast(Workspace, workspace),
+        FinalReviewer(review_model),
+        mutation_target="base_configuration",
+    )
+    execution = await CodeExecutor(
+        cast(OneCTools, tools),
+        cast(Workspace, workspace),
+        before_load_review=gate.run_before_load,
+    ).execute(state, plan, (_edit(),), attempt_id="stale-binding-1", now=NOW)
+    workspace.write_bytes(WorkspacePath(PATH.value), REPAIRED.encode())
+
+    report = await FinalReviewAcceptanceVerifier(
+        AcceptanceVerifier(cast(OneCTools, tools)),
+        gate,
+    ).verify(execution.state, plan, now=NOW)
+
+    assert not report.completed
+    assert report.results[0].outcome.value == "blocked"
+    assert "missing or stale" in report.results[0].diagnostic
+    assert review_model.calls == 1
 
 
 @pytest.mark.asyncio
@@ -216,7 +285,7 @@ async def test_candidate_exposes_attempt_mutation_and_retry_classification() -> 
 
 
 @pytest.mark.asyncio
-async def test_wrapper_never_exposes_acceptance_completion_before_review_pass() -> None:
+async def test_wrapper_rejects_authoritative_verification_without_current_review_pass() -> None:
     workspace = FakeWorkspace()
     tools = FakeTools(workspace)
     state, plan = _state_and_plan()
@@ -238,7 +307,8 @@ async def test_wrapper_never_exposes_acceptance_completion_before_review_pass() 
 
     assert not report.completed
     assert report.state.status is TaskStatus.VERIFYING
-    assert review_model.calls == 1
+    assert review_model.calls == 0
+    assert "adversarial review" in report.results[0].diagnostic
 
 
 @pytest.mark.asyncio
@@ -310,21 +380,19 @@ async def test_malformed_review_finding_fails_closed_without_completion() -> Non
     workspace = FakeWorkspace()
     tools = FakeTools(workspace)
     state, plan = _state_and_plan()
-    execution = await CodeExecutor(
+    orchestrator = RepairOrchestrator(
         cast(OneCTools, tools),
         cast(Workspace, workspace),
-    ).execute(state, plan, (_edit(),), attempt_id="malformed-review-1", now=NOW)
-    verifier = FinalReviewAcceptanceVerifier(
-        AcceptanceVerifier(cast(OneCTools, tools)),
-        FinalReviewGate(
-            cast(Workspace, workspace),
-            FinalReviewer(MalformedReviewModel()),
-            mutation_target="base_configuration",
-        ),
+        RetryController(RepairModel()),
+    )
+    attach_runtime_final_review(
+        orchestrator,
+        cast(Workspace, workspace),
+        MalformedReviewModel(),
     )
 
-    report = await verifier.verify(execution.state, plan, now=NOW)
+    result = await orchestrator.run(state, plan, (_edit(),), now=lambda: NOW)
 
-    assert not report.completed
-    assert report.results[0].outcome.value == "blocked"
-    assert "final review" in report.results[0].diagnostic
+    assert result.decision is OrchestrationDecision.BLOCKED
+    assert "load_changes" not in tools.calls
+    assert "final_review=" in result.reason
