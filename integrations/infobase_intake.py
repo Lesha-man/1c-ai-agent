@@ -168,8 +168,8 @@ class InfobaseIntakeSettings:
 
     def __post_init__(self) -> None:
         executable = Path(os.path.realpath(os.path.abspath(self.onec_executable)))
-        capture = Path(os.path.abspath(self.capture_root))
-        evidence = Path(os.path.abspath(self.evidence_root))
+        capture = Path(os.path.realpath(os.path.abspath(self.capture_root)))
+        evidence = Path(os.path.realpath(os.path.abspath(self.evidence_root)))
         if not executable.is_file():
             raise ValueError("1C executable is unavailable")
         if capture == Path(capture.anchor) or evidence == Path(evidence.anchor):
