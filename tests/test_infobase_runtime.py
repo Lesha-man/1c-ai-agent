@@ -4,11 +4,65 @@ import json
 import sys
 from pathlib import Path
 
+import pytest
+
 from agent.change_policy import ChangeMode
 from integrations.effective_configuration import ExistingExtensionInput, source_tree_fingerprint
-from integrations.infobase_intake import InfobaseTransport, PreparedInfobaseCapture
-from integrations.infobase_runtime import local_runtime_config_from_capture
+from integrations.infobase_intake import (
+    InfobaseCredentials,
+    InfobaseIntakeSettings,
+    InfobasePurpose,
+    InfobaseTransport,
+    PreparedInfobaseCapture,
+    SelectedInfobase,
+)
+from integrations.infobase_runtime import (
+    InfobaseRuntimeInputError,
+    local_runtime_config_from_capture,
+    local_runtime_config_from_runtime_input,
+    prepare_infobase_runtime_input,
+    reopen_infobase_runtime_input,
+)
 from integrations.local_runtime_config import LocalRuntimeConfig, load_local_runtime_config
+from tools.onec import OperationControls
+
+_PLATFORM_BUILD = "8.3.27.1644"
+
+
+class _CaptureStore:
+    def __init__(self, settings: InfobaseIntakeSettings, capture: PreparedInfobaseCapture) -> None:
+        self.settings = settings
+        self.capture = capture
+        self.prepare_calls = 0
+        self.reopen_calls = 0
+        self.cleanup_calls = 0
+
+    async def prepare(
+        self,
+        selected: SelectedInfobase,
+        credentials: InfobaseCredentials,
+        controls: OperationControls,
+    ) -> PreparedInfobaseCapture:
+        del selected, credentials, controls
+        self.prepare_calls += 1
+        return self.capture
+
+    def reopen(self) -> PreparedInfobaseCapture:
+        self.reopen_calls += 1
+        return self.capture
+
+    def cleanup(self) -> None:
+        self.cleanup_calls += 1
+
+
+async def _matching_build(executable: Path, controls: OperationControls) -> str:
+    del executable, controls
+    return _PLATFORM_BUILD
+
+
+async def _different_build(executable: Path, controls: OperationControls) -> str:
+    del executable, controls
+    return "8.3.27.1700"
 
 
 def _template(tmp_path: Path) -> LocalRuntimeConfig:
@@ -81,6 +135,23 @@ def _capture(tmp_path: Path, *, with_extension: bool = False) -> PreparedInfobas
     )
 
 
+def _settings(tmp_path: Path, executable: Path) -> InfobaseIntakeSettings:
+    return InfobaseIntakeSettings(
+        executable,
+        tmp_path / "capture-store",
+        tmp_path / "capture-evidence",
+    )
+
+
+def _selected() -> SelectedInfobase:
+    return SelectedInfobase(
+        "Selected DEV",
+        InfobasePurpose.DEV_TEST,
+        InfobaseTransport.CLIENT_SERVER,
+        client_server_ref="srv-1\\DevBase",
+    )
+
+
 def test_capture_replaces_manual_workspace_with_run_owned_internal_source(tmp_path: Path) -> None:
     template = _template(tmp_path)
     capture = _capture(tmp_path)
@@ -120,3 +191,125 @@ def test_runtime_identity_contains_only_sanitized_capture_identity(tmp_path: Pat
     assert capture.destination_identity not in serialized
     assert capture.source_origin in serialized
     assert capture.capture_fingerprint in serialized
+
+
+@pytest.mark.asyncio
+async def test_product_runtime_input_binds_capture_to_exact_platform_without_secrets(
+    tmp_path: Path,
+) -> None:
+    template = _template(tmp_path)
+    capture = _capture(tmp_path)
+    assert template.onec_executable is not None
+    store = _CaptureStore(_settings(tmp_path, template.onec_executable), capture)
+
+    prepared = await prepare_infobase_runtime_input(
+        store,
+        _selected(),
+        InfobaseCredentials("capture-user", "super-secret"),
+        OperationControls(timeout_seconds=30),
+        platform_build_resolver=_matching_build,
+    )
+
+    assert prepared.platform_build == _PLATFORM_BUILD
+    assert prepared.baseline_fingerprint != capture.capture_fingerprint
+    assert store.prepare_calls == 1
+    persisted = prepared.manifest_path.read_text(encoding="utf-8")
+    assert "srv-1" not in persisted
+    assert "capture-user" not in persisted
+    assert "super-secret" not in persisted
+    payload = json.loads(persisted)
+    assert payload["capture_fingerprint"] == capture.capture_fingerprint
+    assert payload["destination_identity"] == capture.destination_identity
+    assert payload["platform_build"] == _PLATFORM_BUILD
+
+
+@pytest.mark.asyncio
+async def test_resume_reopens_prepared_input_without_recapture_and_rejects_platform_drift(
+    tmp_path: Path,
+) -> None:
+    template = _template(tmp_path)
+    capture = _capture(tmp_path)
+    assert template.onec_executable is not None
+    store = _CaptureStore(_settings(tmp_path, template.onec_executable), capture)
+    controls = OperationControls(timeout_seconds=30)
+    prepared = await prepare_infobase_runtime_input(
+        store,
+        _selected(),
+        InfobaseCredentials(),
+        controls,
+        platform_build_resolver=_matching_build,
+    )
+
+    reopened = await reopen_infobase_runtime_input(
+        store,
+        controls,
+        platform_build_resolver=_matching_build,
+    )
+
+    assert reopened == prepared
+    assert store.prepare_calls == 1
+    assert store.reopen_calls == 1
+    with pytest.raises(InfobaseRuntimeInputError, match="build changed"):
+        await reopen_infobase_runtime_input(
+            store,
+            controls,
+            platform_build_resolver=_different_build,
+        )
+    assert store.prepare_calls == 1
+
+
+@pytest.mark.asyncio
+async def test_runtime_config_uses_composite_baseline_identity_and_blocks_wrong_platform(
+    tmp_path: Path,
+) -> None:
+    template = _template(tmp_path)
+    capture = _capture(tmp_path, with_extension=True)
+    assert template.onec_executable is not None
+    store = _CaptureStore(_settings(tmp_path, template.onec_executable), capture)
+    controls = OperationControls(timeout_seconds=30)
+    prepared = await prepare_infobase_runtime_input(
+        store,
+        _selected(),
+        InfobaseCredentials(),
+        controls,
+        platform_build_resolver=_matching_build,
+    )
+
+    config = await local_runtime_config_from_runtime_input(
+        template,
+        prepared,
+        controls,
+        platform_build_resolver=_matching_build,
+    )
+
+    assert config.source_origin == capture.source_origin
+    assert config.source_revision == prepared.baseline_fingerprint
+    assert config.runtime_identity.source_revision == prepared.baseline_fingerprint
+    assert [item.name for item in config.preexisting_extensions] == ["Existing"]
+    with pytest.raises(InfobaseRuntimeInputError, match="differs"):
+        await local_runtime_config_from_runtime_input(
+            template,
+            prepared,
+            controls,
+            platform_build_resolver=_different_build,
+        )
+
+
+@pytest.mark.asyncio
+async def test_incomplete_runtime_input_persistence_cleans_owned_capture(tmp_path: Path) -> None:
+    template = _template(tmp_path)
+    capture = _capture(tmp_path)
+    assert template.onec_executable is not None
+    store = _CaptureStore(_settings(tmp_path, template.onec_executable), capture)
+    (capture.capture_root / "runtime-input.json").write_text("occupied", encoding="utf-8")
+
+    with pytest.raises(InfobaseRuntimeInputError, match="already exists"):
+        await prepare_infobase_runtime_input(
+            store,
+            _selected(),
+            InfobaseCredentials(),
+            OperationControls(timeout_seconds=30),
+            platform_build_resolver=_matching_build,
+        )
+
+    assert store.cleanup_calls == 1

@@ -177,9 +177,7 @@ class PowerShellExtensionAttachmentInspector:
             try:
                 secret_path.unlink(missing_ok=True)
             except OSError as exc:
-                raise InfobaseIntakeError(
-                    "transient 1C connection secret cleanup failed"
-                ) from exc
+                raise InfobaseIntakeError("transient 1C connection secret cleanup failed") from exc
 
 
 def create_product_infobase_intake(

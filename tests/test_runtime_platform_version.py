@@ -10,6 +10,7 @@ from integrations import runtime_platform_version
 from integrations.onec_cli.process import ProcessOutcome, ProcessRequest
 from integrations.runtime_platform_version import (
     PlatformVersionAttestationError,
+    attest_onec_platform_build,
     attest_onec_platform_version,
 )
 from tools.onec import OperationControls
@@ -71,6 +72,27 @@ async def test_version_attestation_uses_owned_runner_with_bounded_controls(
     assert len(runner.requests) == 1
     assert runner.requests[0].executable.name == "powershell.exe"
     assert runner.controls[0].timeout_seconds == 30.0
+
+
+@pytest.mark.asyncio
+async def test_build_attestation_preserves_exact_file_build(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    executable = _windows_attestation_environment(monkeypatch, tmp_path)
+    runner = FakeProcessRunner(
+        ProcessOutcome(
+            started=True,
+            exit_code=0,
+            duration_seconds=0.01,
+            stdout="8.3.27.1644\r\n",
+        )
+    )
+
+    build = await attest_onec_platform_build(executable, runner=runner)
+
+    assert build == "8.3.27.1644"
+    assert len(runner.requests) == 1
 
 
 @pytest.mark.asyncio

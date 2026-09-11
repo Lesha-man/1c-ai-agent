@@ -330,9 +330,7 @@ class DisposableOneCEnvironment:
     ) -> None:
         checked = await cli.check_configuration(controls)
         if checked.status is OperationStatus.CANCELLED:
-            raise asyncio.CancelledError(
-                "fresh disposable 1C baseline CheckConfig was cancelled"
-            )
+            raise asyncio.CancelledError("fresh disposable 1C baseline CheckConfig was cancelled")
         if checked.status is not OperationStatus.SUCCEEDED:
             raise DisposableOneCError(
                 "fresh disposable 1C baseline failed authoritative CheckConfig"
