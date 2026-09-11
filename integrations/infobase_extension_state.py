@@ -16,7 +16,12 @@ from .infobase_intake import (
     InfobaseTransport,
     SelectedInfobase,
 )
-from .onec_cli.process import AsyncOwnedProcessRunner, ProcessRequest, ProcessRunner, ProcessStartupError
+from .onec_cli.process import (
+    AsyncOwnedProcessRunner,
+    ProcessRequest,
+    ProcessRunner,
+    ProcessStartupError,
+)
 
 _SCHEMA_VERSION = 1
 _IDENTIFIER = re.compile(r"[A-Za-zА-Яа-яЁё_][A-Za-zА-Яа-яЁё0-9_]{0,127}")
@@ -24,7 +29,7 @@ _SUPPORTED_SCOPE_NAMES = frozenset(
     {"infobase", "informationbase", "информационнаябаза", "информационная база"}
 )
 
-_POWERSHELL = r'''
+_POWERSHELL = r"""
 $ErrorActionPreference = "Stop"
 $raw = $args[0]
 if ([String]::IsNullOrWhiteSpace($raw)) { throw "attachment input is unavailable" }
@@ -92,7 +97,7 @@ finally {
         [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($connector)
     }
 }
-'''.strip()
+""".strip()
 
 
 class PowerShellExtensionAttachmentInspector:
@@ -183,9 +188,7 @@ def _secret_payload(selected: SelectedInfobase, credentials: InfobaseCredentials
         endpoint = selected.client_server_ref
         separator = endpoint.find("\\")
         if separator <= 0 or separator == len(endpoint) - 1:
-            raise InfobaseIntakeError(
-                "client-server infobase reference must be server\\infobase"
-            )
+            raise InfobaseIntakeError("client-server infobase reference must be server\\infobase")
     raw = json.dumps(
         {
             "schema_version": _SCHEMA_VERSION,

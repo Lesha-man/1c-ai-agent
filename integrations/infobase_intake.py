@@ -345,10 +345,14 @@ class InfobaseIntake:
             raise InfobaseIntakeError("captured base source changed after intake")
         for extension in prepared.extensions:
             expected = extension.source_fingerprint
-            if expected is None or _fingerprint(
-                extension.source_root,
-                f"captured extension '{extension.name}'",
-            ) != expected:
+            if (
+                expected is None
+                or _fingerprint(
+                    extension.source_root,
+                    f"captured extension '{extension.name}'",
+                )
+                != expected
+            ):
                 raise InfobaseIntakeError(
                     f"captured extension '{extension.name}' changed after intake"
                 )
@@ -400,9 +404,7 @@ class InfobaseIntake:
                 )
             key = state.name.casefold()
             if key in by_name:
-                raise InfobaseIntakeError(
-                    "extension attachment inspector returned duplicate names"
-                )
+                raise InfobaseIntakeError("extension attachment inspector returned duplicate names")
             by_name[key] = state
         if set(by_name) != {name.casefold() for name in names}:
             raise InfobaseIntakeError(
@@ -470,9 +472,7 @@ class InfobaseIntake:
         try:
             info = (root / "1Cv8.1CD").lstat()
         except OSError as exc:
-            raise InfobaseIntakeError(
-                "selected file infobase does not contain 1Cv8.1CD"
-            ) from exc
+            raise InfobaseIntakeError("selected file infobase does not contain 1Cv8.1CD") from exc
         if _link_like(info) or not stat.S_ISREG(info.st_mode):
             raise InfobaseIntakeError("selected 1Cv8.1CD must be a real file")
 
