@@ -98,7 +98,7 @@ def _receive_until_prompt(channel: Any) -> bytes:
             if not chunk:
                 raise AgentQueryError("Designer agent shell closed unexpectedly")
             payload.extend(chunk)
-    except socket.timeout as exc:
+    except TimeoutError as exc:
         raise AgentQueryError("Designer agent command timed out") from exc
     return bytes(payload[: -len(_PROMPT)])
 

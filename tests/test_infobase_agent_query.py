@@ -28,7 +28,7 @@ class _ShellChannel:
 def test_exec_reuses_interactive_shell_and_strips_echo_and_prompt() -> None:
     channel = _ShellChannel(
         [
-            b"common connect-ib\r\n[{\"type\":\"success\"}]\r\n",
+            b'common connect-ib\r\n[{"type":"success"}]\r\n',
             b"designer> ",
             b"config extensions properties get --all-extensions\r\n[]\r\n",
             b"designer> ",
