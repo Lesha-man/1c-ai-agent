@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 import shutil
 import socket
 import subprocess
@@ -17,10 +18,25 @@ _STARTUP_TIMEOUT_SECONDS = 15.0
 _COMMAND_TIMEOUT_SECONDS = 30.0
 _PROMPT = b"designer> "
 _RECEIVE_CHUNK_SIZE = 65_536
+_IDENTIFIER = re.compile(r"[A-Za-zА-Яа-яЁё_][A-Za-zА-Яа-яЁё0-9_]{0,127}")
+_EXTENSION_PROPERTY_ERROR_TYPES = {
+    "CommandFormatError": "extension-properties-command-format",
+    "DesignerNotConnectedToInfoBase": "extension-properties-not-connected",
+    "ExtensionNotFound": "extension-properties-not-found",
+    "InfoBaseNotFound": "extension-properties-infobase-not-found",
+    "AdministrationAccessRightRequired": "extension-properties-access-required",
+    "UnknownError": "extension-properties-unknown-error",
+}
 _EXTENSION_PROPERTY_ERROR_CODES = frozenset(
     {
         "extension-properties-json",
         "extension-properties-operation",
+        "extension-properties-command-format",
+        "extension-properties-not-connected",
+        "extension-properties-not-found",
+        "extension-properties-infobase-not-found",
+        "extension-properties-access-required",
+        "extension-properties-unknown-error",
         "extension-properties-no-success",
         "extension-properties-body",
         "extension-properties-name",
@@ -63,6 +79,14 @@ def _require_text(payload: dict[str, object], name: str, *, allow_empty: bool = 
         raise AgentQueryError("agent input schema is invalid")
     if "\x00" in value or "\r" in value or "\n" in value:
         raise AgentQueryError("agent input contains an unsafe string")
+    return value
+
+
+def _extension_hint(value: str | None) -> str | None:
+    if value is None:
+        return None
+    if _IDENTIFIER.fullmatch(value) is None:
+        raise AgentQueryError("agent extension hint is invalid")
     return value
 
 
@@ -256,6 +280,19 @@ def _optional_text(value: object, label: str) -> str | None:
     return stripped or None
 
 
+def _extension_operation_error_code(messages: list[dict[str, object]]) -> str:
+    for item in messages:
+        if item.get("type") != "error":
+            continue
+        error_type = item.get("error-type")
+        if isinstance(error_type, str):
+            return _EXTENSION_PROPERTY_ERROR_TYPES.get(
+                error_type,
+                "extension-properties-operation",
+            )
+    return "extension-properties-operation"
+
+
 def _extension_info(raw: str) -> dict[str, object]:
     try:
         messages = _messages(raw)
@@ -267,7 +304,7 @@ def _extension_info(raw: str) -> dict[str, object]:
     if any(item.get("type") in {"error", "canceled"} for item in messages):
         raise AgentQueryError(
             "Designer agent extension-properties operation failed",
-            code="extension-properties-operation",
+            code=_extension_operation_error_code(messages),
         )
     allowed_types = {"extension-info", "success", "log", "progress"}
     if any(item.get("type") not in allowed_types for item in messages):
@@ -276,8 +313,10 @@ def _extension_info(raw: str) -> dict[str, object]:
             code="extension-properties-operation",
         )
     extension_messages = [item for item in messages if item.get("type") == "extension-info"]
-    if messages and not extension_messages and not any(
-        item.get("type") == "success" for item in messages
+    if (
+        messages
+        and not extension_messages
+        and not any(item.get("type") == "success" for item in messages)
     ):
         raise AgentQueryError(
             "Designer agent extension-properties did not return terminal state",
@@ -360,6 +399,29 @@ def _extension_info(raw: str) -> dict[str, object]:
     return {"schema_version": _SCHEMA_VERSION, "extensions": extensions}
 
 
+def _extension_properties(channel: Any, hint: str | None) -> dict[str, object]:
+    raw = _run_command(
+        channel,
+        "config extensions properties get --all-extensions",
+        "extension-properties",
+    )
+    try:
+        return _extension_info(raw)
+    except AgentQueryError as exc:
+        if exc.code != "extension-properties-command-format" or hint is None:
+            raise
+    # 8.3.27 can require the nominal --extension argument even with --all-extensions.
+    # The hint is one already-dumped safe identifier; the caller still exact-compares the
+    # complete returned set, so this compatibility retry cannot hide extra/missing layers.
+    return _extension_info(
+        _run_command(
+            channel,
+            f"config extensions properties get --extension {hint} --all-extensions",
+            "extension-properties",
+        )
+    )
+
+
 def _connect(
     payload: dict[str, object],
     port: int,
@@ -417,8 +479,10 @@ def query(
     onec_executable: Path,
     run_root: Path,
     secret_path: Path,
+    extension_hint: str | None = None,
 ) -> dict[str, object]:
     payload = _read_secret(secret_path)
+    hint = _extension_hint(extension_hint)
     if not run_root.is_dir():
         raise AgentQueryError("owned Agent Mode run root is unavailable")
     process: subprocess.Popen[bytes] | None = None
@@ -446,13 +510,7 @@ def query(
         _run_command(channel, "options set --output-format=json", "options")
         _require_stage_success(channel, "common connect-ib", "connect-infobase")
         try:
-            result = _extension_info(
-                _run_command(
-                    channel,
-                    "config extensions properties get --all-extensions",
-                    "extension-properties",
-                )
-            )
+            result = _extension_properties(channel, hint)
         except AgentQueryError as exc:
             if exc.code in _EXTENSION_PROPERTY_ERROR_CODES:
                 raise
@@ -478,10 +536,15 @@ def query(
 
 
 def main(argv: list[str]) -> int:
-    if len(argv) != 4:
+    if len(argv) == 4:
+        onec, run_root, secret = argv[1:4]
+        hint: str | None = None
+    elif len(argv) == 5:
+        onec, hint, run_root, secret = argv[1:5]
+    else:
         return 2
     try:
-        result = query(Path(argv[1]), Path(argv[2]), Path(argv[3]))
+        result = query(Path(onec), Path(run_root), Path(secret), hint)
     except AgentQueryError as exc:
         sys.stderr.write(f"agent-query-error:{exc.code}\n")
         return 1

@@ -49,6 +49,12 @@ _HELPER_ERROR_CODES = frozenset(
         "extension-properties",
         "extension-properties-json",
         "extension-properties-operation",
+        "extension-properties-command-format",
+        "extension-properties-not-connected",
+        "extension-properties-not-found",
+        "extension-properties-infobase-not-found",
+        "extension-properties-access-required",
+        "extension-properties-unknown-error",
         "extension-properties-no-success",
         "extension-properties-body",
         "extension-properties-name",
@@ -90,15 +96,14 @@ class AgentModeExtensionAttachmentInspector:
             try:
                 agent_root = Path(tempfile.mkdtemp(prefix=_AGENT_PREFIX))
             except OSError as exc:
-                raise InfobaseIntakeError(
-                    "could not create transient 1C Agent Mode state"
-                ) from exc
+                raise InfobaseIntakeError("could not create transient 1C Agent Mode state") from exc
             request = ProcessRequest(
                 self._python,
                 (
                     "-m",
                     _HELPER_MODULE,
                     str(self._onec),
+                    *((expected[0],) if expected else ()),
                     str(agent_root),
                     str(secret_path),
                 ),

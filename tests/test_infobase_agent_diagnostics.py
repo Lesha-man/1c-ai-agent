@@ -39,6 +39,18 @@ def _payload(body: object) -> str:
             "extension-properties-operation",
         ),
         (
+            json.dumps(
+                [
+                    {
+                        "type": "error",
+                        "error-type": "CommandFormatError",
+                        "message": "sensitive localized command detail",
+                    }
+                ]
+            ),
+            "extension-properties-command-format",
+        ),
+        (
             json.dumps([{"type": "log", "message": "informational-only"}]),
             "extension-properties-no-success",
         ),
@@ -62,12 +74,15 @@ def test_extension_properties_failures_have_bounded_safe_subcodes(raw: str, code
         _extension_info(raw)
 
     assert captured.value.code == code
+    assert "sensitive localized" not in str(captured.value)
 
 
 def test_extension_properties_accept_terminal_extension_info_without_success() -> None:
     result = _extension_info(json.dumps([{"type": "extension-info", "body": _body()}]))
+    extensions = result["extensions"]
 
-    assert [item["name"] for item in result["extensions"]] == ["Existing"]
+    assert isinstance(extensions, list)
+    assert [item["name"] for item in extensions] == ["Existing"]
 
 
 def test_extension_properties_accept_empty_array_as_authoritative_zero_set() -> None:
@@ -79,6 +94,12 @@ def test_extension_properties_accept_empty_array_as_authoritative_zero_set() -> 
     [
         "extension-properties-json",
         "extension-properties-operation",
+        "extension-properties-command-format",
+        "extension-properties-not-connected",
+        "extension-properties-not-found",
+        "extension-properties-infobase-not-found",
+        "extension-properties-access-required",
+        "extension-properties-unknown-error",
         "extension-properties-no-success",
         "extension-properties-body",
         "extension-properties-name",
