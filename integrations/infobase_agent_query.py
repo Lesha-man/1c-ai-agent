@@ -20,7 +20,9 @@ _RECEIVE_CHUNK_SIZE = 65_536
 
 
 class AgentQueryError(RuntimeError):
-    pass
+    def __init__(self, message: str, *, code: str = "query") -> None:
+        super().__init__(message)
+        self.code = code
 
 
 def _read_secret(path: Path) -> dict[str, object]:
@@ -115,17 +117,36 @@ def _exec(channel: Any, command: str) -> str:
 def _open_shell(client: Any) -> Any:
     transport = client.get_transport()
     if transport is None or not transport.is_active():
-        raise AgentQueryError("Designer agent SSH transport is unavailable")
+        raise AgentQueryError(
+            "Designer agent SSH transport is unavailable",
+            code="ssh-shell",
+        )
     channel = transport.open_session(timeout=_COMMAND_TIMEOUT_SECONDS)
     try:
         channel.settimeout(_COMMAND_TIMEOUT_SECONDS)
         channel.get_pty(term="dumb", width=32_767, height=1_000)
         channel.invoke_shell()
         _receive_until_prompt(channel)
-    except BaseException:
+    except BaseException as exc:
         channel.close()
+        if isinstance(exc, AgentQueryError):
+            raise AgentQueryError(str(exc), code="ssh-shell") from exc
         raise
     return channel
+
+
+def _run_command(channel: Any, command: str, code: str) -> str:
+    try:
+        return _exec(channel, command)
+    except AgentQueryError as exc:
+        raise AgentQueryError(f"Designer agent {code} stage failed", code=code) from exc
+
+
+def _require_stage_success(channel: Any, command: str, code: str) -> None:
+    try:
+        _require_success(_run_command(channel, command, code))
+    except AgentQueryError as exc:
+        raise AgentQueryError(f"Designer agent {code} stage failed", code=code) from exc
 
 
 def _messages(raw: str) -> list[dict[str, object]]:
@@ -247,7 +268,10 @@ def _connect(
         last_error: Exception | None = None
         while time.monotonic() < deadline:
             if process.poll() is not None:
-                raise AgentQueryError("Designer agent exited before SSH became ready")
+                raise AgentQueryError(
+                    "Designer agent exited before SSH became ready",
+                    code="ssh-startup",
+                )
             try:
                 client.connect(
                     hostname=_HOST,
@@ -265,11 +289,17 @@ def _connect(
                 paramiko.AuthenticationException,
                 paramiko.BadHostKeyException,
             ) as exc:
-                raise AgentQueryError("Designer agent SSH authentication failed") from exc
+                raise AgentQueryError(
+                    "Designer agent SSH authentication failed",
+                    code="ssh-authentication",
+                ) from exc
             except (OSError, paramiko.SSHException) as exc:
                 last_error = exc
                 time.sleep(0.1)
-        raise AgentQueryError("Designer agent SSH did not become ready") from last_error
+        raise AgentQueryError(
+            "Designer agent SSH did not become ready",
+            code="ssh-startup",
+        ) from last_error
     except BaseException:
         client.close()
         raise
@@ -305,12 +335,22 @@ def query(
         )
         client = _connect(payload, port, host_key, process)
         channel = _open_shell(client)
-        _exec(channel, "options set --output-format=json")
-        _require_success(_exec(channel, "common connect-ib"))
-        result = _extension_info(
-            _exec(channel, "config extensions properties get --all-extensions")
-        )
-        _require_success(_exec(channel, "common disconnect-ib"))
+        _run_command(channel, "options set --output-format=json", "options")
+        _require_stage_success(channel, "common connect-ib", "connect-infobase")
+        try:
+            result = _extension_info(
+                _run_command(
+                    channel,
+                    "config extensions properties get --all-extensions",
+                    "extension-properties",
+                )
+            )
+        except AgentQueryError as exc:
+            raise AgentQueryError(
+                "Designer agent extension-properties stage failed",
+                code="extension-properties",
+            ) from exc
+        _require_stage_success(channel, "common disconnect-ib", "disconnect-infobase")
         return result
     finally:
         if channel is not None:
@@ -332,13 +372,16 @@ def main(argv: list[str]) -> int:
         return 2
     try:
         result = query(Path(argv[1]), Path(argv[2]), Path(argv[3]))
+    except AgentQueryError as exc:
+        sys.stderr.write(f"agent-query-error:{exc.code}\n")
+        return 1
     except (
-        AgentQueryError,
         OSError,
         ValueError,
         subprocess.SubprocessError,
         paramiko.SSHException,
     ):
+        sys.stderr.write("agent-query-error:unexpected\n")
         return 1
     sys.stdout.write(json.dumps(result, ensure_ascii=False, sort_keys=True, separators=(",", ":")))
     return 0

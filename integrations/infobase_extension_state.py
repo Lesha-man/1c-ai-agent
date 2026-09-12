@@ -36,6 +36,20 @@ _SUPPORTED_SCOPE_NAMES = frozenset(
 _SECRET_PREFIX = ".onec-ai-connection-"
 _AGENT_PREFIX = ".onec-ai-agent-mode-"
 _HELPER_MODULE = "integrations.infobase_agent_query"
+_HELPER_ERROR_PREFIX = "agent-query-error:"
+_HELPER_ERROR_CODES = frozenset(
+    {
+        "query",
+        "unexpected",
+        "ssh-startup",
+        "ssh-authentication",
+        "ssh-shell",
+        "options",
+        "connect-infobase",
+        "extension-properties",
+        "disconnect-infobase",
+    }
+)
 
 
 class AgentModeExtensionAttachmentInspector:
@@ -95,9 +109,10 @@ class AgentModeExtensionAttachmentInspector:
                 or outcome.stdout_truncated
                 or outcome.stderr_truncated
             ):
+                code = _helper_error_code(outcome.stderr)
                 raise InfobaseIntakeError(
                     "1C Designer agent extension-state inspection failed "
-                    "without authoritative state"
+                    f"without authoritative state (helper stage: {code})"
                 )
             states = _parse_output(outcome.stdout)
             actual = {item.name.casefold() for item in states}
@@ -222,6 +237,15 @@ def create_product_infobase_intake(
         runner=shared_runner,
         extension_inspector=inspector,
     )
+
+
+def _helper_error_code(stderr: str) -> str:
+    for line in reversed(stderr.splitlines()):
+        if line.startswith(_HELPER_ERROR_PREFIX):
+            code = line.removeprefix(_HELPER_ERROR_PREFIX)
+            if code in _HELPER_ERROR_CODES:
+                return code
+    return "unclassified"
 
 
 def _stage_secret_payload(

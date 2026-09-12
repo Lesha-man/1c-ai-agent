@@ -34,6 +34,7 @@ class _Runner:
         exit_code: int | None = 0,
         stdout_truncated: bool = False,
         stderr_truncated: bool = False,
+        stderr: str = "",
     ) -> None:
         self.payload = payload
         self.cancelled = cancelled
@@ -42,6 +43,7 @@ class _Runner:
         self.exit_code = exit_code
         self.stdout_truncated = stdout_truncated
         self.stderr_truncated = stderr_truncated
+        self.stderr = stderr
         self.requests: list[ProcessRequest] = []
         self.secret_paths: list[Path] = []
         self.secret_payloads: list[dict[str, object]] = []
@@ -60,6 +62,7 @@ class _Runner:
             exit_code=self.exit_code,
             duration_seconds=0.01,
             stdout=json.dumps(self.payload, ensure_ascii=False),
+            stderr=self.stderr,
             cancelled=self.cancelled,
             timed_out=self.timed_out,
             termination_confirmed=self.termination_confirmed,
@@ -247,6 +250,29 @@ async def test_inspector_fails_closed_on_malformed_duplicate_or_mismatched_state
     assert all(not path.exists() for path in runner.secret_paths)
     assert runner.agent_roots
     assert all(not path.exists() for path in runner.agent_roots)
+
+
+@pytest.mark.asyncio
+async def test_inspector_reports_only_allowlisted_helper_stage(tmp_path: Path) -> None:
+    runner = _Runner(
+        {"schema_version": 1, "extensions": [_state()]},
+        exit_code=1,
+        stderr="untrusted detail\nagent-query-error:extension-properties\n",
+    )
+    executable = tmp_path / "1cv8.exe"
+    executable.write_bytes(b"stub")
+    inspector = AgentModeExtensionAttachmentInspector(executable, runner)
+
+    with pytest.raises(InfobaseIntakeError, match="helper stage: extension-properties") as captured:
+        await inspector.inspect(
+            _selected(tmp_path),
+            InfobaseCredentials(),
+            ("Existing",),
+            OperationControls(timeout_seconds=30),
+        )
+
+    assert "untrusted detail" not in str(captured.value)
+
 
 
 @pytest.mark.asyncio

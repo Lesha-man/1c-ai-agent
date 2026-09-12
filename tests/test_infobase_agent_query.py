@@ -12,6 +12,7 @@ from integrations.infobase_agent_query import (
     _exec,
     _extension_info,
     _require_success,
+    main,
 )
 
 
@@ -102,6 +103,23 @@ def test_connect_does_not_retry_authentication_and_closes_client(
 
     assert client.connect_calls == 1
     assert client.close_calls == 1
+
+
+def test_main_emits_only_safe_stage_code(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    def _fail_query(*args: object) -> dict[str, object]:
+        del args
+        raise AgentQueryError("sensitive internal detail", code="connect-infobase")
+
+    monkeypatch.setattr("integrations.infobase_agent_query.query", _fail_query)
+
+    assert main(["helper", "onec", "run-root", "secret"]) == 1
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err == "agent-query-error:connect-infobase\n"
+    assert "sensitive internal detail" not in captured.err
 
 
 def _payload(body: dict[str, object]) -> str:
