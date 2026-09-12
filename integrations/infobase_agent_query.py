@@ -240,30 +240,39 @@ def _connect(
     username = _require_text(payload, "username", allow_empty=True)
     password = _require_text(payload, "password", allow_empty=True)
     client = paramiko.SSHClient()
-    client.set_missing_host_key_policy(paramiko.RejectPolicy())
-    client.get_host_keys().add(f"[{_HOST}]:{port}", host_key.get_name(), host_key)
-    deadline = time.monotonic() + _STARTUP_TIMEOUT_SECONDS
-    last_error: Exception | None = None
-    while time.monotonic() < deadline:
-        if process.poll() is not None:
-            raise AgentQueryError("Designer agent exited before SSH became ready")
-        try:
-            client.connect(
-                hostname=_HOST,
-                port=port,
-                username=username,
-                password=password,
-                allow_agent=False,
-                look_for_keys=False,
-                timeout=1.0,
-                banner_timeout=2.0,
-                auth_timeout=2.0,
-            )
-            return client
-        except (OSError, paramiko.SSHException) as exc:
-            last_error = exc
-            time.sleep(0.1)
-    raise AgentQueryError("Designer agent SSH did not become ready") from last_error
+    try:
+        client.set_missing_host_key_policy(paramiko.RejectPolicy())
+        client.get_host_keys().add(f"[{_HOST}]:{port}", host_key.get_name(), host_key)
+        deadline = time.monotonic() + _STARTUP_TIMEOUT_SECONDS
+        last_error: Exception | None = None
+        while time.monotonic() < deadline:
+            if process.poll() is not None:
+                raise AgentQueryError("Designer agent exited before SSH became ready")
+            try:
+                client.connect(
+                    hostname=_HOST,
+                    port=port,
+                    username=username,
+                    password=password,
+                    allow_agent=False,
+                    look_for_keys=False,
+                    timeout=1.0,
+                    banner_timeout=2.0,
+                    auth_timeout=2.0,
+                )
+                return client
+            except (
+                paramiko.AuthenticationException,
+                paramiko.BadHostKeyException,
+            ) as exc:
+                raise AgentQueryError("Designer agent SSH authentication failed") from exc
+            except (OSError, paramiko.SSHException) as exc:
+                last_error = exc
+                time.sleep(0.1)
+        raise AgentQueryError("Designer agent SSH did not become ready") from last_error
+    except BaseException:
+        client.close()
+        raise
 
 
 def query(

@@ -1,11 +1,14 @@
 from __future__ import annotations
 
 import json
+from typing import Any, cast
 
+import paramiko  # type: ignore[import-untyped]
 import pytest
 
 from integrations.infobase_agent_query import (
     AgentQueryError,
+    _connect,
     _exec,
     _extension_info,
     _require_success,
@@ -45,6 +48,60 @@ def test_exec_reuses_interactive_shell_and_strips_echo_and_prompt() -> None:
     assert connected == '[{"type":"success"}]'
     assert properties == "[]"
     assert channel.chunks == []
+
+
+class _HostKeys:
+    def add(self, hostname: str, key_type: str, host_key: object) -> None:
+        del hostname, key_type, host_key
+
+
+class _RejectingClient:
+    def __init__(self) -> None:
+        self.connect_calls = 0
+        self.close_calls = 0
+        self.host_keys = _HostKeys()
+
+    def set_missing_host_key_policy(self, policy: object) -> None:
+        del policy
+
+    def get_host_keys(self) -> _HostKeys:
+        return self.host_keys
+
+    def connect(self, **kwargs: object) -> None:
+        del kwargs
+        self.connect_calls += 1
+        raise paramiko.AuthenticationException("invalid credentials")
+
+    def close(self) -> None:
+        self.close_calls += 1
+
+
+class _PendingProcess:
+    def poll(self) -> None:
+        return None
+
+
+class _HostKey:
+    def get_name(self) -> str:
+        return "ssh-rsa"
+
+
+def test_connect_does_not_retry_authentication_and_closes_client(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client = _RejectingClient()
+    monkeypatch.setattr(paramiko, "SSHClient", lambda: client)
+
+    with pytest.raises(AgentQueryError, match="authentication failed"):
+        _connect(
+            {"username": "developer", "password": "wrong"},
+            1543,
+            _HostKey(),
+            cast(Any, _PendingProcess()),
+        )
+
+    assert client.connect_calls == 1
+    assert client.close_calls == 1
 
 
 def _payload(body: dict[str, object]) -> str:
