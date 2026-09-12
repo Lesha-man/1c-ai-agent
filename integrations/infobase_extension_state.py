@@ -119,9 +119,16 @@ class AgentModeExtensionAttachmentInspector:
                 except OSError as exc:
                     cleanup_errors.append(exc)
             if cleanup_errors:
-                raise InfobaseIntakeError(
-                    "transient 1C Agent Mode state cleanup failed"
-                ) from cleanup_errors[0]
+                active_error = sys.exception()
+                if active_error is not None:
+                    active_error.add_note(
+                        "transient 1C Agent Mode state cleanup also failed: "
+                        f"{type(cleanup_errors[0]).__name__}"
+                    )
+                else:
+                    raise InfobaseIntakeError(
+                        "transient 1C Agent Mode state cleanup failed"
+                    ) from cleanup_errors[0]
 
 
 class ProductInfobaseIntake:

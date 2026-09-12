@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import shutil
 import sys
 from pathlib import Path
 
@@ -290,6 +291,41 @@ async def test_inspector_requires_clean_bounded_process_completion(
     assert all(not path.exists() for path in runner.secret_paths)
     assert runner.agent_roots
     assert all(not path.exists() for path in runner.agent_roots)
+
+
+@pytest.mark.asyncio
+async def test_inspector_preserves_primary_failure_when_owned_cleanup_also_fails(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    runner = _Runner(
+        {"schema_version": 1, "extensions": [_state()]},
+        cancelled=True,
+    )
+    executable = tmp_path / "1cv8.exe"
+    executable.write_bytes(b"stub")
+    inspector = AgentModeExtensionAttachmentInspector(executable, runner)
+
+    def _fail_cleanup(path: Path) -> None:
+        del path
+        raise OSError("simulated cleanup failure")
+
+    with monkeypatch.context() as cleanup_patch:
+        cleanup_patch.setattr(shutil, "rmtree", _fail_cleanup)
+        with pytest.raises(InfobaseIntakeError, match="cancelled") as captured:
+            await inspector.inspect(
+                _selected(tmp_path),
+                InfobaseCredentials(),
+                ("Existing",),
+                OperationControls(timeout_seconds=30),
+            )
+
+    assert any(
+        "Agent Mode state cleanup also failed: OSError" in note
+        for note in getattr(captured.value, "__notes__", ())
+    )
+    for root in runner.agent_roots:
+        shutil.rmtree(root, ignore_errors=True)
 
 
 def test_product_factory_wires_repository_owned_agent_inspector(tmp_path: Path) -> None:
