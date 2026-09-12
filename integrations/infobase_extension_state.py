@@ -85,8 +85,14 @@ class AgentModeExtensionAttachmentInspector:
     ) -> tuple[ExtensionAttachmentState, ...]:
         expected = _normalize_expected_names(names)
         secret_path = _stage_secret_payload(selected, credentials)
-        agent_root = Path(tempfile.mkdtemp(prefix=_AGENT_PREFIX))
+        agent_root: Path | None = None
         try:
+            try:
+                agent_root = Path(tempfile.mkdtemp(prefix=_AGENT_PREFIX))
+            except OSError as exc:
+                raise InfobaseIntakeError(
+                    "could not create transient 1C Agent Mode state"
+                ) from exc
             request = ProcessRequest(
                 self._python,
                 (
@@ -136,7 +142,7 @@ class AgentModeExtensionAttachmentInspector:
                 secret_path.unlink(missing_ok=True)
             except OSError as exc:
                 cleanup_errors.append(exc)
-            if agent_root.exists():
+            if agent_root is not None and agent_root.exists():
                 try:
                     shutil.rmtree(agent_root)
                 except OSError as exc:

@@ -39,7 +39,7 @@ def _payload(body: object) -> str:
             "extension-properties-operation",
         ),
         (
-            json.dumps([{"type": "extension-info", "body": _body()}]),
+            json.dumps([{"type": "log", "message": "informational-only"}]),
             "extension-properties-no-success",
         ),
         (_payload(["unsupported"]), "extension-properties-body"),
@@ -62,6 +62,16 @@ def test_extension_properties_failures_have_bounded_safe_subcodes(raw: str, code
         _extension_info(raw)
 
     assert captured.value.code == code
+
+
+def test_extension_properties_accept_terminal_extension_info_without_success() -> None:
+    result = _extension_info(json.dumps([{"type": "extension-info", "body": _body()}]))
+
+    assert [item["name"] for item in result["extensions"]] == ["Existing"]
+
+
+def test_extension_properties_accept_empty_array_as_authoritative_zero_set() -> None:
+    assert _extension_info("[]") == {"schema_version": 1, "extensions": []}
 
 
 @pytest.mark.parametrize(

@@ -269,16 +269,23 @@ def _extension_info(raw: str) -> dict[str, object]:
             "Designer agent extension-properties operation failed",
             code="extension-properties-operation",
         )
-    if not any(item.get("type") == "success" for item in messages):
+    allowed_types = {"extension-info", "success", "log", "progress"}
+    if any(item.get("type") not in allowed_types for item in messages):
         raise AgentQueryError(
-            "Designer agent extension-properties did not confirm success",
+            "Designer agent extension-properties operation returned an unexpected response",
+            code="extension-properties-operation",
+        )
+    extension_messages = [item for item in messages if item.get("type") == "extension-info"]
+    if messages and not extension_messages and not any(
+        item.get("type") == "success" for item in messages
+    ):
+        raise AgentQueryError(
+            "Designer agent extension-properties did not return terminal state",
             code="extension-properties-no-success",
         )
 
     extensions: list[dict[str, object]] = []
-    for item in messages:
-        if item.get("type") != "extension-info":
-            continue
+    for item in extension_messages:
         try:
             body = _body_map(item.get("body"))
         except AgentQueryError as exc:

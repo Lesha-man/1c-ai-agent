@@ -58,5 +58,7 @@ hash-sum                     : "ignored"
     ],
 )
 def test_extension_info_rejects_malformed_text_body(body: str) -> None:
-    with pytest.raises(AgentQueryError, match="text body"):
+    with pytest.raises(AgentQueryError) as captured:
         _extension_info(_payload(body))
+
+    assert captured.value.code == "extension-properties-body"
