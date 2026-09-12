@@ -47,9 +47,7 @@ class OneCTestBaseline:
         try:
             shutil.copytree(baseline, target, copy_function=shutil.copy2)
             if _tree_fingerprint(target) != self.tree_fingerprint:
-                raise OneCTestBaselineError(
-                    "shared baseline clone differs from verified bytes"
-                )
+                raise OneCTestBaselineError("shared baseline clone differs from verified bytes")
         except BaseException:
             if target.exists() and not target.is_symlink():
                 shutil.rmtree(target, ignore_errors=True)
@@ -88,9 +86,7 @@ def _tree_fingerprint(root: Path) -> str:
                 while chunk := stream.read(_SHA256_CHUNK):
                     digest.update(chunk)
         except OSError as exc:
-            raise OneCTestBaselineError(
-                "shared real-1C baseline cannot be fingerprinted"
-            ) from exc
+            raise OneCTestBaselineError("shared real-1C baseline cannot be fingerprinted") from exc
         digest.update(b"\0")
     if not found_database:
         raise OneCTestBaselineError("shared real-1C baseline has no 1Cv8.1CD")

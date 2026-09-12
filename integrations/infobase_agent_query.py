@@ -155,17 +155,24 @@ def _require_stage_success(channel: Any, command: str, code: str) -> None:
 
 
 def _messages(raw: str) -> list[dict[str, object]]:
-    try:
-        payload: object = json.loads(raw)
-    except json.JSONDecodeError as exc:
-        raise AgentQueryError("Designer agent returned invalid JSON") from exc
-    if not isinstance(payload, list):
-        raise AgentQueryError("Designer agent JSON response is invalid")
+    decoder = json.JSONDecoder()
+    offset = 0
     messages: list[dict[str, object]] = []
-    for item in payload:
-        if not isinstance(item, dict) or any(not isinstance(key, str) for key in item):
-            raise AgentQueryError("Designer agent JSON message is invalid")
-        messages.append(cast(dict[str, object], item))
+    while True:
+        while offset < len(raw) and raw[offset].isspace():
+            offset += 1
+        if offset >= len(raw):
+            break
+        try:
+            payload, offset = decoder.raw_decode(raw, offset)
+        except json.JSONDecodeError as exc:
+            raise AgentQueryError("Designer agent returned invalid JSON") from exc
+        if not isinstance(payload, list):
+            raise AgentQueryError("Designer agent JSON response is invalid")
+        for item in payload:
+            if not isinstance(item, dict) or any(not isinstance(key, str) for key in item):
+                raise AgentQueryError("Designer agent JSON message is invalid")
+            messages.append(cast(dict[str, object], item))
     return messages
 
 

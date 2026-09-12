@@ -200,19 +200,19 @@ def _payload(body: dict[str, object]) -> str:
     )
 
 
+def _extension_body() -> dict[str, object]:
+    return {
+        "name": "Existing",
+        "active": "yes",
+        "safe-mode": "yes",
+        "security-profile-name": "",
+        "unsafe-action-protection": "yes",
+        "scope": "infobase",
+    }
+
+
 def test_extension_info_normalizes_agent_json_shape() -> None:
-    result = _extension_info(
-        _payload(
-            {
-                "name": "Existing",
-                "active": "yes",
-                "safe-mode": "yes",
-                "security-profile-name": "",
-                "unsafe-action-protection": "yes",
-                "scope": "infobase",
-            }
-        )
-    )
+    result = _extension_info(_payload(_extension_body()))
 
     assert result == {
         "schema_version": 1,
@@ -228,6 +228,26 @@ def test_extension_info_normalizes_agent_json_shape() -> None:
             }
         ],
     }
+
+
+def test_extension_info_accepts_concatenated_agent_json_batches() -> None:
+    raw = json.dumps([{"type": "extension-info", "body": _extension_body()}]) + json.dumps(
+        [{"type": "success", "message": "ok"}]
+    )
+
+    result = _extension_info(raw)
+
+    assert result["extensions"] == [
+        {
+            "name": "Existing",
+            "active": True,
+            "safe_mode_kind": "boolean",
+            "safe_mode": True,
+            "safe_mode_profile": None,
+            "unsafe_action_protection": True,
+            "scope": "infobase",
+        }
+    ]
 
 
 def test_extension_info_accepts_camel_case_agent_keys() -> None:

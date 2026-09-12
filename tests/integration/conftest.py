@@ -44,9 +44,7 @@ def onec_testconfiguration_baseline(
         )
     )
     try:
-        created = asyncio.run(
-            environment.ensure(OperationControls(timeout_seconds=180.0))
-        )
+        created = asyncio.run(environment.ensure(OperationControls(timeout_seconds=180.0)))
         if not created:
             raise AssertionError("shared real-1C baseline was not created fresh")
         baseline = OneCTestBaseline.capture(executable, environment.infobase_path)
