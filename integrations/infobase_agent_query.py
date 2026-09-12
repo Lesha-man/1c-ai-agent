@@ -190,9 +190,27 @@ def _normal_key(value: str) -> str:
 
 
 def _body_map(body: object) -> dict[str, object]:
-    if not isinstance(body, dict) or any(not isinstance(key, str) for key in body):
-        raise AgentQueryError("Designer agent extension-info body is invalid")
-    return {_normal_key(str(key)): value for key, value in body.items()}
+    if isinstance(body, dict):
+        if any(not isinstance(key, str) for key in body):
+            raise AgentQueryError("Designer agent extension-info body is invalid")
+        return {_normal_key(key): value for key, value in body.items()}
+    if isinstance(body, str):
+        result: dict[str, object] = {}
+        for raw_line in body.splitlines():
+            line = raw_line.strip()
+            if not line:
+                continue
+            if ":" not in line:
+                raise AgentQueryError("Designer agent extension-info text body is invalid")
+            key, value = line.split(":", 1)
+            normalized = _normal_key(key.strip())
+            if not normalized or normalized in result:
+                raise AgentQueryError("Designer agent extension-info text body is invalid")
+            result[normalized] = value.strip()
+        if not result:
+            raise AgentQueryError("Designer agent extension-info text body is invalid")
+        return result
+    raise AgentQueryError("Designer agent extension-info body is invalid")
 
 
 def _field(body: dict[str, object], *names: str) -> object | None:
