@@ -17,6 +17,20 @@ _STARTUP_TIMEOUT_SECONDS = 15.0
 _COMMAND_TIMEOUT_SECONDS = 30.0
 _PROMPT = b"designer> "
 _RECEIVE_CHUNK_SIZE = 65_536
+_EXTENSION_PROPERTY_ERROR_CODES = frozenset(
+    {
+        "extension-properties-json",
+        "extension-properties-operation",
+        "extension-properties-no-success",
+        "extension-properties-body",
+        "extension-properties-name",
+        "extension-properties-active",
+        "extension-properties-safe-mode",
+        "extension-properties-security-profile",
+        "extension-properties-unsafe-action",
+        "extension-properties-scope",
+    }
+)
 
 
 class AgentQueryError(RuntimeError):
@@ -243,12 +257,35 @@ def _optional_text(value: object, label: str) -> str | None:
 
 
 def _extension_info(raw: str) -> dict[str, object]:
-    messages = _require_success(raw)
+    try:
+        messages = _messages(raw)
+    except AgentQueryError as exc:
+        raise AgentQueryError(
+            "Designer agent extension-properties JSON is invalid",
+            code="extension-properties-json",
+        ) from exc
+    if any(item.get("type") in {"error", "canceled"} for item in messages):
+        raise AgentQueryError(
+            "Designer agent extension-properties operation failed",
+            code="extension-properties-operation",
+        )
+    if not any(item.get("type") == "success" for item in messages):
+        raise AgentQueryError(
+            "Designer agent extension-properties did not confirm success",
+            code="extension-properties-no-success",
+        )
+
     extensions: list[dict[str, object]] = []
     for item in messages:
         if item.get("type") != "extension-info":
             continue
-        body = _body_map(item.get("body"))
+        try:
+            body = _body_map(item.get("body"))
+        except AgentQueryError as exc:
+            raise AgentQueryError(
+                "Designer agent extension-properties body is unsupported",
+                code="extension-properties-body",
+            ) from exc
         name = _field(body, "name", "extension", "extension-name")
         active = _field(body, "active")
         safe_mode = _field(body, "safe-mode", "safe_mode")
@@ -265,17 +302,51 @@ def _extension_info(raw: str) -> dict[str, object]:
             "unsafe_action_protection",
         )
         if not isinstance(name, str) or not name.strip():
-            raise AgentQueryError("Designer agent extension name is invalid")
+            raise AgentQueryError(
+                "Designer agent extension name is invalid",
+                code="extension-properties-name",
+            )
+        try:
+            active_value = _bool_value(active, "active")
+        except AgentQueryError as exc:
+            raise AgentQueryError(
+                "Designer agent extension active value is unsupported",
+                code="extension-properties-active",
+            ) from exc
+        try:
+            safe_mode_value = _bool_value(safe_mode, "safe-mode")
+        except AgentQueryError as exc:
+            raise AgentQueryError(
+                "Designer agent extension safe-mode value is unsupported",
+                code="extension-properties-safe-mode",
+            ) from exc
+        try:
+            security_profile_value = _optional_text(security_profile, "security profile")
+        except AgentQueryError as exc:
+            raise AgentQueryError(
+                "Designer agent extension security profile is unsupported",
+                code="extension-properties-security-profile",
+            ) from exc
+        try:
+            unsafe_action_value = _bool_value(unsafe_action, "unsafe-action")
+        except AgentQueryError as exc:
+            raise AgentQueryError(
+                "Designer agent extension unsafe-action value is unsupported",
+                code="extension-properties-unsafe-action",
+            ) from exc
         if not isinstance(scope, str) or not scope.strip():
-            raise AgentQueryError("Designer agent extension scope is invalid")
+            raise AgentQueryError(
+                "Designer agent extension scope is invalid",
+                code="extension-properties-scope",
+            )
         extensions.append(
             {
                 "name": name.strip(),
-                "active": _bool_value(active, "active"),
+                "active": active_value,
                 "safe_mode_kind": "boolean",
-                "safe_mode": _bool_value(safe_mode, "safe-mode"),
-                "safe_mode_profile": _optional_text(security_profile, "security profile"),
-                "unsafe_action_protection": _bool_value(unsafe_action, "unsafe-action"),
+                "safe_mode": safe_mode_value,
+                "safe_mode_profile": security_profile_value,
+                "unsafe_action_protection": unsafe_action_value,
                 "scope": scope.strip(),
             }
         )
@@ -376,6 +447,8 @@ def query(
                 )
             )
         except AgentQueryError as exc:
+            if exc.code in _EXTENSION_PROPERTY_ERROR_CODES:
+                raise
             raise AgentQueryError(
                 "Designer agent extension-properties stage failed",
                 code="extension-properties",

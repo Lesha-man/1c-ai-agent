@@ -47,6 +47,16 @@ _HELPER_ERROR_CODES = frozenset(
         "options",
         "connect-infobase",
         "extension-properties",
+        "extension-properties-json",
+        "extension-properties-operation",
+        "extension-properties-no-success",
+        "extension-properties-body",
+        "extension-properties-name",
+        "extension-properties-active",
+        "extension-properties-safe-mode",
+        "extension-properties-security-profile",
+        "extension-properties-unsafe-action",
+        "extension-properties-scope",
         "disconnect-infobase",
     }
 )
