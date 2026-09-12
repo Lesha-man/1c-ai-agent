@@ -4,7 +4,47 @@ import json
 
 import pytest
 
-from integrations.infobase_agent_query import AgentQueryError, _extension_info, _require_success
+from integrations.infobase_agent_query import (
+    AgentQueryError,
+    _exec,
+    _extension_info,
+    _require_success,
+)
+
+
+class _ShellChannel:
+    def __init__(self, chunks: list[bytes]) -> None:
+        self.chunks = chunks
+        self.sent: list[bytes] = []
+
+    def sendall(self, payload: bytes) -> None:
+        self.sent.append(payload)
+
+    def recv(self, size: int) -> bytes:
+        del size
+        return self.chunks.pop(0)
+
+
+def test_exec_reuses_interactive_shell_and_strips_echo_and_prompt() -> None:
+    channel = _ShellChannel(
+        [
+            b"common connect-ib\r\n[{\"type\":\"success\"}]\r\n",
+            b"designer> ",
+            b"config extensions properties get --all-extensions\r\n[]\r\n",
+            b"designer> ",
+        ]
+    )
+
+    connected = _exec(channel, "common connect-ib")
+    properties = _exec(channel, "config extensions properties get --all-extensions")
+
+    assert channel.sent == [
+        b"common connect-ib\n",
+        b"config extensions properties get --all-extensions\n",
+    ]
+    assert connected == '[{"type":"success"}]'
+    assert properties == "[]"
+    assert channel.chunks == []
 
 
 def _payload(body: dict[str, object]) -> str:

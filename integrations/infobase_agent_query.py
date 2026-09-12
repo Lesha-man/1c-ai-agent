@@ -15,6 +15,8 @@ _SCHEMA_VERSION = 1
 _HOST = "127.0.0.1"
 _STARTUP_TIMEOUT_SECONDS = 15.0
 _COMMAND_TIMEOUT_SECONDS = 30.0
+_PROMPT = b"designer> "
+_RECEIVE_CHUNK_SIZE = 65_536
 
 
 class AgentQueryError(RuntimeError):
@@ -88,14 +90,42 @@ def _designer_arguments(
     ]
 
 
-def _exec(client: Any, command: str) -> str:
-    _stdin, stdout, stderr = client.exec_command(command, timeout=_COMMAND_TIMEOUT_SECONDS)
-    raw_out = cast(bytes, stdout.read()).decode("utf-8", errors="replace")
-    raw_err = cast(bytes, stderr.read()).decode("utf-8", errors="replace")
-    status = stdout.channel.recv_exit_status()
-    if status != 0 or raw_err.strip():
-        raise AgentQueryError("Designer agent command failed")
-    return raw_out.strip()
+def _receive_until_prompt(channel: Any) -> bytes:
+    payload = bytearray()
+    try:
+        while not payload.endswith(_PROMPT):
+            chunk = cast(bytes, channel.recv(_RECEIVE_CHUNK_SIZE))
+            if not chunk:
+                raise AgentQueryError("Designer agent shell closed unexpectedly")
+            payload.extend(chunk)
+    except socket.timeout as exc:
+        raise AgentQueryError("Designer agent command timed out") from exc
+    return bytes(payload[: -len(_PROMPT)])
+
+
+def _exec(channel: Any, command: str) -> str:
+    channel.sendall((command + "\n").encode("utf-8"))
+    decoded = _receive_until_prompt(channel).decode("utf-8", errors="replace")
+    lines = decoded.replace("\r\n", "\n").replace("\r", "\n").splitlines()
+    if lines and lines[0].strip() == command:
+        lines = lines[1:]
+    return "\n".join(lines).strip()
+
+
+def _open_shell(client: Any) -> Any:
+    transport = client.get_transport()
+    if transport is None or not transport.is_active():
+        raise AgentQueryError("Designer agent SSH transport is unavailable")
+    channel = transport.open_session(timeout=_COMMAND_TIMEOUT_SECONDS)
+    try:
+        channel.settimeout(_COMMAND_TIMEOUT_SECONDS)
+        channel.get_pty(term="dumb", width=32_767, height=1_000)
+        channel.invoke_shell()
+        _receive_until_prompt(channel)
+    except BaseException:
+        channel.close()
+        raise
+    return channel
 
 
 def _messages(raw: str) -> list[dict[str, object]]:
@@ -246,6 +276,7 @@ def query(
         raise AgentQueryError("owned Agent Mode run root is unavailable")
     process: subprocess.Popen[bytes] | None = None
     client: Any | None = None
+    channel: Any | None = None
     try:
         host_key_path = run_root / "host-key.pem"
         host_key = paramiko.RSAKey.generate(2048)
@@ -254,21 +285,27 @@ def query(
         agent_base.mkdir()
         port = _pick_port()
         process = subprocess.Popen(
-            [str(onec_executable), *_designer_arguments(payload, port, host_key_path, agent_base)],
+            [
+                str(onec_executable),
+                *_designer_arguments(payload, port, host_key_path, agent_base),
+            ],
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
             shell=False,
         )
         client = _connect(payload, port, host_key, process)
-        _exec(client, "options set --show-prompt=no --output-format=json")
-        _require_success(_exec(client, "common connect-ib"))
+        channel = _open_shell(client)
+        _exec(channel, "options set --output-format=json")
+        _require_success(_exec(channel, "common connect-ib"))
         result = _extension_info(
-            _exec(client, "config extensions properties get --all-extensions")
+            _exec(channel, "config extensions properties get --all-extensions")
         )
-        _require_success(_exec(client, "common disconnect-ib"))
+        _require_success(_exec(channel, "common disconnect-ib"))
         return result
     finally:
+        if channel is not None:
+            channel.close()
         if client is not None:
             client.close()
         if process is not None and process.poll() is None:
