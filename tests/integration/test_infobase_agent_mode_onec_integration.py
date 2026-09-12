@@ -1,11 +1,10 @@
 from __future__ import annotations
 
-import os
+import shutil
 from pathlib import Path
 
 import pytest
 
-from integrations.disposable_onec import DisposableOneCEnvironment, DisposableOneCSettings
 from integrations.infobase_extension_state import create_product_infobase_intake
 from integrations.infobase_intake import (
     InfobaseCredentials,
@@ -14,23 +13,13 @@ from integrations.infobase_intake import (
     InfobaseTransport,
     SelectedInfobase,
 )
-from integrations.onec_cli import resolve_onec_executable
 from integrations.onec_extension import OneCExtensionAdapter, OneCExtensionSettings
+from tests.integration.onec_baseline import OneCTestBaseline
 from tools.onec import OperationControls, OperationStatus
 
 ROOT = Path(__file__).resolve().parents[2]
-BASE_FIXTURE = ROOT / "fixtures" / "onec" / "TestConfiguration"
 EXTENSION_FIXTURE = ROOT / "fixtures" / "onec" / "TestExtension"
 EXTENSION_NAME = "OneCAITestExtension"
-
-
-def _require_windows_onec() -> Path:
-    if os.name != "nt":
-        pytest.skip("Designer Agent Mode integration requires the configured Windows 1C runner")
-    executable, reason = resolve_onec_executable(environ=os.environ)
-    if executable is None:
-        pytest.skip(reason or "1C platform is not configured")
-    return executable
 
 
 async def _attach_extension(
@@ -62,17 +51,12 @@ async def _attach_extension(
 @pytest.mark.asyncio
 async def test_selected_infobase_extension_state_is_read_through_designer_agent_mode(
     tmp_path: Path,
+    onec_testconfiguration_baseline: OneCTestBaseline,
 ) -> None:
-    executable = _require_windows_onec()
+    baseline = onec_testconfiguration_baseline
+    executable = baseline.executable
     controls = OperationControls(timeout_seconds=180)
-    selected_environment = DisposableOneCEnvironment(
-        DisposableOneCSettings(
-            executable,
-            BASE_FIXTURE,
-            tmp_path / "selected-run",
-            tmp_path / "selected-evidence",
-        )
-    )
+    selected_path = baseline.clone_to(tmp_path / "selected")
     intake = create_product_infobase_intake(
         InfobaseIntakeSettings(
             executable,
@@ -82,10 +66,9 @@ async def test_selected_infobase_extension_state_is_read_through_designer_agent_
     )
 
     try:
-        assert await selected_environment.ensure(controls)
         await _attach_extension(
             executable,
-            selected_environment.infobase_path,
+            selected_path,
             tmp_path / "extension-setup-evidence",
             controls,
         )
@@ -93,7 +76,7 @@ async def test_selected_infobase_extension_state_is_read_through_designer_agent_
             "Runner selected DEV with extension",
             InfobasePurpose.DEV_TEST,
             InfobaseTransport.FILE,
-            file_path=selected_environment.infobase_path,
+            file_path=selected_path,
         )
 
         prepared = await intake.prepare(
@@ -108,5 +91,5 @@ async def test_selected_infobase_extension_state_is_read_through_designer_agent_
     finally:
         if intake.settings.capture_root.exists():
             intake.cleanup()
-        if selected_environment.settings.run_root.exists():
-            selected_environment.cleanup()
+        if selected_path.exists():
+            shutil.rmtree(selected_path, ignore_errors=False)

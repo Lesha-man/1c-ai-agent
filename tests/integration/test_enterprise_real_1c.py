@@ -20,6 +20,7 @@ from integrations.enterprise import (
 )
 from integrations.enterprise._cc1c_process import WindowsOwnedTreeRunner
 from integrations.onec_cli import resolve_onec_executable
+from tests.integration.onec_baseline import OneCTestBaseline
 from tools.onec import (
     EvidenceKind,
     FailureKind,
@@ -212,11 +213,14 @@ async def _run_scenario(
 @pytest.mark.integration
 @pytest.mark.onec
 @pytest.mark.asyncio
-async def test_enterprise_acceptance_pass_and_controlled_failure(tmp_path: Path) -> None:
-    executable = _require_windows_onec()
+async def test_enterprise_acceptance_pass_and_controlled_failure(
+    tmp_path: Path,
+    onec_testconfiguration_baseline: OneCTestBaseline,
+) -> None:
+    baseline = onec_testconfiguration_baseline
+    executable = baseline.executable
     runner = WindowsOwnedTreeRunner()
     run_root = tmp_path / "enterprise-run"
-    seed_infobase = run_root / "seed"
     infobase = run_root / "fixture"
     run_root.mkdir()
     (run_root / ".onec-ai-disposable-test").write_text(_RUN_ID, encoding="utf-8")
@@ -232,45 +236,7 @@ async def test_enterprise_acceptance_pass_and_controlled_failure(tmp_path: Path)
     evidence_root.mkdir(parents=True)
 
     try:
-        await _run_setup_phase(
-            runner,
-            executable,
-            ("CREATEINFOBASE", f"File={seed_infobase};"),
-            diagnostics,
-            "00-create-infobase",
-        )
-        assert (seed_infobase / "1Cv8.1CD").is_file()
-        seed_infobase.rename(infobase)
-
-        await _run_setup_phase(
-            runner,
-            executable,
-            (
-                "DESIGNER",
-                "/F",
-                str(infobase),
-                "/LoadConfigFromFiles",
-                str(FIXTURE),
-                "-Format",
-                "Hierarchical",
-                "/DisableStartupDialogs",
-            ),
-            diagnostics,
-            "10-load-fixture",
-        )
-        await _run_setup_phase(
-            runner,
-            executable,
-            (
-                "DESIGNER",
-                "/F",
-                str(infobase),
-                "/UpdateDBCfg",
-                "/DisableStartupDialogs",
-            ),
-            diagnostics,
-            "11-update-db",
-        )
+        baseline.clone_to(infobase)
         await _prepare_runtime(runner, run_root, diagnostics)
 
         passing = _scenario("fixture.enterprise.pass", "КРЛФ ПС")

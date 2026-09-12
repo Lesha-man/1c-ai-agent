@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import shutil
 import sys
 from pathlib import Path
 
@@ -22,6 +23,7 @@ from integrations.infobase_runtime import (
 )
 from integrations.local_runtime_config import LocalRuntimeConfig
 from integrations.onec_cli import OneCCliAdapter, OneCCliSettings, resolve_onec_executable
+from tests.integration.onec_baseline import OneCTestBaseline
 from tools.onec import OperationControls, OperationStatus
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -66,17 +68,12 @@ def _runtime_template(tmp_path: Path, executable: Path) -> LocalRuntimeConfig:
 @pytest.mark.asyncio
 async def test_selected_file_infobase_capture_builds_separate_attested_test(
     tmp_path: Path,
+    onec_testconfiguration_baseline: OneCTestBaseline,
 ) -> None:
-    executable = _require_windows_onec()
+    baseline = onec_testconfiguration_baseline
+    executable = baseline.executable
     controls = OperationControls(timeout_seconds=180)
-    selected_environment = DisposableOneCEnvironment(
-        DisposableOneCSettings(
-            executable,
-            FIXTURE,
-            tmp_path / "selected-run",
-            tmp_path / "selected-evidence",
-        )
-    )
+    selected_path = baseline.clone_to(tmp_path / "selected")
     runtime_environment: DisposableOneCEnvironment | None = None
     intake = create_product_infobase_intake(
         InfobaseIntakeSettings(
@@ -94,8 +91,6 @@ async def test_selected_file_infobase_capture_builds_separate_attested_test(
     )
 
     try:
-        assert await selected_environment.ensure(controls)
-        selected_path = selected_environment.infobase_path
         selected = SelectedInfobase(
             "Runner selected DEV",
             InfobasePurpose.DEV_TEST,
@@ -160,8 +155,8 @@ async def test_selected_file_infobase_capture_builds_separate_attested_test(
             verify_intake.cleanup()
         if intake.settings.capture_root.exists():
             intake.cleanup()
-        if selected_environment.settings.run_root.exists():
-            selected_environment.cleanup()
+        if selected_path.exists():
+            shutil.rmtree(selected_path, ignore_errors=False)
 
 
 @pytest.mark.integration
