@@ -274,7 +274,6 @@ async def test_inspector_reports_only_allowlisted_helper_stage(tmp_path: Path) -
     assert "untrusted detail" not in str(captured.value)
 
 
-
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "runner",

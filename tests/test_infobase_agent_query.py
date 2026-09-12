@@ -11,6 +11,7 @@ from integrations.infobase_agent_query import (
     _connect,
     _exec,
     _extension_info,
+    _open_shell,
     _require_success,
     main,
 )
@@ -49,6 +50,74 @@ def test_exec_reuses_interactive_shell_and_strips_echo_and_prompt() -> None:
     assert connected == '[{"type":"success"}]'
     assert properties == "[]"
     assert channel.chunks == []
+
+
+class _InteractiveChannel:
+    def __init__(self, *, shell_error: Exception | None = None) -> None:
+        self.shell_error = shell_error
+        self.timeout: float | None = None
+        self.invoke_shell_calls = 0
+        self.close_calls = 0
+        self.chunks = [b"designer> "]
+
+    def settimeout(self, timeout: float) -> None:
+        self.timeout = timeout
+
+    def invoke_shell(self) -> None:
+        self.invoke_shell_calls += 1
+        if self.shell_error is not None:
+            raise self.shell_error
+
+    def recv(self, size: int) -> bytes:
+        del size
+        return self.chunks.pop(0)
+
+    def close(self) -> None:
+        self.close_calls += 1
+
+
+class _ShellTransport:
+    def __init__(self, channel: _InteractiveChannel) -> None:
+        self.channel = channel
+        self.open_timeouts: list[float] = []
+
+    def is_active(self) -> bool:
+        return True
+
+    def open_session(self, *, timeout: float) -> _InteractiveChannel:
+        self.open_timeouts.append(timeout)
+        return self.channel
+
+
+class _ShellClient:
+    def __init__(self, channel: _InteractiveChannel) -> None:
+        self.transport = _ShellTransport(channel)
+
+    def get_transport(self) -> _ShellTransport:
+        return self.transport
+
+
+def test_open_shell_invokes_designer_shell_without_requesting_pty() -> None:
+    channel = _InteractiveChannel()
+    client = _ShellClient(channel)
+
+    opened = _open_shell(client)
+
+    assert opened is channel
+    assert client.transport.open_timeouts == [30.0]
+    assert channel.timeout == 30.0
+    assert channel.invoke_shell_calls == 1
+    assert channel.close_calls == 0
+
+
+def test_open_shell_classifies_paramiko_failure_and_closes_channel() -> None:
+    channel = _InteractiveChannel(shell_error=paramiko.SSHException("shell rejected"))
+
+    with pytest.raises(AgentQueryError, match="SSH shell failed") as captured:
+        _open_shell(_ShellClient(channel))
+
+    assert captured.value.code == "ssh-shell"
+    assert channel.close_calls == 1
 
 
 class _HostKeys:

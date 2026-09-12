@@ -121,24 +121,29 @@ def _open_shell(client: Any) -> Any:
             "Designer agent SSH transport is unavailable",
             code="ssh-shell",
         )
-    channel = transport.open_session(timeout=_COMMAND_TIMEOUT_SECONDS)
+    try:
+        channel = transport.open_session(timeout=_COMMAND_TIMEOUT_SECONDS)
+    except (OSError, ValueError, paramiko.SSHException) as exc:
+        raise AgentQueryError("Designer agent SSH shell failed", code="ssh-shell") from exc
     try:
         channel.settimeout(_COMMAND_TIMEOUT_SECONDS)
-        channel.get_pty(term="dumb", width=32_767, height=1_000)
+        # Designer Agent Mode is a command shell, not a terminal. Some 1C SSH servers
+        # reject PTY requests, so invoke the shell directly instead of requesting one.
         channel.invoke_shell()
         _receive_until_prompt(channel)
-    except BaseException as exc:
+    except AgentQueryError as exc:
         channel.close()
-        if isinstance(exc, AgentQueryError):
-            raise AgentQueryError(str(exc), code="ssh-shell") from exc
-        raise
+        raise AgentQueryError(str(exc), code="ssh-shell") from exc
+    except (OSError, ValueError, paramiko.SSHException) as exc:
+        channel.close()
+        raise AgentQueryError("Designer agent SSH shell failed", code="ssh-shell") from exc
     return channel
 
 
 def _run_command(channel: Any, command: str, code: str) -> str:
     try:
         return _exec(channel, command)
-    except AgentQueryError as exc:
+    except (AgentQueryError, OSError, ValueError, paramiko.SSHException) as exc:
         raise AgentQueryError(f"Designer agent {code} stage failed", code=code) from exc
 
 
