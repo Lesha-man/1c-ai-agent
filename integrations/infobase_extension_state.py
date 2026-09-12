@@ -74,8 +74,6 @@ class AgentModeExtensionAttachmentInspector:
         controls: OperationControls,
     ) -> tuple[ExtensionAttachmentState, ...]:
         expected = _normalize_expected_names(names)
-        if not expected:
-            return ()
         secret_path = _stage_secret_payload(selected, credentials)
         agent_root = Path(tempfile.mkdtemp(prefix=_AGENT_PREFIX))
         try:
@@ -174,6 +172,7 @@ class ProductInfobaseIntake:
         verifier: InfobaseIntake | None = None
         try:
             primary = await self._primary.prepare(selected, credentials, controls)
+            await self._attest_empty_extension_set(primary, selected, credentials, controls)
             token = uuid4().hex
             verification_settings = InfobaseIntakeSettings(
                 self.settings.onec_executable,
@@ -192,6 +191,7 @@ class ProductInfobaseIntake:
                 raise InfobaseIntakeError(
                     "selected infobase changed during capture stability attestation"
                 )
+            await self._attest_empty_extension_set(repeated, selected, credentials, controls)
             verifier.cleanup()
             return primary
         except BaseException as exc:
@@ -210,6 +210,17 @@ class ProductInfobaseIntake:
                         f"primary capture cleanup also failed: {type(cleanup_exc).__name__}"
                     )
             raise
+
+    async def _attest_empty_extension_set(
+        self,
+        capture: PreparedInfobaseCapture,
+        selected: SelectedInfobase,
+        credentials: InfobaseCredentials,
+        controls: OperationControls,
+    ) -> None:
+        if capture.extensions:
+            return
+        await self._extension_inspector.inspect(selected, credentials, (), controls)
 
     def reopen(self) -> PreparedInfobaseCapture:
         return self._primary.reopen()

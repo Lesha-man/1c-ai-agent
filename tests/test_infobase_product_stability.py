@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
@@ -18,8 +19,10 @@ from tools.onec import OperationControls
 
 
 class _DriftingCaptureRunner:
-    def __init__(self) -> None:
+    def __init__(self, *, agent_extensions: tuple[str, ...] = ()) -> None:
         self.base_dumps = 0
+        self.agent_extensions = agent_extensions
+        self.agent_queries = 0
         self.requests: list[ProcessRequest] = []
 
     async def run(
@@ -30,6 +33,30 @@ class _DriftingCaptureRunner:
         del controls
         self.requests.append(request)
         arguments = request.arguments
+        if arguments[:2] == ("-m", "integrations.infobase_agent_query"):
+            self.agent_queries += 1
+            return ProcessOutcome(
+                True,
+                0,
+                0.01,
+                stdout=json.dumps(
+                    {
+                        "schema_version": 1,
+                        "extensions": [
+                            {
+                                "name": name,
+                                "active": True,
+                                "safe_mode_kind": "boolean",
+                                "safe_mode": True,
+                                "safe_mode_profile": None,
+                                "unsafe_action_protection": True,
+                                "scope": "infobase",
+                            }
+                            for name in self.agent_extensions
+                        ],
+                    }
+                ),
+            )
         result = Path(arguments[arguments.index("/DumpResult") + 1])
         result.parent.mkdir(parents=True, exist_ok=True)
         result.write_text("0", encoding="utf-8")
@@ -43,26 +70,35 @@ class _DriftingCaptureRunner:
         return ProcessOutcome(True, 0, 0.01)
 
 
-@pytest.mark.asyncio
-async def test_product_capture_rejects_destination_drift_between_read_only_passes(
-    tmp_path: Path,
-) -> None:
-    executable = tmp_path / "1cv8.exe"
-    executable.write_bytes(b"stub")
+def _selected(tmp_path: Path) -> SelectedInfobase:
     selected_root = tmp_path / "selected"
     selected_root.mkdir()
     (selected_root / "1Cv8.1CD").write_bytes(b"customer-data-must-not-change")
-    selected = SelectedInfobase(
+    return SelectedInfobase(
         "Developer TEST",
         InfobasePurpose.DEV_TEST,
         InfobaseTransport.FILE,
         file_path=selected_root,
     )
-    settings = InfobaseIntakeSettings(
+
+
+def _settings(tmp_path: Path) -> InfobaseIntakeSettings:
+    executable = tmp_path / "1cv8.exe"
+    executable.write_bytes(b"stub")
+    return InfobaseIntakeSettings(
         executable,
         tmp_path / "capture",
         tmp_path / "evidence",
     )
+
+
+@pytest.mark.asyncio
+async def test_product_capture_rejects_destination_drift_between_read_only_passes(
+    tmp_path: Path,
+) -> None:
+    selected = _selected(tmp_path)
+    assert selected.file_path is not None
+    settings = _settings(tmp_path)
     runner = _DriftingCaptureRunner()
     intake = create_product_infobase_intake(settings, runner=runner)
 
@@ -73,8 +109,35 @@ async def test_product_capture_rejects_destination_drift_between_read_only_passe
             OperationControls(timeout_seconds=30),
         )
 
+    dump_requests = [request for request in runner.requests if "/DumpResult" in request.arguments]
     assert runner.base_dumps == 2
-    assert len(runner.requests) == 4
+    assert len(dump_requests) == 4
+    assert runner.agent_queries == 1
     assert not settings.capture_root.exists()
     assert not any(tmp_path.glob(".capture.stability-*"))
-    assert (selected_root / "1Cv8.1CD").read_bytes() == b"customer-data-must-not-change"
+    assert (selected.file_path / "1Cv8.1CD").read_bytes() == b"customer-data-must-not-change"
+
+
+@pytest.mark.asyncio
+async def test_product_capture_rejects_extension_missing_from_all_extensions_dump(
+    tmp_path: Path,
+) -> None:
+    selected = _selected(tmp_path)
+    assert selected.file_path is not None
+    settings = _settings(tmp_path)
+    runner = _DriftingCaptureRunner(agent_extensions=("Existing",))
+    intake = create_product_infobase_intake(settings, runner=runner)
+
+    with pytest.raises(InfobaseIntakeError, match="differs from dumped extension set"):
+        await intake.prepare(
+            selected,
+            InfobaseCredentials(),
+            OperationControls(timeout_seconds=30),
+        )
+
+    dump_requests = [request for request in runner.requests if "/DumpResult" in request.arguments]
+    assert len(dump_requests) == 2
+    assert runner.agent_queries == 1
+    assert not settings.capture_root.exists()
+    assert not any(tmp_path.glob(".capture.stability-*"))
+    assert (selected.file_path / "1Cv8.1CD").read_bytes() == b"customer-data-must-not-change"
