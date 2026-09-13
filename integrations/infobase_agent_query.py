@@ -27,6 +27,11 @@ _EXTENSION_PROPERTY_ERROR_TYPES = {
     "administrationaccessrightrequired": "extension-properties-access-required",
     "unknownerror": "extension-properties-unknown-error",
 }
+_EXTENSION_PROPERTY_RESPONSE_TYPES = {
+    "question": "extension-properties-question",
+    "dbstru": "extension-properties-dbstru",
+    "loading-issue": "extension-properties-loading-issue",
+}
 _RETRYABLE_ALL_EXTENSION_ERRORS = frozenset(
     {
         "extension-properties-operation",
@@ -34,6 +39,11 @@ _RETRYABLE_ALL_EXTENSION_ERRORS = frozenset(
         "extension-properties-error-type-missing",
         "extension-properties-error-type-unknown",
         "extension-properties-unknown-error",
+        "extension-properties-question",
+        "extension-properties-dbstru",
+        "extension-properties-loading-issue",
+        "extension-properties-type-missing",
+        "extension-properties-type-unknown",
     }
 )
 _EXTENSION_PROPERTY_ERROR_CODES = frozenset(
@@ -49,6 +59,11 @@ _EXTENSION_PROPERTY_ERROR_CODES = frozenset(
         "extension-properties-infobase-not-found",
         "extension-properties-access-required",
         "extension-properties-unknown-error",
+        "extension-properties-question",
+        "extension-properties-dbstru",
+        "extension-properties-loading-issue",
+        "extension-properties-type-missing",
+        "extension-properties-type-unknown",
         "extension-properties-no-success",
         "extension-properties-body",
         "extension-properties-name",
@@ -310,7 +325,7 @@ def _optional_text(value: object, label: str) -> str | None:
 
 
 def _extension_operation_error_code(messages: list[dict[str, object]]) -> str:
-    if any(item.get("type") == "canceled" for item in messages):
+    if any(item.get("type") in {"canceled", "cancel"} for item in messages):
         return "extension-properties-canceled"
     for item in messages:
         if item.get("type") != "error":
@@ -327,6 +342,24 @@ def _extension_operation_error_code(messages: list[dict[str, object]]) -> str:
     return "extension-properties-operation"
 
 
+def _extension_response_type_error_code(messages: list[dict[str, object]]) -> str:
+    allowed_types = {"extension-info", "success", "log", "progress"}
+    for item in messages:
+        response_type = item.get("type")
+        if response_type in allowed_types:
+            continue
+        if response_type is None:
+            return "extension-properties-type-missing"
+        if not isinstance(response_type, str) or not response_type.strip():
+            return "extension-properties-type-unknown"
+        normalized = response_type.strip().casefold()
+        return _EXTENSION_PROPERTY_RESPONSE_TYPES.get(
+            normalized,
+            "extension-properties-type-unknown",
+        )
+    return "extension-properties-operation"
+
+
 def _extension_info(raw: str) -> dict[str, object]:
     try:
         messages = _messages(raw)
@@ -335,7 +368,7 @@ def _extension_info(raw: str) -> dict[str, object]:
             "Designer agent extension-properties JSON is invalid",
             code="extension-properties-json",
         ) from exc
-    if any(item.get("type") in {"error", "canceled"} for item in messages):
+    if any(item.get("type") in {"error", "canceled", "cancel"} for item in messages):
         raise AgentQueryError(
             "Designer agent extension-properties operation failed",
             code=_extension_operation_error_code(messages),
@@ -344,7 +377,7 @@ def _extension_info(raw: str) -> dict[str, object]:
     if any(item.get("type") not in allowed_types for item in messages):
         raise AgentQueryError(
             "Designer agent extension-properties operation returned an unexpected response",
-            code="extension-properties-operation",
+            code=_extension_response_type_error_code(messages),
         )
     extension_messages = [item for item in messages if item.get("type") == "extension-info"]
     if (

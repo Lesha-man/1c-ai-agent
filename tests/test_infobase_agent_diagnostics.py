@@ -67,6 +67,30 @@ def _payload(body: object) -> str:
             "extension-properties-canceled",
         ),
         (
+            json.dumps([{"type": "cancel", "message": "sensitive cancellation detail"}]),
+            "extension-properties-canceled",
+        ),
+        (
+            json.dumps([{"type": "question", "message": "sensitive question detail"}]),
+            "extension-properties-question",
+        ),
+        (
+            json.dumps([{"type": "dbstru", "body": "sensitive restructure detail"}]),
+            "extension-properties-dbstru",
+        ),
+        (
+            json.dumps([{"type": "loading-issue", "message": "sensitive loading detail"}]),
+            "extension-properties-loading-issue",
+        ),
+        (
+            json.dumps([{"message": "sensitive missing type detail"}]),
+            "extension-properties-type-missing",
+        ),
+        (
+            json.dumps([{"type": "future-type", "message": "sensitive future type detail"}]),
+            "extension-properties-type-unknown",
+        ),
+        (
             json.dumps([{"type": "log", "message": "informational-only"}]),
             "extension-properties-no-success",
         ),
@@ -119,6 +143,11 @@ def test_extension_properties_accept_empty_array_as_authoritative_zero_set() -> 
         "extension-properties-infobase-not-found",
         "extension-properties-access-required",
         "extension-properties-unknown-error",
+        "extension-properties-question",
+        "extension-properties-dbstru",
+        "extension-properties-loading-issue",
+        "extension-properties-type-missing",
+        "extension-properties-type-unknown",
         "extension-properties-no-success",
         "extension-properties-body",
         "extension-properties-name",
