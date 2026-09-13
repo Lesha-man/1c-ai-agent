@@ -35,9 +35,15 @@ _SUPPORTED_SCOPE_NAMES = frozenset(
 )
 _SECRET_PREFIX = ".onec-ai-connection-"
 _SCRIPT_PREFIX = ".onec-ai-extension-inspector-"
+_FAILURE_CODE = re.compile(r"extension-inspector:[a-z-]+")
 
 _POWERSHELL = r"""
 $ErrorActionPreference = "Stop"
+$phase = "input"
+trap {
+    [Console]::Error.WriteLine("extension-inspector:" + $phase)
+    exit 1
+}
 $secretPath = $args[0]
 if ([String]::IsNullOrWhiteSpace($secretPath)) { throw "attachment input is unavailable" }
 $payload = $null
@@ -49,6 +55,7 @@ finally {
     Remove-Item -LiteralPath $secretPath -Force -ErrorAction SilentlyContinue
 }
 if ($null -eq $payload) { throw "attachment input is unavailable" }
+$phase = "connection-string"
 function Quote-OneC([string]$value) { return '"' + $value.Replace('"', '""') + '"' }
 $connectionString = ""
 if ([string]$payload.transport -eq "file") {
@@ -74,10 +81,15 @@ if (-not [String]::IsNullOrEmpty([string]$payload.password)) {
 $connector = $null
 $connection = $null
 try {
+    $phase = "connector"
     $connector = New-Object -ComObject "V83.COMConnector"
+    $phase = "connect"
     $connection = $connector.Connect($connectionString)
+    $phase = "query"
+    $extensions = @($connection.ConfigurationExtensions.Get())
+    $phase = "state"
     $items = @()
-    foreach ($extension in @($connection.ConfigurationExtensions.Get())) {
+    foreach ($extension in $extensions) {
         $safe = $extension.SafeMode
         $safeKind = "unsupported"
         $safeBoolean = $null
@@ -99,12 +111,14 @@ try {
             scope = [string]$extension.Scope
         }
     }
+    $phase = "serialize"
     [ordered]@{
         schema_version = 1
         extensions = @($items | Sort-Object { $_.name.ToLowerInvariant() }, name)
     } | ConvertTo-Json -Compress -Depth 5
 }
 finally {
+    $phase = "release"
     if ($null -ne $connection) {
         [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($connection)
     }
@@ -171,8 +185,10 @@ class PowerShellExtensionAttachmentInspector:
                     or outcome.stdout_truncated
                     or outcome.stderr_truncated
                 ):
+                    failure_code = _inspector_failure_code(outcome.stderr)
                     raise InfobaseIntakeError(
-                        "1C extension attachment inspection failed without authoritative state"
+                        "1C extension attachment inspection failed without authoritative state "
+                        f"({failure_code}, exit={outcome.exit_code})"
                     )
                 states = _parse_output(outcome.stdout)
                 actual = {item.name.casefold() for item in states}
@@ -427,6 +443,11 @@ def _parse_output(raw: str) -> tuple[ExtensionAttachmentState, ...]:
             )
         result.append(ExtensionAttachmentState(name, True, True))
     return tuple(sorted(result, key=lambda item: (item.name.casefold(), item.name)))
+
+
+def _inspector_failure_code(stderr: str) -> str:
+    match = _FAILURE_CODE.search(stderr)
+    return match.group(0) if match is not None else "extension-inspector:unclassified"
 
 
 def _normalize_expected_names(names: tuple[str, ...]) -> tuple[str, ...]:

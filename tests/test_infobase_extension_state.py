@@ -33,6 +33,7 @@ class _Runner:
         exit_code: int | None = 0,
         stdout_truncated: bool = False,
         stderr_truncated: bool = False,
+        stderr: str = "",
     ) -> None:
         self.payload = payload
         self.cancelled = cancelled
@@ -41,6 +42,7 @@ class _Runner:
         self.exit_code = exit_code
         self.stdout_truncated = stdout_truncated
         self.stderr_truncated = stderr_truncated
+        self.stderr = stderr
         self.requests: list[ProcessRequest] = []
         self.secret_paths: list[Path] = []
         self.script_paths: list[Path] = []
@@ -65,6 +67,7 @@ class _Runner:
             termination_confirmed=self.termination_confirmed,
             stdout_truncated=self.stdout_truncated,
             stderr_truncated=self.stderr_truncated,
+            stderr=self.stderr,
         )
 
 
@@ -235,6 +238,30 @@ async def test_inspector_fails_closed_on_malformed_duplicate_or_mismatched_state
         )
 
     assert all(not path.exists() for path in runner.secret_paths)
+
+
+@pytest.mark.asyncio
+async def test_inspector_reports_only_bounded_failure_phase(tmp_path: Path) -> None:
+    runner = _Runner(
+        {"schema_version": 1, "extensions": [_state()]},
+        exit_code=1,
+        stderr="sensitive details\\nextension-inspector:query\\nmore details",
+    )
+    inspector = PowerShellExtensionAttachmentInspector(runner)
+
+    with pytest.raises(
+        InfobaseIntakeError,
+        match=r"extension-inspector:query, exit=1",
+    ) as raised:
+        await inspector.inspect(
+            _selected(tmp_path),
+            InfobaseCredentials(),
+            ("Existing",),
+            OperationControls(timeout_seconds=30),
+        )
+
+    assert "sensitive details" not in str(raised.value)
+    assert "more details" not in str(raised.value)
 
 
 @pytest.mark.asyncio
