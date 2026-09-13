@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import base64
 import json
 import os
 import re
@@ -137,7 +136,6 @@ class PowerShellExtensionAttachmentInspector:
         expected = _normalize_expected_names(names)
         secret_path = _stage_secret_payload(selected, credentials)
         try:
-            encoded_script = base64.b64encode(_POWERSHELL.encode("utf-16-le")).decode("ascii")
             request = ProcessRequest(
                 self._powershell,
                 (
@@ -145,8 +143,8 @@ class PowerShellExtensionAttachmentInspector:
                     "-NonInteractive",
                     "-ExecutionPolicy",
                     "Bypass",
-                    "-EncodedCommand",
-                    encoded_script,
+                    "-Command",
+                    _POWERSHELL,
                     str(secret_path),
                 ),
             )

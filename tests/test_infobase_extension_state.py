@@ -123,6 +123,8 @@ async def test_inspector_returns_exact_safe_attachment_state_without_command_lin
         "-ExecutionPolicy",
         "Bypass",
     )
+    assert request.arguments[4] == "-Command"
+    assert request.arguments[5] == _POWERSHELL
     joined = "\n".join(request.arguments)
     assert "super-secret" not in joined
     assert "capture-user" not in joined
