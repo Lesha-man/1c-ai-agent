@@ -49,7 +49,7 @@ async def _attach_extension(
 @pytest.mark.integration
 @pytest.mark.onec
 @pytest.mark.asyncio
-async def test_selected_infobase_extension_state_is_read_through_designer_agent_mode(
+async def test_selected_infobase_extension_state_is_read_through_official_com_api(
     tmp_path: Path,
     onec_testconfiguration_baseline: OneCTestBaseline,
 ) -> None:

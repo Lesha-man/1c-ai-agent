@@ -33,7 +33,7 @@ class _DriftingCaptureRunner:
         del controls
         self.requests.append(request)
         arguments = request.arguments
-        if arguments[:2] == ("-m", "integrations.infobase_agent_query"):
+        if request.executable.name.casefold() == "powershell.exe":
             self.agent_queries += 1
             return ProcessOutcome(
                 True,

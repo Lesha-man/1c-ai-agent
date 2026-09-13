@@ -10,7 +10,6 @@ readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
   "openai==2.48.0",
-  "paramiko>=3.5,<5",
 ]
 
 [project.optional-dependencies]
