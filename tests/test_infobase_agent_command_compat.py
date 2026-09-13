@@ -101,9 +101,7 @@ def test_extension_properties_falls_back_to_each_safe_known_extension() -> None:
 def test_extension_properties_falls_back_when_error_type_is_missing() -> None:
     primary = "config extensions properties get --all-extensions"
     fallback = "config extensions properties get --extension Existing"
-    operation_error = json.dumps(
-        [{"type": "error", "message": "localized detail must not escape"}]
-    )
+    operation_error = json.dumps([{"type": "error", "message": "localized detail must not escape"}])
     channel = _ShellChannel(
         [
             f"{primary}\r\n{operation_error}\r\n".encode(),
@@ -114,8 +112,10 @@ def test_extension_properties_falls_back_when_error_type_is_missing() -> None:
     )
 
     result = _extension_properties(channel, ("Existing",))
+    extensions = result["extensions"]
 
-    assert [item["name"] for item in result["extensions"]] == ["Existing"]
+    assert isinstance(extensions, list)
+    assert [item["name"] for item in extensions] == ["Existing"]
     assert channel.sent == [f"{primary}\n".encode(), f"{fallback}\n".encode()]
 
 
