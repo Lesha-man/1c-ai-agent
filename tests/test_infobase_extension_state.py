@@ -6,6 +6,7 @@ from pathlib import Path
 import pytest
 
 from integrations.infobase_extension_state import (
+    _POWERSHELL,
     PowerShellExtensionAttachmentInspector,
     create_product_infobase_intake,
 )
@@ -42,11 +43,15 @@ class _Runner:
         self.stderr_truncated = stderr_truncated
         self.requests: list[ProcessRequest] = []
         self.secret_paths: list[Path] = []
+        self.script_paths: list[Path] = []
         self.secret_payloads: list[dict[str, object]] = []
 
     async def run(self, request: ProcessRequest, controls: OperationControls) -> ProcessOutcome:
         del controls
         self.requests.append(request)
+        script_path = Path(request.arguments[-2])
+        self.script_paths.append(script_path)
+        assert script_path.read_text(encoding="utf-8-sig").strip() == _POWERSHELL
         secret_path = Path(request.arguments[-1])
         self.secret_paths.append(secret_path)
         self.secret_payloads.append(json.loads(secret_path.read_text(encoding="utf-8")))
@@ -123,8 +128,7 @@ async def test_inspector_returns_exact_safe_attachment_state_without_command_lin
         "-ExecutionPolicy",
         "Bypass",
     )
-    assert request.arguments[4] == "-Command"
-    assert request.arguments[5] == _POWERSHELL
+    assert request.arguments[4] == "-File"
     joined = "\n".join(request.arguments)
     assert "super-secret" not in joined
     assert "capture-user" not in joined
@@ -136,6 +140,7 @@ async def test_inspector_returns_exact_safe_attachment_state_without_command_lin
     assert secret_payload["transport"] == "file"
     assert runner.secret_paths
     assert all(not path.exists() for path in runner.secret_paths)
+    assert all(not path.exists() for path in runner.script_paths)
 
 
 @pytest.mark.asyncio

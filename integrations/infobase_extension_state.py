@@ -34,6 +34,7 @@ _SUPPORTED_SCOPE_NAMES = frozenset(
     {"infobase", "informationbase", "информационнаябаза", "информационная база"}
 )
 _SECRET_PREFIX = ".onec-ai-connection-"
+_SCRIPT_PREFIX = ".onec-ai-extension-inspector-"
 
 _POWERSHELL = r"""
 $ErrorActionPreference = "Stop"
@@ -134,63 +135,63 @@ class PowerShellExtensionAttachmentInspector:
         controls: OperationControls,
     ) -> tuple[ExtensionAttachmentState, ...]:
         expected = _normalize_expected_names(names)
-        secret_path = _stage_secret_payload(selected, credentials)
+        script_path = _stage_inspector_script()
         try:
-            request = ProcessRequest(
-                self._powershell,
-                (
-                    "-NoProfile",
-                    "-NonInteractive",
-                    "-ExecutionPolicy",
-                    "Bypass",
-                    "-Command",
-                    _POWERSHELL,
-                    str(secret_path),
-                ),
-            )
+            secret_path = _stage_secret_payload(selected, credentials)
             try:
-                outcome = await self._runner.run(request, controls)
-            except ProcessStartupError as exc:
-                raise InfobaseIntakeError(
-                    "1C extension attachment inspector could not start"
-                ) from exc
-            if outcome.cancelled:
-                raise InfobaseIntakeError("1C extension attachment inspection was cancelled")
-            if outcome.timed_out or not outcome.termination_confirmed:
-                raise InfobaseIntakeError(
-                    "1C extension attachment inspection did not terminate cleanly"
+                request = ProcessRequest(
+                    self._powershell,
+                    (
+                        "-NoProfile",
+                        "-NonInteractive",
+                        "-ExecutionPolicy",
+                        "Bypass",
+                        "-File",
+                        str(script_path),
+                        str(secret_path),
+                    ),
                 )
-            if (
-                not outcome.started
-                or outcome.exit_code != 0
-                or outcome.stdout_truncated
-                or outcome.stderr_truncated
-            ):
-                raise InfobaseIntakeError(
-                    "1C extension attachment inspection failed without authoritative state"
-                )
-            states = _parse_output(outcome.stdout)
-            actual = {item.name.casefold() for item in states}
-            if actual != {item.casefold() for item in expected}:
-                raise InfobaseIntakeError(
-                    "authoritative attachment state differs from dumped extension set"
-                )
-            by_name = {item.name.casefold(): item for item in states}
-            return tuple(by_name[name.casefold()] for name in expected)
-        finally:
-            try:
-                secret_path.unlink(missing_ok=True)
-            except OSError as exc:
-                active_error = sys.exception()
-                if active_error is not None:
-                    active_error.add_note(
-                        "transient 1C connection secret cleanup also failed: "
-                        f"{type(exc).__name__}"
-                    )
-                else:
+                try:
+                    outcome = await self._runner.run(request, controls)
+                except ProcessStartupError as exc:
                     raise InfobaseIntakeError(
-                        "transient 1C connection secret cleanup failed"
+                        "1C extension attachment inspector could not start"
                     ) from exc
+                if outcome.cancelled:
+                    raise InfobaseIntakeError(
+                        "1C extension attachment inspection was cancelled"
+                    )
+                if outcome.timed_out or not outcome.termination_confirmed:
+                    raise InfobaseIntakeError(
+                        "1C extension attachment inspection did not terminate cleanly"
+                    )
+                if (
+                    not outcome.started
+                    or outcome.exit_code != 0
+                    or outcome.stdout_truncated
+                    or outcome.stderr_truncated
+                ):
+                    raise InfobaseIntakeError(
+                        "1C extension attachment inspection failed without authoritative state"
+                    )
+                states = _parse_output(outcome.stdout)
+                actual = {item.name.casefold() for item in states}
+                if actual != {item.casefold() for item in expected}:
+                    raise InfobaseIntakeError(
+                        "authoritative attachment state differs from dumped extension set"
+                    )
+                by_name = {item.name.casefold(): item for item in states}
+                return tuple(by_name[name.casefold()] for name in expected)
+            finally:
+                _cleanup_transient_file(
+                    secret_path,
+                    label="1C connection secret",
+                )
+        finally:
+            _cleanup_transient_file(
+                script_path,
+                label="1C extension inspector script",
+            )
 
 
 class ProductInfobaseIntake:
@@ -298,12 +299,35 @@ def create_product_infobase_intake(
     )
 
 
+def _stage_inspector_script() -> Path:
+    return _stage_private_file(
+        prefix=_SCRIPT_PREFIX,
+        suffix=".ps1",
+        payload=(_POWERSHELL + "\n").encode("utf-8-sig"),
+        error_message="could not stage transient 1C extension inspector",
+    )
+
+
 def _stage_secret_payload(
     selected: SelectedInfobase,
     credentials: InfobaseCredentials,
 ) -> Path:
-    payload = _secret_payload(selected, credentials).encode("utf-8")
-    path = Path(tempfile.gettempdir()) / f"{_SECRET_PREFIX}{uuid4().hex}.json"
+    return _stage_private_file(
+        prefix=_SECRET_PREFIX,
+        suffix=".json",
+        payload=_secret_payload(selected, credentials).encode("utf-8"),
+        error_message="could not stage transient 1C connection secret",
+    )
+
+
+def _stage_private_file(
+    *,
+    prefix: str,
+    suffix: str,
+    payload: bytes,
+    error_message: str,
+) -> Path:
+    path = Path(tempfile.gettempdir()) / f"{prefix}{uuid4().hex}{suffix}"
     try:
         descriptor = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
         with os.fdopen(descriptor, "wb") as stream:
@@ -315,8 +339,21 @@ def _stage_secret_payload(
             path.unlink(missing_ok=True)
         except OSError:
             pass
-        raise InfobaseIntakeError("could not stage transient 1C connection secret") from exc
+        raise InfobaseIntakeError(error_message) from exc
     return path
+
+
+def _cleanup_transient_file(path: Path, *, label: str) -> None:
+    try:
+        path.unlink(missing_ok=True)
+    except OSError as exc:
+        active_error = sys.exception()
+        if active_error is not None:
+            active_error.add_note(
+                f"transient {label} cleanup also failed: {type(exc).__name__}"
+            )
+        else:
+            raise InfobaseIntakeError(f"transient {label} cleanup failed") from exc
 
 
 def _secret_payload(selected: SelectedInfobase, credentials: InfobaseCredentials) -> str:
