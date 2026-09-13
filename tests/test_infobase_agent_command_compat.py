@@ -119,6 +119,27 @@ def test_extension_properties_falls_back_when_error_type_is_missing() -> None:
     assert channel.sent == [f"{primary}\n".encode(), f"{fallback}\n".encode()]
 
 
+def test_extension_properties_falls_back_on_unexpected_all_query_response() -> None:
+    primary = "config extensions properties get --all-extensions"
+    fallback = "config extensions properties get --extension Existing"
+    unexpected = json.dumps([{"type": "question", "message": "localized detail must not escape"}])
+    channel = _ShellChannel(
+        [
+            f"{primary}\r\n{unexpected}\r\n".encode(),
+            b"designer> ",
+            f"{fallback}\r\n{_extension_response('Existing')}\r\n".encode(),
+            b"designer> ",
+        ]
+    )
+
+    result = _extension_properties(channel, ("Existing",))
+    extensions = result["extensions"]
+
+    assert isinstance(extensions, list)
+    assert [item["name"] for item in extensions] == ["Existing"]
+    assert channel.sent == [f"{primary}\n".encode(), f"{fallback}\n".encode()]
+
+
 def test_extension_properties_does_not_retry_known_non_format_error() -> None:
     primary = "config extensions properties get --all-extensions"
     operation_error = json.dumps(

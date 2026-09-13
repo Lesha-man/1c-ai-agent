@@ -29,6 +29,7 @@ _EXTENSION_PROPERTY_ERROR_TYPES = {
 }
 _RETRYABLE_ALL_EXTENSION_ERRORS = frozenset(
     {
+        "extension-properties-operation",
         "extension-properties-command-format",
         "extension-properties-error-type-missing",
         "extension-properties-error-type-unknown",
