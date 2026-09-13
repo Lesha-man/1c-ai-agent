@@ -55,6 +55,14 @@ jobs:
         shell: powershell
         run: New-Item -ItemType Directory -Force -Path .\ci-results | Out-Null
 
+      - name: Capture Windows resources before smoke
+        continue-on-error: true
+        shell: powershell
+        run: |
+          & .\scripts\ci\windows-resource-snapshot.ps1 `
+              -OutputPath .\ci-results\windows-resources-before-smoke.json `
+              -Label before-smoke
+
       - name: Collect exact pull-request changed paths
         if: github.event_name == 'pull_request'
         uses: actions/github-script@v7
@@ -168,6 +176,15 @@ jobs:
               throw
           }
 
+      - name: Capture Windows resources before integration
+        if: always() && env.ONEC_TEST_PROFILE != 'policy-only'
+        continue-on-error: true
+        shell: powershell
+        run: |
+          & .\scripts\ci\windows-resource-snapshot.ps1 `
+              -OutputPath .\ci-results\windows-resources-before-integration.json `
+              -Label before-integration
+
       - name: Run real 1C fixture round-trip
         id: integration
         if: env.ONEC_TEST_PROFILE != 'policy-only' && steps.install.outcome == 'success'
@@ -212,6 +229,15 @@ jobs:
                       Set-Content -Path .\ci-results\onec-slowest.txt -Encoding UTF8
               }
           }
+
+      - name: Capture Windows resources after integration
+        if: always()
+        continue-on-error: true
+        shell: powershell
+        run: |
+          & .\scripts\ci\windows-resource-snapshot.ps1 `
+              -OutputPath .\ci-results\windows-resources-after-integration.json `
+              -Label after-integration
 
       - name: Write 1C smoke summary
         if: always()
