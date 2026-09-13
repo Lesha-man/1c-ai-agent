@@ -49,7 +49,10 @@ _HELPER_ERROR_CODES = frozenset(
         "extension-properties",
         "extension-properties-json",
         "extension-properties-operation",
+        "extension-properties-canceled",
         "extension-properties-command-format",
+        "extension-properties-error-type-missing",
+        "extension-properties-error-type-unknown",
         "extension-properties-not-connected",
         "extension-properties-not-found",
         "extension-properties-infobase-not-found",
@@ -90,7 +93,7 @@ class AgentModeExtensionAttachmentInspector:
         controls: OperationControls,
     ) -> tuple[ExtensionAttachmentState, ...]:
         expected = _normalize_expected_names(names)
-        secret_path = _stage_secret_payload(selected, credentials)
+        secret_path = _stage_secret_payload(selected, credentials, expected)
         agent_root: Path | None = None
         try:
             try:
@@ -103,7 +106,6 @@ class AgentModeExtensionAttachmentInspector:
                     "-m",
                     _HELPER_MODULE,
                     str(self._onec),
-                    *((expected[0],) if expected else ()),
                     str(agent_root),
                     str(secret_path),
                 ),
@@ -283,8 +285,9 @@ def _helper_error_code(stderr: str) -> str:
 def _stage_secret_payload(
     selected: SelectedInfobase,
     credentials: InfobaseCredentials,
+    extensions: tuple[str, ...],
 ) -> Path:
-    payload = _secret_payload(selected, credentials).encode("utf-8")
+    payload = _secret_payload(selected, credentials, extensions).encode("utf-8")
     path = Path(tempfile.gettempdir()) / f"{_SECRET_PREFIX}{uuid4().hex}.json"
     try:
         descriptor = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
@@ -301,7 +304,11 @@ def _stage_secret_payload(
     return path
 
 
-def _secret_payload(selected: SelectedInfobase, credentials: InfobaseCredentials) -> str:
+def _secret_payload(
+    selected: SelectedInfobase,
+    credentials: InfobaseCredentials,
+    extensions: tuple[str, ...],
+) -> str:
     if selected.transport is InfobaseTransport.FILE:
         assert selected.file_path is not None
         endpoint = str(selected.file_path)
@@ -318,6 +325,7 @@ def _secret_payload(selected: SelectedInfobase, credentials: InfobaseCredentials
             "endpoint": endpoint,
             "username": credentials.username,
             "password": credentials.password,
+            "extensions": list(extensions),
         },
         ensure_ascii=False,
         sort_keys=True,

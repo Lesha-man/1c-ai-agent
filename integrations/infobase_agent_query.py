@@ -20,18 +20,29 @@ _PROMPT = b"designer> "
 _RECEIVE_CHUNK_SIZE = 65_536
 _IDENTIFIER = re.compile(r"[A-Za-zА-Яа-яЁё_][A-Za-zА-Яа-яЁё0-9_]{0,127}")
 _EXTENSION_PROPERTY_ERROR_TYPES = {
-    "CommandFormatError": "extension-properties-command-format",
-    "DesignerNotConnectedToInfoBase": "extension-properties-not-connected",
-    "ExtensionNotFound": "extension-properties-not-found",
-    "InfoBaseNotFound": "extension-properties-infobase-not-found",
-    "AdministrationAccessRightRequired": "extension-properties-access-required",
-    "UnknownError": "extension-properties-unknown-error",
+    "commandformaterror": "extension-properties-command-format",
+    "designernotconnectedtoinfobase": "extension-properties-not-connected",
+    "extensionnotfound": "extension-properties-not-found",
+    "infobasenotfound": "extension-properties-infobase-not-found",
+    "administrationaccessrightrequired": "extension-properties-access-required",
+    "unknownerror": "extension-properties-unknown-error",
 }
+_RETRYABLE_ALL_EXTENSION_ERRORS = frozenset(
+    {
+        "extension-properties-command-format",
+        "extension-properties-error-type-missing",
+        "extension-properties-error-type-unknown",
+        "extension-properties-unknown-error",
+    }
+)
 _EXTENSION_PROPERTY_ERROR_CODES = frozenset(
     {
         "extension-properties-json",
         "extension-properties-operation",
+        "extension-properties-canceled",
         "extension-properties-command-format",
+        "extension-properties-error-type-missing",
+        "extension-properties-error-type-unknown",
         "extension-properties-not-connected",
         "extension-properties-not-found",
         "extension-properties-infobase-not-found",
@@ -82,12 +93,21 @@ def _require_text(payload: dict[str, object], name: str, *, allow_empty: bool = 
     return value
 
 
-def _extension_hint(value: str | None) -> str | None:
-    if value is None:
-        return None
-    if _IDENTIFIER.fullmatch(value) is None:
-        raise AgentQueryError("agent extension hint is invalid")
-    return value
+def _extension_hints(payload: dict[str, object]) -> tuple[str, ...]:
+    raw = payload.get("extensions")
+    if not isinstance(raw, list):
+        raise AgentQueryError("agent extension hint set is invalid")
+    result: list[str] = []
+    seen: set[str] = set()
+    for item in raw:
+        if not isinstance(item, str) or _IDENTIFIER.fullmatch(item) is None:
+            raise AgentQueryError("agent extension hint is invalid")
+        key = item.casefold()
+        if key in seen:
+            raise AgentQueryError("agent extension hint set contains duplicates")
+        seen.add(key)
+        result.append(item)
+    return tuple(result)
 
 
 def _pick_port() -> int:
@@ -227,6 +247,14 @@ def _normal_key(value: str) -> str:
     return "".join(character for character in value.casefold() if character.isalnum())
 
 
+def _message_field(message: dict[str, object], *names: str) -> object | None:
+    expected = {_normal_key(name) for name in names}
+    for key, value in message.items():
+        if _normal_key(key) in expected:
+            return value
+    return None
+
+
 def _body_map(body: object) -> dict[str, object]:
     if isinstance(body, dict):
         if any(not isinstance(key, str) for key in body):
@@ -281,15 +309,20 @@ def _optional_text(value: object, label: str) -> str | None:
 
 
 def _extension_operation_error_code(messages: list[dict[str, object]]) -> str:
+    if any(item.get("type") == "canceled" for item in messages):
+        return "extension-properties-canceled"
     for item in messages:
         if item.get("type") != "error":
             continue
-        error_type = item.get("error-type")
-        if isinstance(error_type, str):
-            return _EXTENSION_PROPERTY_ERROR_TYPES.get(
-                error_type,
-                "extension-properties-operation",
-            )
+        error_type = _message_field(item, "error-type", "error_type", "errorType")
+        if error_type is None:
+            return "extension-properties-error-type-missing"
+        if not isinstance(error_type, str) or not error_type.strip():
+            return "extension-properties-error-type-unknown"
+        return _EXTENSION_PROPERTY_ERROR_TYPES.get(
+            _normal_key(error_type),
+            "extension-properties-error-type-unknown",
+        )
     return "extension-properties-operation"
 
 
@@ -399,7 +432,40 @@ def _extension_info(raw: str) -> dict[str, object]:
     return {"schema_version": _SCHEMA_VERSION, "extensions": extensions}
 
 
-def _extension_properties(channel: Any, hint: str | None) -> dict[str, object]:
+def _extension_items(result: dict[str, object]) -> list[dict[str, object]]:
+    raw = result.get("extensions")
+    if not isinstance(raw, list) or any(not isinstance(item, dict) for item in raw):
+        raise AgentQueryError(
+            "Designer agent normalized extension state is invalid",
+            code="extension-properties-operation",
+        )
+    return cast(list[dict[str, object]], raw)
+
+
+def _extension_properties_by_name(
+    channel: Any,
+    hints: tuple[str, ...],
+) -> dict[str, object]:
+    extensions: list[dict[str, object]] = []
+    for hint in hints:
+        result = _extension_info(
+            _run_command(
+                channel,
+                f"config extensions properties get --extension {hint}",
+                "extension-properties",
+            )
+        )
+        items = _extension_items(result)
+        if len(items) != 1 or items[0].get("name") != hint:
+            raise AgentQueryError(
+                "Designer agent per-extension state does not match requested extension",
+                code="extension-properties-name",
+            )
+        extensions.extend(items)
+    return {"schema_version": _SCHEMA_VERSION, "extensions": extensions}
+
+
+def _extension_properties(channel: Any, hints: tuple[str, ...]) -> dict[str, object]:
     raw = _run_command(
         channel,
         "config extensions properties get --all-extensions",
@@ -408,18 +474,12 @@ def _extension_properties(channel: Any, hint: str | None) -> dict[str, object]:
     try:
         return _extension_info(raw)
     except AgentQueryError as exc:
-        if exc.code != "extension-properties-command-format" or hint is None:
+        if not hints or exc.code not in _RETRYABLE_ALL_EXTENSION_ERRORS:
             raise
-    # 8.3.27 can require the nominal --extension argument even with --all-extensions.
-    # The hint is one already-dumped safe identifier; the caller still exact-compares the
-    # complete returned set, so this compatibility retry cannot hide extra/missing layers.
-    return _extension_info(
-        _run_command(
-            channel,
-            f"config extensions properties get --extension {hint} --all-extensions",
-            "extension-properties",
-        )
-    )
+    # Some 8.3.27 builds reject the all-extension property form when extensions exist.
+    # The source capture already enumerated all extension names with /DumpConfigToFiles
+    # -AllExtensions; query each of those safe identifiers authoritatively for attachment state.
+    return _extension_properties_by_name(channel, hints)
 
 
 def _connect(
@@ -479,10 +539,9 @@ def query(
     onec_executable: Path,
     run_root: Path,
     secret_path: Path,
-    extension_hint: str | None = None,
 ) -> dict[str, object]:
     payload = _read_secret(secret_path)
-    hint = _extension_hint(extension_hint)
+    hints = _extension_hints(payload)
     if not run_root.is_dir():
         raise AgentQueryError("owned Agent Mode run root is unavailable")
     process: subprocess.Popen[bytes] | None = None
@@ -510,7 +569,7 @@ def query(
         _run_command(channel, "options set --output-format=json", "options")
         _require_stage_success(channel, "common connect-ib", "connect-infobase")
         try:
-            result = _extension_properties(channel, hint)
+            result = _extension_properties(channel, hints)
         except AgentQueryError as exc:
             if exc.code in _EXTENSION_PROPERTY_ERROR_CODES:
                 raise
@@ -536,15 +595,10 @@ def query(
 
 
 def main(argv: list[str]) -> int:
-    if len(argv) == 4:
-        onec, run_root, secret = argv[1:4]
-        hint: str | None = None
-    elif len(argv) == 5:
-        onec, hint, run_root, secret = argv[1:5]
-    else:
+    if len(argv) != 4:
         return 2
     try:
-        result = query(Path(onec), Path(run_root), Path(secret), hint)
+        result = query(Path(argv[1]), Path(argv[2]), Path(argv[3]))
     except AgentQueryError as exc:
         sys.stderr.write(f"agent-query-error:{exc.code}\n")
         return 1

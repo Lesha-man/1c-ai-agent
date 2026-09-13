@@ -36,19 +36,35 @@ def _payload(body: object) -> str:
         ("not-json", "extension-properties-json"),
         (
             json.dumps([{"type": "error", "message": "sensitive platform detail"}]),
-            "extension-properties-operation",
+            "extension-properties-error-type-missing",
         ),
         (
             json.dumps(
                 [
                     {
                         "type": "error",
-                        "error-type": "CommandFormatError",
+                        "errorType": "CommandFormatError",
                         "message": "sensitive localized command detail",
                     }
                 ]
             ),
             "extension-properties-command-format",
+        ),
+        (
+            json.dumps(
+                [
+                    {
+                        "type": "error",
+                        "error_type": "FuturePlatformError",
+                        "message": "sensitive localized future detail",
+                    }
+                ]
+            ),
+            "extension-properties-error-type-unknown",
+        ),
+        (
+            json.dumps([{"type": "canceled", "message": "sensitive cancellation detail"}]),
+            "extension-properties-canceled",
         ),
         (
             json.dumps([{"type": "log", "message": "informational-only"}]),
@@ -74,7 +90,7 @@ def test_extension_properties_failures_have_bounded_safe_subcodes(raw: str, code
         _extension_info(raw)
 
     assert captured.value.code == code
-    assert "sensitive localized" not in str(captured.value)
+    assert "sensitive" not in str(captured.value)
 
 
 def test_extension_properties_accept_terminal_extension_info_without_success() -> None:
@@ -94,7 +110,10 @@ def test_extension_properties_accept_empty_array_as_authoritative_zero_set() -> 
     [
         "extension-properties-json",
         "extension-properties-operation",
+        "extension-properties-canceled",
         "extension-properties-command-format",
+        "extension-properties-error-type-missing",
+        "extension-properties-error-type-unknown",
         "extension-properties-not-connected",
         "extension-properties-not-found",
         "extension-properties-infobase-not-found",
