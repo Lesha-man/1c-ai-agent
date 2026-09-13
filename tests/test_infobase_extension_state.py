@@ -321,6 +321,12 @@ async def test_inspector_authoritatively_checks_empty_extension_set(tmp_path: Pa
     assert all(not path.exists() for path in runner.secret_paths)
 
 
+def test_script_uses_owned_process_exit_as_com_cleanup_boundary() -> None:
+    assert "FinalReleaseComObject" not in _POWERSHELL
+    assert "$connection = $null" in _POWERSHELL
+    assert "$connector = $null" in _POWERSHELL
+
+
 def test_product_factory_wires_repository_owned_inspector(tmp_path: Path) -> None:
     executable = tmp_path / "1cv8.exe"
     executable.write_bytes(b"stub")

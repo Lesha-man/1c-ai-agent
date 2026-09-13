@@ -3,7 +3,6 @@ from __future__ import annotations
 import json
 import os
 import re
-import shutil
 import sys
 import tempfile
 from pathlib import Path
@@ -118,13 +117,10 @@ try {
     } | ConvertTo-Json -Compress -Depth 5
 }
 finally {
-    $phase = "release"
-    if ($null -ne $connection) {
-        [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($connection)
-    }
-    if ($null -ne $connector) {
-        [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($connector)
-    }
+    # The owned inspector process is the cleanup boundary. Its confirmed exit releases
+    # the COM apartment even when this automation proxy rejects Marshal release calls.
+    $connection = $null
+    $connector = $null
 }
 """.strip()
 
@@ -172,9 +168,7 @@ class PowerShellExtensionAttachmentInspector:
                         "1C extension attachment inspector could not start"
                     ) from exc
                 if outcome.cancelled:
-                    raise InfobaseIntakeError(
-                        "1C extension attachment inspection was cancelled"
-                    )
+                    raise InfobaseIntakeError("1C extension attachment inspection was cancelled")
                 if outcome.timed_out or not outcome.termination_confirmed:
                     raise InfobaseIntakeError(
                         "1C extension attachment inspection did not terminate cleanly"
@@ -365,9 +359,7 @@ def _cleanup_transient_file(path: Path, *, label: str) -> None:
     except OSError as exc:
         active_error = sys.exception()
         if active_error is not None:
-            active_error.add_note(
-                f"transient {label} cleanup also failed: {type(exc).__name__}"
-            )
+            active_error.add_note(f"transient {label} cleanup also failed: {type(exc).__name__}")
         else:
             raise InfobaseIntakeError(f"transient {label} cleanup failed") from exc
 
