@@ -27,6 +27,14 @@ def _git(repository: Path, *arguments: str) -> str:
     ).stdout.strip()
 
 
+def _git_bytes(repository: Path, *arguments: str) -> bytes:
+    return subprocess.run(
+        ["git", "-C", str(repository), *arguments],
+        check=True,
+        capture_output=True,
+    ).stdout
+
+
 def _task_repository(tmp_path: Path, task: bytes = b"Write-Output 'ok'\n") -> tuple[Path, str]:
     repository = tmp_path / "repo"
     repository.mkdir()
@@ -71,6 +79,7 @@ def test_prepare_extracts_exact_committed_bytes_and_records_evidence(tmp_path: P
     task = b"Write-Output 'exact bytes'\r\n"
     repository, sha = _task_repository(tmp_path, task)
     results = repository / "runner-ops" / "results"
+    committed_task = _git_bytes(repository, "cat-file", "blob", f"{sha}:runner-ops/task.ps1")
     (repository / "runner-ops" / "task.ps1").write_bytes(b"uncommitted replacement\n")
 
     metadata = runner_ops_contract.prepare_task(
@@ -84,8 +93,8 @@ def test_prepare_extracts_exact_committed_bytes_and_records_evidence(tmp_path: P
         runner_name="onec-runner",
     )
 
-    assert (results / "task.ps1").read_bytes() == task
-    assert metadata["task_sha256"] == hashlib.sha256(task).hexdigest()
+    assert (results / "task.ps1").read_bytes() == committed_task
+    assert metadata["task_sha256"] == hashlib.sha256(committed_task).hexdigest()
     assert json.loads((results / "metadata.json").read_text(encoding="utf-8")) == metadata
 
 

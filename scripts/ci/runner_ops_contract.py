@@ -22,8 +22,7 @@ def _git(repository: Path, *arguments: str) -> bytes:
     completed = subprocess.run(
         ["git", "-C", str(repository), *arguments],
         check=False,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
+        capture_output=True,
     )
     if completed.returncode != 0:
         detail = completed.stderr.decode("utf-8", errors="replace").strip()
