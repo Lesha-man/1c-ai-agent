@@ -60,10 +60,7 @@ def test_workflow_is_pinned_to_the_audited_channel() -> None:
     assert "contents: read" in workflow
     assert "group: onec-integration-${{ github.repository }}" in workflow
     assert "cancel-in-progress: false" in workflow
-    assert (
-        "if: github.actor == 'Lesha-man' && github.triggering_actor == 'Lesha-man'"
-        in workflow
-    )
+    assert "if: github.actor == 'Lesha-man' && github.triggering_actor == 'Lesha-man'" in workflow
     assert "runs-on: [self-hosted, Windows, X64, onec, integration]" in workflow
     assert "timeout-minutes: 15" in workflow
     assert "timeout-minutes: 10" in workflow
