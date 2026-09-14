@@ -111,9 +111,7 @@ def test_git_scopes_safe_directory_to_exact_resolved_repository(
 
 def test_git_reads_current_checkout_with_scoped_safe_directory() -> None:
     actual_root = Path(
-        runner_ops_contract._git(ROOT, "rev-parse", "--show-toplevel")
-        .decode("utf-8")
-        .strip()
+        runner_ops_contract._git(ROOT, "rev-parse", "--show-toplevel").decode("utf-8").strip()
     ).resolve()
 
     assert actual_root == ROOT.resolve()
