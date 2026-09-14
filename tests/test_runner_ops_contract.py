@@ -60,7 +60,10 @@ def test_workflow_is_pinned_to_the_audited_channel() -> None:
     assert "contents: read" in workflow
     assert "group: onec-integration-${{ github.repository }}" in workflow
     assert "cancel-in-progress: false" in workflow
-    assert "if: github.actor == 'Lesha-man'" in workflow
+    assert (
+        "if: github.actor == 'Lesha-man' && github.triggering_actor == 'Lesha-man'"
+        in workflow
+    )
     assert "runs-on: [self-hosted, Windows, X64, onec, integration]" in workflow
     assert "timeout-minutes: 15" in workflow
     assert "timeout-minutes: 10" in workflow
@@ -90,6 +93,7 @@ def test_prepare_extracts_exact_committed_bytes_and_records_evidence(tmp_path: P
         expected_ref="refs/heads/chatgpt-code-agent-1/runner-ops",
         actor="Lesha-man",
         expected_actor="Lesha-man",
+        triggering_actor="Lesha-man",
         runner_name="onec-runner",
     )
 
@@ -104,6 +108,7 @@ def test_prepare_extracts_exact_committed_bytes_and_records_evidence(tmp_path: P
         ({"expected_sha": "not-a-sha"}, "expected SHA"),
         ({"actual_ref": "refs/heads/main"}, "unexpected ref"),
         ({"actor": "somebody-else"}, "unexpected actor"),
+        ({"triggering_actor": "somebody-else"}, "unexpected triggering actor"),
     ],
 )
 def test_prepare_rejects_untrusted_invocation(
@@ -118,6 +123,7 @@ def test_prepare_rejects_untrusted_invocation(
         "expected_ref": "refs/heads/chatgpt-code-agent-1/runner-ops",
         "actor": "Lesha-man",
         "expected_actor": "Lesha-man",
+        "triggering_actor": "Lesha-man",
         "runner_name": "onec-runner",
     }
     arguments.update(override)
@@ -142,6 +148,7 @@ def test_prepare_rejects_checkout_drift(tmp_path: Path) -> None:
             expected_ref="refs/heads/chatgpt-code-agent-1/runner-ops",
             actor="Lesha-man",
             expected_actor="Lesha-man",
+            triggering_actor="Lesha-man",
             runner_name="onec-runner",
         )
 
@@ -160,6 +167,7 @@ def test_prepare_fails_closed_if_results_path_already_exists(tmp_path: Path) -> 
             expected_ref="refs/heads/chatgpt-code-agent-1/runner-ops",
             actor="Lesha-man",
             expected_actor="Lesha-man",
+            triggering_actor="Lesha-man",
             runner_name="onec-runner",
         )
 
@@ -176,5 +184,6 @@ def test_prepare_rejects_a_different_results_path(tmp_path: Path) -> None:
             expected_ref="refs/heads/chatgpt-code-agent-1/runner-ops",
             actor="Lesha-man",
             expected_actor="Lesha-man",
+            triggering_actor="Lesha-man",
             runner_name="onec-runner",
         )

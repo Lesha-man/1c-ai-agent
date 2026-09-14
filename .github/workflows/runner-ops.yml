@@ -16,7 +16,7 @@ concurrency:
 
 jobs:
   powershell:
-    if: github.actor == 'Lesha-man'
+    if: github.actor == 'Lesha-man' && github.triggering_actor == 'Lesha-man'
     runs-on: [self-hosted, Windows, X64, onec, integration]
     timeout-minutes: 15
     env:
@@ -37,6 +37,7 @@ jobs:
           ACTUAL_REF: ${{ github.ref }}
           EXPECTED_SHA: ${{ github.sha }}
           RUNNER_NAME: ${{ runner.name }}
+          TRIGGERING_ACTOR: ${{ github.triggering_actor }}
         run: |
           $ErrorActionPreference = "Stop"
           python scripts/runner_ops_contract.py prepare `
@@ -47,6 +48,7 @@ jobs:
             --expected-ref $env:EXPECTED_REF `
             --actor $env:ACTOR `
             --expected-actor $env:EXPECTED_ACTOR `
+            --triggering-actor $env:TRIGGERING_ACTOR `
             --runner-name $env:RUNNER_NAME
 
       - name: Execute the prepared task

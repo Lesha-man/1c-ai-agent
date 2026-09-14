@@ -39,6 +39,7 @@ def prepare_task(
     expected_ref: str,
     actor: str,
     expected_actor: str,
+    triggering_actor: str,
     runner_name: str,
 ) -> dict[str, str]:
     """Extract the fixed task blob at the exact triggering commit and record evidence."""
@@ -48,6 +49,8 @@ def prepare_task(
         raise ContractError(f"unexpected ref: {actual_ref!r}")
     if actor != expected_actor:
         raise ContractError(f"unexpected actor: {actor!r}")
+    if triggering_actor != expected_actor:
+        raise ContractError(f"unexpected triggering actor: {triggering_actor!r}")
 
     repository = repository.resolve(strict=True)
     expected_results = repository / RESULTS_PATH
@@ -78,6 +81,7 @@ def prepare_task(
         "runner_name": runner_name,
         "task_path": TASK_PATH,
         "task_sha256": hashlib.sha256(task_bytes).hexdigest(),
+        "triggering_actor": triggering_actor,
     }
     (results / "metadata.json").write_text(
         json.dumps(metadata, indent=2, sort_keys=True) + "\n",
@@ -98,6 +102,7 @@ def _parser() -> argparse.ArgumentParser:
     prepare.add_argument("--expected-ref", required=True)
     prepare.add_argument("--actor", required=True)
     prepare.add_argument("--expected-actor", required=True)
+    prepare.add_argument("--triggering-actor", required=True)
     prepare.add_argument("--runner-name", required=True)
     return parser
 
@@ -113,6 +118,7 @@ def main() -> int:
             expected_ref=args.expected_ref,
             actor=args.actor,
             expected_actor=args.expected_actor,
+            triggering_actor=args.triggering_actor,
             runner_name=args.runner_name,
         )
     return 0
