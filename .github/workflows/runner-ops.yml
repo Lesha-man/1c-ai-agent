@@ -1,0 +1,83 @@
+name: Runner Ops
+
+on:
+  push:
+    branches:
+      - chatgpt-code-agent-1/runner-ops
+    paths:
+      - runner-ops/task.ps1
+
+permissions:
+  contents: read
+
+concurrency:
+  group: onec-integration-${{ github.repository }}
+  cancel-in-progress: false
+
+jobs:
+  powershell:
+    if: github.actor == 'Lesha-man'
+    runs-on: [self-hosted, Windows, X64, onec, integration]
+    timeout-minutes: 15
+    env:
+      EXPECTED_ACTOR: Lesha-man
+      EXPECTED_REF: refs/heads/chatgpt-code-agent-1/runner-ops
+      OPS_RESULTS: ${{ github.workspace }}\runner-ops\results
+    steps:
+      - name: Check out the exact operations commit
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Prepare the exact committed task
+        shell: powershell
+        env:
+          ACTOR: ${{ github.actor }}
+          ACTUAL_REF: ${{ github.ref }}
+          EXPECTED_SHA: ${{ github.sha }}
+          RUNNER_NAME: ${{ runner.name }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          python scripts/ci/runner_ops_contract.py prepare `
+            --repository $env:GITHUB_WORKSPACE `
+            --results $env:OPS_RESULTS `
+            --expected-sha $env:EXPECTED_SHA `
+            --actual-ref $env:ACTUAL_REF `
+            --expected-ref $env:EXPECTED_REF `
+            --actor $env:ACTOR `
+            --expected-actor $env:EXPECTED_ACTOR `
+            --runner-name $env:RUNNER_NAME
+
+      - name: Execute the prepared task
+        id: execute
+        continue-on-error: true
+        timeout-minutes: 10
+        shell: powershell
+        run: |
+          $ErrorActionPreference = "Stop"
+          $task = Join-Path $env:OPS_RESULTS "task.ps1"
+          $stdout = Join-Path $env:OPS_RESULTS "stdout.log"
+          $stderr = Join-Path $env:OPS_RESULTS "stderr.log"
+          & powershell.exe -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $task 1> $stdout 2> $stderr
+          $taskExitCode = $LASTEXITCODE
+          Get-Content -LiteralPath $stdout | Write-Host
+          Get-Content -LiteralPath $stderr | Write-Host
+          Set-Content -LiteralPath (Join-Path $env:OPS_RESULTS "exit-code.txt") -Value $taskExitCode
+          if ($taskExitCode -ne 0) {
+            throw "Runner operations task failed with exit code $taskExitCode."
+          }
+
+      - name: Upload operations evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: runner-ops-${{ github.run_id }}-${{ github.run_attempt }}
+          path: runner-ops/results/
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Preserve task failure after evidence upload
+        if: always() && steps.execute.outcome != 'success'
+        shell: powershell
+        run: throw "Runner operations task did not complete successfully."
