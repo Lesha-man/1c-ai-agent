@@ -11,7 +11,7 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 WORKFLOW = ROOT / ".github" / "workflows" / "runner-ops.yml"
-MODULE_PATH = ROOT / "scripts" / "ci" / "runner_ops_contract.py"
+MODULE_PATH = ROOT / "scripts" / "runner_ops_contract.py"
 SPEC = importlib.util.spec_from_file_location("runner_ops_contract", MODULE_PATH)
 assert SPEC is not None and SPEC.loader is not None
 runner_ops_contract = importlib.util.module_from_spec(SPEC)

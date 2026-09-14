@@ -39,7 +39,7 @@ jobs:
           RUNNER_NAME: ${{ runner.name }}
         run: |
           $ErrorActionPreference = "Stop"
-          python scripts/ci/runner_ops_contract.py prepare `
+          python scripts/runner_ops_contract.py prepare `
             --repository $env:GITHUB_WORKSPACE `
             --results $env:OPS_RESULTS `
             --expected-sha $env:EXPECTED_SHA `
