@@ -75,6 +75,48 @@ def test_bootstrap_does_not_contain_an_operational_task() -> None:
     assert not (ROOT / "runner-ops" / "task.ps1").exists()
 
 
+def test_git_scopes_safe_directory_to_exact_resolved_repository(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repository = tmp_path / "repo"
+    repository.mkdir()
+    calls: list[list[str]] = []
+
+    def fake_run(
+        command: list[str], *, check: bool, capture_output: bool
+    ) -> subprocess.CompletedProcess[bytes]:
+        assert check is False
+        assert capture_output is True
+        calls.append(command)
+        return subprocess.CompletedProcess(command, 0, stdout=b"head\n", stderr=b"")
+
+    monkeypatch.setattr(runner_ops_contract.subprocess, "run", fake_run)
+
+    output = runner_ops_contract._git(repository, "rev-parse", "HEAD")
+    resolved = repository.resolve(strict=True)
+
+    assert output == b"head\n"
+    assert calls == [
+        [
+            "git",
+            "-c",
+            f"safe.directory={resolved.as_posix()}",
+            "-C",
+            str(resolved),
+            "rev-parse",
+            "HEAD",
+        ]
+    ]
+
+
+def test_git_reads_current_checkout_with_scoped_safe_directory() -> None:
+    actual_root = Path(
+        runner_ops_contract._git(ROOT, "rev-parse", "--show-toplevel").decode("utf-8").strip()
+    ).resolve()
+
+    assert actual_root == ROOT.resolve()
+
+
 def test_prepare_extracts_exact_committed_bytes_and_records_evidence(tmp_path: Path) -> None:
     task = b"Write-Output 'exact bytes'\r\n"
     repository, sha = _task_repository(tmp_path, task)

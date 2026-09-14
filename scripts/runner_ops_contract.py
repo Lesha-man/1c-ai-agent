@@ -19,8 +19,16 @@ class ContractError(RuntimeError):
 
 
 def _git(repository: Path, *arguments: str) -> bytes:
+    trusted_repository = repository.resolve(strict=True)
     completed = subprocess.run(
-        ["git", "-C", str(repository), *arguments],
+        [
+            "git",
+            "-c",
+            f"safe.directory={trusted_repository.as_posix()}",
+            "-C",
+            str(trusted_repository),
+            *arguments,
+        ],
         check=False,
         capture_output=True,
     )
