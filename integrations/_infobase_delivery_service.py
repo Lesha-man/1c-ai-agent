@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import locale
 import os
@@ -43,6 +44,7 @@ from integrations._infobase_delivery_state import (
 )
 from integrations.effective_configuration import (
     EffectiveConfigurationError,
+    _copy_tree,
     source_tree_fingerprint,
 )
 from integrations.infobase_extension_state import create_product_infobase_intake
@@ -236,6 +238,20 @@ class InfobaseDeliveryService:
             )
 
         self._store.begin_attempt(attempt, candidate, approval)
+        try:
+            source_root = await asyncio.to_thread(
+                self._materialize_source_snapshot, candidate, attempt
+            )
+        except (OSError, EffectiveConfigurationError) as exc:
+            return self._report(
+                candidate,
+                approval,
+                attempt,
+                DeliveryOutcome.FAILED,
+                DeliveryMutationState.NOT_MUTATED,
+                reason=f"cannot stage exact approved delivery source: {type(exc).__name__}",
+                recovery="Restore the approved source before explicitly retrying Apply.",
+            )
 
         try:
             platform_build = await self._platform_build_resolver(
@@ -278,7 +294,6 @@ class InfobaseDeliveryService:
                 recovery="Start a new task against the current destination state.",
             )
 
-        source_root = _selected_source_root(self._workspace, self._mutation_target)
         evidence: list[str] = []
         load = await self._designer_phase("load", source_root, attempt, controls, mutating=True)
         evidence.append(load.evidence_fingerprint)
@@ -397,6 +412,14 @@ class InfobaseDeliveryService:
             phase_evidence=evidence,
             post_acceptance=post_acceptance,
         )
+
+    def _materialize_source_snapshot(self, candidate: DeliveryCandidate, attempt: int) -> Path:
+        source = _selected_source_root(self._workspace, self._mutation_target)
+        target = self._store.root / f"attempt-{attempt:04d}" / "source"
+        _copy_tree(source, target)
+        if source_tree_fingerprint(target) != candidate.source_fingerprint:
+            raise EffectiveConfigurationError("staged source differs from approved candidate")
+        return target
 
     async def _recapture_or_report(
         self,

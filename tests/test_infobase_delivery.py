@@ -588,3 +588,37 @@ def test_attempt_reservation_is_exclusive_across_store_instances(tmp_path: Path)
     with pytest.raises(InfobaseDeliveryError, match="non-replayable"):
         other.begin_attempt(1, candidate, approval)
     assert (context.store.root / "attempt-0001" / "intent.json").is_file()
+
+
+@pytest.mark.asyncio
+async def test_workspace_change_during_recapture_cannot_change_applied_source(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    context = _Context(tmp_path)
+    service = context.service()
+    candidate = _approve(service)
+    context.recapturer.values = [
+        context.capture.capture_fingerprint,
+        candidate.expected_post_capture_fingerprint,
+    ]
+    original_capture = context.recapturer.capture_fingerprint
+
+    async def change_workspace(
+        selected: SelectedInfobase,
+        credentials: InfobaseCredentials,
+        controls: OperationControls,
+        *,
+        phase: str,
+    ) -> str:
+        if phase.endswith("-pre"):
+            context.workspace.write_bytes(WorkspacePath("Configuration.xml"), b"unapproved\n")
+        return await original_capture(selected, credentials, controls, phase=phase)
+
+    monkeypatch.setattr(context.recapturer, "capture_fingerprint", change_workspace)
+    report = await service.apply()
+
+    assert report.outcome is DeliveryOutcome.APPLIED
+    staged = context.store.root / "attempt-0001" / "source"
+    assert (staged / "Configuration.xml").read_bytes() == b"after\n"
+    assert all(request.cwd == staged for request in context.runner.requests)
+    assert context.workspace.read_bytes(WorkspacePath("Configuration.xml")) == b"unapproved\n"
