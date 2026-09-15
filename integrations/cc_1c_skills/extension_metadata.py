@@ -22,13 +22,13 @@ from integrations.onec_cli.process import ProcessRequest, ProcessRunner, Process
 from tools.metadata import MetadataToolProvenance
 from tools.onec import (
     DEFAULT_CONTROLS,
+    ConfigurationTarget,
     Diagnostic,
     MutationState,
     OperationControls,
     OperationStatus,
     Retryability,
 )
-from tools.onec import ConfigurationTarget
 
 from .catalog import PINNED_REVISION, UPSTREAM_REPOSITORY, SkillCatalog
 
@@ -294,9 +294,9 @@ class PinnedExtensionMetadataMaterializer:
         if isinstance(after, ExtensionMetadataMaterializationResult):
             return after
         base_after, extension_after = after
-        extension_mutation = (
+        observed_mutation = (
             MutationState.MUTATED
-            if extension_after != extension_before
+            if base_after != base_before or extension_after != extension_before
             else MutationState.NOT_MUTATED
         )
         if base_after != base_before:
@@ -306,7 +306,7 @@ class PinnedExtensionMetadataMaterializer:
                 ExtensionMetadataMaterializationFailureKind.SOURCE_VALIDATION,
                 "cfe-borrow unexpectedly changed logical base source; effective TEST must be rebuilt",
                 Retryability.AFTER_RECONCILIATION,
-                mutation_state=extension_mutation,
+                mutation_state=observed_mutation,
                 diagnostics=diagnostics,
             )
         if outcome.cancelled:
@@ -317,11 +317,11 @@ class PinnedExtensionMetadataMaterializer:
                 "cfe-borrow was cancelled",
                 (
                     Retryability.AFTER_RECONCILIATION
-                    if extension_mutation is MutationState.MUTATED
+                    if observed_mutation is MutationState.MUTATED
                     else Retryability.NEVER
                 ),
                 status=OperationStatus.CANCELLED,
-                mutation_state=extension_mutation,
+                mutation_state=observed_mutation,
                 diagnostics=diagnostics,
             )
         if outcome.timed_out:
@@ -332,10 +332,10 @@ class PinnedExtensionMetadataMaterializer:
                 "cfe-borrow exceeded its operation time bound",
                 (
                     Retryability.AFTER_RECONCILIATION
-                    if extension_mutation is MutationState.MUTATED
+                    if observed_mutation is MutationState.MUTATED
                     else Retryability.SAFE
                 ),
-                mutation_state=extension_mutation,
+                mutation_state=observed_mutation,
                 diagnostics=diagnostics,
             )
         if not outcome.started or outcome.exit_code != 0:
@@ -346,13 +346,13 @@ class PinnedExtensionMetadataMaterializer:
                 f"pinned cfe-borrow failed with exit code {outcome.exit_code}",
                 (
                     Retryability.AFTER_RECONCILIATION
-                    if extension_mutation is MutationState.MUTATED
+                    if observed_mutation is MutationState.MUTATED
                     else Retryability.NEVER
                 ),
-                mutation_state=extension_mutation,
+                mutation_state=observed_mutation,
                 diagnostics=diagnostics,
             )
-        if extension_mutation is not MutationState.MUTATED:
+        if extension_after == extension_before:
             return _failure(
                 target,
                 started_at,
@@ -439,7 +439,10 @@ def _existing_root(path: Path, label: str) -> Path:
         info = root.lstat()
     except OSError as exc:
         raise ValueError(f"{label} root is unavailable: {exc}") from exc
-    reparse = bool(getattr(info, "st_file_attributes", 0) & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400))
+    reparse = bool(
+        getattr(info, "st_file_attributes", 0)
+        & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
+    )
     if not stat.S_ISDIR(info.st_mode) or stat.S_ISLNK(info.st_mode) or reparse:
         raise ValueError(f"{label} root must be a real directory")
     return root

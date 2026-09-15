@@ -15,7 +15,11 @@ from tools.workspace import WorkspacePath
 
 from . import _workspace_atomic as atomic
 from ._workspace_safe_io import read_source_anchored
-from .effective_configuration import ExistingExtensionInput
+from .effective_configuration import (
+    EffectiveConfigurationError,
+    ExistingExtensionInput,
+    source_tree_fingerprint,
+)
 
 _MAX_SOURCE_BYTES = 8 * 1024 * 1024
 _REPARSE_POINT = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
@@ -75,6 +79,8 @@ class ExtensionMetadataBinding:
 
     @property
     def identity_sha256(self) -> str:
+        """Stable mapping identity; mutable task-extension bytes are evidence, not identity."""
+
         payload = {
             "target": {
                 "object_type": self.target.object_type,
@@ -83,7 +89,6 @@ class ExtensionMetadataBinding:
             },
             "source_path": self.source_path.value,
             "base_source_sha256": self.base_source_sha256,
-            "extension_source_sha256": self.extension_source_sha256,
             "base_object_uuid": self.base_object_uuid,
             "extension_object_uuid": self.extension_object_uuid,
         }
@@ -217,9 +222,7 @@ def _metadata_identity(
     document = _xml(raw, label)
     objects = [item for item in list(document) if _local_name(item.tag) == object_type]
     if len(objects) != 1:
-        raise ExtensionMetadataPolicyError(
-            f"{label} must contain exactly one {object_type} object"
-        )
+        raise ExtensionMetadataPolicyError(f"{label} must contain exactly one {object_type} object")
     metadata_object = objects[0]
     uuid = _canonical_uuid(str(metadata_object.attrib.get("uuid", "")), f"{label} UUID")
     properties = _child(metadata_object, "Properties")
@@ -249,6 +252,21 @@ def _preexisting_conflict(
 ) -> str | None:
     parts = tuple(source_path.value.split("/"))
     for extension in extensions:
+        expected_fingerprint = extension.source_fingerprint
+        if expected_fingerprint is None:
+            raise ExtensionMetadataPolicyError(
+                f"pre-existing extension {extension.name} has no immutable source fingerprint"
+            )
+        try:
+            actual_fingerprint = source_tree_fingerprint(extension.source_root)
+        except EffectiveConfigurationError as exc:
+            raise ExtensionMetadataPolicyError(
+                f"pre-existing extension {extension.name} source cannot be re-attested: {exc}"
+            ) from None
+        if actual_fingerprint != expected_fingerprint:
+            raise ExtensionMetadataPolicyError(
+                f"pre-existing extension {extension.name} changed after effective-state snapshot"
+            )
         root = _root(extension.source_root, f"pre-existing extension {extension.name}")
         identity = _capture_identity(root, f"pre-existing extension {extension.name}")
         try:
@@ -291,7 +309,9 @@ def _capture_identity(root: Path, label: str) -> atomic.RootIdentity:
     try:
         return atomic.capture_root_identity(root)
     except OSError as exc:
-        raise ExtensionMetadataPolicyError(f"{label} root identity cannot be captured: {exc}") from None
+        raise ExtensionMetadataPolicyError(
+            f"{label} root identity cannot be captured: {exc}"
+        ) from None
 
 
 def _root(path: Path, label: str) -> Path:
