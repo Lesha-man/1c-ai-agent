@@ -1,0 +1,549 @@
+from __future__ import annotations
+
+import hashlib
+import json
+from pathlib import Path
+
+import pytest
+
+from agent._planner_types import (
+    ExpectedMutationClass,
+    Plan,
+    PlanChangeClass,
+    PlannedResource,
+    PlannedResourceKind,
+    PlanStep,
+    PlanStepKind,
+    VerificationStep,
+)
+from agent.change_policy import MutationTarget
+from agent.state import (
+    AttemptStatus,
+    CriterionResult,
+    CriterionVerification,
+    EvidenceKind,
+    EvidenceRef,
+    TaskState,
+    TaskStatus,
+)
+from integrations.effective_configuration import source_tree_fingerprint
+from integrations.infobase_delivery import (
+    DeliveryApproval,
+    DeliveryCandidate,
+    DeliveryMutationState,
+    DeliveryOutcome,
+    InfobaseDeliveryError,
+    InfobaseDeliveryService,
+    InfobaseDeliveryStore,
+    PostApplyVerification,
+)
+from integrations.infobase_intake import (
+    InfobaseCredentials,
+    InfobasePurpose,
+    InfobaseTransport,
+    PreparedInfobaseCapture,
+    SelectedInfobase,
+)
+from integrations.infobase_runtime import PreparedInfobaseRuntimeInput
+from integrations.onec_cli.process import ProcessOutcome, ProcessRequest
+from integrations.resumable_workspace import ResumableFilesystemWorkspace
+from tests.task_state_helpers import (
+    T1,
+    T2,
+    T3,
+    T4,
+    T5,
+    T6,
+    _acceptance_evidence,
+    _executing_state,
+    _implementation_evidence,
+    _successful_mutation,
+)
+from tools.onec import CapabilityName, OperationControls
+from tools.workspace import WorkspacePath
+
+_PLATFORM_BUILD = "8.3.27.1644"
+_BINDING = "c" * 64
+_SECRET = "delivery-super-secret"
+
+
+class _Gate:
+    def authorize_authoritative_verification(
+        self,
+        state: TaskState,
+        plan: Plan,
+    ) -> tuple[str | None, str | None]:
+        del state, plan
+        return _BINDING, None
+
+
+class _Recapturer:
+    def __init__(self) -> None:
+        self.values: list[str] = []
+        self.calls: list[str] = []
+
+    async def capture_fingerprint(
+        self,
+        selected: SelectedInfobase,
+        credentials: InfobaseCredentials,
+        controls: OperationControls,
+        *,
+        phase: str,
+    ) -> str:
+        del selected, credentials, controls
+        self.calls.append(phase)
+        if not self.values:
+            raise AssertionError("unexpected destination recapture")
+        return self.values.pop(0)
+
+
+class _PostVerifier:
+    def __init__(self, *, passed: bool = True) -> None:
+        self.passed = passed
+        self.calls = 0
+
+    async def verify(
+        self,
+        candidate: DeliveryCandidate,
+        selected: SelectedInfobase,
+        credentials: InfobaseCredentials,
+        controls: OperationControls,
+    ) -> PostApplyVerification:
+        del candidate, selected, credentials, controls
+        self.calls += 1
+        return PostApplyVerification(
+            self.passed,
+            "e" * 64,
+            "destination acceptance passed" if self.passed else "destination acceptance failed",
+        )
+
+
+class _Runner:
+    def __init__(self, evidence_root: Path, *, timeout_call: int | None = None) -> None:
+        self.evidence_root = evidence_root
+        self.timeout_call = timeout_call
+        self.requests: list[ProcessRequest] = []
+        self.command_texts: list[str] = []
+
+    async def run(
+        self,
+        request: ProcessRequest,
+        controls: OperationControls,
+    ) -> ProcessOutcome:
+        del controls
+        self.requests.append(request)
+        assert request.arguments[0] == "/@"
+        command_file = Path(request.arguments[1])
+        self.command_texts.append(command_file.read_text(encoding="utf-8"))
+        call = len(self.requests)
+        if call == self.timeout_call:
+            return ProcessOutcome(
+                started=True,
+                exit_code=None,
+                duration_seconds=0.1,
+                timed_out=True,
+            )
+        pending = sorted(
+            path
+            for path in self.evidence_root.glob("attempt-*/*")
+            if path.is_dir() and not (path / "onec.result").exists()
+        )
+        assert pending
+        run_root = pending[-1]
+        (run_root / "onec.log").write_text("delivery phase ok", encoding="utf-8")
+        (run_root / "onec.result").write_text("0", encoding="utf-8")
+        return ProcessOutcome(started=True, exit_code=0, duration_seconds=0.1)
+
+
+async def _matching_build(executable: Path, controls: OperationControls) -> str:
+    del executable, controls
+    return _PLATFORM_BUILD
+
+
+def _capture_fingerprint(destination: str, base_fingerprint: str) -> str:
+    payload = {
+        "destination_identity": destination,
+        "base_source_fingerprint": base_fingerprint,
+        "extensions": [],
+    }
+    return hashlib.sha256(
+        json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    ).hexdigest()
+
+
+def _baseline_fingerprint(capture: PreparedInfobaseCapture) -> str:
+    payload = {
+        "schema_version": 2,
+        "capture_fingerprint": capture.capture_fingerprint,
+        "destination_identity": capture.destination_identity,
+        "platform_build": _PLATFORM_BUILD,
+    }
+    return hashlib.sha256(
+        json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    ).hexdigest()
+
+
+def _plan(state: TaskState) -> Plan:
+    criterion = state.acceptance_criteria[0]
+    resource = PlannedResource(
+        resource_id="resource-1",
+        kind=PlannedResourceKind.SOURCE_PATH,
+        reference="Configuration.xml",
+        mutating=True,
+        justification="Update the verified configuration source",
+        evidence_ids=("implementation-1",),
+    )
+    return Plan(
+        plan_id="plan-1",
+        revision=1,
+        task_id=state.task_id,
+        task_goal=state.goal,
+        rationale="Apply one bounded verified source edit",
+        change_class=PlanChangeClass.CODE_ONLY,
+        expected_mutation=ExpectedMutationClass.SOURCE_EDIT,
+        resources=(resource,),
+        implementation_steps=(
+            PlanStep(
+                step_id="edit-1",
+                kind=PlanStepKind.IMPLEMENTATION,
+                summary="Edit the selected source",
+                resource_ids=(resource.resource_id,),
+                capabilities=(CapabilityName.WRITE_TEXT,),
+                mutates=True,
+            ),
+        ),
+        required_capabilities=(CapabilityName.WRITE_TEXT, CapabilityName.RUN_TEST),
+        preconditions=("selected DEV/TEST baseline is captured",),
+        risks=("destination drift",),
+        unknowns=(),
+        verification_steps=(
+            VerificationStep(
+                verification_id="verify-1",
+                kind=criterion.verification_kind,
+                summary="Verify the changed behavior",
+                resource_ids=(resource.resource_id,),
+                criterion_ids=(criterion.criterion_id,),
+                capability=CapabilityName.RUN_TEST,
+            ),
+        ),
+        acceptance_criteria=(criterion,),
+        provenance_ids=(),
+    )
+
+
+def _verified_state_and_plan(*, completed: bool = True) -> tuple[TaskState, Plan]:
+    state = _executing_state()
+    plan = _plan(state)
+    implementation = _implementation_evidence("implementation-1", recorded_at=T2)
+    acceptance = _acceptance_evidence("acceptance-1", recorded_at=T3)
+    state = state.add_evidence(implementation, updated_at=T2)
+    state = state.add_evidence(acceptance, updated_at=T3)
+    state = state.start_attempt(
+        attempt_id="attempt-1",
+        plan_revision=1,
+        started_at=T1,
+        intended_scope=("Configuration.xml",),
+    )
+    state = state.finish_attempt(
+        attempt_id="attempt-1",
+        finished_at=T3,
+        status=AttemptStatus.SUCCEEDED,
+        changed_resources=("Configuration.xml",),
+        tool_outcomes=(
+            _successful_mutation(
+                "write-1",
+                recorded_at=T2,
+                evidence_id=implementation.evidence_id,
+            ),
+        ),
+        diff_evidence_ids=(implementation.evidence_id,),
+        verification_results=(
+            CriterionVerification(
+                criterion_id="criterion-1",
+                criterion_revision=1,
+                result=CriterionResult.PASSED,
+                evidence_ids=(acceptance.evidence_id,),
+            ),
+        ),
+    )
+    state = state.set_criterion_result(
+        "criterion-1",
+        CriterionResult.PASSED,
+        evidence_ids=(acceptance.evidence_id,),
+        updated_at=T3,
+    )
+    review = EvidenceRef(
+        evidence_id=f"final-review:{_BINDING[:16]}:round-1:pass",
+        kind=EvidenceKind.IMPLEMENTATION,
+        source="agent.final-review.decision",
+        recorded_at=T4,
+        summary=f"decision=pass; candidate={_BINDING}; reason=verified",
+        artifact_ref=f"final-review:sha256:{_BINDING}:round:1",
+    )
+    authoritative = EvidenceRef(
+        evidence_id=f"authoritative-verification:{_BINDING[:16]}:1",
+        kind=EvidenceKind.IMPLEMENTATION,
+        source="agent.authoritative-verification.invocation",
+        recorded_at=T5,
+        summary=f"candidate_fingerprint={_BINDING}; invocation=1",
+        artifact_ref=f"authoritative-verification:sha256:{_BINDING}:invocation:1",
+    )
+    state = state.add_evidence(review, updated_at=T4)
+    state = state.add_evidence(authoritative, updated_at=T5)
+    state = state.transition(TaskStatus.VERIFYING, updated_at=T5)
+    if completed:
+        state = state.transition(TaskStatus.COMPLETED, updated_at=T6)
+    return state, plan
+
+
+class _Context:
+    def __init__(self, tmp_path: Path, *, completed: bool = True) -> None:
+        self.selected = SelectedInfobase(
+            "Selected DEV",
+            InfobasePurpose.DEV_TEST,
+            InfobaseTransport.CLIENT_SERVER,
+            client_server_ref="srv-1\\DevBase",
+        )
+        capture_root = tmp_path / "capture"
+        base_root = capture_root / "base"
+        base_root.mkdir(parents=True)
+        (base_root / "Configuration.xml").write_text("before\n", encoding="utf-8")
+        base_fingerprint = source_tree_fingerprint(base_root)
+        capture_fingerprint = _capture_fingerprint(
+            self.selected.destination_identity,
+            base_fingerprint,
+        )
+        self.capture = PreparedInfobaseCapture(
+            capture_root,
+            "Selected DEV",
+            InfobaseTransport.CLIENT_SERVER,
+            self.selected.destination_identity,
+            base_root,
+            base_fingerprint,
+            (),
+            capture_fingerprint,
+        )
+        workspace_root = capture_root / "workspace"
+        workspace_root.mkdir()
+        (workspace_root / "Configuration.xml").write_text("before\n", encoding="utf-8")
+        self.prepared = PreparedInfobaseRuntimeInput(
+            self.capture,
+            workspace_root,
+            _PLATFORM_BUILD,
+            _baseline_fingerprint(self.capture),
+        )
+        self.workspace = ResumableFilesystemWorkspace(
+            workspace_root,
+            state_root=tmp_path / "workspace-state",
+        )
+        self.workspace.create_task_baseline()
+        self.workspace.write_bytes(WorkspacePath("Configuration.xml"), b"after\n")
+        self.state, self.plan = _verified_state_and_plan(completed=completed)
+        self.task_dir = tmp_path / "task"
+        self.task_dir.mkdir()
+        self.store = InfobaseDeliveryStore(self.task_dir)
+        self.evidence_root = tmp_path / "delivery-evidence"
+        self.executable = tmp_path / "1cv8.exe"
+        self.executable.write_bytes(b"stub")
+        self.recapturer = _Recapturer()
+        self.runner = _Runner(self.evidence_root)
+        self.post_verifier = _PostVerifier()
+
+    def service(
+        self,
+        *,
+        runner: _Runner | None = None,
+        selected: SelectedInfobase | None = None,
+    ) -> InfobaseDeliveryService:
+        return InfobaseDeliveryService(
+            state=self.state,
+            plan=self.plan,
+            gate=_Gate(),
+            workspace=self.workspace,
+            prepared=self.prepared,
+            selected=self.selected if selected is None else selected,
+            credentials=InfobaseCredentials("delivery-user", _SECRET),
+            mutation_target=MutationTarget.BASE_CONFIGURATION,
+            extension_name="OneCAIAgent",
+            onec_executable=self.executable,
+            store=self.store,
+            evidence_root=self.evidence_root,
+            runner=self.runner if runner is None else runner,
+            recapturer=self.recapturer,
+            post_verifier=self.post_verifier,
+            platform_build_resolver=_matching_build,
+        )
+
+
+def _approve(service: InfobaseDeliveryService) -> DeliveryCandidate:
+    candidate = service.prepare_candidate()
+    service.record_approval(
+        DeliveryApproval.for_candidate(
+            candidate,
+            approval_id="approval-1",
+            approved_at=T6,
+        )
+    )
+    return candidate
+
+
+def test_unverified_candidate_cannot_expose_apply(tmp_path: Path) -> None:
+    context = _Context(tmp_path, completed=False)
+
+    with pytest.raises(InfobaseDeliveryError, match="fully VERIFIED"):
+        context.service().prepare_candidate()
+
+
+def test_apply_target_cannot_change_from_task_start_selection(tmp_path: Path) -> None:
+    context = _Context(tmp_path)
+    other = SelectedInfobase(
+        "Other DEV",
+        InfobasePurpose.DEV_TEST,
+        InfobaseTransport.CLIENT_SERVER,
+        client_server_ref="srv-1\\OtherBase",
+    )
+
+    with pytest.raises(InfobaseDeliveryError, match="destination differs"):
+        context.service(selected=other).prepare_candidate()
+
+
+@pytest.mark.asyncio
+async def test_missing_explicit_approval_blocks_before_mutation(tmp_path: Path) -> None:
+    context = _Context(tmp_path)
+    service = context.service()
+    service.prepare_candidate()
+
+    with pytest.raises(InfobaseDeliveryError):
+        await service.apply()
+    assert context.runner.requests == []
+
+
+def test_stale_approval_is_rejected_before_mutation(tmp_path: Path) -> None:
+    context = _Context(tmp_path)
+    service = context.service()
+    candidate = service.prepare_candidate()
+    stale = DeliveryApproval(
+        approval_id="approval-stale",
+        approved_at=T6,
+        task_id=candidate.task_id,
+        candidate_identity=candidate.fingerprint,
+        candidate_fingerprint="d" * 64,
+        destination_identity=candidate.destination_identity,
+        baseline_fingerprint=candidate.baseline_fingerprint,
+    )
+
+    with pytest.raises(InfobaseDeliveryError, match="exact current candidate"):
+        context.store.persist_approval(stale)
+    assert context.runner.requests == []
+
+
+@pytest.mark.asyncio
+async def test_destination_drift_blocks_before_platform_mutation(tmp_path: Path) -> None:
+    context = _Context(tmp_path)
+    service = context.service()
+    _approve(service)
+    context.recapturer.values = ["f" * 64]
+
+    report = await service.apply()
+
+    assert report.outcome is DeliveryOutcome.BLOCKED
+    assert report.mutation_state is DeliveryMutationState.NOT_MUTATED
+    assert context.runner.requests == []
+
+
+@pytest.mark.asyncio
+async def test_exact_candidate_applies_only_through_onec_and_post_acceptance(
+    tmp_path: Path,
+) -> None:
+    context = _Context(tmp_path)
+    service = context.service()
+    candidate = _approve(service)
+    context.recapturer.values = [
+        context.capture.capture_fingerprint,
+        candidate.expected_post_capture_fingerprint,
+    ]
+
+    report = await service.apply()
+
+    assert report.outcome is DeliveryOutcome.APPLIED
+    assert report.mutation_state is DeliveryMutationState.MUTATED
+    assert report.applied_resources == candidate.changed_resources
+    assert len(context.runner.requests) == 4
+    assert context.post_verifier.calls == 1
+    for request in context.runner.requests:
+        assert request.executable == context.executable
+        assert request.arguments[0] == "/@"
+        assert _SECRET not in " ".join(request.arguments)
+    assert any("/S" in command for command in context.runner.command_texts)
+    assert any(_SECRET in command for command in context.runner.command_texts)
+    serialized = json.dumps(report.to_dict(), ensure_ascii=False, sort_keys=True)
+    assert _SECRET not in serialized
+    assert "srv-1" not in serialized
+    assert "sql" not in " ".join(context.runner.command_texts).casefold()
+
+
+@pytest.mark.asyncio
+async def test_unknown_mutation_is_not_blindly_replayed(tmp_path: Path) -> None:
+    context = _Context(tmp_path)
+    runner = _Runner(context.evidence_root, timeout_call=1)
+    service = context.service(runner=runner)
+    _approve(service)
+    context.recapturer.values = [context.capture.capture_fingerprint]
+
+    report = await service.apply()
+
+    assert report.outcome is DeliveryOutcome.UNKNOWN
+    assert report.mutation_state is DeliveryMutationState.UNKNOWN
+    with pytest.raises(InfobaseDeliveryError, match="non-replayable"):
+        await service.apply()
+    assert len(runner.requests) == 1
+
+
+@pytest.mark.asyncio
+async def test_post_apply_mismatch_never_reports_delivered_pass(tmp_path: Path) -> None:
+    context = _Context(tmp_path)
+    service = context.service()
+    _approve(service)
+    context.recapturer.values = [context.capture.capture_fingerprint, "f" * 64]
+
+    report = await service.apply()
+
+    assert report.outcome is DeliveryOutcome.PARTIAL
+    assert report.mutation_state is DeliveryMutationState.MUTATED
+    assert "does not match" in (report.reason or "")
+
+
+@pytest.mark.asyncio
+async def test_enterprise_required_task_cannot_pass_without_destination_evidence(
+    tmp_path: Path,
+) -> None:
+    context = _Context(tmp_path)
+    service = InfobaseDeliveryService(
+        state=context.state,
+        plan=context.plan,
+        gate=_Gate(),
+        workspace=context.workspace,
+        prepared=context.prepared,
+        selected=context.selected,
+        credentials=InfobaseCredentials("delivery-user", _SECRET),
+        mutation_target=MutationTarget.BASE_CONFIGURATION,
+        extension_name="OneCAIAgent",
+        onec_executable=context.executable,
+        store=context.store,
+        evidence_root=context.evidence_root,
+        runner=context.runner,
+        recapturer=context.recapturer,
+        post_verifier=None,
+        platform_build_resolver=_matching_build,
+    )
+    candidate = _approve(service)
+    context.recapturer.values = [
+        context.capture.capture_fingerprint,
+        candidate.expected_post_capture_fingerprint,
+    ]
+
+    report = await service.apply()
+
+    assert report.outcome is DeliveryOutcome.PARTIAL
+    assert report.mutation_state is DeliveryMutationState.MUTATED
+    assert "post-apply acceptance is unavailable" in (report.reason or "")
