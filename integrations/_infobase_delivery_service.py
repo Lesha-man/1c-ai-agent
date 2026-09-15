@@ -7,7 +7,6 @@ import subprocess
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
-from typing import cast
 from uuid import uuid4
 
 from agent._planner_identity import canonical_plan_digest
@@ -20,6 +19,11 @@ from agent.state import (
     TaskState,
     TaskStatus,
     VerificationKind,
+)
+from integrations._infobase_delivery_content import (
+    capture_content_fingerprint,
+    configuration_content_fingerprint,
+    source_content_fingerprint,
 )
 from integrations._infobase_delivery_state import (
     DeliveryApproval,
@@ -70,7 +74,13 @@ _POST_RUNTIME_KINDS = frozenset({VerificationKind.ENTERPRISE, VerificationKind.C
 
 
 class ProductDestinationRecapturer:
-    """Recapture the selected DEV/TEST through the same product intake used by #97."""
+    """Recapture the selected DEV/TEST through the same product intake used by #97.
+
+    Pre-apply phases return the exact raw #97 capture fingerprint so any destination
+    drift is detected. Post-apply phases return a canonical configuration-content
+    fingerprint: Designer's regenerated ConfigDumpInfo.xml is excluded, while every
+    real configuration/extension source byte and attachment flag remains bound.
+    """
 
     def __init__(
         self,
@@ -106,7 +116,12 @@ class ProductDestinationRecapturer:
         )
         try:
             capture = await intake.prepare(selected, credentials, controls)
-            fingerprint = capture.capture_fingerprint
+            if phase.endswith("-pre"):
+                fingerprint = capture.capture_fingerprint
+            elif phase.endswith("-post"):
+                fingerprint = capture_content_fingerprint(capture)
+            else:
+                raise InfobaseDeliveryError("delivery recapture phase is unsupported")
         except BaseException as exc:
             try:
                 intake.cleanup()
@@ -350,7 +365,10 @@ class InfobaseDeliveryService:
                 pre=pre,
                 post=post,
                 phase_evidence=evidence,
-                reason="post-apply destination fingerprint does not match exact verified candidate",
+                reason=(
+                    "post-apply destination content fingerprint does not match "
+                    "the exact verified candidate"
+                ),
                 recovery="Reconcile destination state; do not replay Apply blindly.",
             )
 
@@ -786,7 +804,7 @@ def build_delivery_candidate(
         expected_post_capture_fingerprint=_expected_post_capture_fingerprint(
             prepared,
             mutation_target,
-            source_fingerprint,
+            source_root,
             extension_name,
         ),
     )
@@ -859,42 +877,38 @@ def _selected_source_root(workspace: Workspace, target: MutationTarget) -> Path:
 def _expected_post_capture_fingerprint(
     prepared: PreparedInfobaseRuntimeInput,
     target: MutationTarget,
-    source_fingerprint: str,
+    source_root: Path,
     extension_name: str,
 ) -> str:
-    extensions = [item.manifest_payload() for item in prepared.capture.extensions]
+    extensions = [
+        (
+            item.name,
+            source_content_fingerprint(item.source_root),
+            item.active,
+            item.safe_mode,
+        )
+        for item in prepared.capture.extensions
+    ]
     if target is MutationTarget.BASE_CONFIGURATION:
-        base_fingerprint = source_fingerprint
+        base_content = source_content_fingerprint(source_root)
     else:
-        base_fingerprint = prepared.capture.base_source_fingerprint
-        if any(
-            cast(str, item["name"]).casefold() == extension_name.casefold() for item in extensions
-        ):
+        base_content = source_content_fingerprint(prepared.capture.base_source_root)
+        if any(name.casefold() == extension_name.casefold() for name, _, _, _ in extensions):
             raise InfobaseDeliveryError(
                 "task-owned delivery extension collides with captured destination extension"
             )
         extensions.append(
-            {
-                "name": extension_name,
-                "source_origin": f"selected-infobase-extension:{extension_name}",
-                "source_revision": source_fingerprint,
-                "source_fingerprint": source_fingerprint,
-                "active": True,
-                "safe_mode": True,
-            }
-        )
-        extensions.sort(
-            key=lambda item: (
-                cast(str, item["name"]).casefold(),
-                cast(str, item["name"]),
+            (
+                extension_name,
+                source_content_fingerprint(source_root),
+                True,
+                True,
             )
         )
-    return fingerprint_json(
-        {
-            "destination_identity": prepared.capture.destination_identity,
-            "base_source_fingerprint": base_fingerprint,
-            "extensions": extensions,
-        }
+    return configuration_content_fingerprint(
+        prepared.capture.destination_identity,
+        base_content,
+        tuple(extensions),
     )
 
 
