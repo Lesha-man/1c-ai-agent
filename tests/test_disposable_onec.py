@@ -14,10 +14,14 @@ from tools.onec import (
     CapabilityName,
     EvidenceKind,
     EvidenceRef,
+    FailureKind,
+    MutationState,
     OperationControls,
+    OperationFailure,
     OperationResult,
     OperationScope,
     OperationStatus,
+    Retryability,
 )
 
 
@@ -42,21 +46,52 @@ class _Runner:
 
 
 class _Updater:
+    def __init__(self) -> None:
+        self.operations: list[CapabilityName] = []
+
+    async def check_configuration(self, controls: OperationControls) -> OperationResult[None]:
+        del controls
+        self.operations.append(CapabilityName.CHECK_CONFIGURATION)
+        return _success(CapabilityName.CHECK_CONFIGURATION)
+
     async def update_database(self, controls: OperationControls) -> OperationResult[None]:
         del controls
+        self.operations.append(CapabilityName.UPDATE_DATABASE)
+        return _success(CapabilityName.UPDATE_DATABASE)
+
+
+class _FailingChecker(_Updater):
+    async def check_configuration(self, controls: OperationControls) -> OperationResult[None]:
+        del controls
+        self.operations.append(CapabilityName.CHECK_CONFIGURATION)
         return OperationResult(
-            CapabilityName.UPDATE_DATABASE,
-            OperationStatus.SUCCEEDED,
+            CapabilityName.CHECK_CONFIGURATION,
+            OperationStatus.FAILED,
             0.01,
             OperationScope.full(),
-            evidence=(
-                EvidenceRef(
-                    evidence_id="initial-update-native-result",
-                    kind=EvidenceKind.NATIVE_RESULT,
-                    location="artifacts/initial-update.result",
-                ),
+            failure=OperationFailure(
+                FailureKind.CONFIGURATION_CHECK,
+                "simulated baseline CheckConfig failure",
+                Retryability.NEVER,
+                MutationState.NOT_MUTATED,
             ),
         )
+
+
+def _success(capability: CapabilityName) -> OperationResult[None]:
+    return OperationResult(
+        capability,
+        OperationStatus.SUCCEEDED,
+        0.01,
+        OperationScope.full(),
+        evidence=(
+            EvidenceRef(
+                evidence_id=f"fixture-{capability.value}-native-result",
+                kind=EvidenceKind.NATIVE_RESULT,
+                location=f"artifacts/{capability.value}.result",
+            ),
+        ),
+    )
 
 
 def _settings(tmp_path: Path) -> DisposableOneCSettings:
@@ -76,18 +111,44 @@ def _settings(tmp_path: Path) -> DisposableOneCSettings:
 @pytest.mark.asyncio
 async def test_disposable_environment_creates_fresh_source_seeded_infobase(tmp_path: Path) -> None:
     runner = _Runner()
+    verifier = _Updater()
     environment = DisposableOneCEnvironment(
         _settings(tmp_path),
         runner=runner,
-        cli_factory=lambda _settings: _Updater(),
+        cli_factory=lambda _settings: verifier,
     )
 
     await environment.ensure(OperationControls(timeout_seconds=30))
 
     assert (environment.infobase_path / "1Cv8.1CD").is_file()
     assert [item.arguments[0] for item in runner.requests] == ["CREATEINFOBASE", "DESIGNER"]
+    assert verifier.operations == [
+        CapabilityName.UPDATE_DATABASE,
+        CapabilityName.CHECK_CONFIGURATION,
+    ]
     environment.cleanup()
     assert not environment.settings.run_root.exists()
+
+
+@pytest.mark.asyncio
+async def test_baseline_check_failure_removes_unready_owned_test(tmp_path: Path) -> None:
+    runner = _Runner()
+    verifier = _FailingChecker()
+    settings = _settings(tmp_path)
+    environment = DisposableOneCEnvironment(
+        settings,
+        runner=runner,
+        cli_factory=lambda _settings: verifier,
+    )
+
+    with pytest.raises(DisposableOneCError, match="authoritative CheckConfig"):
+        await environment.ensure(OperationControls(timeout_seconds=30))
+
+    assert verifier.operations == [
+        CapabilityName.UPDATE_DATABASE,
+        CapabilityName.CHECK_CONFIGURATION,
+    ]
+    assert not settings.run_root.exists()
 
 
 @pytest.mark.asyncio

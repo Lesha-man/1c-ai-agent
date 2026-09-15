@@ -48,7 +48,7 @@ async def test_owned_infobase_without_completed_bootstrap_marker_is_recreated(
     assert created is True
     assert not stale.exists()
     assert (run / ".onec-ai-ready").read_text(encoding="ascii") == (
-        "onec-ai-disposable-test-ready-v1\n"
+        "onec-ai-disposable-test-ready-v3:base-checkconfig\n"
     )
     assert [item.arguments[0] for item in runner.requests] == ["CREATEINFOBASE", "DESIGNER"]
     environment.cleanup()

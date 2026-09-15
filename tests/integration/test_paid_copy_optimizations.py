@@ -7,6 +7,7 @@ import pytest
 from integrations.disposable_onec import DisposableOneCEnvironment, DisposableOneCSettings
 from integrations.onec_cli.process import ProcessOutcome, ProcessRequest
 from tests.realistic.private_tasks import materialize_seeded_task
+from tests.test_disposable_onec import _Updater
 from tools.onec import OperationControls
 
 
@@ -76,6 +77,7 @@ async def test_baseline_clone_materializes_ready_test_through_environment_api(
             tmp_path / "evidence",
         ),
         runner=runner,
+        cli_factory=lambda _settings: _Updater(),
     )
     controls = OperationControls(timeout_seconds=5.0)
 

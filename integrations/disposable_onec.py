@@ -31,8 +31,8 @@ from .onec_extension import OneCExtensionAdapter, OneCExtensionSettings
 _MARKER = ".onec-ai-disposable-test"
 _MARKER_VALUE = "onec-ai-disposable-test-v1\n"
 _READY_MARKER = ".onec-ai-ready"
-_READY_LEGACY_VALUE = "onec-ai-disposable-test-ready-v1\n"
-_READY_PREFIX = "onec-ai-disposable-test-ready-v2:"
+_READY_BASE_VALUE = "onec-ai-disposable-test-ready-v3:base-checkconfig\n"
+_READY_PREFIX = "onec-ai-disposable-test-ready-v3:"
 _REPARSE_POINT = 0x400
 _COPY_CHUNK_BYTES = 8 * 1024 * 1024
 _CLEANUP_SHARING_VIOLATION = 32
@@ -44,7 +44,9 @@ class DisposableOneCError(RuntimeError):
     pass
 
 
-class _DatabaseUpdater(Protocol):
+class _DatabaseVerifier(Protocol):
+    async def check_configuration(self, controls: OperationControls) -> OperationResult[None]: ...
+
     async def update_database(self, controls: OperationControls) -> OperationResult[None]: ...
 
 
@@ -109,7 +111,7 @@ class DisposableOneCEnvironment:
         settings: DisposableOneCSettings,
         *,
         runner: ProcessRunner | None = None,
-        cli_factory: Callable[[OneCCliSettings], _DatabaseUpdater] = OneCCliAdapter,
+        cli_factory: Callable[[OneCCliSettings], _DatabaseVerifier] = OneCCliAdapter,
         extension_factory: Callable[
             [OneCExtensionSettings], _ExtensionRestorer
         ] = OneCExtensionAdapter,
@@ -233,6 +235,7 @@ class DisposableOneCEnvironment:
                 ),
                 controls,
             )
+            await self._attest_base_configuration(controls)
             await self._restore_preexisting_extensions(controls)
             self._validate_extension_sources()
             self._write_ready_marker()
@@ -296,6 +299,7 @@ class DisposableOneCEnvironment:
                 raise DisposableOneCError(
                     "fresh disposable 1C infobase failed authoritative initial UpdateDBCfg"
                 )
+            await self._require_base_check(cli, controls)
             await self._restore_preexisting_extensions(controls)
             self._write_ready_marker()
         except BaseException as exc:
@@ -307,6 +311,30 @@ class DisposableOneCEnvironment:
                         f"owned disposable TEST cleanup also failed: {type(cleanup_exc).__name__}"
                     )
             raise
+
+    async def _attest_base_configuration(self, controls: OperationControls) -> None:
+        cli = self._cli_factory(
+            OneCCliSettings(
+                infobase_path=self.infobase_path,
+                evidence_root=self.settings.evidence_root / "baseline-check",
+                executable=self.settings.onec_executable,
+                disposable_test_infobase=True,
+            )
+        )
+        await self._require_base_check(cli, controls)
+
+    @staticmethod
+    async def _require_base_check(
+        cli: _DatabaseVerifier,
+        controls: OperationControls,
+    ) -> None:
+        checked = await cli.check_configuration(controls)
+        if checked.status is OperationStatus.CANCELLED:
+            raise asyncio.CancelledError("fresh disposable 1C baseline CheckConfig was cancelled")
+        if checked.status is not OperationStatus.SUCCEEDED:
+            raise DisposableOneCError(
+                "fresh disposable 1C baseline failed authoritative CheckConfig"
+            )
 
     async def _restore_preexisting_extensions(self, controls: OperationControls) -> None:
         for extension in self.settings.preexisting_extensions:
@@ -409,7 +437,7 @@ class DisposableOneCEnvironment:
 
     def _ready_value(self) -> str:
         if not self.settings.preexisting_extensions:
-            return _READY_LEGACY_VALUE
+            return _READY_BASE_VALUE
         payload = [item.manifest_payload() for item in self.settings.preexisting_extensions]
         encoded = json.dumps(
             payload,

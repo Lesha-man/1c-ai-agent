@@ -7,14 +7,20 @@ on:
       - ".github/workflows/onec-smoke.yml"
       - ".github/workflows/realistic-benchmark.yml"
       - ".github/workflows/realistic-preflight.yml"
+      - "integrations/disposable_onec.py"
       - "integrations/enterprise/**"
+      - "integrations/infobase_extension_state.py"
+      - "integrations/infobase_intake.py"
+      - "integrations/infobase_runtime.py"
       - "integrations/onec_cli/**"
       - "integrations/onec_mcp/**"
+      - "integrations/runtime_platform_version.py"
       - "scripts/ci/**"
       - "scripts/run-product-alpha-benchmark.py"
       - "fixtures/onec/**"
       - "tests/golden/**"
       - "tests/integration/**"
+      - "tests/test_onec_smoke_selection.py"
       - "docs/ONEC_FIXTURE.md"
       - "pyproject.toml"
   pull_request:
@@ -22,14 +28,20 @@ on:
       - ".github/workflows/onec-smoke.yml"
       - ".github/workflows/realistic-benchmark.yml"
       - ".github/workflows/realistic-preflight.yml"
+      - "integrations/disposable_onec.py"
       - "integrations/enterprise/**"
+      - "integrations/infobase_extension_state.py"
+      - "integrations/infobase_intake.py"
+      - "integrations/infobase_runtime.py"
       - "integrations/onec_cli/**"
       - "integrations/onec_mcp/**"
+      - "integrations/runtime_platform_version.py"
       - "scripts/ci/**"
       - "scripts/run-product-alpha-benchmark.py"
       - "fixtures/onec/**"
       - "tests/golden/**"
       - "tests/integration/**"
+      - "tests/test_onec_smoke_selection.py"
       - "docs/ONEC_FIXTURE.md"
       - "pyproject.toml"
   workflow_dispatch:
@@ -94,12 +106,19 @@ jobs:
           }
           $selection = Get-Content -LiteralPath .\ci-results\onec-selection.json -Raw |
               ConvertFrom-Json
-          if ($selection.profile -notin @("full", "policy-only")) {
+          if ($selection.profile -notin @("full", "targeted", "platform-only", "policy-only")) {
               throw "1C smoke profile is invalid."
+          }
+          if ($selection.profile -eq "targeted" -and @($selection.node_ids).Count -lt 1) {
+              throw "Targeted 1C smoke profile requires at least one node id."
           }
           "ONEC_TEST_PROFILE=$($selection.profile)" |
               Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           Write-Host "1C smoke profile: $($selection.profile)"
+          if (@($selection.node_ids).Count -gt 0) {
+              Write-Host "1C targeted nodes:"
+              @($selection.node_ids) | ForEach-Object { Write-Host "  $_" }
+          }
 
       - name: Resolve local 1C installation
         id: resolve
@@ -141,7 +160,11 @@ jobs:
 
       - name: Install integration test dependencies
         id: install
-        if: env.ONEC_TEST_PROFILE != 'policy-only' && steps.resolve.outcome == 'success' && steps.smoke.outcome == 'success'
+        if: >-
+          env.ONEC_TEST_PROFILE != 'policy-only' &&
+          env.ONEC_TEST_PROFILE != 'platform-only' &&
+          steps.resolve.outcome == 'success' &&
+          steps.smoke.outcome == 'success'
         continue-on-error: true
         shell: powershell
         run: |
@@ -170,7 +193,10 @@ jobs:
 
       - name: Run real 1C fixture round-trip
         id: integration
-        if: env.ONEC_TEST_PROFILE != 'policy-only' && steps.install.outcome == 'success'
+        if: >-
+          env.ONEC_TEST_PROFILE != 'policy-only' &&
+          env.ONEC_TEST_PROFILE != 'platform-only' &&
+          steps.install.outcome == 'success'
         continue-on-error: true
         shell: powershell
         env:
@@ -183,6 +209,11 @@ jobs:
               "-m", "integration and onec",
               "-v", "-s", "--durations=10"
           )
+          $selection = Get-Content -LiteralPath .\ci-results\onec-selection.json -Raw |
+              ConvertFrom-Json
+          if ($selection.profile -eq "targeted") {
+              $pytestArgs += @($selection.node_ids)
+          }
           $timer = [Diagnostics.Stopwatch]::StartNew()
           try {
               & python @pytestArgs 2>&1 | Tee-Object -FilePath $logPath
@@ -227,16 +258,34 @@ jobs:
           ) {
               (Get-Content -LiteralPath .\ci-results\onec-integration-seconds.txt -Raw).Trim()
           } else { "not-run" }
+          $selection = if (
+              Test-Path -LiteralPath .\ci-results\onec-selection.json -PathType Leaf
+          ) {
+              Get-Content -LiteralPath .\ci-results\onec-selection.json -Raw |
+                  ConvertFrom-Json
+          } else { $null }
+          $selectedNodes = if ($null -eq $selection) {
+              @()
+          } else {
+              @($selection.node_ids)
+          }
           @"
           resolve=$env:RESOLVE_OUTCOME
           smoke=$env:SMOKE_OUTCOME
           install=$env:INSTALL_OUTCOME
           integration=$env:INTEGRATION_OUTCOME
           profile=$env:ONEC_TEST_PROFILE
+          selected_nodes=$($selectedNodes.Count)
           integration_seconds=$integrationSeconds
           onec_bin=$env:ONEC_BIN
           runner=$env:RUNNER_NAME
           "@ | Set-Content -Path .\ci-results\summary.txt -Encoding UTF8
+          if ($selectedNodes.Count -gt 0) {
+              "node_ids:" | Add-Content -Path .\ci-results\summary.txt -Encoding UTF8
+              $selectedNodes | ForEach-Object {
+                  "  $_" | Add-Content -Path .\ci-results\summary.txt -Encoding UTF8
+              }
+          }
           if (Test-Path -LiteralPath .\ci-results\onec-slowest.txt -PathType Leaf) {
               "slowest_tests:" | Add-Content -Path .\ci-results\summary.txt -Encoding UTF8
               Get-Content -LiteralPath .\ci-results\onec-slowest.txt |
@@ -267,7 +316,14 @@ jobs:
           }
           if (
               $env:RESOLVE_OUTCOME -ne "success" -or
-              $env:SMOKE_OUTCOME -ne "success" -or
+              $env:SMOKE_OUTCOME -ne "success"
+          ) {
+              throw "1C platform smoke failed. See onec-smoke-results artifact."
+          }
+          if ($env:ONEC_TEST_PROFILE -eq "platform-only") {
+              return
+          }
+          if (
               $env:INSTALL_OUTCOME -ne "success" -or
               $env:INTEGRATION_OUTCOME -ne "success"
           ) {

@@ -39,7 +39,7 @@ NOW = "2026-08-31T12:00:00Z"
 _MARKER = ".onec-ai-disposable-test"
 _MARKER_VALUE = "onec-ai-disposable-test-v1\n"
 _READY_MARKER = ".onec-ai-ready"
-_READY_PREFIX = "onec-ai-disposable-test-ready-v2:"
+_READY_PREFIX = "onec-ai-disposable-test-ready-v3:"
 
 
 class _BaseSource:

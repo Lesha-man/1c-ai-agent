@@ -7,9 +7,28 @@ from pathlib import Path
 from typing import Any
 
 _FULL_PROFILE = "full"
+_TARGETED_PROFILE = "targeted"
+_PLATFORM_ONLY_PROFILE = "platform-only"
 _POLICY_ONLY_PROFILE = "policy-only"
 
 WORKFLOW_POLICY_NODE_IDS: tuple[str, ...] = ()
+
+_ENTERPRISE_CANARY = (
+    "tests/integration/test_enterprise_real_1c.py::test_enterprise_acceptance_passes_real_fixture"
+)
+_EXTENSION_STATE_CANARY = (
+    "tests/integration/test_infobase_extension_state_onec_integration.py::"
+    "test_selected_infobase_extension_state_is_read_through_official_com_api"
+)
+_INFOBASE_INTAKE_CANARY = (
+    "tests/integration/test_infobase_intake_onec_integration.py::"
+    "test_selected_file_infobase_capture_builds_separate_attested_test"
+)
+_LOCAL_RUNTIME_CANARY = (
+    "tests/integration/test_local_runtime_onec_integration.py::"
+    "test_local_runtime_semantic_composition_routes_real_fixture_and_cleans"
+)
+_PAID_COPY_CANARY = "tests/integration/test_paid_copy_optimizations.py"
 
 _WORKFLOW_POLICY_PATHS = frozenset(
     {
@@ -34,6 +53,67 @@ _WORKFLOW_ENTRYPOINTS = frozenset(
     }
 )
 
+_PLATFORM_ONLY_PATHS = frozenset(
+    {
+        ".github/workflows/onec-smoke.yml",
+        "scripts/ci/onec_smoke_selection.py",
+        "tests/test_onec_smoke_selection.py",
+        "tests/test_disposable_onec.py",
+        "tests/test_disposable_onec_baseline_support.py",
+        "tests/test_disposable_onec_crash_consistency.py",
+        "tests/test_disposable_effective_extensions.py",
+        "tests/test_effective_extension_identity_reuse.py",
+        "tests/test_infobase_codex_regressions.py",
+        "tests/test_infobase_extension_state.py",
+        "tests/test_infobase_intake.py",
+        "tests/test_infobase_intake_path_safety.py",
+        "tests/test_infobase_product_stability.py",
+        "tests/test_infobase_runtime.py",
+        "tests/test_onec_test_baseline.py",
+        "tests/test_runtime_platform_version.py",
+    }
+)
+
+_INFOBASE_SOURCE_PATHS = frozenset(
+    {
+        "integrations/infobase_extension_state.py",
+        "integrations/infobase_intake.py",
+        "integrations/infobase_runtime.py",
+        "integrations/runtime_platform_version.py",
+        "tests/integration/test_infobase_extension_state_onec_integration.py",
+        "tests/integration/test_infobase_intake_onec_integration.py",
+    }
+)
+_DISPOSABLE_SOURCE_PATHS = frozenset({"integrations/disposable_onec.py"})
+_SHARED_BASELINE_PATHS = frozenset(
+    {
+        "tests/integration/conftest.py",
+        "tests/integration/onec_baseline.py",
+    }
+)
+_ENTERPRISE_CANARY_PATHS = frozenset({"tests/integration/test_enterprise_real_1c.py"})
+_PAID_COPY_PATHS = frozenset({"tests/integration/test_paid_copy_optimizations.py"})
+
+_FULL_PROFILE_PREFIXES = (
+    "integrations/enterprise/",
+    "integrations/onec_cli/",
+    "integrations/onec_mcp/",
+    "fixtures/onec/",
+    "tests/golden/",
+)
+_FULL_PROFILE_PATHS = frozenset(
+    {
+        "pyproject.toml",
+        "scripts/ci/smoke-onec-platform.ps1",
+        "scripts/ci/prepare-enterprise-web-test.ps1",
+        "scripts/ci/prepare-enterprise-web-test-uncached.ps1",
+        "scripts/ci/enterprise_runtime_cache.py",
+        "scripts/ci/pinned_https_download.py",
+        "scripts/run-product-alpha-benchmark.py",
+        "docs/ONEC_FIXTURE.md",
+    }
+)
+
 
 @dataclass(frozen=True, slots=True)
 class OneCSmokeSelection:
@@ -54,13 +134,50 @@ def select_onec_smoke_profile(
         return OneCSmokeSelection(_FULL_PROFILE, (), False)
 
     if files.issubset(_WORKFLOW_POLICY_PATHS) and bool(files & _WORKFLOW_ENTRYPOINTS):
-        return OneCSmokeSelection(
-            _POLICY_ONLY_PROFILE,
-            (),
-            False,
-        )
+        return OneCSmokeSelection(_POLICY_ONLY_PROFILE, (), False)
 
-    return OneCSmokeSelection(_FULL_PROFILE, (), False)
+    if _requires_full_profile(files):
+        return OneCSmokeSelection(_FULL_PROFILE, (), False)
+
+    nodes: set[str] = set()
+    recognized: set[str] = set(_PLATFORM_ONLY_PATHS)
+    recognized.update(_WORKFLOW_POLICY_PATHS)
+
+    if files & _INFOBASE_SOURCE_PATHS:
+        nodes.update((_EXTENSION_STATE_CANARY, _INFOBASE_INTAKE_CANARY))
+        recognized.update(_INFOBASE_SOURCE_PATHS)
+    if files & _DISPOSABLE_SOURCE_PATHS:
+        nodes.add(_LOCAL_RUNTIME_CANARY)
+        recognized.update(_DISPOSABLE_SOURCE_PATHS)
+    if files & _SHARED_BASELINE_PATHS:
+        nodes.update(
+            (
+                _ENTERPRISE_CANARY,
+                _EXTENSION_STATE_CANARY,
+                _INFOBASE_INTAKE_CANARY,
+                _LOCAL_RUNTIME_CANARY,
+            )
+        )
+        recognized.update(_SHARED_BASELINE_PATHS)
+    if files & _ENTERPRISE_CANARY_PATHS:
+        nodes.add(_ENTERPRISE_CANARY)
+        recognized.update(_ENTERPRISE_CANARY_PATHS)
+    if files & _PAID_COPY_PATHS:
+        nodes.add(_PAID_COPY_CANARY)
+        recognized.update(_PAID_COPY_PATHS)
+
+    if not files.issubset(recognized):
+        return OneCSmokeSelection(_FULL_PROFILE, (), False)
+
+    if nodes:
+        return OneCSmokeSelection(_TARGETED_PROFILE, tuple(sorted(nodes)), False)
+    return OneCSmokeSelection(_PLATFORM_ONLY_PROFILE, (), False)
+
+
+def _requires_full_profile(files: frozenset[str]) -> bool:
+    if files & _FULL_PROFILE_PATHS:
+        return True
+    return any(path.startswith(prefix) for path in files for prefix in _FULL_PROFILE_PREFIXES)
 
 
 def _normalize_paths(paths: tuple[str, ...]) -> frozenset[str]:

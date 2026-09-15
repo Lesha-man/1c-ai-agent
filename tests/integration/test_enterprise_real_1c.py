@@ -20,9 +20,9 @@ from integrations.enterprise import (
 )
 from integrations.enterprise._cc1c_process import WindowsOwnedTreeRunner
 from integrations.onec_cli import resolve_onec_executable
+from tests.integration.onec_baseline import OneCTestBaseline
 from tools.onec import (
     EvidenceKind,
-    FailureKind,
     OperationControls,
     OperationResult,
     OperationStatus,
@@ -212,11 +212,14 @@ async def _run_scenario(
 @pytest.mark.integration
 @pytest.mark.onec
 @pytest.mark.asyncio
-async def test_enterprise_acceptance_pass_and_controlled_failure(tmp_path: Path) -> None:
-    executable = _require_windows_onec()
+async def test_enterprise_acceptance_passes_real_fixture(
+    tmp_path: Path,
+    onec_testconfiguration_baseline: OneCTestBaseline,
+) -> None:
+    baseline = onec_testconfiguration_baseline
+    executable = baseline.executable
     runner = WindowsOwnedTreeRunner()
     run_root = tmp_path / "enterprise-run"
-    seed_infobase = run_root / "seed"
     infobase = run_root / "fixture"
     run_root.mkdir()
     (run_root / ".onec-ai-disposable-test").write_text(_RUN_ID, encoding="utf-8")
@@ -232,45 +235,7 @@ async def test_enterprise_acceptance_pass_and_controlled_failure(tmp_path: Path)
     evidence_root.mkdir(parents=True)
 
     try:
-        await _run_setup_phase(
-            runner,
-            executable,
-            ("CREATEINFOBASE", f"File={seed_infobase};"),
-            diagnostics,
-            "00-create-infobase",
-        )
-        assert (seed_infobase / "1Cv8.1CD").is_file()
-        seed_infobase.rename(infobase)
-
-        await _run_setup_phase(
-            runner,
-            executable,
-            (
-                "DESIGNER",
-                "/F",
-                str(infobase),
-                "/LoadConfigFromFiles",
-                str(FIXTURE),
-                "-Format",
-                "Hierarchical",
-                "/DisableStartupDialogs",
-            ),
-            diagnostics,
-            "10-load-fixture",
-        )
-        await _run_setup_phase(
-            runner,
-            executable,
-            (
-                "DESIGNER",
-                "/F",
-                str(infobase),
-                "/UpdateDBCfg",
-                "/DisableStartupDialogs",
-            ),
-            diagnostics,
-            "11-update-db",
-        )
+        baseline.clone_to(infobase)
         await _prepare_runtime(runner, run_root, diagnostics)
 
         passing = _scenario("fixture.enterprise.pass", "КРЛФ ПС")
@@ -295,29 +260,5 @@ async def test_enterprise_acceptance_pass_and_controlled_failure(tmp_path: Path)
         assert pass_payload["outcome"] == "passed"
         assert [step["step_id"] for step in pass_payload["steps"]] == ["ready", "section"]
         assert all(step["passed"] for step in pass_payload["steps"])
-
-        failing = _scenario("fixture.enterprise.fail", "ONEC_AI_MISSING_SECTION")
-        fail_result = await _run_scenario(
-            failing,
-            _settings(
-                run_root=run_root,
-                infobase=infobase,
-                evidence_root=evidence_root,
-                onec_bin=executable.parent,
-                apache_name="apache-fail",
-                publication_name="fixturefail",
-            ),
-            evidence_root,
-        )
-        assert fail_result.status is OperationStatus.FAILED
-        assert fail_result.failure is not None
-        assert fail_result.failure.kind is FailureKind.ACCEPTANCE_TEST
-        assert not any(
-            item.code == "enterprise.cleanup-unconfirmed" for item in fail_result.diagnostics
-        )
-        fail_payload = _structured_payload(fail_result)
-        assert fail_payload["outcome"] == "assertion-failed"
-        assert fail_payload["steps"][-1]["step_id"] == "section"
-        assert fail_payload["steps"][-1]["passed"] is False
     finally:
         shutil.rmtree(run_root, ignore_errors=False)

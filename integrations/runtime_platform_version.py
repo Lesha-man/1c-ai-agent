@@ -15,7 +15,7 @@ from .onec_cli.process import (
     ProcessStartupError,
 )
 
-_PLATFORM_VERSION = re.compile(r"(?P<version>\d+\.\d+\.\d+)(?:\.\d+)?")
+_PLATFORM_BUILD = re.compile(r"(?P<build>\d+\.\d+\.\d+(?:\.\d+)?)")
 _VERSION_ATTEST_TIMEOUT_SECONDS = 30.0
 
 
@@ -23,13 +23,13 @@ class PlatformVersionAttestationError(RuntimeError):
     """The configured 1C executable version could not be attested safely."""
 
 
-async def attest_onec_platform_version(
+async def attest_onec_platform_build(
     executable: Path,
     controls: OperationControls = DEFAULT_CONTROLS,
     *,
     runner: ProcessRunner | None = None,
 ) -> str:
-    """Attest the owned 1C executable version without blocking the event loop."""
+    """Attest the exact normalized 1C executable file build."""
 
     try:
         resolved = executable.resolve(strict=True)
@@ -39,7 +39,7 @@ async def attest_onec_platform_version(
         ) from exc
     if not _is_windows_runtime():
         raise PlatformVersionAttestationError(
-            "exact 1C documentation version attestation requires the Windows 1C runtime"
+            "exact 1C platform version attestation requires the Windows 1C runtime"
         )
     powershell = shutil.which("powershell.exe")
     if powershell is None:
@@ -77,10 +77,22 @@ async def attest_onec_platform_version(
             "exact 1C platform version attestation process termination is unconfirmed"
         )
     value = outcome.stdout.strip()
-    match = _PLATFORM_VERSION.search(value)
+    match = _PLATFORM_BUILD.search(value)
     if outcome.exit_code != 0 or match is None:
         raise PlatformVersionAttestationError("cannot attest installed 1C platform file version")
-    return match.group("version")
+    return match.group("build")
+
+
+async def attest_onec_platform_version(
+    executable: Path,
+    controls: OperationControls = DEFAULT_CONTROLS,
+    *,
+    runner: ProcessRunner | None = None,
+) -> str:
+    """Attest the 1C documentation version while preserving the existing 8.3.x contract."""
+
+    build = await attest_onec_platform_build(executable, controls, runner=runner)
+    return ".".join(build.split(".")[:3])
 
 
 def _is_windows_runtime() -> bool:
@@ -100,5 +112,6 @@ def _attestation_controls(controls: OperationControls) -> OperationControls:
 
 __all__ = [
     "PlatformVersionAttestationError",
+    "attest_onec_platform_build",
     "attest_onec_platform_version",
 ]
