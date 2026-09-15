@@ -29,8 +29,15 @@ from .onec_cli.process import (
 
 _SCHEMA_VERSION = 1
 _IDENTIFIER = re.compile(r"[A-Za-zА-Яа-яЁё_][A-Za-zА-Яа-яЁё0-9_]{0,127}")
+_INFOBASE_SCOPE_INTERNAL = r'{"#",3d742418-c17b-498b-961b-4d22e573daf6,1}'
 _SUPPORTED_SCOPE_NAMES = frozenset(
-    {"infobase", "informationbase", "информационнаябаза", "информационная база"}
+    {
+        "infobase",
+        "informationbase",
+        "информационнаябаза",
+        "информационная база",
+        _INFOBASE_SCOPE_INTERNAL.casefold(),
+    }
 )
 _SECRET_PREFIX = ".onec-ai-connection-"
 _SCRIPT_PREFIX = ".onec-ai-extension-inspector-"
@@ -56,6 +63,51 @@ finally {
 if ($null -eq $payload) { throw "attachment input is unavailable" }
 $phase = "connection-string"
 function Quote-OneC([string]$value) { return '"' + $value.Replace('"', '""') + '"' }
+function Get-OneCProperty($object, [string[]]$names) {
+    foreach ($name in $names) {
+        try {
+            return $object.GetType().InvokeMember(
+                $name,
+                [Reflection.BindingFlags]::GetProperty,
+                $null,
+                $object,
+                $null
+            )
+        }
+        catch { }
+    }
+    throw "1C property is unavailable"
+}
+function Invoke-OneCMethod($object, [string[]]$names) {
+    foreach ($name in $names) {
+        try {
+            return $object.GetType().InvokeMember(
+                $name,
+                [Reflection.BindingFlags]::InvokeMethod,
+                $null,
+                $object,
+                [object[]]@()
+            )
+        }
+        catch { }
+    }
+    throw "1C method is unavailable"
+}
+function Invoke-OneCMethodWithArgument($object, [string[]]$names, $argument) {
+    foreach ($name in $names) {
+        try {
+            return $object.GetType().InvokeMember(
+                $name,
+                [Reflection.BindingFlags]::InvokeMethod,
+                $null,
+                $object,
+                [object[]]@($argument)
+            )
+        }
+        catch { }
+    }
+    throw "1C method is unavailable"
+}
 $connectionString = ""
 if ([string]$payload.transport -eq "file") {
     $connectionString = "File=" + (Quote-OneC ([string]$payload.endpoint)) + ";"
@@ -85,11 +137,20 @@ try {
     $phase = "connect"
     $connection = $connector.Connect($connectionString)
     $phase = "query"
-    $extensions = @($connection.ConfigurationExtensions.Get())
+    $manager = Get-OneCProperty $connection @(
+        "ConfigurationExtensions",
+        "РасширенияКонфигурации"
+    )
+    $extensions = @(Invoke-OneCMethod $manager @("Get", "Получить"))
     $phase = "state"
     $items = @()
     foreach ($extension in $extensions) {
-        $safe = $extension.SafeMode
+        $safe = Get-OneCProperty $extension @("SafeMode", "БезопасныйРежим")
+        $scopeValue = Get-OneCProperty $extension @("Scope", "ОбластьДействия")
+        $scope = [string](Invoke-OneCMethodWithArgument $connection @(
+            "ValueToStringInternal",
+            "ЗначениеВСтрокуВнутр"
+        ) $scopeValue)
         $safeKind = "unsupported"
         $safeBoolean = $null
         $safeProfile = $null
@@ -102,12 +163,12 @@ try {
             $safeProfile = [string]$safe
         }
         $items += [ordered]@{
-            name = [string]$extension.Name
-            active = [bool]$extension.Active
+            name = [string](Get-OneCProperty $extension @("Name", "Имя"))
+            active = [bool](Get-OneCProperty $extension @("Active", "Активно"))
             safe_mode_kind = $safeKind
             safe_mode = $safeBoolean
             safe_mode_profile = $safeProfile
-            scope = [string]$extension.Scope
+            scope = $scope
         }
     }
     $phase = "serialize"

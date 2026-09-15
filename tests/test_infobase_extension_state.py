@@ -6,6 +6,7 @@ from pathlib import Path
 import pytest
 
 from integrations.infobase_extension_state import (
+    _INFOBASE_SCOPE_INTERNAL,
     _POWERSHELL,
     PowerShellExtensionAttachmentInspector,
     create_product_infobase_intake,
@@ -144,6 +145,28 @@ async def test_inspector_returns_exact_safe_attachment_state_without_command_lin
     assert runner.secret_paths
     assert all(not path.exists() for path in runner.secret_paths)
     assert all(not path.exists() for path in runner.script_paths)
+
+
+@pytest.mark.asyncio
+async def test_inspector_accepts_authoritative_infobase_scope_system_enum(tmp_path: Path) -> None:
+    runner = _Runner(
+        {
+            "schema_version": 1,
+            "extensions": [_state(scope=_INFOBASE_SCOPE_INTERNAL)],
+        }
+    )
+    inspector = PowerShellExtensionAttachmentInspector(runner)
+
+    states = await inspector.inspect(
+        _selected(tmp_path),
+        InfobaseCredentials(),
+        ("Existing",),
+        OperationControls(timeout_seconds=30),
+    )
+
+    assert [(item.name, item.active, item.safe_mode) for item in states] == [
+        ("Existing", True, True)
+    ]
 
 
 @pytest.mark.asyncio
@@ -319,6 +342,23 @@ async def test_inspector_authoritatively_checks_empty_extension_set(tmp_path: Pa
     assert states == ()
     assert len(runner.requests) == 1
     assert all(not path.exists() for path in runner.secret_paths)
+
+
+def test_script_uses_bilingual_late_bound_extension_api() -> None:
+    assert "$connection.ConfigurationExtensions.Get()" not in _POWERSHELL
+    for member in (
+        "ConfigurationExtensions",
+        "РасширенияКонфигурации",
+        "Get",
+        "Получить",
+        "SafeMode",
+        "БезопасныйРежим",
+        "Scope",
+        "ОбластьДействия",
+        "ValueToStringInternal",
+        "ЗначениеВСтрокуВнутр",
+    ):
+        assert member in _POWERSHELL
 
 
 def test_script_uses_owned_process_exit_as_com_cleanup_boundary() -> None:
