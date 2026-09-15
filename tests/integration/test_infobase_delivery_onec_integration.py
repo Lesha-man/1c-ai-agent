@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import shutil
 from pathlib import Path
 
@@ -299,6 +300,20 @@ async def test_verified_candidate_applies_back_to_same_selected_file_infobase(
         post_capture = await verify_intake.prepare(selected, credentials, controls)
         delivered_module = post_capture.base_source_root.joinpath(*_MODULE.parts).read_bytes()
         differences = _tree_diff(workspace.root, post_capture.base_source_root)
+        print(
+            "INFOBASE_DELIVERY_EVIDENCE="
+            + json.dumps(
+                {
+                    "report": report.to_dict(),
+                    "observed_content_fingerprint": capture_content_fingerprint(post_capture),
+                    "observed_raw_capture_fingerprint": post_capture.capture_fingerprint,
+                    "delivered_module_sha256": hashlib.sha256(delivered_module).hexdigest(),
+                    "marker_present": _MARKER.strip() in delivered_module,
+                    "tree_diff": differences,
+                },
+                sort_keys=True,
+            )
+        )
 
         assert _MARKER.strip() in delivered_module
         assert report.outcome is DeliveryOutcome.APPLIED, (
@@ -322,3 +337,14 @@ async def test_verified_candidate_applies_back_to_same_selected_file_infobase(
             intake.cleanup()
         if selected_path.exists():
             shutil.rmtree(selected_path, ignore_errors=False)
+        print(
+            "INFOBASE_DELIVERY_CLEANUP="
+            + json.dumps(
+                {
+                    "selected_removed": not selected_path.exists(),
+                    "initial_capture_removed": not intake.settings.capture_root.exists(),
+                    "post_capture_removed": not verify_intake.settings.capture_root.exists(),
+                },
+                sort_keys=True,
+            )
+        )
