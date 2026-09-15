@@ -610,7 +610,11 @@ class InfobaseDeliveryService:
                 False,
                 False,
                 await asyncio.to_thread(
-                    _phase_evidence_fingerprint, phase, log_path, result_path, "command-stage-failed"
+                    _phase_evidence_fingerprint,
+                    phase,
+                    log_path,
+                    result_path,
+                    "command-stage-failed",
                 ),
                 "cannot stage transient 1C Designer delivery command",
             )
