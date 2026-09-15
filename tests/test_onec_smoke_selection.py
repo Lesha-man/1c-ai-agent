@@ -22,6 +22,10 @@ _INFOBASE_INTAKE = (
     "tests/integration/test_infobase_intake_onec_integration.py::"
     "test_selected_file_infobase_capture_builds_separate_attested_test"
 )
+_INFOBASE_DELIVERY = (
+    "tests/integration/test_infobase_delivery_onec_integration.py::"
+    "test_verified_candidate_applies_back_to_same_selected_file_infobase"
+)
 _LOCAL_RUNTIME = (
     "tests/integration/test_local_runtime_onec_integration.py::"
     "test_local_runtime_semantic_composition_routes_real_fixture_and_cleans"
@@ -66,6 +70,18 @@ def test_infobase_product_changes_target_only_infobase_real_onec_canaries() -> N
     assert selection.node_ids == tuple(sorted((_EXTENSION_STATE, _INFOBASE_INTAKE)))
 
 
+def test_delivery_product_changes_target_delivery_and_intake_canaries() -> None:
+    selection = _select(
+        "integrations/infobase_delivery.py",
+        "integrations/_infobase_delivery_service.py",
+        "integrations/_infobase_delivery_state.py",
+        "tests/test_infobase_delivery.py",
+    )
+
+    assert selection.profile == "targeted"
+    assert selection.node_ids == tuple(sorted((_INFOBASE_DELIVERY, _INFOBASE_INTAKE)))
+
+
 def test_disposable_environment_change_targets_local_runtime_canary() -> None:
     selection = _select("integrations/disposable_onec.py")
 
@@ -78,7 +94,15 @@ def test_shared_baseline_change_targets_small_cross_surface_canary_set() -> None
 
     assert selection.profile == "targeted"
     assert selection.node_ids == tuple(
-        sorted((_ENTERPRISE, _EXTENSION_STATE, _INFOBASE_INTAKE, _LOCAL_RUNTIME))
+        sorted(
+            (
+                _ENTERPRISE,
+                _EXTENSION_STATE,
+                _INFOBASE_DELIVERY,
+                _INFOBASE_INTAKE,
+                _LOCAL_RUNTIME,
+            )
+        )
     )
 
 
@@ -104,6 +128,7 @@ def test_current_infobase_pr_surface_excludes_unrelated_heavy_browser_tests() ->
             (
                 _ENTERPRISE,
                 _EXTENSION_STATE,
+                _INFOBASE_DELIVERY,
                 _INFOBASE_INTAKE,
                 _LOCAL_RUNTIME,
                 _PAID_COPY,
@@ -123,6 +148,7 @@ def test_current_infobase_pr_surface_excludes_unrelated_heavy_browser_tests() ->
         "scripts/ci/onec_smoke_selection.py",
         "tests/test_onec_smoke_selection.py",
         "tests/test_infobase_codex_regressions.py",
+        "tests/test_infobase_delivery.py",
     ],
 )
 def test_policy_or_unit_only_pr_uses_platform_only_smoke(path: str) -> None:

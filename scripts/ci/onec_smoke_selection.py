@@ -24,6 +24,10 @@ _INFOBASE_INTAKE_CANARY = (
     "tests/integration/test_infobase_intake_onec_integration.py::"
     "test_selected_file_infobase_capture_builds_separate_attested_test"
 )
+_INFOBASE_DELIVERY_CANARY = (
+    "tests/integration/test_infobase_delivery_onec_integration.py::"
+    "test_verified_candidate_applies_back_to_same_selected_file_infobase"
+)
 _LOCAL_RUNTIME_CANARY = (
     "tests/integration/test_local_runtime_onec_integration.py::"
     "test_local_runtime_semantic_composition_routes_real_fixture_and_cleans"
@@ -64,6 +68,7 @@ _PLATFORM_ONLY_PATHS = frozenset(
         "tests/test_disposable_effective_extensions.py",
         "tests/test_effective_extension_identity_reuse.py",
         "tests/test_infobase_codex_regressions.py",
+        "tests/test_infobase_delivery.py",
         "tests/test_infobase_extension_state.py",
         "tests/test_infobase_intake.py",
         "tests/test_infobase_intake_path_safety.py",
@@ -82,6 +87,14 @@ _INFOBASE_SOURCE_PATHS = frozenset(
         "integrations/runtime_platform_version.py",
         "tests/integration/test_infobase_extension_state_onec_integration.py",
         "tests/integration/test_infobase_intake_onec_integration.py",
+    }
+)
+_INFOBASE_DELIVERY_PATHS = frozenset(
+    {
+        "integrations/_infobase_delivery_service.py",
+        "integrations/_infobase_delivery_state.py",
+        "integrations/infobase_delivery.py",
+        "tests/integration/test_infobase_delivery_onec_integration.py",
     }
 )
 _DISPOSABLE_SOURCE_PATHS = frozenset({"integrations/disposable_onec.py"})
@@ -146,6 +159,9 @@ def select_onec_smoke_profile(
     if files & _INFOBASE_SOURCE_PATHS:
         nodes.update((_EXTENSION_STATE_CANARY, _INFOBASE_INTAKE_CANARY))
         recognized.update(_INFOBASE_SOURCE_PATHS)
+    if files & _INFOBASE_DELIVERY_PATHS:
+        nodes.update((_INFOBASE_DELIVERY_CANARY, _INFOBASE_INTAKE_CANARY))
+        recognized.update(_INFOBASE_DELIVERY_PATHS)
     if files & _DISPOSABLE_SOURCE_PATHS:
         nodes.add(_LOCAL_RUNTIME_CANARY)
         recognized.update(_DISPOSABLE_SOURCE_PATHS)
@@ -154,6 +170,7 @@ def select_onec_smoke_profile(
             (
                 _ENTERPRISE_CANARY,
                 _EXTENSION_STATE_CANARY,
+                _INFOBASE_DELIVERY_CANARY,
                 _INFOBASE_INTAKE_CANARY,
                 _LOCAL_RUNTIME_CANARY,
             )
