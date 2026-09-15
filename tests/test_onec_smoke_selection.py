@@ -12,8 +12,7 @@ from scripts.ci.onec_smoke_selection import (
 )
 
 _ENTERPRISE = (
-    "tests/integration/test_enterprise_real_1c.py::"
-    "test_enterprise_acceptance_passes_real_fixture"
+    "tests/integration/test_enterprise_real_1c.py::test_enterprise_acceptance_passes_real_fixture"
 )
 _EXTENSION_STATE = (
     "tests/integration/test_infobase_extension_state_onec_integration.py::"
@@ -113,8 +112,7 @@ def test_current_infobase_pr_surface_excludes_unrelated_heavy_browser_tests() ->
     )
     assert not any("test_form_onec_integration.py" in node for node in selection.node_ids)
     assert not any(
-        "test_extension_form_module_onec_integration.py" in node
-        for node in selection.node_ids
+        "test_extension_form_module_onec_integration.py" in node for node in selection.node_ids
     )
 
 
@@ -207,7 +205,7 @@ def test_workflow_collects_renames_and_executes_targeted_node_ids() -> None:
     assert "if (file.previous_filename)" in workflow
     assert "paths.push(String(file.previous_filename));" in workflow
     assert '"targeted", "platform-only", "policy-only"' in workflow
-    assert '$pytestArgs += @($selection.node_ids)' in workflow
+    assert "$pytestArgs += @($selection.node_ids)" in workflow
 
 
 def test_changed_file_reader_accepts_powershell_utf8_bom(tmp_path: Path) -> None:

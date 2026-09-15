@@ -122,7 +122,9 @@ async def test_product_capture_rejects_destination_drift_between_read_only_passe
         )
 
     dump_requests = [
-        request for request in runner.requests if request.executable.name.casefold() != "powershell.exe"
+        request
+        for request in runner.requests
+        if request.executable.name.casefold() != "powershell.exe"
     ]
     assert runner.base_dumps == 2
     assert len(dump_requests) == 4
@@ -150,7 +152,9 @@ async def test_product_capture_rejects_extension_missing_from_all_extensions_dum
         )
 
     dump_requests = [
-        request for request in runner.requests if request.executable.name.casefold() != "powershell.exe"
+        request
+        for request in runner.requests
+        if request.executable.name.casefold() != "powershell.exe"
     ]
     assert len(dump_requests) == 2
     assert runner.agent_queries == 1

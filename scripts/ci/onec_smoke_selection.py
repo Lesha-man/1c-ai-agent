@@ -14,8 +14,7 @@ _POLICY_ONLY_PROFILE = "policy-only"
 WORKFLOW_POLICY_NODE_IDS: tuple[str, ...] = ()
 
 _ENTERPRISE_CANARY = (
-    "tests/integration/test_enterprise_real_1c.py::"
-    "test_enterprise_acceptance_passes_real_fixture"
+    "tests/integration/test_enterprise_real_1c.py::test_enterprise_acceptance_passes_real_fixture"
 )
 _EXTENSION_STATE_CANARY = (
     "tests/integration/test_infobase_extension_state_onec_integration.py::"
@@ -178,11 +177,7 @@ def select_onec_smoke_profile(
 def _requires_full_profile(files: frozenset[str]) -> bool:
     if files & _FULL_PROFILE_PATHS:
         return True
-    return any(
-        path.startswith(prefix)
-        for path in files
-        for prefix in _FULL_PROFILE_PREFIXES
-    )
+    return any(path.startswith(prefix) for path in files for prefix in _FULL_PROFILE_PREFIXES)
 
 
 def _normalize_paths(paths: tuple[str, ...]) -> frozenset[str]:
