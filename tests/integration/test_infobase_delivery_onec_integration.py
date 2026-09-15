@@ -106,7 +106,6 @@ def _verified_state_and_plan() -> tuple[TaskState, Plan]:
         (
             CapabilityName.WRITE_TEXT,
             CapabilityName.CHECK_CONFIGURATION,
-            CapabilityName.UPDATE_DATABASE,
         ),
         ("The selected DEV/TEST capture remains the delivery baseline.",),
         ("Destination drift must block Apply.",),
