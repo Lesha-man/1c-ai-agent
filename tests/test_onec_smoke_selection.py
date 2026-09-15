@@ -11,6 +11,24 @@ from scripts.ci.onec_smoke_selection import (
     select_onec_smoke_profile,
 )
 
+_ENTERPRISE = (
+    "tests/integration/test_enterprise_real_1c.py::"
+    "test_enterprise_acceptance_pass_and_controlled_failure"
+)
+_EXTENSION_STATE = (
+    "tests/integration/test_infobase_extension_state_onec_integration.py::"
+    "test_selected_infobase_extension_state_is_read_through_official_com_api"
+)
+_INFOBASE_INTAKE = (
+    "tests/integration/test_infobase_intake_onec_integration.py::"
+    "test_selected_file_infobase_capture_builds_separate_attested_test"
+)
+_LOCAL_RUNTIME = (
+    "tests/integration/test_local_runtime_onec_integration.py::"
+    "test_local_runtime_semantic_composition_routes_real_fixture_and_cleans"
+)
+_PAID_COPY = "tests/integration/test_paid_copy_optimizations.py"
+
 
 def _select(*paths: str, event: str = "pull_request") -> OneCSmokeSelection:
     return select_onec_smoke_profile(event, tuple(paths))
@@ -38,40 +56,120 @@ def test_realistic_preflight_policy_change_uses_same_policy_only_profile() -> No
     assert selection.node_ids == ()
 
 
+def test_infobase_product_changes_target_only_infobase_real_onec_canaries() -> None:
+    selection = _select(
+        "integrations/infobase_intake.py",
+        "integrations/infobase_extension_state.py",
+        "tests/test_infobase_intake.py",
+    )
+
+    assert selection.profile == "targeted"
+    assert selection.node_ids == tuple(sorted((_EXTENSION_STATE, _INFOBASE_INTAKE)))
+
+
+def test_disposable_environment_change_targets_local_runtime_canary() -> None:
+    selection = _select("integrations/disposable_onec.py")
+
+    assert selection.profile == "targeted"
+    assert selection.node_ids == (_LOCAL_RUNTIME,)
+
+
+def test_shared_baseline_change_targets_small_cross_surface_canary_set() -> None:
+    selection = _select("tests/integration/onec_baseline.py")
+
+    assert selection.profile == "targeted"
+    assert selection.node_ids == tuple(
+        sorted((_ENTERPRISE, _EXTENSION_STATE, _INFOBASE_INTAKE, _LOCAL_RUNTIME))
+    )
+
+
+def test_current_infobase_pr_surface_excludes_unrelated_heavy_browser_tests() -> None:
+    selection = _select(
+        "integrations/disposable_onec.py",
+        "integrations/infobase_extension_state.py",
+        "integrations/infobase_intake.py",
+        "integrations/infobase_runtime.py",
+        "integrations/runtime_platform_version.py",
+        "tests/integration/conftest.py",
+        "tests/integration/onec_baseline.py",
+        "tests/integration/test_enterprise_real_1c.py",
+        "tests/integration/test_infobase_extension_state_onec_integration.py",
+        "tests/integration/test_infobase_intake_onec_integration.py",
+        "tests/integration/test_paid_copy_optimizations.py",
+        "tests/test_infobase_runtime.py",
+    )
+
+    assert selection.profile == "targeted"
+    assert selection.node_ids == tuple(
+        sorted(
+            (
+                _ENTERPRISE,
+                _EXTENSION_STATE,
+                _INFOBASE_INTAKE,
+                _LOCAL_RUNTIME,
+                _PAID_COPY,
+            )
+        )
+    )
+    assert not any("test_form_onec_integration.py" in node for node in selection.node_ids)
+    assert not any(
+        "test_extension_form_module_onec_integration.py" in node
+        for node in selection.node_ids
+    )
+
+
 @pytest.mark.parametrize(
     "path",
     [
         ".github/workflows/onec-smoke.yml",
         "scripts/ci/onec_smoke_selection.py",
         "tests/test_onec_smoke_selection.py",
-        "scripts/ci/smoke-onec-platform.ps1",
+        "tests/test_infobase_codex_regressions.py",
+    ],
+)
+def test_policy_or_unit_only_pr_uses_platform_only_smoke(path: str) -> None:
+    selection = _select(path)
+
+    assert selection.profile == "platform-only"
+    assert selection.node_ids == ()
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
         "pyproject.toml",
+        "scripts/ci/smoke-onec-platform.ps1",
+        "scripts/ci/prepare-enterprise-web-test.ps1",
         "integrations/enterprise/runtime.py",
         "integrations/onec_cli/adapter.py",
         "integrations/onec_mcp/adapter.py",
         "fixtures/onec/Configuration.xml",
-        "tests/integration/test_enterprise_real_1c.py",
+        "tests/integration/test_form_onec_integration.py",
         "unknown/path.txt",
     ],
 )
-def test_shared_unknown_or_policy_self_changes_force_full_profile(path: str) -> None:
-    selection = _select(".github/workflows/realistic-benchmark.yml", path)
+def test_shared_unknown_or_high_risk_changes_force_full_profile(path: str) -> None:
+    selection = _select(path)
 
     assert selection.profile == "full"
     assert selection.node_ids == ()
 
 
-def test_selection_policy_changes_still_fail_closed_to_full() -> None:
-    selection = _select("scripts/ci/onec_smoke_selection.py")
+def test_selection_policy_with_infobase_change_still_targets_known_surface() -> None:
+    selection = _select(
+        "scripts/ci/onec_smoke_selection.py",
+        "integrations/infobase_intake.py",
+    )
 
-    assert selection.profile == "full"
+    assert selection.profile == "targeted"
+    assert selection.node_ids == tuple(sorted((_EXTENSION_STATE, _INFOBASE_INTAKE)))
     assert selection.measure_workflow_profile is False
     assert selection.workflow_policy_node_ids == WORKFLOW_POLICY_NODE_IDS
 
 
 @pytest.mark.parametrize("event", ["push", "workflow_dispatch", "schedule", ""])
 def test_non_pull_request_events_always_run_full(event: str) -> None:
-    selection = _select(".github/workflows/realistic-benchmark.yml", event=event)
+    selection = _select("integrations/infobase_intake.py", event=event)
 
     assert selection.profile == "full"
     assert selection.node_ids == ()
@@ -100,7 +198,7 @@ def test_malformed_repository_paths_are_rejected(path: str) -> None:
         _select(path)
 
 
-def test_workflow_collects_both_sides_of_renamed_paths() -> None:
+def test_workflow_collects_renames_and_executes_targeted_node_ids() -> None:
     workflow = (
         Path(__file__).resolve().parents[1] / ".github" / "workflows" / "onec-smoke.yml"
     ).read_text(encoding="utf-8")
@@ -108,6 +206,8 @@ def test_workflow_collects_both_sides_of_renamed_paths() -> None:
     assert "paths.push(String(file.filename));" in workflow
     assert "if (file.previous_filename)" in workflow
     assert "paths.push(String(file.previous_filename));" in workflow
+    assert '"targeted", "platform-only", "policy-only"' in workflow
+    assert '$pytestArgs += @($selection.node_ids)' in workflow
 
 
 def test_changed_file_reader_accepts_powershell_utf8_bom(tmp_path: Path) -> None:
