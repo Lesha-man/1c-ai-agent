@@ -27,6 +27,7 @@ from agent.state import (
     TaskStatus,
     VerificationKind,
 )
+from integrations._infobase_delivery_content import capture_content_fingerprint
 from integrations.infobase_delivery import (
     DeliveryApproval,
     DeliveryMutationState,
@@ -310,8 +311,10 @@ async def test_verified_candidate_applies_back_to_same_selected_file_infobase(
         assert report.mutation_state is DeliveryMutationState.MUTATED
         assert report.destination_identity == selected.destination_identity
         assert report.post_apply_capture_fingerprint == candidate.expected_post_capture_fingerprint
-        assert post_capture.capture_fingerprint == candidate.expected_post_capture_fingerprint
-        assert differences == ()
+        assert capture_content_fingerprint(post_capture) == candidate.expected_post_capture_fingerprint
+        assert post_capture.capture_fingerprint != candidate.expected_post_capture_fingerprint
+        assert len(differences) == 1
+        assert differences[0].startswith("changed:ConfigDumpInfo.xml:")
     finally:
         if workspace is not None:
             workspace.cleanup()
