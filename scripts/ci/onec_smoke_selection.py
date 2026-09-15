@@ -15,7 +15,7 @@ WORKFLOW_POLICY_NODE_IDS: tuple[str, ...] = ()
 
 _ENTERPRISE_CANARY = (
     "tests/integration/test_enterprise_real_1c.py::"
-    "test_enterprise_acceptance_pass_and_controlled_failure"
+    "test_enterprise_acceptance_passes_real_fixture"
 )
 _EXTENSION_STATE_CANARY = (
     "tests/integration/test_infobase_extension_state_onec_integration.py::"
@@ -131,8 +131,6 @@ def select_onec_smoke_profile(
     event = event_name.strip()
     files = _normalize_paths(changed_files)
 
-    # Merges to main, manual dispatch, schedules and unknown empty change sets keep
-    # the exhaustive gate. Targeting is only an iteration-speed optimization for PRs.
     if event != "pull_request" or not files:
         return OneCSmokeSelection(_FULL_PROFILE, (), False)
 
@@ -169,8 +167,6 @@ def select_onec_smoke_profile(
         nodes.add(_PAID_COPY_CANARY)
         recognized.update(_PAID_COPY_PATHS)
 
-    # Any path that reached this point but is not explicitly classified is safer
-    # under the full suite than under a guessed targeted profile.
     if not files.issubset(recognized):
         return OneCSmokeSelection(_FULL_PROFILE, (), False)
 

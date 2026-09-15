@@ -26,9 +26,6 @@ from integrations.onec_cli import OneCCliAdapter, OneCCliSettings, resolve_onec_
 from tests.integration.onec_baseline import OneCTestBaseline
 from tools.onec import OperationControls, OperationStatus
 
-ROOT = Path(__file__).resolve().parents[2]
-FIXTURE = ROOT / "fixtures" / "onec" / "TestConfiguration"
-
 
 def _require_windows_onec() -> Path:
     if os.name != "nt":
@@ -82,13 +79,6 @@ async def test_selected_file_infobase_capture_builds_separate_attested_test(
             tmp_path / "capture-evidence",
         )
     )
-    verify_intake = create_product_infobase_intake(
-        InfobaseIntakeSettings(
-            executable,
-            tmp_path / "verify-capture",
-            tmp_path / "verify-evidence",
-        )
-    )
 
     try:
         selected = SelectedInfobase(
@@ -111,9 +101,10 @@ async def test_selected_file_infobase_capture_builds_separate_attested_test(
             controls,
         )
 
-        assert config.workspace_root == prepared.capture.base_source_root
-        assert config.source_revision == prepared.baseline_fingerprint
+        assert config.workspace_root == prepared.workspace_root
+        assert config.workspace_root != prepared.capture.base_source_root
         assert config.workspace_root != selected_path
+        assert config.source_revision == prepared.baseline_fingerprint
 
         runtime_environment = DisposableOneCEnvironment(
             DisposableOneCSettings(
@@ -138,21 +129,12 @@ async def test_selected_file_infobase_capture_builds_separate_attested_test(
         checked = await independent.check_configuration(controls)
         assert checked.status is OperationStatus.SUCCEEDED
 
-        recaptured = await prepare_infobase_runtime_input(
-            verify_intake,
-            selected,
-            InfobaseCredentials(),
-            controls,
-        )
-        assert recaptured.capture.base_source_fingerprint == (
-            prepared.capture.base_source_fingerprint
-        )
-        assert recaptured.capture.capture_fingerprint == prepared.capture.capture_fingerprint
+        reopened_capture = intake.reopen()
+        assert reopened_capture.capture_fingerprint == prepared.capture.capture_fingerprint
+        assert reopened_capture.base_source_fingerprint == prepared.capture.base_source_fingerprint
     finally:
         if runtime_environment is not None and runtime_environment.settings.run_root.exists():
             runtime_environment.cleanup()
-        if verify_intake.settings.capture_root.exists():
-            verify_intake.cleanup()
         if intake.settings.capture_root.exists():
             intake.cleanup()
         if selected_path.exists():

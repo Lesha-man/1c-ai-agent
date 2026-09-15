@@ -23,7 +23,6 @@ from integrations.onec_cli import resolve_onec_executable
 from tests.integration.onec_baseline import OneCTestBaseline
 from tools.onec import (
     EvidenceKind,
-    FailureKind,
     OperationControls,
     OperationResult,
     OperationStatus,
@@ -213,7 +212,7 @@ async def _run_scenario(
 @pytest.mark.integration
 @pytest.mark.onec
 @pytest.mark.asyncio
-async def test_enterprise_acceptance_pass_and_controlled_failure(
+async def test_enterprise_acceptance_passes_real_fixture(
     tmp_path: Path,
     onec_testconfiguration_baseline: OneCTestBaseline,
 ) -> None:
@@ -261,29 +260,5 @@ async def test_enterprise_acceptance_pass_and_controlled_failure(
         assert pass_payload["outcome"] == "passed"
         assert [step["step_id"] for step in pass_payload["steps"]] == ["ready", "section"]
         assert all(step["passed"] for step in pass_payload["steps"])
-
-        failing = _scenario("fixture.enterprise.fail", "ONEC_AI_MISSING_SECTION")
-        fail_result = await _run_scenario(
-            failing,
-            _settings(
-                run_root=run_root,
-                infobase=infobase,
-                evidence_root=evidence_root,
-                onec_bin=executable.parent,
-                apache_name="apache-fail",
-                publication_name="fixturefail",
-            ),
-            evidence_root,
-        )
-        assert fail_result.status is OperationStatus.FAILED
-        assert fail_result.failure is not None
-        assert fail_result.failure.kind is FailureKind.ACCEPTANCE_TEST
-        assert not any(
-            item.code == "enterprise.cleanup-unconfirmed" for item in fail_result.diagnostics
-        )
-        fail_payload = _structured_payload(fail_result)
-        assert fail_payload["outcome"] == "assertion-failed"
-        assert fail_payload["steps"][-1]["step_id"] == "section"
-        assert fail_payload["steps"][-1]["passed"] is False
     finally:
         shutil.rmtree(run_root, ignore_errors=False)

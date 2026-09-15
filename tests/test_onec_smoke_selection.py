@@ -13,7 +13,7 @@ from scripts.ci.onec_smoke_selection import (
 
 _ENTERPRISE = (
     "tests/integration/test_enterprise_real_1c.py::"
-    "test_enterprise_acceptance_pass_and_controlled_failure"
+    "test_enterprise_acceptance_passes_real_fixture"
 )
 _EXTENSION_STATE = (
     "tests/integration/test_infobase_extension_state_onec_integration.py::"
