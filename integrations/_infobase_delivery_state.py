@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -392,13 +393,9 @@ class DeliveryReport:
                 expected_baseline_capture_fingerprint=text(
                     raw, "expected_baseline_capture_fingerprint"
                 ),
-                pre_apply_capture_fingerprint=optional_text(
-                    raw, "pre_apply_capture_fingerprint"
-                ),
+                pre_apply_capture_fingerprint=optional_text(raw, "pre_apply_capture_fingerprint"),
                 expected_post_capture_fingerprint=text(raw, "expected_post_capture_fingerprint"),
-                post_apply_capture_fingerprint=optional_text(
-                    raw, "post_apply_capture_fingerprint"
-                ),
+                post_apply_capture_fingerprint=optional_text(raw, "post_apply_capture_fingerprint"),
                 outcome=DeliveryOutcome(text(raw, "outcome")),
                 mutation_state=DeliveryMutationState(text(raw, "mutation_state")),
                 applied_resources=tuple(resources),
@@ -574,8 +571,6 @@ class InfobaseDeliveryStore:
 
 
 def fingerprint_json(value: object) -> str:
-    import hashlib
-
     return hashlib.sha256(
         json.dumps(
             value,

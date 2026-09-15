@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import hashlib
-import json
 import locale
 import os
 import subprocess
@@ -34,7 +33,6 @@ from integrations._infobase_delivery_state import (
     InfobaseDeliveryError,
     InfobaseDeliveryStore,
     PlatformBuildResolver,
-    PostApplyVerification,
     bounded,
     fingerprint_json,
     require_digest,
@@ -735,9 +733,7 @@ def build_delivery_candidate(
         for item in state.evidence
         if item.source == _AUTHORITATIVE_INVOCATION_SOURCE
         and item.artifact_ref is not None
-        and item.artifact_ref.startswith(
-            f"authoritative-verification:sha256:{binding}:invocation:"
-        )
+        and item.artifact_ref.startswith(f"authoritative-verification:sha256:{binding}:invocation:")
     )
     if not authoritative:
         raise InfobaseDeliveryError(
@@ -872,8 +868,7 @@ def _expected_post_capture_fingerprint(
     else:
         base_fingerprint = prepared.capture.base_source_fingerprint
         if any(
-            cast(str, item["name"]).casefold() == extension_name.casefold()
-            for item in extensions
+            cast(str, item["name"]).casefold() == extension_name.casefold() for item in extensions
         ):
             raise InfobaseDeliveryError(
                 "task-owned delivery extension collides with captured destination extension"
