@@ -162,7 +162,9 @@ async def test_client_server_capture_keeps_credentials_out_of_process_arguments_
         OperationControls(timeout_seconds=30),
     )
 
-    assert all(arguments[1:3] == ("/S", "srv-1\\DevBase") for arguments in runner.semantic_arguments)
+    assert all(
+        arguments[1:3] == ("/S", "srv-1\\DevBase") for arguments in runner.semantic_arguments
+    )
     assert all("/N" in arguments and "/P" in arguments for arguments in runner.semantic_arguments)
     assert all(
         "super-secret" not in argument and "capture-user" not in argument

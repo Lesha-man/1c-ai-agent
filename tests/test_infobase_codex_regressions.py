@@ -12,10 +12,11 @@ from integrations.infobase_runtime import (
     reopen_infobase_runtime_input,
 )
 from tests.test_disposable_onec import _Runner as _DisposableRunner
-from tests.test_disposable_onec import _Updater, _settings as _disposable_settings
+from tests.test_disposable_onec import _settings as _disposable_settings
+from tests.test_disposable_onec import _Updater
 from tests.test_infobase_runtime import (
-    _CaptureStore,
     _capture,
+    _CaptureStore,
     _matching_build,
     _selected,
     _settings,
@@ -25,7 +26,9 @@ from tools.onec import OperationControls
 
 
 @pytest.mark.asyncio
-async def test_runtime_resume_preserves_mutable_workspace_and_immutable_capture(tmp_path: Path) -> None:
+async def test_runtime_resume_preserves_mutable_workspace_and_immutable_capture(
+    tmp_path: Path,
+) -> None:
     template = _template(tmp_path)
     capture = _capture(tmp_path)
     assert template.onec_executable is not None
@@ -57,7 +60,9 @@ async def test_runtime_resume_preserves_mutable_workspace_and_immutable_capture(
 
     assert reopened.workspace_root == prepared.workspace_root
     assert workspace_file.read_text(encoding="utf-8") == "<MetaDataObject edited='true'/>"
-    assert (capture.base_source_root / "Configuration.xml").read_text(encoding="utf-8") == immutable_before
+    assert (capture.base_source_root / "Configuration.xml").read_text(
+        encoding="utf-8"
+    ) == immutable_before
     assert config.workspace_root == prepared.workspace_root
     assert config.workspace_root != capture.base_source_root
 
@@ -90,6 +95,8 @@ async def test_pre_checkconfig_ready_markers_force_fresh_rebuild(
 
     assert rebuilt is True
     assert len(runner.requests) == first_request_count + 2
-    assert (environment.settings.run_root / ".onec-ai-ready").read_text(
-        encoding="ascii"
-    ).startswith("onec-ai-disposable-test-ready-v3:")
+    assert (
+        (environment.settings.run_root / ".onec-ai-ready")
+        .read_text(encoding="ascii")
+        .startswith("onec-ai-disposable-test-ready-v3:")
+    )

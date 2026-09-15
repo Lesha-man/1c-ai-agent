@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import json
+import locale
+import shlex
 from pathlib import Path
 
 import pytest
@@ -18,6 +20,15 @@ from integrations.onec_cli.process import ProcessOutcome, ProcessRequest
 from tools.onec import OperationControls
 
 
+def _command_file_arguments(path: Path) -> tuple[str, ...]:
+    raw = path.read_bytes().decode(locale.getpreferredencoding(False) or "utf-8")
+    tokens = shlex.split(raw, posix=False)
+    return tuple(
+        token[1:-1] if len(token) >= 2 and token.startswith('"') and token.endswith('"') else token
+        for token in tokens
+    )
+
+
 class _DriftingCaptureRunner:
     def __init__(self, *, agent_extensions: tuple[str, ...] = ()) -> None:
         self.base_dumps = 0
@@ -32,7 +43,6 @@ class _DriftingCaptureRunner:
     ) -> ProcessOutcome:
         del controls
         self.requests.append(request)
-        arguments = request.arguments
         if request.executable.name.casefold() == "powershell.exe":
             self.agent_queries += 1
             return ProcessOutcome(
@@ -57,6 +67,8 @@ class _DriftingCaptureRunner:
                     }
                 ),
             )
+        assert request.arguments[0] == "/@"
+        arguments = _command_file_arguments(Path(request.arguments[1]))
         result = Path(arguments[arguments.index("/DumpResult") + 1])
         result.parent.mkdir(parents=True, exist_ok=True)
         result.write_text("0", encoding="utf-8")
@@ -109,7 +121,9 @@ async def test_product_capture_rejects_destination_drift_between_read_only_passe
             OperationControls(timeout_seconds=30),
         )
 
-    dump_requests = [request for request in runner.requests if "/DumpResult" in request.arguments]
+    dump_requests = [
+        request for request in runner.requests if request.executable.name.casefold() != "powershell.exe"
+    ]
     assert runner.base_dumps == 2
     assert len(dump_requests) == 4
     assert runner.agent_queries == 1
@@ -135,7 +149,9 @@ async def test_product_capture_rejects_extension_missing_from_all_extensions_dum
             OperationControls(timeout_seconds=30),
         )
 
-    dump_requests = [request for request in runner.requests if "/DumpResult" in request.arguments]
+    dump_requests = [
+        request for request in runner.requests if request.executable.name.casefold() != "powershell.exe"
+    ]
     assert len(dump_requests) == 2
     assert runner.agent_queries == 1
     assert not settings.capture_root.exists()
