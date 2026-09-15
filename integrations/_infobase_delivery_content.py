@@ -3,7 +3,6 @@ from __future__ import annotations
 import hashlib
 import os
 import stat
-from dataclasses import dataclass
 from pathlib import Path
 
 from integrations._infobase_delivery_state import InfobaseDeliveryError, fingerprint_json
@@ -14,12 +13,6 @@ _REPARSE_POINT = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
 _MAX_ENTRIES = 100_000
 _MAX_BYTES = 4 * 1024 * 1024 * 1024
 _HASH_CHUNK = 1024 * 1024
-
-
-@dataclass(frozen=True, slots=True)
-class DeliveryCaptureIdentity:
-    capture_fingerprint: str
-    content_fingerprint: str
 
 
 def capture_content_fingerprint(capture: PreparedInfobaseCapture) -> str:
@@ -141,7 +134,6 @@ def _link_like(info: os.stat_result) -> bool:
 
 
 __all__ = [
-    "DeliveryCaptureIdentity",
     "capture_content_fingerprint",
     "configuration_content_fingerprint",
     "source_content_fingerprint",

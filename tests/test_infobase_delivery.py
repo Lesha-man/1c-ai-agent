@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import hashlib
 import json
+import stat
+from types import SimpleNamespace
 from pathlib import Path
 
 import pytest
@@ -26,6 +28,7 @@ from agent.state import (
     TaskState,
     TaskStatus,
 )
+from integrations._infobase_delivery_content import source_content_fingerprint
 from integrations.effective_configuration import source_tree_fingerprint
 from integrations.infobase_delivery import (
     DeliveryApproval,
@@ -651,3 +654,48 @@ async def test_post_acceptance_failure_cannot_echo_connection_secrets(
     serialized = json.dumps(report.to_dict())
     assert _SECRET not in serialized
     assert "srv-1" not in serialized
+
+
+@pytest.mark.parametrize("target", ["file", "directory"])
+def test_delivery_state_reparse_points_are_rejected(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, target: str
+) -> None:
+    context = _Context(tmp_path)
+    _approve(context.service())
+    candidate_path = context.store.root / "candidate.json"
+    unsafe_path = candidate_path if target == "file" else context.store.root
+    original_lstat = Path.lstat
+
+    def reparse_stat(path: Path) -> object:
+        if path == unsafe_path:
+            return SimpleNamespace(
+                st_mode=stat.S_IFREG if target == "file" else stat.S_IFDIR,
+                st_file_attributes=0x400,
+            )
+        return original_lstat(path)
+
+    monkeypatch.setattr(Path, "lstat", reparse_stat)
+    with pytest.raises(InfobaseDeliveryError, match="unsafe"):
+        context.store.load_candidate()
+    if target == "directory":
+        with pytest.raises(InfobaseDeliveryError, match="unsafe"):
+            context.store.reports()
+
+
+def test_content_identity_excludes_only_designer_dump_metadata(tmp_path: Path) -> None:
+    left = tmp_path / "left"
+    right = tmp_path / "right"
+    for root in (left, right):
+        root.mkdir()
+        (root / "Configuration.xml").write_bytes(b"configuration")
+        (root / "Ext").mkdir()
+        (root / "Ext" / "ConfigDumpInfo.xml").write_bytes(b"nested-content")
+    (left / "ConfigDumpInfo.xml").write_bytes(b"old-dump-version")
+    (right / "ConfigDumpInfo.xml").write_bytes(b"new-dump-version")
+
+    assert source_content_fingerprint(left) == source_content_fingerprint(right)
+    (right / "Ext" / "ConfigDumpInfo.xml").write_bytes(b"changed-nested-content")
+    assert source_content_fingerprint(left) != source_content_fingerprint(right)
+    (right / "Ext" / "ConfigDumpInfo.xml").write_bytes(b"nested-content")
+    (right / "Configuration.xml").write_bytes(b"changed-configuration")
+    assert source_content_fingerprint(left) != source_content_fingerprint(right)

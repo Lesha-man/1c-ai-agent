@@ -494,6 +494,8 @@ class InfobaseDeliveryStore:
         return approval
 
     def reports(self) -> tuple[DeliveryReport, ...]:
+        if os.path.lexists(self.root) and not real_directory(self.root):
+            raise InfobaseDeliveryError("delivery state root is unsafe")
         root = self.root / _REPORTS_DIR
         if not root.exists():
             return ()
@@ -572,6 +574,8 @@ class InfobaseDeliveryStore:
 
     @staticmethod
     def _read_json(path: Path) -> object:
+        if not real_directory(path.parent):
+            raise InfobaseDeliveryError("delivery state parent is unavailable or unsafe")
         try:
             info = path.lstat()
             if not stat.S_ISREG(info.st_mode) or _link_like(info):
