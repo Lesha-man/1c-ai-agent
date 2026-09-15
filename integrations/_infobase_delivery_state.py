@@ -519,10 +519,46 @@ class InfobaseDeliveryStore:
         self._write_new_json(path, report.to_dict())
         return path
 
+    def begin_attempt(
+        self,
+        attempt_number: int,
+        candidate: DeliveryCandidate,
+        approval: DeliveryApproval,
+    ) -> None:
+        """Reserve before external work; an unreported reservation is never replayable."""
+
+        if self.assert_retry_permitted() != attempt_number:
+            raise InfobaseDeliveryError("delivery attempt reservation is stale")
+        if not real_directory(self.root):
+            raise InfobaseDeliveryError("delivery state root is unsafe")
+        root = self.root / f"attempt-{attempt_number:04d}"
+        try:
+            root.mkdir()
+        except OSError as exc:
+            raise InfobaseDeliveryError(
+                "delivery attempt is already reserved or cannot be persisted"
+            ) from exc
+        # A crash even before intent.json is written leaves the exclusive directory.
+        # Keep that directory on every error: absence of a report means UNKNOWN.
+        self._write_new_json(
+            root / "intent.json",
+            {
+                "schema_version": SCHEMA_VERSION,
+                "attempt_number": attempt_number,
+                "candidate_identity": candidate.fingerprint,
+                "approval_id": approval.approval_id,
+            },
+        )
+
     def assert_retry_permitted(self) -> int:
         reports = self.reports()
+        attempt = len(reports) + 1
+        if os.path.lexists(self.root / f"attempt-{attempt:04d}"):
+            raise InfobaseDeliveryError(
+                "delivery has an unfinished non-replayable attempt; reconcile destination state"
+            )
         if not reports:
-            return 1
+            return attempt
         last = reports[-1]
         if not (
             last.outcome is DeliveryOutcome.FAILED

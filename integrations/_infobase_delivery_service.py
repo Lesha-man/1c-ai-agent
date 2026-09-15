@@ -235,6 +235,8 @@ class InfobaseDeliveryService:
                 recovery="Prepare and explicitly approve a new delivery candidate.",
             )
 
+        self._store.begin_attempt(attempt, candidate, approval)
+
         try:
             platform_build = await self._platform_build_resolver(
                 self._onec_executable,

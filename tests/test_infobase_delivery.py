@@ -547,3 +547,44 @@ async def test_enterprise_required_task_cannot_pass_without_destination_evidence
     assert report.outcome is DeliveryOutcome.PARTIAL
     assert report.mutation_state is DeliveryMutationState.MUTATED
     assert "post-apply acceptance is unavailable" in (report.reason or "")
+
+
+@pytest.mark.asyncio
+async def test_crash_after_load_blocks_reopened_delivery(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    context = _Context(tmp_path)
+    service = context.service()
+    _approve(service)
+    context.recapturer.values = [context.capture.capture_fingerprint]
+    original_run = context.runner.run
+
+    async def crash_after_load(
+        request: ProcessRequest,
+        controls: OperationControls,
+    ) -> ProcessOutcome:
+        await original_run(request, controls)
+        raise RuntimeError("simulated crash after external mutation")
+
+    monkeypatch.setattr(context.runner, "run", crash_after_load)
+    with pytest.raises(RuntimeError, match="simulated crash"):
+        await service.apply()
+
+    assert context.store.reports() == ()
+    reopened = context.service()
+    with pytest.raises(InfobaseDeliveryError, match="unfinished non-replayable"):
+        await reopened.apply()
+    assert len(context.runner.requests) == 1
+
+
+def test_attempt_reservation_is_exclusive_across_store_instances(tmp_path: Path) -> None:
+    context = _Context(tmp_path)
+    candidate = _approve(context.service())
+    approval = context.store.load_approval()
+    other = InfobaseDeliveryStore(context.task_dir)
+
+    context.store.begin_attempt(1, candidate, approval)
+
+    with pytest.raises(InfobaseDeliveryError, match="non-replayable"):
+        other.begin_attempt(1, candidate, approval)
+    assert (context.store.root / "attempt-0001" / "intent.json").is_file()
