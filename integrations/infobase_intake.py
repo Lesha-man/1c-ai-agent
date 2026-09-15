@@ -2,10 +2,14 @@ from __future__ import annotations
 
 import hashlib
 import json
+import locale
 import os
 import re
 import shutil
 import stat
+import subprocess
+import sys
+import tempfile
 from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
@@ -25,6 +29,7 @@ _CAPTURE_SCHEMA_VERSION = 1
 _CAPTURE_MARKER = ".onec-ai-infobase-capture"
 _CAPTURE_MARKER_VALUE = "onec-ai-infobase-capture-v1\n"
 _CAPTURE_MANIFEST = "capture.json"
+_DESIGNER_COMMAND_PREFIX = ".onec-ai-designer-command-"
 _IDENTIFIER = re.compile(r"[A-Za-zА-Яа-яЁё_][A-Za-zА-Яа-яЁё0-9_]{0,127}")
 _SAFE_LABEL = re.compile(r"[A-Za-zА-Яа-яЁё0-9][A-Za-zА-Яа-яЁё0-9 _.-]{0,127}")
 _SHA256 = re.compile(r"[0-9a-f]{64}")
@@ -432,24 +437,31 @@ class InfobaseIntake:
         evidence.mkdir(parents=True)
         log = evidence / "onec.log"
         result = evidence / "onec.result"
-        request = ProcessRequest(
-            self.settings.onec_executable,
-            (
-                "DESIGNER",
-                *selected.designer_connection_arguments(credentials),
-                "/DumpConfigToFiles",
-                str(destination),
-                *(("-AllExtensions",) if all_extensions else ()),
-                "-Format",
-                "Hierarchical",
-                "/Out",
-                str(log),
-                "/DumpResult",
-                str(result),
-                "/DisableStartupDialogs",
-            ),
+        semantic_arguments = (
+            "DESIGNER",
+            *selected.designer_connection_arguments(credentials),
+            "/DumpConfigToFiles",
+            str(destination),
+            *(("-AllExtensions",) if all_extensions else ()),
+            "-Format",
+            "Hierarchical",
+            "/Out",
+            str(log),
+            "/DumpResult",
+            str(result),
+            "/DisableStartupDialogs",
         )
-        outcome = await self._runner.run(request, controls)
+        command_file = _stage_designer_command(semantic_arguments)
+        try:
+            outcome = await self._runner.run(
+                ProcessRequest(
+                    self.settings.onec_executable,
+                    ("/@", str(command_file)),
+                ),
+                controls,
+            )
+        finally:
+            _cleanup_designer_command(command_file)
         if outcome.cancelled:
             raise InfobaseIntakeError(f"selected infobase {label} capture was cancelled")
         if outcome.timed_out or not outcome.termination_confirmed:
@@ -560,6 +572,44 @@ def _capture_fingerprint(
         separators=(",", ":"),
     ).encode("utf-8")
     return hashlib.sha256(encoded).hexdigest()
+
+
+def _stage_designer_command(arguments: tuple[str, ...]) -> Path:
+    path = Path(tempfile.gettempdir()) / f"{_DESIGNER_COMMAND_PREFIX}{uuid4().hex}.txt"
+    command = subprocess.list2cmdline(arguments)
+    encoding = locale.getpreferredencoding(False) or "utf-8"
+    try:
+        payload = command.encode(encoding)
+    except UnicodeEncodeError as exc:
+        raise InfobaseIntakeError(
+            "Designer command cannot be represented in the local command-file encoding"
+        ) from exc
+    try:
+        descriptor = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+        with os.fdopen(descriptor, "wb") as stream:
+            stream.write(payload)
+            stream.flush()
+            os.fsync(stream.fileno())
+    except OSError as exc:
+        try:
+            path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise InfobaseIntakeError("could not stage transient Designer command file") from exc
+    return path
+
+
+def _cleanup_designer_command(path: Path) -> None:
+    try:
+        path.unlink(missing_ok=True)
+    except OSError as exc:
+        active_error = sys.exception()
+        if active_error is not None:
+            active_error.add_note(
+                f"transient Designer command cleanup also failed: {type(exc).__name__}"
+            )
+        else:
+            raise InfobaseIntakeError("transient Designer command cleanup failed") from exc
 
 
 def _persist_manifest(prepared: PreparedInfobaseCapture) -> None:

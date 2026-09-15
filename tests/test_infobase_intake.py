@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import json
+import locale
+import shlex
 from pathlib import Path
 
 import pytest
@@ -19,15 +21,32 @@ from integrations.onec_cli.process import ProcessOutcome, ProcessRequest
 from tools.onec import OperationControls
 
 
+def _command_file_arguments(path: Path) -> tuple[str, ...]:
+    raw = path.read_bytes().decode(locale.getpreferredencoding(False) or "utf-8")
+    tokens = shlex.split(raw, posix=False)
+    return tuple(
+        token[1:-1] if len(token) >= 2 and token.startswith('"') and token.endswith('"') else token
+        for token in tokens
+    )
+
+
 class _Runner:
     def __init__(self, *, extensions: tuple[str, ...] = ()) -> None:
         self.extensions = extensions
         self.requests: list[ProcessRequest] = []
+        self.semantic_arguments: list[tuple[str, ...]] = []
+        self.command_paths: list[Path] = []
 
     async def run(self, request: ProcessRequest, controls: OperationControls) -> ProcessOutcome:
         del controls
         self.requests.append(request)
-        arguments = request.arguments
+        assert request.arguments[0] == "/@"
+        assert len(request.arguments) == 2
+        command_path = Path(request.arguments[1])
+        self.command_paths.append(command_path)
+        assert command_path.is_file()
+        arguments = _command_file_arguments(command_path)
+        self.semantic_arguments.append(arguments)
         result = Path(arguments[arguments.index("/DumpResult") + 1])
         result.parent.mkdir(parents=True, exist_ok=True)
         result.write_text("0", encoding="utf-8")
@@ -112,17 +131,21 @@ async def test_file_infobase_capture_materializes_internal_source_without_mutati
     assert (prepared.base_source_root / "Configuration.xml").is_file()
     assert prepared.extensions == ()
     assert prepared.source_revision == prepared.capture_fingerprint
-    assert [request.arguments[1:3] for request in runner.requests] == [
+    assert [arguments[1:3] for arguments in runner.semantic_arguments] == [
         ("/F", str(selected.file_path)),
         ("/F", str(selected.file_path)),
     ]
-    assert "-AllExtensions" not in runner.requests[0].arguments
-    assert "-AllExtensions" in runner.requests[1].arguments
+    assert "-AllExtensions" not in runner.semantic_arguments[0]
+    assert "-AllExtensions" in runner.semantic_arguments[1]
+    assert all(request.arguments[0] == "/@" for request in runner.requests)
+    assert all(not path.exists() for path in runner.command_paths)
     assert intake.reopen() == prepared
 
 
 @pytest.mark.asyncio
-async def test_client_server_capture_keeps_credentials_out_of_manifest(tmp_path: Path) -> None:
+async def test_client_server_capture_keeps_credentials_out_of_process_arguments_and_manifest(
+    tmp_path: Path,
+) -> None:
     selected = SelectedInfobase(
         "Shared DEV",
         InfobasePurpose.DEV_TEST,
@@ -139,10 +162,15 @@ async def test_client_server_capture_keeps_credentials_out_of_manifest(tmp_path:
         OperationControls(timeout_seconds=30),
     )
 
-    assert all(request.arguments[1:3] == ("/S", "srv-1\\DevBase") for request in runner.requests)
+    assert all(arguments[1:3] == ("/S", "srv-1\\DevBase") for arguments in runner.semantic_arguments)
+    assert all("/N" in arguments and "/P" in arguments for arguments in runner.semantic_arguments)
     assert all(
-        "/N" in request.arguments and "/P" in request.arguments for request in runner.requests
+        "super-secret" not in argument and "capture-user" not in argument
+        for request in runner.requests
+        for argument in request.arguments
     )
+    assert all(request.arguments[0] == "/@" for request in runner.requests)
+    assert all(not path.exists() for path in runner.command_paths)
     persisted = prepared.manifest_path.read_text(encoding="utf-8")
     assert "super-secret" not in persisted
     assert "capture-user" not in persisted

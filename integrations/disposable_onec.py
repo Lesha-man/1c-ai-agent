@@ -31,8 +31,8 @@ from .onec_extension import OneCExtensionAdapter, OneCExtensionSettings
 _MARKER = ".onec-ai-disposable-test"
 _MARKER_VALUE = "onec-ai-disposable-test-v1\n"
 _READY_MARKER = ".onec-ai-ready"
-_READY_LEGACY_VALUE = "onec-ai-disposable-test-ready-v1\n"
-_READY_PREFIX = "onec-ai-disposable-test-ready-v2:"
+_READY_BASE_VALUE = "onec-ai-disposable-test-ready-v3:base-checkconfig\n"
+_READY_PREFIX = "onec-ai-disposable-test-ready-v3:"
 _REPARSE_POINT = 0x400
 _COPY_CHUNK_BYTES = 8 * 1024 * 1024
 _CLEANUP_SHARING_VIOLATION = 32
@@ -437,7 +437,7 @@ class DisposableOneCEnvironment:
 
     def _ready_value(self) -> str:
         if not self.settings.preexisting_extensions:
-            return _READY_LEGACY_VALUE
+            return _READY_BASE_VALUE
         payload = [item.manifest_payload() for item in self.settings.preexisting_extensions]
         encoded = json.dumps(
             payload,

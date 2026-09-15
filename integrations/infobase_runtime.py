@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -12,6 +13,7 @@ from uuid import uuid4
 
 from tools.onec import OperationControls
 
+from .effective_configuration import EffectiveConfigurationError, source_tree_fingerprint
 from .infobase_intake import (
     InfobaseCredentials,
     InfobaseIntakeSettings,
@@ -24,8 +26,9 @@ from .runtime_platform_version import (
     attest_onec_platform_build,
 )
 
-_RUNTIME_INPUT_SCHEMA_VERSION = 1
+_RUNTIME_INPUT_SCHEMA_VERSION = 2
 _RUNTIME_INPUT_MANIFEST = "runtime-input.json"
+_RUNTIME_WORKSPACE = "workspace"
 _SHA256 = re.compile(r"[0-9a-f]{64}")
 _PLATFORM_BUILD = re.compile(r"\d+\.\d+\.\d+(?:\.\d+)?")
 PlatformBuildResolver = Callable[[Path, OperationControls], Awaitable[str]]
@@ -53,6 +56,7 @@ class InfobaseCaptureStore(Protocol):
 @dataclass(frozen=True, slots=True)
 class PreparedInfobaseRuntimeInput:
     capture: PreparedInfobaseCapture
+    workspace_root: Path
     platform_build: str
     baseline_fingerprint: str
     schema_version: int = _RUNTIME_INPUT_SCHEMA_VERSION
@@ -60,6 +64,10 @@ class PreparedInfobaseRuntimeInput:
     def __post_init__(self) -> None:
         if self.schema_version != _RUNTIME_INPUT_SCHEMA_VERSION:
             raise ValueError("unsupported selected-infobase runtime-input schema")
+        workspace = Path(os.path.realpath(os.path.abspath(self.workspace_root)))
+        expected_workspace = self.capture.capture_root / _RUNTIME_WORKSPACE
+        if workspace != expected_workspace:
+            raise ValueError("selected-infobase runtime workspace is outside the owned capture")
         if _PLATFORM_BUILD.fullmatch(self.platform_build) is None:
             raise ValueError("selected-infobase platform build is invalid")
         if _SHA256.fullmatch(self.baseline_fingerprint) is None:
@@ -67,6 +75,7 @@ class PreparedInfobaseRuntimeInput:
         expected = _baseline_fingerprint(self.capture, self.platform_build)
         if expected != self.baseline_fingerprint:
             raise ValueError("selected-infobase baseline fingerprint is stale")
+        object.__setattr__(self, "workspace_root", workspace)
 
     @property
     def manifest_path(self) -> Path:
@@ -85,6 +94,7 @@ class PreparedInfobaseRuntimeInput:
             "schema_version": self.schema_version,
             "capture_fingerprint": self.capture.capture_fingerprint,
             "destination_identity": self.capture.destination_identity,
+            "workspace": {"relative_root": _RUNTIME_WORKSPACE},
             "platform_build": self.platform_build,
             "baseline_fingerprint": self.baseline_fingerprint,
         }
@@ -98,7 +108,7 @@ async def prepare_infobase_runtime_input(
     *,
     platform_build_resolver: PlatformBuildResolver = attest_onec_platform_build,
 ) -> PreparedInfobaseRuntimeInput:
-    """Capture one selected DEV/TEST base and bind it to the exact 1C platform build."""
+    """Capture one selected DEV/TEST base and bind it to an owned mutable workspace."""
 
     build = await _resolve_platform_build(
         intake.settings.onec_executable,
@@ -106,19 +116,21 @@ async def prepare_infobase_runtime_input(
         platform_build_resolver,
     )
     capture = await intake.prepare(selected, credentials, controls)
-    prepared = PreparedInfobaseRuntimeInput(
-        capture,
-        build,
-        _baseline_fingerprint(capture, build),
-    )
     try:
+        workspace = _materialize_workspace(capture)
+        prepared = PreparedInfobaseRuntimeInput(
+            capture,
+            workspace,
+            build,
+            _baseline_fingerprint(capture, build),
+        )
         _persist_runtime_input(prepared)
     except BaseException as exc:
         try:
             intake.cleanup()
         except Exception as cleanup_exc:  # noqa: BLE001
             exc.add_note(
-                "selected-infobase capture cleanup also failed after runtime-input persistence "
+                "selected-infobase capture cleanup also failed after runtime-input preparation "
                 f"failure: {type(cleanup_exc).__name__}"
             )
         raise
@@ -131,10 +143,11 @@ async def reopen_infobase_runtime_input(
     *,
     platform_build_resolver: PlatformBuildResolver = attest_onec_platform_build,
 ) -> PreparedInfobaseRuntimeInput:
-    """Reopen the durable prepared baseline without recapturing the selected infobase."""
+    """Reopen the immutable baseline and its existing mutable workspace without recapture."""
 
     capture = intake.reopen()
     prepared = _read_runtime_input(capture)
+    _validate_mutable_workspace(prepared.workspace_root)
     current_build = await _resolve_platform_build(
         intake.settings.onec_executable,
         controls,
@@ -151,10 +164,10 @@ def local_runtime_config_from_capture(
     template: LocalRuntimeConfig,
     capture: PreparedInfobaseCapture,
 ) -> LocalRuntimeConfig:
-    """Bind one verified selected-infobase capture to the existing runtime contract.
+    """Bind one verified capture directly to the compatibility runtime contract.
 
-    This low-level compatibility helper binds source state only. Product intake should use
-    ``local_runtime_config_from_runtime_input`` so the exact platform build is also attested.
+    Product intake must use ``local_runtime_config_from_runtime_input`` so autonomous edits are
+    isolated from the immutable capture baseline.
     """
 
     updated = template.with_overrides(
@@ -175,7 +188,7 @@ async def local_runtime_config_from_runtime_input(
     *,
     platform_build_resolver: PlatformBuildResolver = attest_onec_platform_build,
 ) -> LocalRuntimeConfig:
-    """Bind the prepared baseline only when the execution platform still matches capture."""
+    """Bind the mutable owned workspace only when its immutable baseline remains compatible."""
 
     executable = template.onec_executable
     if executable is None:
@@ -191,8 +204,16 @@ async def local_runtime_config_from_runtime_input(
         raise InfobaseRuntimeInputError(
             "runtime 1C platform build differs from the captured selected-infobase baseline"
         )
-    updated = local_runtime_config_from_capture(template, prepared.capture)
-    return replace(updated, source_revision=prepared.baseline_fingerprint)
+    _validate_mutable_workspace(prepared.workspace_root)
+    updated = template.with_overrides(
+        workspace_root=prepared.workspace_root,
+        preexisting_extensions=prepared.capture.extensions,
+    )
+    return replace(
+        updated,
+        source_origin=prepared.capture.source_origin,
+        source_revision=prepared.baseline_fingerprint,
+    )
 
 
 async def _resolve_platform_build(
@@ -225,6 +246,44 @@ def _baseline_fingerprint(capture: PreparedInfobaseCapture, platform_build: str)
         separators=(",", ":"),
     ).encode("utf-8")
     return hashlib.sha256(encoded).hexdigest()
+
+
+def _materialize_workspace(capture: PreparedInfobaseCapture) -> Path:
+    destination = capture.capture_root / _RUNTIME_WORKSPACE
+    if destination.exists() or destination.is_symlink():
+        raise InfobaseRuntimeInputError(
+            "selected-infobase mutable workspace already exists; refusing overwrite"
+        )
+    try:
+        shutil.copytree(capture.base_source_root, destination, symlinks=False)
+        actual = source_tree_fingerprint(destination)
+    except (OSError, EffectiveConfigurationError) as exc:
+        try:
+            if destination.exists():
+                shutil.rmtree(destination)
+        except OSError:
+            pass
+        raise InfobaseRuntimeInputError(
+            "could not materialize selected-infobase mutable workspace safely"
+        ) from exc
+    if actual != capture.base_source_fingerprint:
+        try:
+            shutil.rmtree(destination)
+        except OSError:
+            pass
+        raise InfobaseRuntimeInputError(
+            "selected-infobase mutable workspace does not match captured baseline"
+        )
+    return destination
+
+
+def _validate_mutable_workspace(workspace: Path) -> None:
+    try:
+        source_tree_fingerprint(workspace)
+    except EffectiveConfigurationError as exc:
+        raise InfobaseRuntimeInputError(
+            "selected-infobase mutable workspace is unavailable or unsafe"
+        ) from exc
 
 
 def _persist_runtime_input(prepared: PreparedInfobaseRuntimeInput) -> None:
@@ -273,6 +332,7 @@ def _read_runtime_input(capture: PreparedInfobaseCapture) -> PreparedInfobaseRun
         raise InfobaseRuntimeInputError("selected-infobase runtime-input schema is invalid")
     capture_fingerprint = raw.get("capture_fingerprint")
     destination_identity = raw.get("destination_identity")
+    workspace = _string_object_dict(raw.get("workspace"))
     platform_build = raw.get("platform_build")
     baseline_fingerprint = raw.get("baseline_fingerprint")
     if capture_fingerprint != capture.capture_fingerprint:
@@ -283,6 +343,8 @@ def _read_runtime_input(capture: PreparedInfobaseCapture) -> PreparedInfobaseRun
         raise InfobaseRuntimeInputError(
             "selected-infobase runtime input is bound to a different destination"
         )
+    if workspace.get("relative_root") != _RUNTIME_WORKSPACE:
+        raise InfobaseRuntimeInputError("selected-infobase runtime workspace identity is invalid")
     if not isinstance(platform_build, str) or _PLATFORM_BUILD.fullmatch(platform_build) is None:
         raise InfobaseRuntimeInputError("selected-infobase runtime platform build is invalid")
     if not isinstance(baseline_fingerprint, str) or _SHA256.fullmatch(baseline_fingerprint) is None:
@@ -290,6 +352,7 @@ def _read_runtime_input(capture: PreparedInfobaseCapture) -> PreparedInfobaseRun
     try:
         return PreparedInfobaseRuntimeInput(
             capture,
+            capture.capture_root / _RUNTIME_WORKSPACE,
             platform_build,
             baseline_fingerprint,
         )
