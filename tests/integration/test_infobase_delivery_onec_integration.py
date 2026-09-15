@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import shutil
 from pathlib import Path
 
@@ -188,6 +189,40 @@ def _verified_state_and_plan() -> tuple[TaskState, Plan]:
     return state, plan
 
 
+def _tree_diff(left: Path, right: Path, *, limit: int = 20) -> tuple[str, ...]:
+    left_files = {
+        path.relative_to(left).as_posix(): path
+        for path in left.rglob("*")
+        if path.is_file()
+    }
+    right_files = {
+        path.relative_to(right).as_posix(): path
+        for path in right.rglob("*")
+        if path.is_file()
+    }
+    result: list[str] = []
+    for relative in sorted(set(left_files) | set(right_files)):
+        left_path = left_files.get(relative)
+        right_path = right_files.get(relative)
+        if left_path is None:
+            result.append(f"added:{relative}")
+        elif right_path is None:
+            result.append(f"missing:{relative}")
+        else:
+            left_raw = left_path.read_bytes()
+            right_raw = right_path.read_bytes()
+            if left_raw != right_raw:
+                result.append(
+                    "changed:"
+                    f"{relative}:"
+                    f"left={len(left_raw)}/{hashlib.sha256(left_raw).hexdigest()[:16]}:"
+                    f"right={len(right_raw)}/{hashlib.sha256(right_raw).hexdigest()[:16]}"
+                )
+        if len(result) >= limit:
+            break
+    return tuple(result)
+
+
 @pytest.mark.integration
 @pytest.mark.onec
 @pytest.mark.asyncio
@@ -264,16 +299,19 @@ async def test_verified_candidate_applies_back_to_same_selected_file_infobase(
         )
 
         report = await service.apply(controls)
+        post_capture = await verify_intake.prepare(selected, credentials, controls)
+        delivered_module = post_capture.base_source_root.joinpath(*_MODULE.parts).read_bytes()
+        differences = _tree_diff(workspace.root, post_capture.base_source_root)
 
-        assert report.outcome is DeliveryOutcome.APPLIED
+        assert _MARKER.strip() in delivered_module
+        assert report.outcome is DeliveryOutcome.APPLIED, (
+            f"delivery={report.outcome.value}; reason={report.reason}; tree_diff={differences}"
+        )
         assert report.mutation_state is DeliveryMutationState.MUTATED
         assert report.destination_identity == selected.destination_identity
         assert report.post_apply_capture_fingerprint == candidate.expected_post_capture_fingerprint
-
-        post_capture = await verify_intake.prepare(selected, credentials, controls)
         assert post_capture.capture_fingerprint == candidate.expected_post_capture_fingerprint
-        delivered_module = post_capture.base_source_root.joinpath(*_MODULE.parts).read_bytes()
-        assert _MARKER.strip() in delivered_module
+        assert differences == ()
     finally:
         if workspace is not None:
             workspace.cleanup()
