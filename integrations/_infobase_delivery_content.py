@@ -119,9 +119,7 @@ def source_content_fingerprint(root: Path) -> str:
             except OSError as exc:
                 raise InfobaseDeliveryError("delivery source file cannot be read") from exc
             if length != info.st_size:
-                raise InfobaseDeliveryError(
-                    "delivery source file changed during fingerprinting"
-                )
+                raise InfobaseDeliveryError("delivery source file changed during fingerprinting")
             records.append(f"F|{relative}|{length}|{digest.hexdigest()}")
 
     payload = "\n".join(sorted(records)).encode("utf-8")

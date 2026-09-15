@@ -192,14 +192,10 @@ def _verified_state_and_plan() -> tuple[TaskState, Plan]:
 
 def _tree_diff(left: Path, right: Path, *, limit: int = 20) -> tuple[str, ...]:
     left_files = {
-        path.relative_to(left).as_posix(): path
-        for path in left.rglob("*")
-        if path.is_file()
+        path.relative_to(left).as_posix(): path for path in left.rglob("*") if path.is_file()
     }
     right_files = {
-        path.relative_to(right).as_posix(): path
-        for path in right.rglob("*")
-        if path.is_file()
+        path.relative_to(right).as_posix(): path for path in right.rglob("*") if path.is_file()
     }
     result: list[str] = []
     for relative in sorted(set(left_files) | set(right_files)):
@@ -311,7 +307,9 @@ async def test_verified_candidate_applies_back_to_same_selected_file_infobase(
         assert report.mutation_state is DeliveryMutationState.MUTATED
         assert report.destination_identity == selected.destination_identity
         assert report.post_apply_capture_fingerprint == candidate.expected_post_capture_fingerprint
-        assert capture_content_fingerprint(post_capture) == candidate.expected_post_capture_fingerprint
+        assert (
+            capture_content_fingerprint(post_capture) == candidate.expected_post_capture_fingerprint
+        )
         assert post_capture.capture_fingerprint != candidate.expected_post_capture_fingerprint
         assert len(differences) == 1
         assert differences[0].startswith("changed:ConfigDumpInfo.xml:")
