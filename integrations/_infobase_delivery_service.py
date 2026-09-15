@@ -66,6 +66,7 @@ from integrations.runtime_platform_version import (
     PlatformVersionAttestationError,
     attest_onec_platform_build,
 )
+from integrations.scoped_workspace import ScopedRuntimeWorkspace
 from tools.onec import DEFAULT_CONTROLS, OperationControls
 from tools.workspace import Workspace
 
@@ -608,7 +609,9 @@ class InfobaseDeliveryService:
                 False,
                 False,
                 False,
-                _phase_evidence_fingerprint(phase, log_path, result_path, "command-stage-failed"),
+                await asyncio.to_thread(
+                    _phase_evidence_fingerprint, phase, log_path, result_path, "command-stage-failed"
+                ),
                 "cannot stage transient 1C Designer delivery command",
             )
 
@@ -629,7 +632,9 @@ class InfobaseDeliveryService:
                     False,
                     False,
                     False,
-                    _phase_evidence_fingerprint(phase, log_path, result_path, "startup-failed"),
+                    await asyncio.to_thread(
+                        _phase_evidence_fingerprint, phase, log_path, result_path, "startup-failed"
+                    ),
                     "1C Designer process could not start",
                 )
         finally:
@@ -639,7 +644,8 @@ class InfobaseDeliveryService:
                 cleanup_failed = True
 
         assert outcome is not None
-        evidence = _phase_evidence_fingerprint(
+        evidence = await asyncio.to_thread(
+            _phase_evidence_fingerprint,
             phase,
             log_path,
             result_path,
@@ -658,7 +664,7 @@ class InfobaseDeliveryService:
                 "1C Designer delivery phase did not terminate with an authoritative result",
             )
 
-        native = _native_result(result_path)
+        native = await asyncio.to_thread(_native_result, result_path)
         succeeded = outcome.started and outcome.exit_code == 0 and native == 0
         if succeeded and not cleanup_failed:
             return _PhaseResult(True, mutating, False, evidence)
@@ -785,7 +791,22 @@ def build_delivery_candidate(
 
     acceptance = _required_acceptance_evidence(state)
     baseline = workspace.create_task_baseline()
-    task_diff = workspace.diff(baseline, max_patch_chars=_MAX_PATCH_CHARS)
+    if isinstance(workspace, ScopedRuntimeWorkspace):
+        task_diff, scopes = workspace.diff_with_scope_summary(
+            baseline, max_patch_chars=_MAX_PATCH_CHARS
+        )
+        inactive_target = (
+            MutationTarget.EXTENSION
+            if mutation_target is MutationTarget.BASE_CONFIGURATION
+            else MutationTarget.BASE_CONFIGURATION
+        )
+        inactive = scopes.get(inactive_target.value)
+        if not isinstance(inactive, dict) or inactive.get("changed_files") != 0:
+            raise InfobaseDeliveryError("delivery diff contains changes outside selected target")
+        if workspace.mutation_target is not mutation_target:
+            raise InfobaseDeliveryError("delivery mutation target differs from workspace policy")
+    else:
+        task_diff = workspace.diff(baseline, max_patch_chars=_MAX_PATCH_CHARS)
     if not task_diff.stats:
         raise InfobaseDeliveryError("delivery candidate has no cumulative task changes")
     changed = tuple(sorted(item.path.value for item in task_diff.stats))
@@ -1009,7 +1030,10 @@ def _cleanup_transient(path: Path) -> None:
 
 def _native_result(path: Path) -> int | None:
     try:
-        data = path.read_bytes()
+        with path.open("rb") as stream:
+            data = stream.read(65)
+        if len(data) > 64:
+            return None
         if data.startswith((b"\xff\xfe", b"\xfe\xff")):
             raw = data.decode("utf-16").strip()
         else:
@@ -1028,12 +1052,14 @@ def _phase_evidence_fingerprint(
     payload: dict[str, object] = {"phase": phase, "status": status}
     for label, path in (("log", log_path), ("result", result_path)):
         try:
-            raw = path.read_bytes()
+            digest = hashlib.sha256()
+            size = 0
+            with path.open("rb") as stream:
+                while chunk := stream.read(64 * 1024):
+                    digest.update(chunk)
+                    size += len(chunk)
         except OSError:
             payload[label] = None
         else:
-            payload[label] = {
-                "sha256": hashlib.sha256(raw).hexdigest(),
-                "size": len(raw),
-            }
+            payload[label] = {"sha256": digest.hexdigest(), "size": size}
     return fingerprint_json(payload)

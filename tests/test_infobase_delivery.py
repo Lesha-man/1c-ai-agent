@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 import stat
+import threading
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -29,6 +30,7 @@ from agent.state import (
     TaskState,
     TaskStatus,
 )
+from integrations import _infobase_delivery_service as delivery_service
 from integrations._infobase_delivery_content import source_content_fingerprint
 from integrations.effective_configuration import source_tree_fingerprint
 from integrations.infobase_delivery import (
@@ -51,6 +53,8 @@ from integrations.infobase_intake import (
 from integrations.infobase_runtime import PreparedInfobaseRuntimeInput
 from integrations.onec_cli.process import ProcessOutcome, ProcessRequest
 from integrations.resumable_workspace import ResumableFilesystemWorkspace
+from integrations.scoped_workspace import ScopedRuntimeWorkspace
+from tests.integration.test_infobase_delivery_onec_integration import _cleanup_owned
 from tests.task_state_helpers import (
     T1,
     T2,
@@ -725,3 +729,181 @@ def test_approval_publication_cannot_overwrite_a_concurrent_winner(
 
     assert context.store.load_approval() == winner
     assert list(context.store.root.glob(".*.tmp")) == []
+
+
+@pytest.mark.parametrize("target", tuple(MutationTarget))
+@pytest.mark.parametrize("mixed", (False, True))
+def test_delivery_rejects_inactive_scope_changes(
+    tmp_path: Path, target: MutationTarget, mixed: bool
+) -> None:
+    context = _Context(tmp_path)
+    context.workspace.rollback_task()
+    extension_root = tmp_path / "extension-source"
+    extension_root.mkdir()
+    workspace = ScopedRuntimeWorkspace(
+        context.workspace.root,
+        extension_root,
+        base_state_root=tmp_path / "scoped-base-state",
+        extension_state_root=tmp_path / "scoped-extension-state",
+    )
+    try:
+        workspace.create_task_baseline()
+        workspace.bind_target(target)
+        if mixed:
+            workspace.write_bytes(WorkspacePath("Configuration.xml"), b"selected edit")
+        inactive_root = (
+            extension_root
+            if target is MutationTarget.BASE_CONFIGURATION
+            else workspace.root
+        )
+        (inactive_root / "Configuration.xml").write_bytes(b"inactive edit")
+        with pytest.raises(InfobaseDeliveryError, match="outside selected target"):
+            delivery_service.build_delivery_candidate(
+                context.state,
+                context.plan,
+                _Gate(),
+                workspace,
+                context.prepared,
+                context.selected,
+                mutation_target=target,
+                extension_name="OneCAIAgent",
+            )
+    finally:
+        workspace.cleanup()
+
+
+@pytest.mark.parametrize("target", tuple(MutationTarget))
+def test_delivery_accepts_only_selected_scope_changes(
+    tmp_path: Path, target: MutationTarget
+) -> None:
+    context = _Context(tmp_path)
+    context.workspace.rollback_task()
+    extension_root = tmp_path / "extension-source"
+    extension_root.mkdir()
+    workspace = ScopedRuntimeWorkspace(
+        context.workspace.root,
+        extension_root,
+        base_state_root=tmp_path / "scoped-base-state",
+        extension_state_root=tmp_path / "scoped-extension-state",
+    )
+    try:
+        workspace.create_task_baseline()
+        workspace.bind_target(target)
+        # A base folder named extension must not be mistaken for extension scope.
+        workspace.write_bytes(WorkspacePath("extension/Module.bsl"), b"selected edit")
+        candidate = delivery_service.build_delivery_candidate(
+            context.state,
+            context.plan,
+            _Gate(),
+            workspace,
+            context.prepared,
+            context.selected,
+            mutation_target=target,
+            extension_name="OneCAIAgent",
+        )
+        expected = (
+            "extension/Module.bsl"
+            if target is MutationTarget.BASE_CONFIGURATION
+            else "extension/extension/Module.bsl"
+        )
+        assert candidate.changed_resources == (expected,)
+    finally:
+        workspace.cleanup()
+
+
+@pytest.mark.asyncio
+async def test_designer_evidence_hashing_runs_off_event_loop(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    context = _Context(tmp_path)
+    service = context.service()
+    candidate = _approve(service)
+    context.recapturer.values = [
+        candidate.baseline_capture_fingerprint,
+        candidate.expected_post_capture_fingerprint,
+    ]
+    original = delivery_service._phase_evidence_fingerprint
+    loop_thread = threading.get_ident()
+    calls: list[str] = []
+
+    def worker_hash(phase: str, log: Path, result: Path, status: str) -> str:
+        assert threading.get_ident() != loop_thread
+        calls.append(phase)
+        return original(phase, log, result, status)
+
+    monkeypatch.setattr(delivery_service, "_phase_evidence_fingerprint", worker_hash)
+    report = await service.apply()
+    assert report.outcome is DeliveryOutcome.APPLIED
+    assert calls == ["load", "check", "update", "post-check"]
+
+
+def test_phase_hashing_uses_bounded_reads(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    log = tmp_path / "large.log"
+    result = tmp_path / "result"
+    payload = b"log-line\\n" * 100_000
+    log.write_bytes(payload)
+    result.write_bytes(b"0")
+    original_open = Path.open
+    sizes: list[int] = []
+
+    class GuardedReader:
+        def __init__(self, path: Path) -> None:
+            self.stream = original_open(path, "rb")
+
+        def __enter__(self) -> GuardedReader:
+            return self
+
+        def __exit__(self, *args: object) -> None:
+            self.stream.close()
+
+        def read(self, size: int = -1) -> bytes:
+            assert 0 < size <= 64 * 1024
+            sizes.append(size)
+            return self.stream.read(size)
+
+    monkeypatch.setattr(Path, "open", lambda path, *args, **kwargs: GuardedReader(path))
+    fingerprint = delivery_service._phase_evidence_fingerprint("check", log, result, "ok")
+    assert fingerprint == delivery_service.fingerprint_json(
+        {
+            "phase": "check",
+            "status": "ok",
+            "log": {"sha256": hashlib.sha256(payload).hexdigest(), "size": len(payload)},
+            "result": {"sha256": hashlib.sha256(b"0").hexdigest(), "size": 1},
+        }
+    )
+    assert len(sizes) > 3
+
+
+def test_native_result_rejects_oversized_payload(tmp_path: Path) -> None:
+    result = tmp_path / "result"
+    result.write_bytes(b"0" + b" " * 100_000)
+    assert delivery_service._native_result(result) is None
+
+
+def test_owned_cleanup_continues_and_emits_evidence_after_failure(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    failed = tmp_path / "failed"
+    removed = tmp_path / "removed"
+    failed.mkdir()
+    removed.mkdir()
+    calls: list[str] = []
+
+    def fail() -> None:
+        calls.append("failed")
+        raise OSError("locked")
+
+    def remove() -> None:
+        calls.append("removed")
+        removed.rmdir()
+
+    with pytest.raises(ExceptionGroup, match="owned delivery cleanup failed") as error:
+        _cleanup_owned((fail, remove), {"failed_removed": failed, "other_removed": removed})
+    assert calls == ["failed", "removed"]
+    assert len(error.value.exceptions) == 1
+    evidence = json.loads(capsys.readouterr().out.strip().split("=", 1)[1])
+    assert evidence == {
+        "failed_removed": False,
+        "other_removed": True,
+        "cleanup_errors": ["OSError"],
+    }

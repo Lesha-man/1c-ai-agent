@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import json
 import shutil
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -58,6 +59,27 @@ _T1 = "2026-09-15T12:01:00+00:00"
 _T2 = "2026-09-15T12:02:00+00:00"
 _T3 = "2026-09-15T12:03:00+00:00"
 _T4 = "2026-09-15T12:04:00+00:00"
+
+
+def _cleanup_owned(actions: tuple[Callable[[], None], ...], paths: dict[str, Path]) -> None:
+    errors: list[Exception] = []
+    for action in actions:
+        try:
+            action()
+        except Exception as exc:  # noqa: BLE001
+            errors.append(exc)
+    print(
+        "INFOBASE_DELIVERY_CLEANUP="
+        + json.dumps(
+            {
+                **{name: not path.exists() for name, path in paths.items()},
+                "cleanup_errors": [type(error).__name__ for error in errors],
+            },
+            sort_keys=True,
+        )
+    )
+    if errors:
+        raise ExceptionGroup("owned delivery cleanup failed", errors)
 
 
 class _Gate:
@@ -329,22 +351,20 @@ async def test_verified_candidate_applies_back_to_same_selected_file_infobase(
         assert len(differences) == 1
         assert differences[0].startswith("changed:ConfigDumpInfo.xml:")
     finally:
+        actions: list[Callable[[], None]] = []
         if workspace is not None:
-            workspace.cleanup()
+            actions.append(workspace.cleanup)
         if verify_intake.settings.capture_root.exists():
-            verify_intake.cleanup()
+            actions.append(verify_intake.cleanup)
         if intake.settings.capture_root.exists():
-            intake.cleanup()
+            actions.append(intake.cleanup)
         if selected_path.exists():
-            shutil.rmtree(selected_path, ignore_errors=False)
-        print(
-            "INFOBASE_DELIVERY_CLEANUP="
-            + json.dumps(
-                {
-                    "selected_removed": not selected_path.exists(),
-                    "initial_capture_removed": not intake.settings.capture_root.exists(),
-                    "post_capture_removed": not verify_intake.settings.capture_root.exists(),
-                },
-                sort_keys=True,
-            )
+            actions.append(lambda: shutil.rmtree(selected_path, ignore_errors=False))
+        _cleanup_owned(
+            tuple(actions),
+            {
+                "selected_removed": selected_path,
+                "initial_capture_removed": intake.settings.capture_root,
+                "post_capture_removed": verify_intake.settings.capture_root,
+            },
         )
