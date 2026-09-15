@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import stat
 from types import SimpleNamespace
 from pathlib import Path
@@ -699,3 +700,28 @@ def test_content_identity_excludes_only_designer_dump_metadata(tmp_path: Path) -
     (right / "Ext" / "ConfigDumpInfo.xml").write_bytes(b"nested-content")
     (right / "Configuration.xml").write_bytes(b"changed-configuration")
     assert source_content_fingerprint(left) != source_content_fingerprint(right)
+
+
+def test_approval_publication_cannot_overwrite_a_concurrent_winner(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    context = _Context(tmp_path)
+    candidate = context.service().prepare_candidate()
+    approval = DeliveryApproval.for_candidate(
+        candidate, approval_id="approval-loser", approved_at=T6
+    )
+    winner = DeliveryApproval.for_candidate(
+        candidate, approval_id="approval-winner", approved_at=T6
+    )
+    original_link = os.link
+
+    def concurrent_winner(source: Path, destination: Path, *, follow_symlinks: bool) -> None:
+        destination.write_text(json.dumps(winner.to_dict()), encoding="utf-8")
+        original_link(source, destination, follow_symlinks=follow_symlinks)
+
+    monkeypatch.setattr(os, "link", concurrent_winner)
+    with pytest.raises(InfobaseDeliveryError, match="cannot persist"):
+        context.store.persist_approval(approval)
+
+    assert context.store.load_approval() == winner
+    assert list(context.store.root.glob(".*.tmp")) == []

@@ -601,7 +601,7 @@ class InfobaseDeliveryStore:
                 stream.write(data)
                 stream.flush()
                 os.fsync(stream.fileno())
-            os.replace(temp, path)
+            os.link(temp, path, follow_symlinks=False)
         except OSError as exc:
             raise InfobaseDeliveryError("cannot persist delivery state") from exc
         finally:
