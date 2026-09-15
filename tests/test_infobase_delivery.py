@@ -7,6 +7,7 @@ import stat
 import threading
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Self
 
 import pytest
 
@@ -32,6 +33,7 @@ from agent.state import (
 )
 from integrations import _infobase_delivery_service as delivery_service
 from integrations._infobase_delivery_content import source_content_fingerprint
+from integrations._infobase_delivery_state import fingerprint_json
 from integrations.effective_configuration import source_tree_fingerprint
 from integrations.infobase_delivery import (
     DeliveryApproval,
@@ -752,9 +754,7 @@ def test_delivery_rejects_inactive_scope_changes(
         if mixed:
             workspace.write_bytes(WorkspacePath("Configuration.xml"), b"selected edit")
         inactive_root = (
-            extension_root
-            if target is MutationTarget.BASE_CONFIGURATION
-            else workspace.root
+            extension_root if target is MutationTarget.BASE_CONFIGURATION else workspace.root
         )
         (inactive_root / "Configuration.xml").write_bytes(b"inactive edit")
         with pytest.raises(InfobaseDeliveryError, match="outside selected target"):
@@ -850,7 +850,7 @@ def test_phase_hashing_uses_bounded_reads(tmp_path: Path, monkeypatch: pytest.Mo
         def __init__(self, path: Path) -> None:
             self.stream = original_open(path, "rb")
 
-        def __enter__(self) -> GuardedReader:
+        def __enter__(self) -> Self:
             return self
 
         def __exit__(self, *args: object) -> None:
@@ -863,7 +863,7 @@ def test_phase_hashing_uses_bounded_reads(tmp_path: Path, monkeypatch: pytest.Mo
 
     monkeypatch.setattr(Path, "open", lambda path, *args, **kwargs: GuardedReader(path))
     fingerprint = delivery_service._phase_evidence_fingerprint("check", log, result, "ok")
-    assert fingerprint == delivery_service.fingerprint_json(
+    assert fingerprint == fingerprint_json(
         {
             "phase": "check",
             "status": "ok",
