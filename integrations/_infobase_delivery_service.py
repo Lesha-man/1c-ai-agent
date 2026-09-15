@@ -531,7 +531,7 @@ class InfobaseDeliveryService:
                 post=post,
                 phase_evidence=evidence,
                 post_acceptance=verification.evidence_fingerprint,
-                reason=verification.summary or "required post-apply acceptance failed",
+                reason="required post-apply acceptance failed",
                 recovery="Review destination behavior and retained evidence; do not replay blindly.",
             )
         return verification.evidence_fingerprint

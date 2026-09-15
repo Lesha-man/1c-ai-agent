@@ -22,6 +22,7 @@ _CANDIDATE_FILE = "candidate.json"
 _APPROVAL_FILE = "approval.json"
 _REPORTS_DIR = "reports"
 _SHA256 = re.compile(r"[0-9a-f]{64}")
+_REPARSE_POINT = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
 _SAFE_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,255}")
 
 
@@ -573,7 +574,7 @@ class InfobaseDeliveryStore:
     def _read_json(path: Path) -> object:
         try:
             info = path.lstat()
-            if not stat.S_ISREG(info.st_mode) or stat.S_ISLNK(info.st_mode):
+            if not stat.S_ISREG(info.st_mode) or _link_like(info):
                 raise InfobaseDeliveryError("delivery state file is unsafe")
             return json.loads(path.read_text(encoding="utf-8"))
         except InfobaseDeliveryError:
@@ -627,7 +628,13 @@ def real_directory(path: Path) -> bool:
         info = path.lstat()
     except OSError:
         return False
-    return stat.S_ISDIR(info.st_mode) and not stat.S_ISLNK(info.st_mode)
+    return stat.S_ISDIR(info.st_mode) and not _link_like(info)
+
+
+def _link_like(info: os.stat_result) -> bool:
+    return stat.S_ISLNK(info.st_mode) or bool(
+        getattr(info, "st_file_attributes", 0) & _REPARSE_POINT
+    )
 
 
 def object_dict(value: object, label: str) -> dict[str, object]:

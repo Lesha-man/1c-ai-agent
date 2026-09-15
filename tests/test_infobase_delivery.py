@@ -622,3 +622,32 @@ async def test_workspace_change_during_recapture_cannot_change_applied_source(
     assert (staged / "Configuration.xml").read_bytes() == b"after\n"
     assert all(request.cwd == staged for request in context.runner.requests)
     assert context.workspace.read_bytes(WorkspacePath("Configuration.xml")) == b"unapproved\n"
+
+
+@pytest.mark.asyncio
+async def test_post_acceptance_failure_cannot_echo_connection_secrets(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    context = _Context(tmp_path)
+    service = context.service()
+    candidate = _approve(service)
+    context.recapturer.values = [
+        context.capture.capture_fingerprint,
+        candidate.expected_post_capture_fingerprint,
+    ]
+
+    async def secret_failure(
+        candidate: DeliveryCandidate,
+        selected: SelectedInfobase,
+        credentials: InfobaseCredentials,
+        controls: OperationControls,
+    ) -> PostApplyVerification:
+        return PostApplyVerification(False, "e" * 64, _SECRET + " srv-1")
+
+    monkeypatch.setattr(context.post_verifier, "verify", secret_failure)
+    report = await service.apply()
+
+    assert report.outcome is DeliveryOutcome.PARTIAL
+    serialized = json.dumps(report.to_dict())
+    assert _SECRET not in serialized
+    assert "srv-1" not in serialized
