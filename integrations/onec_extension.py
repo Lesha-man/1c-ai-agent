@@ -2,16 +2,20 @@ from __future__ import annotations
 
 import hashlib
 import os
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from time import perf_counter
+from typing import cast
 from uuid import uuid4
 
+from tools.metadata import metadata_root_source_path
 from tools.onec import (
     DEFAULT_CONTROLS,
     Capability,
     CapabilityManifest,
     CapabilityName,
+    ConfigurationTarget,
     Diagnostic,
     EvidenceKind,
     EvidenceRef,
@@ -23,7 +27,9 @@ from tools.onec import (
     OperationResult,
     OperationScope,
     OperationStatus,
+    ResourceRef,
     Retryability,
+    ScopeKind,
     SourcePath,
 )
 
@@ -83,6 +89,17 @@ class OneCExtensionAdapter:
         return CapabilityManifest(
             (
                 Capability(
+                    CapabilityName.DUMP_OBJECTS,
+                    True,
+                    MutationEffect.WORKSPACE,
+                    True,
+                    True,
+                    True,
+                    limitations=(
+                        "authoritative targeted Designer re-dump of the selected extension",
+                    ),
+                ),
+                Capability(
                     CapabilityName.LOAD_CHANGES,
                     True,
                     MutationEffect.INFOBASE,
@@ -114,6 +131,293 @@ class OneCExtensionAdapter:
                     ),
                 ),
             )
+        )
+
+    async def dump_objects(
+        self,
+        targets: Sequence[ConfigurationTarget],
+        scope: OperationScope,
+        controls: OperationControls = DEFAULT_CONTROLS,
+    ) -> OperationResult[tuple[SourcePath, ...]]:
+        """Authoritatively re-dump exact metadata roots from the selected TEST extension."""
+
+        started_at = perf_counter()
+        if not self.settings.disposable_test_infobase:
+            return cast(
+                OperationResult[tuple[SourcePath, ...]],
+                _failure(
+                    CapabilityName.DUMP_OBJECTS,
+                    scope,
+                    OperationStatus.FAILED,
+                    FailureKind.INVALID_INPUT,
+                    Retryability.NEVER,
+                    MutationState.NOT_MUTATED,
+                    "extension dump is restricted to disposable TEST infobases",
+                    0.0,
+                ),
+            )
+        requested = tuple(targets)
+        if not requested or any(target.child_path for target in requested):
+            return cast(
+                OperationResult[tuple[SourcePath, ...]],
+                _failure(
+                    CapabilityName.DUMP_OBJECTS,
+                    scope,
+                    OperationStatus.FAILED,
+                    FailureKind.INVALID_INPUT,
+                    Retryability.NEVER,
+                    MutationState.NOT_MUTATED,
+                    "extension dump requires one or more top-level metadata targets",
+                    0.0,
+                ),
+            )
+        target_resources = tuple(ResourceRef.from_target(target) for target in requested)
+        if scope.kind is not ScopeKind.PARTIAL or scope.resources != target_resources:
+            return cast(
+                OperationResult[tuple[SourcePath, ...]],
+                _failure(
+                    CapabilityName.DUMP_OBJECTS,
+                    scope,
+                    OperationStatus.FAILED,
+                    FailureKind.INVALID_INPUT,
+                    Retryability.NEVER,
+                    MutationState.NOT_MUTATED,
+                    "extension dump scope must match the exact requested metadata targets",
+                    0.0,
+                ),
+            )
+        references = tuple(target.reference for target in requested)
+        if len(set(references)) != len(references):
+            return cast(
+                OperationResult[tuple[SourcePath, ...]],
+                _failure(
+                    CapabilityName.DUMP_OBJECTS,
+                    scope,
+                    OperationStatus.FAILED,
+                    FailureKind.INVALID_INPUT,
+                    Retryability.NEVER,
+                    MutationState.NOT_MUTATED,
+                    "extension dump targets must be unique",
+                    0.0,
+                ),
+            )
+        if controls.cancellation is not None and controls.cancellation.is_cancelled:
+            return cast(
+                OperationResult[tuple[SourcePath, ...]],
+                _failure(
+                    CapabilityName.DUMP_OBJECTS,
+                    scope,
+                    OperationStatus.CANCELLED,
+                    FailureKind.CANCELLED,
+                    Retryability.NEVER,
+                    MutationState.NOT_MUTATED,
+                    "extension dump cancelled before process start",
+                    started_at,
+                ),
+            )
+        infobase = self.settings.infobase_path / "1Cv8.1CD"
+        if not infobase.is_file():
+            return cast(
+                OperationResult[tuple[SourcePath, ...]],
+                _failure(
+                    CapabilityName.DUMP_OBJECTS,
+                    scope,
+                    OperationStatus.FAILED,
+                    FailureKind.INVALID_INPUT,
+                    Retryability.NEVER,
+                    MutationState.NOT_MUTATED,
+                    "extension dump requires an existing disposable file infobase",
+                    started_at,
+                ),
+            )
+        run_dir = self.settings.evidence_root / f"dump_objects-{uuid4().hex}"
+        try:
+            run_dir.mkdir(parents=True)
+            list_path = run_dir / "dump-objects.txt"
+            list_path.write_bytes(("\ufeff" + "\r\n".join(references) + "\r\n").encode("utf-8"))
+        except OSError as exc:
+            return cast(
+                OperationResult[tuple[SourcePath, ...]],
+                _failure(
+                    CapabilityName.DUMP_OBJECTS,
+                    scope,
+                    OperationStatus.FAILED,
+                    FailureKind.TOOL_STARTUP,
+                    Retryability.SAFE,
+                    MutationState.NOT_MUTATED,
+                    f"cannot prepare extension dump evidence: {exc}",
+                    started_at,
+                ),
+            )
+        log_path = run_dir / "onec.log"
+        result_path = run_dir / "onec.result"
+        source_paths = tuple(
+            SourcePath(metadata_root_source_path(target).value) for target in requested
+        )
+        try:
+            outcome = await self._runner.run(
+                ProcessRequest(
+                    self.settings.executable,
+                    (
+                        "DESIGNER",
+                        "/F",
+                        str(self.settings.infobase_path),
+                        "/DumpConfigToFiles",
+                        str(self.settings.source_root),
+                        "-Extension",
+                        self.settings.extension_name,
+                        "-listFile",
+                        str(list_path),
+                        "-Format",
+                        "Hierarchical",
+                        "/Out",
+                        str(log_path),
+                        "/DumpResult",
+                        str(result_path),
+                        "/DisableStartupDialogs",
+                    ),
+                    cwd=self.settings.source_root,
+                ),
+                controls,
+            )
+        except ProcessStartupError as exc:
+            return cast(
+                OperationResult[tuple[SourcePath, ...]],
+                _failure(
+                    CapabilityName.DUMP_OBJECTS,
+                    scope,
+                    OperationStatus.FAILED,
+                    FailureKind.PLATFORM_STARTUP,
+                    Retryability.SAFE,
+                    MutationState.NOT_MUTATED,
+                    f"1C extension dump process could not start: {exc}",
+                    started_at,
+                ),
+            )
+
+        evidence = _evidence(run_dir, log_path, result_path)
+        if outcome.cancelled:
+            if outcome.started:
+                return cast(
+                    OperationResult[tuple[SourcePath, ...]],
+                    _unknown(
+                        CapabilityName.DUMP_OBJECTS,
+                        scope,
+                        "extension dump cancelled after process start",
+                        started_at,
+                        evidence,
+                    ),
+                )
+            return cast(
+                OperationResult[tuple[SourcePath, ...]],
+                _failure(
+                    CapabilityName.DUMP_OBJECTS,
+                    scope,
+                    OperationStatus.CANCELLED,
+                    FailureKind.CANCELLED,
+                    Retryability.NEVER,
+                    MutationState.NOT_MUTATED,
+                    "extension dump cancelled",
+                    started_at,
+                    evidence=evidence,
+                ),
+            )
+        if outcome.timed_out or not outcome.termination_confirmed:
+            if outcome.started:
+                return cast(
+                    OperationResult[tuple[SourcePath, ...]],
+                    _unknown(
+                        CapabilityName.DUMP_OBJECTS,
+                        scope,
+                        "extension dump timed out after process start",
+                        started_at,
+                        evidence,
+                    ),
+                )
+            return cast(
+                OperationResult[tuple[SourcePath, ...]],
+                _failure(
+                    CapabilityName.DUMP_OBJECTS,
+                    scope,
+                    OperationStatus.FAILED,
+                    FailureKind.TIMEOUT,
+                    Retryability.SAFE,
+                    MutationState.NOT_MUTATED,
+                    "extension dump timed out before process start",
+                    started_at,
+                    evidence=evidence,
+                ),
+            )
+
+        native = _native_result(result_path)
+        if outcome.exit_code == 0 and native == 0:
+            dumped_evidence: list[EvidenceRef] = []
+            for source_path in source_paths:
+                candidate = self.settings.source_root.joinpath(*Path(source_path.value).parts)
+                try:
+                    raw = candidate.read_bytes()
+                except OSError:
+                    return cast(
+                        OperationResult[tuple[SourcePath, ...]],
+                        _unknown(
+                            CapabilityName.DUMP_OBJECTS,
+                            scope,
+                            "extension Designer reported success but an exact dumped source is unavailable",
+                            started_at,
+                            evidence,
+                        ),
+                    )
+                dumped_evidence.append(
+                    EvidenceRef(
+                        f"onec-extension:{run_dir.name}:source:{source_path.value}",
+                        EvidenceKind.SOURCE_DUMP,
+                        str(candidate),
+                        hashlib.sha256(raw).hexdigest(),
+                        "application/xml",
+                    )
+                )
+            return OperationResult(
+                CapabilityName.DUMP_OBJECTS,
+                OperationStatus.SUCCEEDED,
+                max(0.0, perf_counter() - started_at),
+                scope,
+                value=source_paths,
+                affected_resources=tuple(
+                    ResourceRef.from_source_path(path) for path in source_paths
+                ),
+                evidence=(*evidence, *dumped_evidence),
+                diagnostics=(
+                    Diagnostic.bounded(
+                        "onec.extension.target",
+                        f"extension={self.settings.extension_name}; targets={','.join(references)}",
+                    ),
+                ),
+            )
+
+        if outcome.started:
+            return cast(
+                OperationResult[tuple[SourcePath, ...]],
+                _unknown(
+                    CapabilityName.DUMP_OBJECTS,
+                    scope,
+                    "extension Designer dump did not produce an unambiguous successful result",
+                    started_at,
+                    evidence,
+                ),
+            )
+        return cast(
+            OperationResult[tuple[SourcePath, ...]],
+            _failure(
+                CapabilityName.DUMP_OBJECTS,
+                scope,
+                OperationStatus.FAILED,
+                FailureKind.DUMP,
+                Retryability.SAFE,
+                MutationState.NOT_MUTATED,
+                "Designer extension dump failed before source mutation",
+                started_at,
+                evidence=evidence,
+            ),
         )
 
     async def load_changes(

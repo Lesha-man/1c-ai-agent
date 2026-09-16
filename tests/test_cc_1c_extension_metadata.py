@@ -33,9 +33,7 @@ def _metadata_xml(
     if adopted:
         ownership += "<ObjectBelonging>Adopted</ObjectBelonging>"
     if extended_uuid is not None:
-        ownership += (
-            f"<ExtendedConfigurationObject>{extended_uuid}</ExtendedConfigurationObject>"
-        )
+        ownership += f"<ExtendedConfigurationObject>{extended_uuid}</ExtendedConfigurationObject>"
     return f"""<?xml version="1.0" encoding="UTF-8"?>
 <MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses">
   <Catalog uuid="{uuid}">
@@ -136,10 +134,7 @@ async def test_existing_adopted_representation_is_noop(tmp_path: Path) -> None:
     assert result.succeeded
     assert result.receipt is not None
     assert result.receipt.created is False
-    assert (
-        result.receipt.extension_tree_before_sha256
-        == result.receipt.extension_tree_after_sha256
-    )
+    assert result.receipt.extension_tree_before_sha256 == result.receipt.extension_tree_after_sha256
     assert result.receipt.provenance.skill_id == "cfe-borrow"
     assert runner.calls == []
 
@@ -167,10 +162,7 @@ async def test_missing_representation_uses_only_pinned_cfe_borrow_and_attests_ou
     assert result.receipt.created is True
     assert result.receipt.binding.base_object_uuid == _BASE_UUID
     assert result.receipt.binding.extension_object_uuid == _EXTENSION_UUID
-    assert (
-        result.receipt.extension_tree_before_sha256
-        != result.receipt.extension_tree_after_sha256
-    )
+    assert result.receipt.extension_tree_before_sha256 != result.receipt.extension_tree_after_sha256
     assert len(runner.calls) == 1
     arguments = runner.calls[0].arguments
     assert arguments[arguments.index("-Object") + 1] == "Catalog.GoldenItem"
@@ -202,10 +194,7 @@ async def test_success_without_valid_adopted_output_fails_closed(tmp_path: Path)
 
     assert result.status is OperationStatus.FAILED
     assert result.failure is not None
-    assert (
-        result.failure.kind
-        is ExtensionMetadataMaterializationFailureKind.SOURCE_VALIDATION
-    )
+    assert result.failure.kind is ExtensionMetadataMaterializationFailureKind.SOURCE_VALIDATION
     assert result.failure.retryability is Retryability.AFTER_RECONCILIATION
     assert result.failure.mutation_state is MutationState.MUTATED
 
@@ -234,10 +223,7 @@ async def test_unconfirmed_borrow_termination_is_unknown_state(tmp_path: Path) -
 
     assert result.status is OperationStatus.UNKNOWN
     assert result.failure is not None
-    assert (
-        result.failure.kind
-        is ExtensionMetadataMaterializationFailureKind.UNKNOWN_STATE
-    )
+    assert result.failure.kind is ExtensionMetadataMaterializationFailureKind.UNKNOWN_STATE
     assert result.failure.mutation_state is MutationState.UNKNOWN
     assert result.failure.retryability is Retryability.AFTER_RECONCILIATION
 
@@ -290,10 +276,7 @@ async def test_unexpected_base_mutation_is_never_accepted(tmp_path: Path) -> Non
 
     assert result.status is OperationStatus.FAILED
     assert result.failure is not None
-    assert (
-        result.failure.kind
-        is ExtensionMetadataMaterializationFailureKind.SOURCE_VALIDATION
-    )
+    assert result.failure.kind is ExtensionMetadataMaterializationFailureKind.SOURCE_VALIDATION
     assert "logical base" in result.failure.message
     assert result.failure.retryability is Retryability.AFTER_RECONCILIATION
     assert result.failure.mutation_state is MutationState.MUTATED
@@ -321,10 +304,7 @@ async def test_base_only_mutation_is_reported_as_mutated(tmp_path: Path) -> None
 
     assert result.status is OperationStatus.FAILED
     assert result.failure is not None
-    assert (
-        result.failure.kind
-        is ExtensionMetadataMaterializationFailureKind.SOURCE_VALIDATION
-    )
+    assert result.failure.kind is ExtensionMetadataMaterializationFailureKind.SOURCE_VALIDATION
     assert result.failure.mutation_state is MutationState.MUTATED
     assert result.failure.retryability is Retryability.AFTER_RECONCILIATION
 
@@ -350,10 +330,7 @@ async def test_malformed_existing_representation_does_not_get_overwritten(
 
     assert result.status is OperationStatus.FAILED
     assert result.failure is not None
-    assert (
-        result.failure.kind
-        is ExtensionMetadataMaterializationFailureKind.SOURCE_VALIDATION
-    )
+    assert result.failure.kind is ExtensionMetadataMaterializationFailureKind.SOURCE_VALIDATION
     assert target.read_bytes() == before
     assert runner.calls == []
 
@@ -366,24 +343,14 @@ async def test_tampered_borrow_script_is_rejected_before_execution(
     skills = _skills_root(tmp_path)
     runner = ScriptedRunner(ProcessOutcome(True, 0, 0.01), _materialize_from_request)
     materializer = PinnedExtensionMetadataMaterializer(base, extension, skills, runner)
-    script = (
-        skills
-        / ".claude"
-        / "skills"
-        / "cfe-borrow"
-        / "scripts"
-        / "cfe-borrow.ps1"
-    )
+    script = skills / ".claude" / "skills" / "cfe-borrow" / "scripts" / "cfe-borrow.ps1"
     script.write_text("# changed after attestation\n", encoding="utf-8")
 
     result = await materializer.ensure_adopted(_TARGET)
 
     assert result.status is OperationStatus.FAILED
     assert result.failure is not None
-    assert (
-        result.failure.kind
-        is ExtensionMetadataMaterializationFailureKind.SOURCE_VALIDATION
-    )
+    assert result.failure.kind is ExtensionMetadataMaterializationFailureKind.SOURCE_VALIDATION
     assert runner.calls == []
 
 

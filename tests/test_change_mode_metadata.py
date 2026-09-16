@@ -7,6 +7,7 @@ import pytest
 
 from agent.authoring import InitialAuthoringDecision, InitialAuthoringResult
 from agent.change_policy import ChangeMode, MutationTarget
+from agent.planner import Plan
 from agent.state import TaskState
 from integrations.change_mode import (
     ChangeModeError,
@@ -33,7 +34,7 @@ class _Author:
     async def author(
         self,
         state: TaskState,
-        plan,
+        plan: Plan,
         *,
         controls: ModelControls = DEFAULT_MODEL_CONTROLS,
     ) -> InitialAuthoringResult:

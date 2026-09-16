@@ -13,11 +13,11 @@ from agent.planner import MetadataPlanRequest, Plan
 from agent.state import TaskState, TaskStatus
 from tests.executor_test_support import NOW
 from tests.test_metadata_executor import (
-    FakePlatformTools,
-    MetadataWorkspace,
     PROVENANCE,
     SOURCE_WS,
     TARGET,
+    FakePlatformTools,
+    MetadataWorkspace,
     _state_and_plan,
 )
 from tools.metadata import (

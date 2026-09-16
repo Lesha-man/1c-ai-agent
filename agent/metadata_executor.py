@@ -859,7 +859,9 @@ def _request_operation(request: MetadataMutationRequest) -> MetadataOperationNam
 
 
 def _request_tabular_section(request: MetadataMutationRequest) -> str | None:
-    return request.tabular_section if isinstance(request, AddTabularSectionAttributeRequest) else None
+    return (
+        request.tabular_section if isinstance(request, AddTabularSectionAttributeRequest) else None
+    )
 
 
 async def _execute_metadata_edit(

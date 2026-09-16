@@ -192,7 +192,10 @@ def assert_materialized_target_binding(
         raise ExtensionMetadataPolicyError(
             "logical base metadata changed after extension target selection"
         )
-    if _canonical_uuid(base_object_uuid, "materialized base object UUID") != target_binding.base_object_uuid:
+    if (
+        _canonical_uuid(base_object_uuid, "materialized base object UUID")
+        != target_binding.base_object_uuid
+    ):
         raise ExtensionMetadataPolicyError(
             "materialized adopted object maps to a different logical base UUID"
         )

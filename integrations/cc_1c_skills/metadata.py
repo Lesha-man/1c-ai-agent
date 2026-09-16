@@ -156,7 +156,9 @@ class PinnedMetadataEditor:
         operation, upstream_operation, upstream_value, tabular_section = _request_spec(request)
         invalid = _request_scope_error(request)
         if invalid is not None:
-            return _failure(request, operation, started_at, MetadataFailureKind.INVALID_REQUEST, invalid)
+            return _failure(
+                request, operation, started_at, MetadataFailureKind.INVALID_REQUEST, invalid
+            )
         if controls.cancellation is not None and controls.cancellation.is_cancelled:
             return _failure(
                 request,
@@ -524,7 +526,10 @@ def _inspect_source(
         return MetadataFailureKind.SOURCE_VALIDATION, identity_error
     root = _parse_xml(source)
     if root is None:
-        return MetadataFailureKind.SOURCE_VALIDATION, "metadata source contains unsafe XML declarations"
+        return (
+            MetadataFailureKind.SOURCE_VALIDATION,
+            "metadata source contains unsafe XML declarations",
+        )
     object_element = _find_object(root, request.target.object_type)
     assert object_element is not None
     parent = _attribute_parent(object_element, request)

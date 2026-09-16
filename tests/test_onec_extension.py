@@ -7,6 +7,8 @@ import pytest
 from integrations.onec_cli.process import ProcessOutcome, ProcessRequest
 from integrations.onec_extension import OneCExtensionAdapter, OneCExtensionSettings
 from tools.onec import (
+    ConfigurationTarget,
+    EvidenceKind,
     MutationState,
     OperationControls,
     OperationScope,
@@ -104,3 +106,43 @@ async def test_extension_mutation_refuses_non_disposable_infobase(tmp_path: Path
     )
     assert result.status is OperationStatus.FAILED
     assert not runner.requests
+
+
+@pytest.mark.asyncio
+async def test_extension_dump_uses_exact_targeted_designer_arguments(tmp_path: Path) -> None:
+    runner = _Runner(ProcessOutcome(True, 0, 0.1))
+    adapter = _adapter(tmp_path, runner)
+    target = ConfigurationTarget("Catalog", "GoldenItem")
+    source = adapter.settings.source_root / "Catalogs" / "GoldenItem.xml"
+    source.parent.mkdir()
+    source.write_text("<Catalog />", encoding="utf-8")
+    scope = OperationScope.partial((ResourceRef.from_target(target),))
+
+    result = await adapter.dump_objects((target,), scope)
+
+    assert result.status is OperationStatus.SUCCEEDED
+    assert result.value == (SourcePath("Catalogs/GoldenItem.xml"),)
+    arguments = runner.requests[0].arguments
+    assert "/DumpConfigToFiles" in arguments
+    assert arguments[arguments.index("/DumpConfigToFiles") + 1] == str(adapter.settings.source_root)
+    assert arguments[arguments.index("-Extension") + 1] == "TaskExtension"
+    list_path = Path(arguments[arguments.index("-listFile") + 1])
+    assert list_path.read_text(encoding="utf-8-sig").splitlines() == ["Catalog.GoldenItem"]
+    assert any(item.kind is EvidenceKind.SOURCE_DUMP for item in result.evidence)
+
+
+@pytest.mark.asyncio
+async def test_extension_dump_timeout_after_start_requires_reconciliation(tmp_path: Path) -> None:
+    runner = _Runner(ProcessOutcome(True, None, 1.0, timed_out=True))
+    adapter = _adapter(tmp_path, runner)
+    target = ConfigurationTarget("Catalog", "GoldenItem")
+    source = adapter.settings.source_root / "Catalogs" / "GoldenItem.xml"
+    source.parent.mkdir()
+    source.write_text("<Catalog />", encoding="utf-8")
+    scope = OperationScope.partial((ResourceRef.from_target(target),))
+
+    result = await adapter.dump_objects((target,), scope)
+
+    assert result.status is OperationStatus.UNKNOWN
+    assert result.failure is not None
+    assert result.failure.mutation_state is MutationState.UNKNOWN
