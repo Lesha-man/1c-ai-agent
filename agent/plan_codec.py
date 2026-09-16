@@ -7,6 +7,7 @@ from tools.metadata import (
     AddTabularSectionAttributeRequest,
     MetadataAttributeDefinition,
     MetadataAttributeType,
+    MetadataMutationRequest,
     MetadataOperationName,
     MetadataScalarKind,
 )
@@ -379,6 +380,7 @@ def _metadata_request(value: object) -> MetadataPlanRequest:
     )
     definition = MetadataAttributeDefinition(_string(attribute_data, "name"), value_type)
     operation = MetadataOperationName(_string(item, "operation"))
+    request: MetadataMutationRequest
     if operation is MetadataOperationName.ADD_ATTRIBUTE:
         if "tabular_section" in item:
             raise PlanCodecError("add_attribute metadata request cannot contain tabular_section")

@@ -121,7 +121,9 @@ def test_preexisting_extension_collision_blocks_without_direct_fallback(tmp_path
     manifest = ExistingExtensionInput(
         "CustomerExt",
         existing,
-        source_fingerprint(existing),
+        "test-customer-extension",
+        "revision-1",
+        source_fingerprint=source_tree_fingerprint(existing),
     )
 
     result = assess_extension_metadata_target(

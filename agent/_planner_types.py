@@ -205,7 +205,7 @@ class MetadataPlanRequest:
     def __post_init__(self) -> None:
         if not isinstance(self.operation, MetadataOperationName):
             raise PlannerValidationError("metadata plan operation must be repository-owned")
-        expected_type: type[AddAttributeRequest] | type[AddTabularSectionAttributeRequest]
+        expected_type: type[AddAttributeRequest | AddTabularSectionAttributeRequest]
         if self.operation is MetadataOperationName.ADD_ATTRIBUTE:
             expected_type = AddAttributeRequest
         elif self.operation is MetadataOperationName.ADD_TABULAR_SECTION_ATTRIBUTE:

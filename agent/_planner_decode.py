@@ -165,16 +165,17 @@ def _decode_metadata_request(value: dict[str, Any]) -> MetadataPlanRequest:
             raise PlannerValidationError(
                 "add_attribute metadata request must not specify tabular_section"
             )
-        request = AddAttributeRequest(target, definition)
-    elif operation is MetadataOperationName.ADD_TABULAR_SECTION_ATTRIBUTE:
+        return MetadataPlanRequest(operation, AddAttributeRequest(target, definition))
+    if operation is MetadataOperationName.ADD_TABULAR_SECTION_ATTRIBUTE:
         if not isinstance(tabular_section, str) or not tabular_section.strip():
             raise PlannerValidationError(
                 "add_tabular_section_attribute metadata request requires tabular_section"
             )
-        request = AddTabularSectionAttributeRequest(target, tabular_section, definition)
-    else:
-        raise PlannerValidationError(f"unsupported metadata operation: {operation.value}")
-    return MetadataPlanRequest(operation, request)
+        return MetadataPlanRequest(
+            operation,
+            AddTabularSectionAttributeRequest(target, tabular_section, definition),
+        )
+    raise PlannerValidationError(f"unsupported metadata operation: {operation.value}")
 
 
 def _validate_metadata_capabilities(

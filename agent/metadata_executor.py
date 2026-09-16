@@ -4,9 +4,11 @@ import hashlib
 
 from tools.metadata import (
     AddAttributeRequest,
+    AddTabularSectionAttributeRequest,
     MetadataAttestationResult,
     MetadataEditResult,
     MetadataFailureKind,
+    MetadataMutationRequest,
     MetadataOperationName,
     MetadataTools,
     metadata_root_source_path,
@@ -92,12 +94,13 @@ class MetadataExecutor:
         self,
         state: TaskState,
         plan: Plan,
-        request: AddAttributeRequest,
+        request: MetadataMutationRequest,
         *,
         attempt_id: str,
         now: str,
         controls: OperationControls = DEFAULT_CONTROLS,
     ) -> ExecutionResult:
+        operation = _request_operation(request)
         preflight_error = _validate_preflight(
             state,
             plan,
@@ -216,15 +219,17 @@ class MetadataExecutor:
             now=now,
         )
 
-        metadata_result = await self._metadata_tools.add_attribute(request, controls)
+        metadata_result = await _execute_metadata_edit(self._metadata_tools, request, controls)
+        metadata_operation_id = f"{attempt_id}:2:{operation.value}"
         working, metadata_evidence = _record_metadata_operation(
             working,
             attempt_id=attempt_id,
-            operation_id=f"{attempt_id}:2:{MetadataOperationName.ADD_ATTRIBUTE.value}",
+            operation_id=metadata_operation_id,
             result=metadata_result,
             now=now,
         )
-        if not metadata_result.succeeded:
+        edit_safety = _metadata_edit_safety(metadata_result, request)
+        if not metadata_result.succeeded or edit_safety is not None:
             unknown = metadata_result.status is OperationStatus.UNKNOWN or (
                 metadata_result.failure is not None
                 and metadata_result.failure.mutation_state is ToolMutationState.UNKNOWN
@@ -235,34 +240,19 @@ class MetadataExecutor:
                 working,
                 attempt_id=attempt_id,
                 now=now,
-                reason=_metadata_failure_reason(metadata_result),
+                reason=edit_safety or _metadata_failure_reason(metadata_result),
                 task_baseline=task_baseline,
                 attempt_snapshot=attempt_snapshot,
                 mutations=(),
                 rollback=not unknown,
                 unknown=unknown,
                 cancelled=cancelled,
-                blocked=unknown,
+                blocked=unknown or edit_safety is not None,
                 blocker_evidence=metadata_evidence,
             )
 
         receipt = metadata_result.receipt
         assert receipt is not None
-        expected_root = metadata_root_source_path(request.target)
-        if receipt.source_path != expected_root:
-            return await finish_failure(
-                self._workspace,
-                working,
-                attempt_id=attempt_id,
-                now=now,
-                reason="metadata editor receipt does not reference the exact requested root source",
-                task_baseline=task_baseline,
-                attempt_snapshot=attempt_snapshot,
-                mutations=(),
-                rollback=True,
-                blocked=True,
-                blocker_evidence=metadata_evidence,
-            )
         try:
             current = await workspace_read_bytes(self._workspace, receipt.source_path)
             diff = await workspace_diff(
@@ -332,7 +322,7 @@ class MetadataExecutor:
         working = record_source_mutation_evidence(
             working,
             attempt_id=attempt_id,
-            operation_id=f"{attempt_id}:2:{MetadataOperationName.ADD_ATTRIBUTE.value}",
+            operation_id=metadata_operation_id,
             mutation=mutation,
             diff=diff,
             authorized_paths=(mutation.path,),
@@ -560,11 +550,12 @@ class MetadataExecutor:
                 blocker_evidence=verify_dump_evidence,
             )
 
-        attestation = await self._metadata_tools.attest_attribute(request, controls)
+        attestation = await _attest_metadata(self._metadata_tools, request, controls)
+        attestation_operation_id = f"{attempt_id}:7:{_attestation_operation_name(operation)}"
         working, attestation_evidence = _record_metadata_attestation(
             working,
             attempt_id=attempt_id,
-            operation_id=f"{attempt_id}:7:attest_attribute",
+            operation_id=attestation_operation_id,
             result=attestation,
             now=now,
         )
@@ -731,7 +722,7 @@ class MetadataExecutor:
             attempt_id,
             (
                 "typed metadata edit passed structural validation, partial load, Designer check, "
-                "database update, fresh targeted re-dump and semantic attribute attestation"
+                "database update, fresh targeted re-dump and semantic metadata attestation"
             ),
             task_baseline,
             attempt_snapshot,
@@ -745,7 +736,7 @@ async def _target_dump_error(
     workspace: Workspace,
     before: WorkspaceSnapshot,
     returned_paths: tuple[SourcePath, ...],
-    request: AddAttributeRequest,
+    request: MetadataMutationRequest,
 ) -> str | None:
     expected_root = metadata_root_source_path(request.target)
     if SourcePath(expected_root.value) not in returned_paths:
@@ -788,7 +779,7 @@ def _is_target_metadata_path(value: str, expected_root: WorkspacePath) -> bool:
 def _validate_preflight(
     state: TaskState,
     plan: Plan,
-    request: AddAttributeRequest,
+    request: MetadataMutationRequest,
     metadata_tools: MetadataTools,
     tools: OneCTools,
 ) -> str | None:
@@ -802,7 +793,12 @@ def _validate_preflight(
         return "metadata executor requires a metadata plan"
     if plan.expected_mutation is not ExpectedMutationClass.CONFIGURATION_CHANGE:
         return "metadata executor requires configuration-change mutation intent"
-    if len(plan.metadata_requests) != 1 or plan.metadata_requests[0].request != request:
+    operation = _request_operation(request)
+    if (
+        len(plan.metadata_requests) != 1
+        or plan.metadata_requests[0].request != request
+        or plan.metadata_requests[0].operation is not operation
+    ):
         return "metadata executor requires the exact digest-bound typed metadata request"
 
     manifest = tools.capabilities()
@@ -842,9 +838,9 @@ def _validate_preflight(
         or VerificationKind.DATABASE not in required_kinds
     ):
         return "metadata plan requires authoritative Designer and database acceptance criteria"
-    metadata_capability = metadata_tools.capabilities().get(MetadataOperationName.ADD_ATTRIBUTE)
+    metadata_capability = metadata_tools.capabilities().get(operation)
     if metadata_capability is None or not metadata_capability.available:
-        return "typed add-attribute metadata capability is unavailable"
+        return f"typed {operation.value} metadata capability is unavailable"
     if request.target.object_type not in metadata_capability.supported_object_types:
         return f"metadata object type is unsupported: {request.target.object_type}"
     if request.attribute.value_type.kind not in metadata_capability.supported_scalar_types:
@@ -852,6 +848,72 @@ def _validate_preflight(
     if metadata_capability.provenance is None:
         return "typed metadata capability is missing its tool attestation"
     return None
+
+
+def _request_operation(request: MetadataMutationRequest) -> MetadataOperationName:
+    if isinstance(request, AddAttributeRequest):
+        return MetadataOperationName.ADD_ATTRIBUTE
+    if isinstance(request, AddTabularSectionAttributeRequest):
+        return MetadataOperationName.ADD_TABULAR_SECTION_ATTRIBUTE
+    raise TypeError(f"unsupported repository metadata request: {type(request).__name__}")
+
+
+def _request_tabular_section(request: MetadataMutationRequest) -> str | None:
+    return request.tabular_section if isinstance(request, AddTabularSectionAttributeRequest) else None
+
+
+async def _execute_metadata_edit(
+    metadata_tools: MetadataTools,
+    request: MetadataMutationRequest,
+    controls: OperationControls,
+) -> MetadataEditResult:
+    if isinstance(request, AddAttributeRequest):
+        return await metadata_tools.add_attribute(request, controls)
+    if isinstance(request, AddTabularSectionAttributeRequest):
+        return await metadata_tools.add_tabular_section_attribute(request, controls)
+    raise TypeError(f"unsupported repository metadata request: {type(request).__name__}")
+
+
+async def _attest_metadata(
+    metadata_tools: MetadataTools,
+    request: MetadataMutationRequest,
+    controls: OperationControls,
+) -> MetadataAttestationResult:
+    if isinstance(request, AddAttributeRequest):
+        return await metadata_tools.attest_attribute(request, controls)
+    if isinstance(request, AddTabularSectionAttributeRequest):
+        return await metadata_tools.attest_tabular_section_attribute(request, controls)
+    raise TypeError(f"unsupported repository metadata request: {type(request).__name__}")
+
+
+def _metadata_edit_safety(
+    result: MetadataEditResult,
+    request: MetadataMutationRequest,
+) -> str | None:
+    operation = _request_operation(request)
+    if result.operation is not operation or result.request != request:
+        return "metadata editor returned a mismatched semantic request"
+    if not result.succeeded:
+        return None
+    receipt = result.receipt
+    assert receipt is not None
+    expected_root = metadata_root_source_path(request.target)
+    if (
+        receipt.target != request.target
+        or receipt.attribute != request.attribute
+        or receipt.source_path != expected_root
+        or receipt.tabular_section != _request_tabular_section(request)
+    ):
+        return "metadata editor receipt does not describe the exact requested target/source"
+    return None
+
+
+def _attestation_operation_name(operation: MetadataOperationName) -> str:
+    if operation is MetadataOperationName.ADD_ATTRIBUTE:
+        return "attest_attribute"
+    if operation is MetadataOperationName.ADD_TABULAR_SECTION_ATTRIBUTE:
+        return "attest_tabular_section_attribute"
+    raise ValueError(f"unsupported metadata operation: {operation.value}")
 
 
 def _record_metadata_operation(
@@ -870,6 +932,9 @@ def _record_metadata_operation(
         f"attribute={result.request.attribute.name}",
         f"type={result.request.attribute.value_type.upstream_spec}",
     ]
+    tabular_section = _request_tabular_section(result.request)
+    if tabular_section is not None:
+        summary.append(f"tabular_section={tabular_section}")
     artifact_ref = None
     if result.receipt is not None:
         receipt = result.receipt
@@ -890,12 +955,17 @@ def _record_metadata_operation(
                 f"retryability={result.failure.retryability.value}",
             )
         )
+    source = (
+        "MetadataTools.add_attribute"
+        if result.operation is MetadataOperationName.ADD_ATTRIBUTE
+        else "MetadataTools.add_tabular_section_attribute"
+    )
     evidence_id = f"{operation_id}:metadata"
     state = state.add_evidence(
         EvidenceRef(
             evidence_id=evidence_id,
             kind=EvidenceKind.IMPLEMENTATION,
-            source="MetadataTools.add_attribute",
+            source=source,
             recorded_at=now,
             summary="; ".join(summary)[:1800],
             artifact_ref=artifact_ref,
@@ -911,7 +981,7 @@ def _record_metadata_operation(
             EvidenceRef(
                 evidence_id=diagnostic_id,
                 kind=EvidenceKind.IMPLEMENTATION,
-                source="MetadataTools.add_attribute.diagnostic",
+                source=f"{source}.diagnostic",
                 recorded_at=now,
                 summary=f"{diagnostic.code}: {diagnostic.message}"[:1800],
                 attempt_id=attempt_id,
@@ -955,6 +1025,9 @@ def _record_metadata_attestation(
         f"attribute={result.request.attribute.name}",
         f"type={result.request.attribute.value_type.upstream_spec}",
     ]
+    tabular_section = _request_tabular_section(result.request)
+    if tabular_section is not None:
+        summary.append(f"tabular_section={tabular_section}")
     artifact_ref = None
     if result.attestation is not None:
         item = result.attestation
@@ -973,12 +1046,17 @@ def _record_metadata_attestation(
                 f"retryability={result.failure.retryability.value}",
             )
         )
+    source = (
+        "MetadataTools.attest_attribute"
+        if result.operation is MetadataOperationName.ADD_ATTRIBUTE
+        else "MetadataTools.attest_tabular_section_attribute"
+    )
     evidence_id = f"{operation_id}:metadata-attestation"
     state = state.add_evidence(
         EvidenceRef(
             evidence_id=evidence_id,
             kind=EvidenceKind.IMPLEMENTATION,
-            source="MetadataTools.attest_attribute",
+            source=source,
             recorded_at=now,
             summary="; ".join(summary)[:1800],
             artifact_ref=artifact_ref,
@@ -994,7 +1072,7 @@ def _record_metadata_attestation(
             EvidenceRef(
                 evidence_id=diagnostic_id,
                 kind=EvidenceKind.IMPLEMENTATION,
-                source="MetadataTools.attest_attribute.diagnostic",
+                source=f"{source}.diagnostic",
                 recorded_at=now,
                 summary=f"{diagnostic.code}: {diagnostic.message}"[:1800],
                 attempt_id=attempt_id,
@@ -1066,10 +1144,11 @@ def _metadata_failure_kind(result: MetadataEditResult) -> FailureKind | None:
 
 def _metadata_attestation_safety(
     result: MetadataAttestationResult,
-    request: AddAttributeRequest,
+    request: MetadataMutationRequest,
     metadata_tools: MetadataTools,
 ) -> str | None:
-    if result.operation is not MetadataOperationName.ADD_ATTRIBUTE or result.request != request:
+    operation = _request_operation(request)
+    if result.operation is not operation or result.request != request:
         return "metadata attestation returned a mismatched semantic request"
     if not result.succeeded:
         return None
@@ -1080,9 +1159,10 @@ def _metadata_attestation_safety(
         item.target != request.target
         or item.attribute != request.attribute
         or item.source_path != expected_root
+        or item.tabular_section != _request_tabular_section(request)
     ):
         return "metadata attestation does not describe the exact requested target/source"
-    capability = metadata_tools.capabilities().get(MetadataOperationName.ADD_ATTRIBUTE)
+    capability = metadata_tools.capabilities().get(operation)
     expected_attestation = (
         None
         if capability is None or capability.provenance is None

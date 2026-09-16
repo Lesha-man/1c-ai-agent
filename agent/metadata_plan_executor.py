@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from tools.metadata import MetadataOperationName, MetadataTools
+from tools.metadata import MetadataTools
 from tools.onec import DEFAULT_CONTROLS, OneCTools, OperationControls
 from tools.workspace import Workspace
 
@@ -45,12 +45,6 @@ class MetadataPlanExecutor:
                 now=now,
             )
         planned = plan.metadata_requests[0]
-        if planned.operation is not MetadataOperationName.ADD_ATTRIBUTE:
-            return _blocked_before_attempt(
-                state,
-                f"unsupported digest-bound metadata operation: {planned.operation.value}",
-                now=now,
-            )
         return await self._delegate.execute(
             state,
             plan,
