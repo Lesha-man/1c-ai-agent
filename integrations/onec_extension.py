@@ -27,6 +27,7 @@ from tools.onec import (
     OperationResult,
     OperationScope,
     OperationStatus,
+    ResourceKind,
     ResourceRef,
     Retryability,
     ScopeKind,
@@ -39,6 +40,8 @@ from .onec_cli.process import (
     ProcessRunner,
     ProcessStartupError,
 )
+
+_CONFIGURATION_RESOURCE = ResourceRef(ResourceKind.CONFIGURATION, "infobase-configuration")
 
 
 @dataclass(frozen=True, slots=True)
@@ -637,13 +640,12 @@ class OneCExtensionAdapter:
 
         native = _native_result(result_path)
         if outcome.exit_code == 0 and native == 0:
-            affected = scope.resources if operation is CapabilityName.LOAD_CHANGES else ()
             return OperationResult(
                 operation,
                 OperationStatus.SUCCEEDED,
                 max(0.0, perf_counter() - started_at),
                 scope,
-                affected_resources=affected,
+                affected_resources=_mutation_resources(operation, scope),
                 evidence=evidence,
                 diagnostics=(
                     Diagnostic.bounded(
@@ -708,6 +710,17 @@ class OneCExtensionAdapter:
         )
 
 
+def _mutation_resources(
+    operation: CapabilityName,
+    scope: OperationScope,
+) -> tuple[ResourceRef, ...]:
+    if operation is CapabilityName.LOAD_CHANGES:
+        return scope.resources
+    if operation is CapabilityName.UPDATE_DATABASE:
+        return (_CONFIGURATION_RESOURCE,)
+    return ()
+
+
 def _native_result(path: Path) -> int | None:
     try:
         text = path.read_text(encoding="utf-8-sig").strip()
@@ -754,6 +767,7 @@ def _unknown(
         OperationStatus.UNKNOWN,
         max(0.0, perf_counter() - started_at),
         scope,
+        affected_resources=_mutation_resources(operation, scope),
         evidence=evidence,
         failure=OperationFailure(
             FailureKind.UNKNOWN_STATE,

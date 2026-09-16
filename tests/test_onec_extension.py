@@ -13,6 +13,7 @@ from tools.onec import (
     OperationControls,
     OperationScope,
     OperationStatus,
+    ResourceKind,
     ResourceRef,
     SourcePath,
 )
@@ -146,3 +147,60 @@ async def test_extension_dump_timeout_after_start_requires_reconciliation(tmp_pa
     assert result.status is OperationStatus.UNKNOWN
     assert result.failure is not None
     assert result.failure.mutation_state is MutationState.UNKNOWN
+
+
+@pytest.mark.asyncio
+async def test_extension_update_database_reports_configuration_mutation(tmp_path: Path) -> None:
+    runner = _Runner(ProcessOutcome(True, 0, 0.1))
+    adapter = _adapter(tmp_path, runner)
+
+    result = await adapter.update_database()
+
+    assert result.status is OperationStatus.SUCCEEDED
+    assert result.scope == OperationScope.full()
+    assert len(result.affected_resources) == 1
+    affected = result.affected_resources[0]
+    assert affected.kind is ResourceKind.CONFIGURATION
+    assert affected.identifier == "infobase-configuration"
+    assert any(item.kind is EvidenceKind.NATIVE_RESULT for item in result.evidence)
+
+
+@pytest.mark.asyncio
+async def test_extension_update_database_unknown_reports_configuration_mutation(
+    tmp_path: Path,
+) -> None:
+    runner = _Runner(ProcessOutcome(True, None, 1.0, timed_out=True))
+    adapter = _adapter(tmp_path, runner)
+
+    result = await adapter.update_database()
+
+    assert result.status is OperationStatus.UNKNOWN
+    assert result.failure is not None
+    assert result.failure.mutation_state is MutationState.UNKNOWN
+    assert len(result.affected_resources) == 1
+    assert result.affected_resources[0].kind is ResourceKind.CONFIGURATION
+
+
+@pytest.mark.asyncio
+async def test_extension_update_database_non_disposable_failure_reports_no_mutation(
+    tmp_path: Path,
+) -> None:
+    runner = _Runner(ProcessOutcome(True, 0, 0.1))
+    adapter = _adapter(tmp_path, runner)
+    settings = OneCExtensionSettings(
+        adapter.settings.infobase_path,
+        adapter.settings.source_root,
+        "TaskExtension",
+        tmp_path / "evidence-unsafe-update",
+        adapter.settings.executable,
+        disposable_test_infobase=False,
+    )
+    unsafe = OneCExtensionAdapter(settings, runner=runner)
+
+    result = await unsafe.update_database()
+
+    assert result.status is OperationStatus.FAILED
+    assert result.failure is not None
+    assert result.failure.mutation_state is MutationState.NOT_MUTATED
+    assert result.affected_resources == ()
+    assert not runner.requests
