@@ -4,6 +4,7 @@ from typing import TypeAlias, cast
 
 from tools.metadata import (
     AddAttributeRequest,
+    AddTabularSectionAttributeRequest,
     MetadataAttributeDefinition,
     MetadataAttributeType,
     MetadataOperationName,
@@ -182,7 +183,7 @@ def _verification_to_dict(item: VerificationStep) -> JsonObject:
 
 def _metadata_request_to_dict(item: MetadataPlanRequest) -> JsonObject:
     value_type = item.request.attribute.value_type
-    return {
+    payload: JsonObject = {
         "operation": item.operation.value,
         "target": {
             "object_type": item.request.target.object_type,
@@ -199,6 +200,9 @@ def _metadata_request_to_dict(item: MetadataPlanRequest) -> JsonObject:
             },
         },
     }
+    if isinstance(item.request, AddTabularSectionAttributeRequest):
+        payload["tabular_section"] = item.request.tabular_section
+    return payload
 
 
 def _resource(value: object) -> PlannedResource:
@@ -344,7 +348,12 @@ def _criterion(value: object) -> AcceptanceCriterion:
 
 def _metadata_request(value: object) -> MetadataPlanRequest:
     item = _object(value, "metadata request")
-    _exact_keys(item, {"operation", "target", "attribute"}, "metadata request")
+    base_keys = {"operation", "target", "attribute"}
+    actual = set(item)
+    if actual not in (base_keys, base_keys | {"tabular_section"}):
+        missing = sorted(base_keys - actual)
+        extra = sorted(actual - base_keys - {"tabular_section"})
+        raise PlanCodecError(f"metadata request keys mismatch; missing={missing}; extra={extra}")
     target_data = _object(item.get("target"), "metadata target")
     _exact_keys(target_data, {"object_type", "name", "child_path"}, "metadata target")
     attribute_data = _object(item.get("attribute"), "metadata attribute")
@@ -363,15 +372,30 @@ def _metadata_request(value: object) -> MetadataPlanRequest:
         number_digits=_optional_integer(type_data, "number_digits"),
         number_fraction_digits=_optional_integer(type_data, "number_fraction_digits"),
     )
-    request = AddAttributeRequest(
-        ConfigurationTarget(
-            _string(target_data, "object_type"),
-            _string(target_data, "name"),
-            child_path,
-        ),
-        MetadataAttributeDefinition(_string(attribute_data, "name"), value_type),
+    target = ConfigurationTarget(
+        _string(target_data, "object_type"),
+        _string(target_data, "name"),
+        child_path,
     )
-    return MetadataPlanRequest(MetadataOperationName(_string(item, "operation")), request)
+    definition = MetadataAttributeDefinition(_string(attribute_data, "name"), value_type)
+    operation = MetadataOperationName(_string(item, "operation"))
+    if operation is MetadataOperationName.ADD_ATTRIBUTE:
+        if "tabular_section" in item:
+            raise PlanCodecError("add_attribute metadata request cannot contain tabular_section")
+        request = AddAttributeRequest(target, definition)
+    elif operation is MetadataOperationName.ADD_TABULAR_SECTION_ATTRIBUTE:
+        if "tabular_section" not in item:
+            raise PlanCodecError(
+                "add_tabular_section_attribute metadata request requires tabular_section"
+            )
+        request = AddTabularSectionAttributeRequest(
+            target,
+            _string(item, "tabular_section"),
+            definition,
+        )
+    else:
+        raise PlanCodecError(f"unsupported persisted metadata operation: {operation.value}")
+    return MetadataPlanRequest(operation, request)
 
 
 def _object(value: object, label: str) -> dict[str, JsonValue]:

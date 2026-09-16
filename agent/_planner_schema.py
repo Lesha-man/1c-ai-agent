@@ -181,8 +181,9 @@ _METADATA_REQUEST = JsonSchema(
         ),
         JsonProperty("target", _METADATA_TARGET),
         JsonProperty("attribute", _METADATA_ATTRIBUTE),
+        JsonProperty("tabular_section", _ID, required=False),
     ),
-    max_properties=3,
+    max_properties=4,
 )
 _DOCUMENTATION_REQUEST = JsonSchema(
     JsonType.OBJECT,
