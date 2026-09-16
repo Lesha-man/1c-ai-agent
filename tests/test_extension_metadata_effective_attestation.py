@@ -12,10 +12,10 @@ from agent.metadata_plan_executor import MetadataPlanExecutor
 from tools.metadata import (
     AddAttributeRequest,
     AddTabularSectionAttributeRequest,
+    MetadataAttestationResult,
     MetadataAttributeAttestation,
     MetadataAttributeDefinition,
     MetadataAttributeType,
-    MetadataAttestationResult,
     MetadataCapabilityManifest,
     MetadataEditReceipt,
     MetadataEditResult,
@@ -35,8 +35,8 @@ from tools.metadata_inspection import (
     MetadataTabularSection,
 )
 from tools.onec import (
-    ConfigurationTarget,
     DEFAULT_CONTROLS,
+    ConfigurationTarget,
     OneCTools,
     OperationControls,
     OperationStatus,
@@ -182,9 +182,7 @@ def _edit_result(
         else MetadataOperationName.ADD_ATTRIBUTE
     )
     tabular = (
-        request.tabular_section
-        if isinstance(request, AddTabularSectionAttributeRequest)
-        else None
+        request.tabular_section if isinstance(request, AddTabularSectionAttributeRequest) else None
     )
     return MetadataEditResult(
         operation,
@@ -212,9 +210,7 @@ def _attestation_result(
         else MetadataOperationName.ADD_ATTRIBUTE
     )
     tabular = (
-        request.tabular_section
-        if isinstance(request, AddTabularSectionAttributeRequest)
-        else None
+        request.tabular_section if isinstance(request, AddTabularSectionAttributeRequest) else None
     )
     return MetadataAttestationResult(
         operation,
