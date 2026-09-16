@@ -9,21 +9,34 @@ from agent._executor_types import SourceEdit
 from agent._orchestrator_types import OrchestrationResult
 from agent._planner_types import Plan
 from agent.change_policy import ChangeMode, MutationTarget
+from agent.metadata_plan_executor import MetadataPlanExecutor
 from agent.orchestrator import RepairOrchestrator
 from agent.report import FinalReport, ToolReportProvenance, build_final_report, persist_final_report
 from agent.runtime import RuntimeRunResult
 from agent.runtime_store import TaskRunStore
 from agent.state import TaskState
-from tools.onec import DEFAULT_CONTROLS, OneCTools, OperationControls, OperationStatus
-from tools.workspace import Workspace
+from tools.metadata import MetadataMutationRequest
+from tools.onec import (
+    DEFAULT_CONTROLS,
+    ConfigurationTarget,
+    OneCTools,
+    OperationControls,
+    OperationResult,
+    OperationStatus,
+    SourcePath,
+)
+from tools.workspace import Workspace, WorkspacePath
 
 from . import local_runtime_base as _base
+from .cc_1c_skills.extension_metadata import PinnedExtensionMetadataMaterializer
+from .cc_1c_skills.metadata import PinnedMetadataEditor
 from .change_mode import ChangeModeError, ChangeTargetStore, PolicyAwareInitialAuthor
 from .change_mode_tools import ChangeModeOneCTools
 from .disposable_onec import DisposableOneCEnvironment, DisposableOneCError
+from .extension_metadata_target import ExtensionMetadataTargetBinding
 from .extension_scoped_workspace import ExtensionScopedRuntimeWorkspace
 from .local_runtime_config import LocalRuntimeConfig, LocalTaskPaths
-from .onec_cli import resolve_onec_executable
+from .onec_cli import AsyncOwnedProcessRunner, resolve_onec_executable
 from .onec_extension import OneCExtensionAdapter, OneCExtensionSettings
 from .resumable_workspace import ResumableFilesystemWorkspace
 from .runtime_tools import ProductOneCTools
@@ -209,6 +222,11 @@ class LocalRuntimeSession(_base.LocalRuntimeSession):
                 "extension_bindings": (
                     [] if target is None else [item.to_dict() for item in target.extension_bindings]
                 ),
+                "extension_metadata_bindings": (
+                    []
+                    if target is None
+                    else [item.to_dict() for item in target.extension_metadata_bindings]
+                ),
                 "diff_scopes": diff_scopes,
             }
         )
@@ -347,7 +365,25 @@ def _upgrade_session(
         workspace,
         session.environment,
     )
-    tools = ChangeModeOneCTools(base_tools, extension, workspace)
+    target_store = ChangeTargetStore(session.paths.task_dir)
+    materializer = (
+        None
+        if extension is None
+        else PinnedExtensionMetadataMaterializer(
+            workspace.root,
+            workspace.extension_root,
+            session.config.skills_root,
+            AsyncOwnedProcessRunner(),
+        )
+    )
+    tools = ChangeModeOneCTools(
+        base_tools,
+        extension,
+        workspace,
+        extension_metadata_materializer=materializer,
+        extension_metadata_binding=lambda target: _extension_metadata_binding(target_store, target),
+        preexisting_extensions=session.environment.settings.preexisting_extensions,
+    )
     recovery = _LocalRecovery(
         session.environment,
         tools,
@@ -362,7 +398,7 @@ def _upgrade_session(
     runner._authoring = PolicyAwareInitialAuthor(
         runner._authoring,
         workspace,
-        ChangeTargetStore(session.paths.task_dir),
+        target_store,
         session.store,
         mode=session.config.change_mode,
         allow_direct_fallback=session.config.allow_direct_fallback,
@@ -377,6 +413,22 @@ def _upgrade_session(
         disposable_fixture_reconciler=recovery,
         source_search_invalidator=recovery.invalidate_source_search,
     )
+    if extension is not None:
+        if not isinstance(workspace, ExtensionScopedRuntimeWorkspace):
+            raise _base.LocalRuntimeError(
+                "extension metadata execution requires the extension-scoped workspace"
+            )
+        extension_metadata = PinnedMetadataEditor(
+            workspace.extension_root,
+            session.config.skills_root,
+            AsyncOwnedProcessRunner(),
+        )
+        extension_orchestrator._metadata_executor = MetadataPlanExecutor(
+            extension_metadata,
+            cast(OneCTools, tools),
+            workspace.metadata_mutation_workspace(),
+            initial_dump_additional_paths=_extension_metadata_initial_dump_paths,
+        )
     runner._orchestrator = _RoutingOrchestrator(
         base_orchestrator,
         extension_orchestrator,
@@ -399,6 +451,29 @@ def _upgrade_session(
         initialized=session.initialized,
         enterprise=session.enterprise,
     )
+
+
+def _extension_metadata_binding(
+    store: ChangeTargetStore,
+    target: ConfigurationTarget,
+) -> ExtensionMetadataTargetBinding | None:
+    record = store.load()
+    if record is None or record.mutation_target is not MutationTarget.EXTENSION:
+        return None
+    matches = tuple(item for item in record.extension_metadata_bindings if item.target == target)
+    if len(matches) > 1:
+        raise ValueError("durable change target contains duplicate extension metadata bindings")
+    return None if not matches else matches[0]
+
+
+def _extension_metadata_initial_dump_paths(
+    request: MetadataMutationRequest,
+    result: OperationResult[tuple[SourcePath, ...]],
+) -> tuple[WorkspacePath, ...]:
+    del request
+    if any(item.code == "extension.metadata.materialized" for item in result.diagnostics):
+        return (WorkspacePath("Configuration.xml"),)
+    return ()
 
 
 def _extension_adapter(

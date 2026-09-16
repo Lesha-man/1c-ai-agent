@@ -7,7 +7,11 @@ from tools.workspace import Workspace
 from ._executor_ops import BeforeLoadReview
 from ._executor_types import ExecutionResult
 from ._planner_types import Plan
-from .metadata_executor import MetadataExecutor, _blocked_before_attempt
+from .metadata_executor import (
+    InitialDumpAdditionalPaths,
+    MetadataExecutor,
+    _blocked_before_attempt,
+)
 from .state import TaskState
 
 
@@ -21,12 +25,14 @@ class MetadataPlanExecutor:
         workspace: Workspace,
         *,
         before_load_review: BeforeLoadReview | None = None,
+        initial_dump_additional_paths: InitialDumpAdditionalPaths | None = None,
     ) -> None:
         self._delegate = MetadataExecutor(
             metadata_tools,
             tools,
             workspace,
             before_load_review=before_load_review,
+            initial_dump_additional_paths=initial_dump_additional_paths,
         )
 
     async def execute(

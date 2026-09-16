@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+from collections.abc import Callable
 
 from tools.metadata import (
     AddAttributeRequest,
@@ -19,6 +20,7 @@ from tools.onec import (
     FailureKind,
     OneCTools,
     OperationControls,
+    OperationResult,
     OperationScope,
     OperationStatus,
     ResourceRef,
@@ -36,6 +38,7 @@ from ._executor_record import (
     record_diff_evidence,
     record_operation,
     record_source_mutation_evidence,
+    result_has_unknown_mutation,
 )
 from ._executor_types import (
     ExecutionDecision,
@@ -64,6 +67,12 @@ from .state import (
     VerificationKind,
 )
 
+InitialDumpAdditionalPaths = Callable[
+    [MetadataMutationRequest, OperationResult[tuple[SourcePath, ...]]],
+    tuple[WorkspacePath, ...],
+]
+
+
 _REQUIRED_RUNTIME_CAPABILITIES = frozenset(
     {
         CapabilityName.DUMP_OBJECTS,
@@ -84,11 +93,13 @@ class MetadataExecutor:
         workspace: Workspace,
         *,
         before_load_review: BeforeLoadReview | None = None,
+        initial_dump_additional_paths: InitialDumpAdditionalPaths | None = None,
     ) -> None:
         self._metadata_tools = metadata_tools
         self._tools = tools
         self._workspace = workspace
         self._before_load_review = before_load_review
+        self._initial_dump_additional_paths = initial_dump_additional_paths
 
     async def execute(
         self,
@@ -147,6 +158,7 @@ class MetadataExecutor:
             expected_operation=CapabilityName.DUMP_OBJECTS,
         )
         if not dump.succeeded or dump_safety is not None:
+            dump_unknown = result_has_unknown_mutation(dump)
             if dump_safety is not None:
                 return await finish_failure(
                     self._workspace,
@@ -157,8 +169,9 @@ class MetadataExecutor:
                     task_baseline=task_baseline,
                     attempt_snapshot=pre_dump_snapshot,
                     mutations=(),
-                    rollback=True,
+                    rollback=not dump_unknown,
                     blocked=True,
+                    unknown=dump_unknown,
                     blocker_evidence=dump_evidence,
                 )
             return await finish_tool_failure(
@@ -170,15 +183,21 @@ class MetadataExecutor:
                 task_baseline=task_baseline,
                 attempt_snapshot=pre_dump_snapshot,
                 mutations=(),
-                rollback=True,
+                rollback=not dump_unknown,
                 evidence_ids=dump_evidence,
             )
         dump_paths = tuple(dump.value or ())
+        additional_paths = (
+            ()
+            if self._initial_dump_additional_paths is None
+            else self._initial_dump_additional_paths(request, dump)
+        )
         dump_materialization_error = await _target_dump_error(
             self._workspace,
             pre_dump_snapshot,
             dump_paths,
             request,
+            allowed_additional_paths=additional_paths,
         )
         if dump_materialization_error is not None:
             return await finish_failure(
@@ -737,6 +756,8 @@ async def _target_dump_error(
     before: WorkspaceSnapshot,
     returned_paths: tuple[SourcePath, ...],
     request: MetadataMutationRequest,
+    *,
+    allowed_additional_paths: tuple[WorkspacePath, ...] = (),
 ) -> str | None:
     expected_root = metadata_root_source_path(request.target)
     if SourcePath(expected_root.value) not in returned_paths:
@@ -757,10 +778,11 @@ async def _target_dump_error(
         )
     except WorkspaceError as exc:
         return f"dumped metadata root could not be attested: {exc}"
+    allowed = set(allowed_additional_paths)
     invalid_delta = tuple(
         item.path
         for item in materialization_diff.stats
-        if not _is_target_metadata_path(item.path.value, expected_root)
+        if not _is_target_metadata_path(item.path.value, expected_root) and item.path not in allowed
     )
     if invalid_delta:
         return "dump changed workspace paths outside the requested metadata object: " + ", ".join(

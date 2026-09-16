@@ -53,3 +53,35 @@ def test_reopened_extension_workspace_keeps_logical_base_reader(tmp_path: Path) 
     assert isinstance(reopened, ExtensionScopedRuntimeWorkspace)
     assert reopened.read_bytes(WorkspacePath("module.bsl")) == b"extension\n"
     assert reopened.read_logical_bytes(WorkspacePath("module.bsl")) == b"base\n"
+
+
+def test_metadata_workspace_uses_extension_paths_but_rolls_back_full_effective_state(
+    tmp_path: Path,
+) -> None:
+    workspace, base, extension = _workspace(tmp_path)
+    workspace.bind_target(MutationTarget.EXTENSION)
+    projected = workspace.metadata_mutation_workspace()
+
+    projected.create_task_baseline()
+    pre_materialization = projected.create_attempt_snapshot()
+    projected.write_bytes(WorkspacePath("Configuration.xml"), b"extension-config\n")
+    projected.write_bytes(WorkspacePath("Catalogs/GoldenItem.xml"), b"borrowed\n")
+    (base / "unexpected-base.txt").write_bytes(b"unexpected\n")
+
+    materialized = projected.create_attempt_snapshot()
+    initial_diff = projected.diff(pre_materialization)
+    assert tuple(item.path.value for item in initial_diff.stats) == (
+        "Catalogs/GoldenItem.xml",
+        "Configuration.xml",
+    )
+
+    projected.write_bytes(WorkspacePath("Catalogs/GoldenItem.xml"), b"edited\n")
+    edit_diff = projected.diff(materialized)
+    assert tuple(item.path.value for item in edit_diff.stats) == ("Catalogs/GoldenItem.xml",)
+
+    projected.rollback_attempt(materialized)
+    assert not (extension / "Configuration.xml").exists()
+    assert not (extension / "Catalogs" / "GoldenItem.xml").exists()
+    assert not (base / "unexpected-base.txt").exists()
+    assert (extension / "module.bsl").read_bytes() == b"extension\n"
+    assert (base / "module.bsl").read_bytes() == b"base\n"
