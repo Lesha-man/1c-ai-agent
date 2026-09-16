@@ -148,6 +148,15 @@ def assess_extension_metadata_target(
         representation_missing = True
         concrete = None
 
+    if (
+        representation_missing
+        and operation is MetadataOperationName.ADD_TABULAR_SECTION_ATTRIBUTE
+    ):
+        return _unsupported(
+            "tabular-section metadata editing requires an already-adopted task-extension object; "
+            "top-level cfe-borrow materialization does not certify adopted child sections"
+        )
+
     try:
         base_source, base_uuid = _base_identity(base_root, target)
     except (OSError, ValueError, atomic.AnchoredPathError) as exc:

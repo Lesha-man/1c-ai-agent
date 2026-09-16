@@ -72,6 +72,25 @@ def test_missing_adopted_representation_is_still_pre_mutation_eligible(tmp_path:
     assert "will be materialized" in result.reason
 
 
+def test_missing_adopted_representation_blocks_tabular_child_materialization(
+    tmp_path: Path,
+) -> None:
+    base, extension = _roots(tmp_path)
+
+    result = assess_extension_metadata_target(
+        base,
+        extension,
+        MetadataOperationName.ADD_TABULAR_SECTION_ATTRIBUTE,
+        _TARGET,
+    )
+
+    assert not result.supported
+    assert result.binding is None
+    assert result.direct_fallback_safe
+    assert "already-adopted" in result.reason
+    assert "child sections" in result.reason
+
+
 def test_target_identity_is_stable_across_adopted_object_materialization(tmp_path: Path) -> None:
     base, extension = _roots(tmp_path)
     before = assess_extension_metadata_target(
@@ -97,6 +116,7 @@ def test_target_identity_is_stable_across_adopted_object_materialization(tmp_pat
 
 def test_different_semantic_operation_has_different_durable_identity(tmp_path: Path) -> None:
     base, extension = _roots(tmp_path)
+    _write_adopted(extension)
     simple = assess_extension_metadata_target(
         base,
         extension,
