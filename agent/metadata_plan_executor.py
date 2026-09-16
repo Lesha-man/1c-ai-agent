@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from typing import cast
+
 from tools.metadata import MetadataTools
 from tools.onec import DEFAULT_CONTROLS, OneCTools, OperationControls
 from tools.workspace import Workspace
@@ -7,6 +9,10 @@ from tools.workspace import Workspace
 from ._executor_ops import BeforeLoadReview
 from ._executor_types import ExecutionResult
 from ._planner_types import Plan
+from .extension_metadata_attestation import (
+    ExtensionMetadataInspectionWorkspace,
+    IndependentlyInspectedExtensionMetadataTools,
+)
 from .metadata_executor import (
     InitialDumpAdditionalPaths,
     MetadataExecutor,
@@ -27,8 +33,17 @@ class MetadataPlanExecutor:
         before_load_review: BeforeLoadReview | None = None,
         initial_dump_additional_paths: InitialDumpAdditionalPaths | None = None,
     ) -> None:
+        inspection = getattr(workspace, "inspect_metadata", None)
+        effective_metadata_tools = (
+            IndependentlyInspectedExtensionMetadataTools(
+                metadata_tools,
+                cast(ExtensionMetadataInspectionWorkspace, workspace),
+            )
+            if callable(inspection)
+            else metadata_tools
+        )
         self._delegate = MetadataExecutor(
-            metadata_tools,
+            effective_metadata_tools,
             tools,
             workspace,
             before_load_review=before_load_review,

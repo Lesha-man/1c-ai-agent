@@ -2,6 +2,11 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from tools.metadata_inspection import (
+    MetadataInspection,
+    MetadataInspectionRequest,
+    MetadataOwnership,
+)
 from tools.workspace import (
     WorkspaceDiff,
     WorkspaceError,
@@ -10,6 +15,7 @@ from tools.workspace import (
     WorkspaceSnapshot,
 )
 
+from .metadata_inspection import inspect_metadata_source
 from .scoped_workspace import ScopedRuntimeWorkspace, _split_snapshot
 
 
@@ -92,6 +98,25 @@ class ExtensionMetadataMutationWorkspace:
 
     def read_logical_bytes(self, path: WorkspacePath) -> bytes | None:
         return self._owner.read_logical_bytes(path)
+
+    def inspect_metadata(self, request: MetadataInspectionRequest) -> MetadataInspection:
+        """Inspect base/extension source independently of the pinned metadata editor."""
+
+        ownership = request.ownership
+        if ownership is MetadataOwnership.BASE:
+            root = self._owner._base.root
+            workspace_id = self._owner._base.workspace_id
+        elif ownership is MetadataOwnership.EXTENSION:
+            root = self._owner._extension.root
+            workspace_id = self._owner._extension.workspace_id
+        else:
+            raise ValueError("extension metadata workspace inspection requires explicit ownership")
+        return inspect_metadata_source(
+            root,
+            request,
+            source_revision=f"workspace:{workspace_id}:{ownership.value}",
+            ownership=ownership,
+        )
 
     def _project(self, snapshot: WorkspaceSnapshot) -> WorkspaceSnapshot:
         _, extension, _ = _split_snapshot(
