@@ -366,24 +366,43 @@ def _upgrade_session(
         session.environment,
     )
     target_store = ChangeTargetStore(session.paths.task_dir)
+    extension_workspace = (
+        workspace if isinstance(workspace, ExtensionScopedRuntimeWorkspace) else None
+    )
+    if (
+        extension is not None
+        and extension_workspace is None
+        and isinstance(extension, OneCExtensionAdapter)
+    ):
+        raise _base.LocalRuntimeError(
+            "extension metadata execution requires the extension-scoped workspace"
+        )
     materializer = (
         None
-        if extension is None
+        if extension is None or extension_workspace is None
         else PinnedExtensionMetadataMaterializer(
-            workspace.root,
-            workspace.extension_root,
+            extension_workspace.root,
+            extension_workspace.extension_root,
             session.config.skills_root,
             AsyncOwnedProcessRunner(),
         )
     )
-    tools = ChangeModeOneCTools(
-        base_tools,
-        extension,
-        workspace,
-        extension_metadata_materializer=materializer,
-        extension_metadata_binding=lambda target: _extension_metadata_binding(target_store, target),
-        preexisting_extensions=session.environment.settings.preexisting_extensions,
-    )
+    if isinstance(extension, OneCExtensionAdapter):
+        tools = ChangeModeOneCTools(
+            base_tools,
+            extension,
+            workspace,
+            extension_metadata_materializer=materializer,
+            extension_metadata_binding=lambda target: _extension_metadata_binding(
+                target_store, target
+            ),
+            preexisting_extensions=session.environment.settings.preexisting_extensions,
+        )
+    else:
+        # Preserve the historical monkeypatch/integrator constructor seam. Production
+        # extension mode always uses OneCExtensionAdapter and therefore the full
+        # metadata-aware constructor above.
+        tools = ChangeModeOneCTools(base_tools, extension, workspace)
     recovery = _LocalRecovery(
         session.environment,
         tools,
@@ -413,20 +432,16 @@ def _upgrade_session(
         disposable_fixture_reconciler=recovery,
         source_search_invalidator=recovery.invalidate_source_search,
     )
-    if extension is not None:
-        if not isinstance(workspace, ExtensionScopedRuntimeWorkspace):
-            raise _base.LocalRuntimeError(
-                "extension metadata execution requires the extension-scoped workspace"
-            )
+    if extension is not None and extension_workspace is not None:
         extension_metadata = PinnedMetadataEditor(
-            workspace.extension_root,
+            extension_workspace.extension_root,
             session.config.skills_root,
             AsyncOwnedProcessRunner(),
         )
         extension_orchestrator._metadata_executor = MetadataPlanExecutor(
             extension_metadata,
             cast(OneCTools, tools),
-            workspace.metadata_mutation_workspace(),
+            extension_workspace.metadata_mutation_workspace(),
             initial_dump_additional_paths=_extension_metadata_initial_dump_paths,
         )
     runner._orchestrator = _RoutingOrchestrator(
