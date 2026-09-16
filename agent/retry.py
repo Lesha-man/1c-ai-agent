@@ -392,7 +392,9 @@ class RetryController:
 
 
 def _is_metadata_authoring_outcome(outcome: ToolOutcome) -> bool:
-    return outcome.operation_id.endswith(f":{MetadataOperationName.ADD_ATTRIBUTE.value}")
+    return any(
+        outcome.operation_id.endswith(f":{operation.value}") for operation in MetadataOperationName
+    )
 
 
 def _safe_metadata_runtime_retry_outcome(state: TaskState) -> ToolOutcome | None:
