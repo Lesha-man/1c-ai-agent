@@ -62,6 +62,19 @@ Concrete reusable design evidence:
 
 The same processing object also contains state and optional DB-specific behavior (including DB connection/tracing concerns). Therefore parsing an already-collected trace and configuring/collecting/tracing a live system must remain separate product capabilities.
 
+## Headless/runtime feasibility, privileges and safe-mode implications
+
+| Capability/path | Headless feasibility | Runtime/context requirements | Privilege / safe-mode / external-resource implications |
+| --- | --- | --- | --- |
+| RDT1C query helper | Yes: exported server procedure exists | RDT1C objects/common modules must be available in the executing configuration/runtime | The helper explicitly requires the RDT1C role. Using it would expand the installed trusted surface far beyond a bounded query capability. |
+| Recommended native query backend | Proven on a file TEST through `V83.COMConnector` | A runtime-owned connection to the disposable TEST; file or client-server transport can remain a backend detail | The proof required no external processing and no unsafe-mode exception. Production implementation still needs repository-owned query validation and ordinary 1C permissions to read the requested data. |
+| RDT1C event-log analysis | Headless core is feasible; the processing object exposes an exported extraction function | Executing 1C context with access to the event log and RDT1C helper objects | Event-log access rights differ by deployment and must be capability-discovered/fail-closed. RDT1C installation is not justified merely to call the platform event-log primitive. |
+| Recommended native event-log backend | Feasible from the platform global event-log API evidenced by RDT1C | Trusted runtime helper/connection on the disposable TEST or supported server context | No arbitrary external processing should be model-controlled. If a helper processing is used internally, safe-mode/external-resource settings are runtime-owned and fixed by repository policy, never selected by the model. |
+| RDT1C tech-log analysis | Core parsing functions are callable, but the object is stateful and uses RDT1C common helpers/threading | File access to technological-log directories; optional advanced paths introduce server/DB context | Reading an existing owned trace can be read-only. Configuring collection, accessing arbitrary server paths, or DB tracing can require elevated filesystem/server/DB privileges and must not inherit read-only classification. |
+| Recommended bounded tech-log parser | Yes for already-collected run-owned files; no 1C UI is required | Repository-owned trace directory, canonical path/fingerprint, streaming parser | No infobase safe-mode change is needed for an out-of-process parser. Collection/configuration and DB-specific tracing are explicitly deferred to separate policy-controlled capabilities. |
+
+The preferred architecture does not require giving the model permission to load external processings, disable safe mode, choose server filesystem paths, or supply DB credentials. If a future backend uses a trusted external processing/extension as an implementation detail, its identity and safe-mode/resource permissions must be fixed by repository configuration and exposed only as backend provenance/capability facts.
+
 ## Real headless proof
 
 A repository-owned Runner Ops experiment demonstrated that the official 1C runtime can execute a query headlessly without invoking RDT1C.
