@@ -25,11 +25,16 @@ from agent.change_policy import (
 )
 from agent.runtime_store import RuntimeStoreError
 from agent.state import TaskState, TaskStatus
+from tools.metadata import MetadataOperationName
 from tools.model import DEFAULT_MODEL_CONTROLS, ModelControls
-from tools.onec import CapabilityName, SourcePath
-from tools.workspace import WorkspaceError, WorkspaceSnapshot
+from tools.onec import CapabilityName, ConfigurationTarget, SourcePath
+from tools.workspace import WorkspaceError, WorkspacePath, WorkspaceSnapshot
 
 from .effective_configuration import ExistingExtensionInput
+from .extension_metadata_target import (
+    ExtensionMetadataTargetBinding,
+    assess_extension_metadata_target,
+)
 from .extension_module_policy import (
     ExtensionModuleBinding,
     ExtensionModuleClass,
@@ -39,6 +44,7 @@ from .scoped_workspace import ScopedRuntimeWorkspace
 
 _LEGACY_TARGET_SCHEMA_VERSION = 1
 _TARGET_SCHEMA_VERSION = 2
+_METADATA_TARGET_SCHEMA_VERSION = 3
 _TARGET_FILE = "change-target.json"
 _LEGACY_EXTENSION_SOURCE = "ext/managedapplicationmodule.bsl"
 
@@ -76,12 +82,14 @@ class ChangeTargetRecord:
     plan_revision: int
     reason: str
     extension_bindings: tuple[ExtensionModuleBinding, ...] = ()
+    extension_metadata_bindings: tuple[ExtensionMetadataTargetBinding, ...] = ()
     schema_version: int = _LEGACY_TARGET_SCHEMA_VERSION
 
     def __post_init__(self) -> None:
         if self.schema_version not in {
             _LEGACY_TARGET_SCHEMA_VERSION,
             _TARGET_SCHEMA_VERSION,
+            _METADATA_TARGET_SCHEMA_VERSION,
         }:
             raise ValueError("unsupported change-target schema version")
         if not self.task_id.strip() or not self.plan_id.strip() or not self.reason.strip():
@@ -95,23 +103,58 @@ class ChangeTargetRecord:
             raise TypeError("mutation_target must be a MutationTarget or None")
         if any(not isinstance(item, ExtensionModuleBinding) for item in self.extension_bindings):
             raise TypeError("extension_bindings must contain ExtensionModuleBinding values")
+        if any(
+            not isinstance(item, ExtensionMetadataTargetBinding)
+            for item in self.extension_metadata_bindings
+        ):
+            raise TypeError(
+                "extension_metadata_bindings must contain ExtensionMetadataTargetBinding values"
+            )
         normalized = tuple(
             sorted(
                 self.extension_bindings,
                 key=lambda item: (item.logical_source.value.casefold(), item.logical_source.value),
             )
         )
+        metadata_normalized = tuple(
+            sorted(
+                self.extension_metadata_bindings,
+                key=lambda item: (
+                    item.target.reference.casefold(),
+                    item.target.reference,
+                    item.operation.value,
+                ),
+            )
+        )
         identities = tuple(item.logical_source.value.casefold() for item in normalized)
         if len(identities) != len(set(identities)):
             raise ValueError("extension bindings must have unique logical source paths")
+        metadata_identities = tuple(
+            (item.target.reference.casefold(), item.operation.value) for item in metadata_normalized
+        )
+        if len(metadata_identities) != len(set(metadata_identities)):
+            raise ValueError(
+                "extension metadata bindings must have unique target/operation identities"
+            )
         object.__setattr__(self, "extension_bindings", normalized)
-        if self.schema_version == _LEGACY_TARGET_SCHEMA_VERSION and normalized:
-            raise ValueError("legacy change-target records cannot contain extension bindings")
-        if self.schema_version == _TARGET_SCHEMA_VERSION:
+        object.__setattr__(self, "extension_metadata_bindings", metadata_normalized)
+        if self.schema_version == _LEGACY_TARGET_SCHEMA_VERSION:
+            if normalized or metadata_normalized:
+                raise ValueError("legacy change-target records cannot contain extension bindings")
+        elif self.schema_version == _TARGET_SCHEMA_VERSION:
+            if metadata_normalized:
+                raise ValueError("schema-v2 records cannot contain extension metadata bindings")
             if self.mutation_target is MutationTarget.EXTENSION and not normalized:
                 raise ValueError("schema-v2 extension target requires durable module bindings")
             if self.mutation_target is not MutationTarget.EXTENSION and normalized:
                 raise ValueError("extension bindings require an extension mutation target")
+        else:
+            if normalized:
+                raise ValueError("schema-v3 records cannot mix module and metadata bindings")
+            if self.mutation_target is MutationTarget.EXTENSION and not metadata_normalized:
+                raise ValueError("schema-v3 extension target requires durable metadata bindings")
+            if self.mutation_target is not MutationTarget.EXTENSION and metadata_normalized:
+                raise ValueError("extension metadata bindings require an extension mutation target")
 
 
 class ChangeTargetStore:
@@ -145,19 +188,19 @@ class ChangeTargetStore:
             "plan_revision",
             "reason",
         }
-        expected_keys = (
-            legacy_keys
-            if schema_version == _LEGACY_TARGET_SCHEMA_VERSION
-            else {*legacy_keys, "extension_bindings"}
-        )
-        if (
-            schema_version
-            not in {
-                _LEGACY_TARGET_SCHEMA_VERSION,
-                _TARGET_SCHEMA_VERSION,
+        if schema_version == _LEGACY_TARGET_SCHEMA_VERSION:
+            expected_keys = legacy_keys
+        elif schema_version == _TARGET_SCHEMA_VERSION:
+            expected_keys = {*legacy_keys, "extension_bindings"}
+        elif schema_version == _METADATA_TARGET_SCHEMA_VERSION:
+            expected_keys = {
+                *legacy_keys,
+                "extension_bindings",
+                "extension_metadata_bindings",
             }
-            or set(raw) != expected_keys
-        ):
+        else:
+            expected_keys = set()
+        if set(raw) != expected_keys:
             raise ChangeModeError("durable change-target state has an invalid schema")
         raw_target = raw["mutation_target"]
         if raw_target is not None and not isinstance(raw_target, str):
@@ -168,6 +211,11 @@ class ChangeTargetStore:
                 if schema_version == _LEGACY_TARGET_SCHEMA_VERSION
                 else _bindings_from_payload(raw["extension_bindings"])
             )
+            metadata_bindings = (
+                ()
+                if schema_version != _METADATA_TARGET_SCHEMA_VERSION
+                else _metadata_bindings_from_payload(raw["extension_metadata_bindings"])
+            )
             return ChangeTargetRecord(
                 task_id=_text(raw, "task_id"),
                 change_mode=ChangeMode(_text(raw, "change_mode")),
@@ -176,6 +224,7 @@ class ChangeTargetStore:
                 plan_revision=_integer(raw, "plan_revision"),
                 reason=_text(raw, "reason"),
                 extension_bindings=bindings,
+                extension_metadata_bindings=metadata_bindings,
                 schema_version=schema_version,
             )
         except (KeyError, TypeError, ValueError) as exc:
@@ -193,9 +242,15 @@ class ChangeTargetStore:
         plan: Plan,
         reason: str,
         extension_bindings: tuple[ExtensionModuleBinding, ...] = (),
+        extension_metadata_bindings: tuple[ExtensionMetadataTargetBinding, ...] = (),
     ) -> ChangeTargetRecord:
         current = self.load()
-        schema_version = _record_schema(current, target, extension_bindings)
+        schema_version = _record_schema(
+            current,
+            target,
+            extension_bindings,
+            extension_metadata_bindings,
+        )
         bindings = extension_bindings
         if schema_version == _LEGACY_TARGET_SCHEMA_VERSION:
             _assert_legacy_binding_compatible(target, extension_bindings)
@@ -208,6 +263,7 @@ class ChangeTargetStore:
             plan_revision=plan.revision,
             reason=reason,
             extension_bindings=bindings,
+            extension_metadata_bindings=extension_metadata_bindings,
             schema_version=schema_version,
         )
         if current is not None:
@@ -228,6 +284,18 @@ class ChangeTargetStore:
                         raise ChangeModeError(
                             "resume/change policy would select different durable extension modules"
                         )
+                elif (
+                    current.schema_version == _METADATA_TARGET_SCHEMA_VERSION
+                    and _metadata_binding_identities(current.extension_metadata_bindings)
+                    != _metadata_binding_identities(requested.extension_metadata_bindings)
+                ):
+                    raise ChangeModeError(
+                        "resume/change policy would select different durable extension metadata"
+                    )
+                if current.schema_version in {
+                    _TARGET_SCHEMA_VERSION,
+                    _METADATA_TARGET_SCHEMA_VERSION,
+                }:
                     requested = ChangeTargetRecord(
                         task_id=requested.task_id,
                         change_mode=requested.change_mode,
@@ -236,6 +304,7 @@ class ChangeTargetStore:
                         plan_revision=requested.plan_revision,
                         reason=requested.reason,
                         extension_bindings=current.extension_bindings,
+                        extension_metadata_bindings=current.extension_metadata_bindings,
                         schema_version=current.schema_version,
                     )
                 if current.plan_id == plan.plan_id and current.plan_revision > plan.revision:
@@ -370,7 +439,12 @@ class PolicyAwareInitialAuthor:
         controls: ModelControls = DEFAULT_MODEL_CONTROLS,
     ) -> InitialAuthoringResult:
         try:
-            eligibility, bindings, direct_fallback_safe = await asyncio.to_thread(
+            (
+                eligibility,
+                bindings,
+                metadata_bindings,
+                direct_fallback_safe,
+            ) = await asyncio.to_thread(
                 _extension_assessment,
                 plan,
                 self._workspace,
@@ -383,6 +457,9 @@ class PolicyAwareInitialAuthor:
                 allow_direct_fallback=(self._allow_direct_fallback and direct_fallback_safe),
             )
             selected_bindings = bindings if decision.target is MutationTarget.EXTENSION else ()
+            selected_metadata_bindings = (
+                metadata_bindings if decision.target is MutationTarget.EXTENSION else ()
+            )
             record = self._store.record_decision(
                 task_id=state.task_id,
                 mode=self._mode,
@@ -390,6 +467,7 @@ class PolicyAwareInitialAuthor:
                 plan=plan,
                 reason=decision.reason,
                 extension_bindings=selected_bindings,
+                extension_metadata_bindings=selected_metadata_bindings,
             )
             if decision.target is not None:
                 fingerprint = change_target_fingerprint(record)
@@ -420,7 +498,7 @@ def extension_eligibility(
     workspace: ScopedRuntimeWorkspace,
     preexisting_extensions: tuple[ExistingExtensionInput, ...] = (),
 ) -> ExtensionEligibility:
-    eligibility, _, _ = _extension_assessment(
+    eligibility, _, _, _ = _extension_assessment(
         plan,
         workspace,
         preexisting_extensions,
@@ -435,19 +513,28 @@ def _extension_assessment(
     preexisting_extensions: tuple[ExistingExtensionInput, ...],
     *,
     skip: bool,
-) -> tuple[ExtensionEligibility, tuple[ExtensionModuleBinding, ...], bool]:
+) -> tuple[
+    ExtensionEligibility,
+    tuple[ExtensionModuleBinding, ...],
+    tuple[ExtensionMetadataTargetBinding, ...],
+    bool,
+]:
     if skip:
         return (
             ExtensionEligibility(False, "direct mode does not require extension eligibility"),
             (),
+            (),
             True,
         )
+    if plan.change_class is PlanChangeClass.METADATA:
+        return _metadata_extension_assessment(plan, workspace, preexisting_extensions)
     if plan.change_class is not PlanChangeClass.CODE_ONLY:
         return (
             ExtensionEligibility(
                 False,
                 f"{plan.change_class.value} plans are not extension-safe in the current policy",
             ),
+            (),
             (),
             True,
         )
@@ -458,11 +545,12 @@ def _extension_assessment(
                 f"{plan.expected_mutation.value} mutation is not an extension source edit",
             ),
             (),
+            (),
             True,
         )
     mutating = tuple(item for item in plan.resources if item.mutating)
     if not mutating:
-        return ExtensionEligibility(False, "plan has no mutating resource"), (), True
+        return ExtensionEligibility(False, "plan has no mutating resource"), (), (), True
     used = {capability for step in plan.implementation_steps for capability in step.capabilities}
     if CapabilityName.DUMP_OBJECTS in used:
         return (
@@ -470,6 +558,7 @@ def _extension_assessment(
                 False,
                 "extension execution cannot use base-source mutation capability dump-objects",
             ),
+            (),
             (),
             True,
         )
@@ -484,6 +573,7 @@ def _extension_assessment(
                     f"mutating resource {item.resource_id} is not a source path",
                 ),
                 (),
+                (),
                 True,
             )
         if not item.reference.casefold().endswith(".bsl"):
@@ -493,6 +583,7 @@ def _extension_assessment(
                     f"mutating source {item.reference} is not a BSL module",
                 ),
                 (),
+                (),
                 True,
             )
         try:
@@ -501,12 +592,14 @@ def _extension_assessment(
             return (
                 ExtensionEligibility(False, f"mutating source path is unsafe: {item.reference}"),
                 (),
+                (),
                 False,
             )
         key = source.value.casefold()
         if key in seen:
             return (
                 ExtensionEligibility(False, "plan repeats one mutating extension source"),
+                (),
                 (),
                 False,
             )
@@ -525,6 +618,7 @@ def _extension_assessment(
                     f"attachment mode: {assessment.reason}",
                 ),
                 (),
+                (),
                 assessment.direct_fallback_safe,
             )
         bindings.append(assessment.binding)
@@ -542,6 +636,72 @@ def _extension_assessment(
             f"all mutating sources have repository-certified typed extension bindings ({classes})",
         ),
         normalized,
+        (),
+        True,
+    )
+
+
+def _metadata_extension_assessment(
+    plan: Plan,
+    workspace: ScopedRuntimeWorkspace,
+    preexisting_extensions: tuple[ExistingExtensionInput, ...],
+) -> tuple[
+    ExtensionEligibility,
+    tuple[ExtensionModuleBinding, ...],
+    tuple[ExtensionMetadataTargetBinding, ...],
+    bool,
+]:
+    if plan.expected_mutation is not ExpectedMutationClass.CONFIGURATION_CHANGE:
+        return (
+            ExtensionEligibility(
+                False,
+                f"{plan.expected_mutation.value} mutation is not structural metadata",
+            ),
+            (),
+            (),
+            True,
+        )
+    if len(plan.metadata_requests) != 1:
+        return (
+            ExtensionEligibility(False, "metadata plan lacks one typed semantic request"),
+            (),
+            (),
+            False,
+        )
+    planned = plan.metadata_requests[0]
+    mutating = tuple(item for item in plan.resources if item.mutating)
+    if (
+        len(mutating) != 1
+        or mutating[0].kind is not PlannedResourceKind.CONFIGURATION_TARGET
+        or mutating[0].reference != planned.request.target.reference
+    ):
+        return (
+            ExtensionEligibility(
+                False,
+                "metadata plan mutation scope does not exactly match its typed target",
+            ),
+            (),
+            (),
+            False,
+        )
+    assessment = assess_extension_metadata_target(
+        workspace.root,
+        workspace.extension_root,
+        planned.operation,
+        planned.request.target,
+        preexisting_extensions=preexisting_extensions,
+    )
+    if not assessment.supported or assessment.binding is None:
+        return (
+            ExtensionEligibility(False, assessment.reason),
+            (),
+            (),
+            assessment.direct_fallback_safe,
+        )
+    return (
+        ExtensionEligibility(True, assessment.reason),
+        (),
+        (assessment.binding,),
         True,
     )
 
@@ -559,6 +719,10 @@ def change_target_fingerprint(record: ChangeTargetRecord) -> str:
         payload["extension_binding_identities"] = list(
             _binding_identities(record.extension_bindings)
         )
+    elif record.schema_version == _METADATA_TARGET_SCHEMA_VERSION:
+        payload["extension_metadata_binding_identities"] = list(
+            _metadata_binding_identities(record.extension_metadata_bindings)
+        )
     encoded = json.dumps(
         payload,
         ensure_ascii=False,
@@ -572,16 +736,19 @@ def _record_schema(
     current: ChangeTargetRecord | None,
     target: MutationTarget | None,
     bindings: tuple[ExtensionModuleBinding, ...],
+    metadata_bindings: tuple[ExtensionMetadataTargetBinding, ...],
 ) -> int:
+    if bindings and metadata_bindings:
+        raise ChangeModeError("one change target cannot mix module and metadata bindings")
     if current is None:
+        if metadata_bindings:
+            return _METADATA_TARGET_SCHEMA_VERSION
         return _TARGET_SCHEMA_VERSION if bindings else _LEGACY_TARGET_SCHEMA_VERSION
-    if (
-        current.schema_version == _LEGACY_TARGET_SCHEMA_VERSION
-        and current.mutation_target is None
-        and target is MutationTarget.EXTENSION
-        and bindings
-    ):
-        return _TARGET_SCHEMA_VERSION
+    if current.schema_version == _LEGACY_TARGET_SCHEMA_VERSION and current.mutation_target is None:
+        if target is MutationTarget.EXTENSION and metadata_bindings:
+            return _METADATA_TARGET_SCHEMA_VERSION
+        if target is MutationTarget.EXTENSION and bindings:
+            return _TARGET_SCHEMA_VERSION
     return current.schema_version
 
 
@@ -604,6 +771,12 @@ def _assert_legacy_binding_compatible(
 
 
 def _binding_identities(bindings: tuple[ExtensionModuleBinding, ...]) -> tuple[str, ...]:
+    return tuple(item.identity_sha256 for item in bindings)
+
+
+def _metadata_binding_identities(
+    bindings: tuple[ExtensionMetadataTargetBinding, ...],
+) -> tuple[str, ...]:
     return tuple(item.identity_sha256 for item in bindings)
 
 
@@ -646,6 +819,55 @@ def _binding_from_payload(raw: object) -> ExtensionModuleBinding:
     return binding
 
 
+def _metadata_bindings_from_payload(
+    raw: object,
+) -> tuple[ExtensionMetadataTargetBinding, ...]:
+    if not isinstance(raw, list):
+        raise TypeError("extension_metadata_bindings must be an array")
+    return tuple(_metadata_binding_from_payload(item) for item in raw)
+
+
+def _metadata_binding_from_payload(raw: object) -> ExtensionMetadataTargetBinding:
+    if not isinstance(raw, dict) or any(not isinstance(key, str) for key in raw):
+        raise TypeError("extension metadata binding must be an object")
+    expected = {
+        "operation",
+        "target",
+        "source_path",
+        "base_source_sha256",
+        "base_object_uuid",
+        "identity_sha256",
+    }
+    if set(raw) != expected:
+        raise ValueError("extension metadata binding has an invalid schema")
+    target_raw = raw["target"]
+    if not isinstance(target_raw, dict) or set(target_raw) != {
+        "object_type",
+        "name",
+        "child_path",
+    }:
+        raise ValueError("extension metadata binding target has an invalid schema")
+    child_path_raw = target_raw["child_path"]
+    if not isinstance(child_path_raw, list) or any(
+        not isinstance(item, str) for item in child_path_raw
+    ):
+        raise TypeError("extension metadata binding child_path must contain strings")
+    binding = ExtensionMetadataTargetBinding(
+        MetadataOperationName(_binding_text(raw, "operation")),
+        ConfigurationTarget(
+            _binding_text(target_raw, "object_type"),
+            _binding_text(target_raw, "name"),
+            tuple(child_path_raw),
+        ),
+        WorkspacePath(_binding_text(raw, "source_path")),
+        _binding_text(raw, "base_source_sha256"),
+        _binding_text(raw, "base_object_uuid"),
+    )
+    if binding.identity_sha256 != _binding_text(raw, "identity_sha256"):
+        raise ValueError("extension metadata binding identity digest does not match its payload")
+    return binding
+
+
 def _safe_pre_mutation_state(state: TaskState) -> bool:
     return state.status is TaskStatus.EXECUTING and state.current_attempt is None
 
@@ -664,6 +886,11 @@ def _record_payload(record: ChangeTargetRecord) -> dict[str, object]:
     }
     if record.schema_version == _TARGET_SCHEMA_VERSION:
         payload["extension_bindings"] = [item.to_dict() for item in record.extension_bindings]
+    elif record.schema_version == _METADATA_TARGET_SCHEMA_VERSION:
+        payload["extension_bindings"] = []
+        payload["extension_metadata_bindings"] = [
+            item.to_dict() for item in record.extension_metadata_bindings
+        ]
     return payload
 
 

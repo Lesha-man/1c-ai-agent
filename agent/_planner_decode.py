@@ -5,6 +5,7 @@ from typing import Any
 
 from tools.metadata import (
     AddAttributeRequest,
+    AddTabularSectionAttributeRequest,
     MetadataAttributeDefinition,
     MetadataAttributeType,
     MetadataCapabilityManifest,
@@ -144,22 +145,37 @@ def _derived_required_capabilities(
 
 
 def _decode_metadata_request(value: dict[str, Any]) -> MetadataPlanRequest:
-    target = value["target"]
+    operation = MetadataOperationName(value["operation"])
+    target_data = value["target"]
     attribute = value["attribute"]
     value_type = attribute["value_type"]
-    request = AddAttributeRequest(
-        ConfigurationTarget(target["object_type"], target["name"]),
-        MetadataAttributeDefinition(
-            attribute["name"],
-            MetadataAttributeType(
-                MetadataScalarKind(value_type["kind"]),
-                string_length=value_type.get("string_length"),
-                number_digits=value_type.get("number_digits"),
-                number_fraction_digits=value_type.get("number_fraction_digits"),
-            ),
+    target = ConfigurationTarget(target_data["object_type"], target_data["name"])
+    definition = MetadataAttributeDefinition(
+        attribute["name"],
+        MetadataAttributeType(
+            MetadataScalarKind(value_type["kind"]),
+            string_length=value_type.get("string_length"),
+            number_digits=value_type.get("number_digits"),
+            number_fraction_digits=value_type.get("number_fraction_digits"),
         ),
     )
-    return MetadataPlanRequest(MetadataOperationName(value["operation"]), request)
+    tabular_section = value.get("tabular_section")
+    if operation is MetadataOperationName.ADD_ATTRIBUTE:
+        if tabular_section is not None:
+            raise PlannerValidationError(
+                "add_attribute metadata request must not specify tabular_section"
+            )
+        return MetadataPlanRequest(operation, AddAttributeRequest(target, definition))
+    if operation is MetadataOperationName.ADD_TABULAR_SECTION_ATTRIBUTE:
+        if not isinstance(tabular_section, str) or not tabular_section.strip():
+            raise PlannerValidationError(
+                "add_tabular_section_attribute metadata request requires tabular_section"
+            )
+        return MetadataPlanRequest(
+            operation,
+            AddTabularSectionAttributeRequest(target, tabular_section, definition),
+        )
+    raise PlannerValidationError(f"unsupported metadata operation: {operation.value}")
 
 
 def _validate_metadata_capabilities(

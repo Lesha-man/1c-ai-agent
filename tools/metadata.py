@@ -4,7 +4,7 @@ import hashlib
 from dataclasses import dataclass
 from enum import StrEnum
 from math import isfinite
-from typing import Protocol
+from typing import Protocol, TypeAlias
 
 from tools.onec import (
     DEFAULT_CONTROLS,
@@ -20,6 +20,7 @@ from tools.workspace import WorkspacePath
 
 class MetadataOperationName(StrEnum):
     ADD_ATTRIBUTE = "add_attribute"
+    ADD_TABULAR_SECTION_ATTRIBUTE = "add_tabular_section_attribute"
 
 
 class MetadataScalarKind(StrEnum):
@@ -128,6 +129,28 @@ class AddAttributeRequest:
 
 
 @dataclass(frozen=True, slots=True)
+class AddTabularSectionAttributeRequest:
+    target: ConfigurationTarget
+    tabular_section: str
+    attribute: MetadataAttributeDefinition
+
+    def __post_init__(self) -> None:
+        if self.target.child_path:
+            raise ValueError(
+                "add-tabular-section-attribute target must be a top-level metadata object"
+            )
+        if not _is_metadata_identifier(self.tabular_section):
+            raise ValueError("tabular section name must be a portable 1C identifier")
+
+    @property
+    def upstream_value(self) -> str:
+        return f"{self.tabular_section}.{self.attribute.upstream_value}"
+
+
+MetadataMutationRequest: TypeAlias = AddAttributeRequest | AddTabularSectionAttributeRequest
+
+
+@dataclass(frozen=True, slots=True)
 class MetadataToolProvenance:
     repository: str
     revision: str
@@ -192,6 +215,7 @@ class MetadataEditReceipt:
     before_sha256: str
     after_sha256: str
     provenance: MetadataToolProvenance
+    tabular_section: str | None = None
 
     def __post_init__(self) -> None:
         for label, value in (
@@ -202,6 +226,8 @@ class MetadataEditReceipt:
                 raise ValueError(f"{label} must be SHA-256")
         if self.before_sha256 == self.after_sha256:
             raise ValueError("successful metadata edit receipt must describe a material change")
+        if self.tabular_section is not None and not _is_metadata_identifier(self.tabular_section):
+            raise ValueError("receipt tabular section must be a portable 1C identifier")
 
 
 @dataclass(frozen=True, slots=True)
@@ -211,6 +237,7 @@ class MetadataAttributeAttestation:
     source_path: WorkspacePath
     source_sha256: str
     tool_attestation: str
+    tabular_section: str | None = None
 
     def __post_init__(self) -> None:
         if len(self.source_sha256) != 64 or any(
@@ -219,6 +246,8 @@ class MetadataAttributeAttestation:
             raise ValueError("metadata attestation source_sha256 must be SHA-256")
         if not self.tool_attestation.startswith("metadata-tool:sha256:"):
             raise ValueError("metadata attestation requires an opaque tool attestation")
+        if self.tabular_section is not None and not _is_metadata_identifier(self.tabular_section):
+            raise ValueError("attestation tabular section must be a portable 1C identifier")
 
 
 @dataclass(frozen=True, slots=True)
@@ -226,7 +255,7 @@ class MetadataEditResult:
     operation: MetadataOperationName
     status: OperationStatus
     duration_seconds: float
-    request: AddAttributeRequest
+    request: MetadataMutationRequest
     receipt: MetadataEditReceipt | None = None
     diagnostics: tuple[Diagnostic, ...] = ()
     failure: MetadataFailure | None = None
@@ -254,7 +283,7 @@ class MetadataAttestationResult:
     operation: MetadataOperationName
     status: OperationStatus
     duration_seconds: float
-    request: AddAttributeRequest
+    request: MetadataMutationRequest
     attestation: MetadataAttributeAttestation | None = None
     diagnostics: tuple[Diagnostic, ...] = ()
     failure: MetadataFailure | None = None
@@ -322,6 +351,18 @@ class MetadataTools(Protocol):
         controls: OperationControls = DEFAULT_CONTROLS,
     ) -> MetadataAttestationResult: ...
 
+    async def add_tabular_section_attribute(
+        self,
+        request: AddTabularSectionAttributeRequest,
+        controls: OperationControls = DEFAULT_CONTROLS,
+    ) -> MetadataEditResult: ...
+
+    async def attest_tabular_section_attribute(
+        self,
+        request: AddTabularSectionAttributeRequest,
+        controls: OperationControls = DEFAULT_CONTROLS,
+    ) -> MetadataAttestationResult: ...
+
 
 def metadata_root_source_path(target: ConfigurationTarget) -> WorkspacePath:
     if target.child_path:
@@ -343,6 +384,7 @@ def _is_metadata_identifier(value: str) -> bool:
 
 __all__ = [
     "AddAttributeRequest",
+    "AddTabularSectionAttributeRequest",
     "MetadataAttestationResult",
     "MetadataAttributeAttestation",
     "MetadataAttributeDefinition",
@@ -353,6 +395,7 @@ __all__ = [
     "MetadataEditResult",
     "MetadataFailure",
     "MetadataFailureKind",
+    "MetadataMutationRequest",
     "MetadataOperationName",
     "MetadataScalarKind",
     "MetadataToolProvenance",

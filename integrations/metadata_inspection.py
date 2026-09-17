@@ -384,12 +384,21 @@ def _named_children(
     element_name: str,
     limit: int,
 ) -> tuple[tuple[str, ...], int]:
-    values = []
+    values: list[str] = []
     for item in children:
         if _local_name(item.tag) != element_name:
             continue
-        properties = _required_child(item, "Properties")
-        values.append(_required_text(properties, "Name"))
+        properties = _first_child(item, "Properties")
+        if properties is not None:
+            values.append(_required_text(properties, "Name"))
+            continue
+        value = (item.text or "").strip()
+        if list(item) or not value:
+            raise MetadataInspectionError(
+                MetadataInspectionFailureKind.MALFORMED_SOURCE,
+                f"{element_name} metadata is missing a valid scalar name or Properties/Name",
+            )
+        values.append(value)
     values.sort(key=lambda item: (item.casefold(), item))
     _reject_duplicate_strings(values, element_name)
     return tuple(values[:limit]), max(0, len(values) - limit)
