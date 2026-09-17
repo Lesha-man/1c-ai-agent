@@ -385,9 +385,7 @@ class OneCExtensionAdapter:
                 max(0.0, perf_counter() - started_at),
                 scope,
                 value=source_paths,
-                affected_resources=tuple(
-                    ResourceRef.from_source_path(path) for path in source_paths
-                ),
+                affected_resources=scope.resources,
                 evidence=(*evidence, *dumped_evidence),
                 diagnostics=(
                     Diagnostic.bounded(

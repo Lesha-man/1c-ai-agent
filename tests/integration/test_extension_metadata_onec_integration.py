@@ -40,6 +40,12 @@ from integrations.onec_extension import OneCExtensionAdapter, OneCExtensionSetti
 from integrations.runtime_tools import ProductOneCTools
 from tests.executor_test_support import NOW
 from tests.integration.test_executor_onec_integration import FIXTURE, ROOT, _run_setup_phase
+from tests.realistic.extension_metadata_task import (
+    METADATA_EXTENSION_ATTRIBUTE,
+    METADATA_EXTENSION_TARGET,
+    build_structural_metadata_extension_plan,
+    structural_metadata_extension_task,
+)
 from tools.metadata import (
     AddAttributeRequest,
     AddTabularSectionAttributeRequest,
@@ -65,11 +71,12 @@ from tools.onec import (
 from tools.workspace import Workspace
 
 _EXTENSION_NAME = "Issue95MetadataExtension"
-_CATALOG_TARGET = ConfigurationTarget("Catalog", "GoldenItem")
+_CATALOG_TARGET = METADATA_EXTENSION_TARGET
 _DOCUMENT_TARGET = ConfigurationTarget("Document", "ExtensionDocumentTarget")
-_CATALOG_ATTRIBUTE = MetadataAttributeDefinition(
-    "Issue95Field",
-    MetadataAttributeType.string(40),
+_CATALOG_ATTRIBUTE = METADATA_EXTENSION_ATTRIBUTE
+_DOCUMENT_ATTRIBUTE = MetadataAttributeDefinition(
+    "Issue95DocumentField",
+    MetadataAttributeType.boolean(),
 )
 _TABULAR_ATTRIBUTE = MetadataAttributeDefinition(
     "Discount",
@@ -277,9 +284,7 @@ def _borrow_document_with_all_children(
     extension_source: Path,
     run_root: Path,
 ) -> None:
-    script = (
-        skills_root / ".claude" / "skills" / "cfe-borrow" / "scripts" / "cfe-borrow.ps1"
-    )
+    script = skills_root / ".claude" / "skills" / "cfe-borrow" / "scripts" / "cfe-borrow.ps1"
     _run_skill(
         powershell,
         script,
@@ -303,6 +308,11 @@ def _request(case_name: str) -> tuple[MetadataOperationName, MetadataMutationReq
             MetadataOperationName.ADD_ATTRIBUTE,
             AddAttributeRequest(_CATALOG_TARGET, _CATALOG_ATTRIBUTE),
         )
+    if case_name == "document-attribute":
+        return (
+            MetadataOperationName.ADD_ATTRIBUTE,
+            AddAttributeRequest(_DOCUMENT_TARGET, _DOCUMENT_ATTRIBUTE),
+        )
     if case_name == "document-tabular-attribute":
         return (
             MetadataOperationName.ADD_TABULAR_SECTION_ATTRIBUTE,
@@ -320,6 +330,16 @@ def _plan_and_state(
     request: MetadataMutationRequest,
     case_name: str,
 ) -> tuple[TaskState, Plan]:
+    if case_name == "catalog-attribute":
+        state, plan = build_structural_metadata_extension_plan(
+            structural_metadata_extension_task(),
+            now=NOW,
+        )
+        planned = plan.metadata_requests[0]
+        assert planned.operation is operation
+        assert planned.request == request
+        return state, plan
+
     designer = AcceptanceCriterion(
         f"{case_name}-designer-clean",
         1,
@@ -376,7 +396,9 @@ def _plan_and_state(
             CapabilityName.CHECK_CONFIGURATION,
             CapabilityName.UPDATE_DATABASE,
         ),
-        preconditions=("A fresh disposable TEST infobase is loaded from the immutable base source.",),
+        preconditions=(
+            "A fresh disposable TEST infobase is loaded from the immutable base source.",
+        ),
         risks=("Structural metadata requires an authoritative extension UpdateDBCfg.",),
         unknowns=(),
         verification_steps=(
@@ -438,8 +460,7 @@ def _assert_effective_semantics(
 
     if isinstance(request, AddAttributeRequest):
         assert all(
-            item.name.casefold() != request.attribute.name.casefold()
-            for item in base.attributes
+            item.name.casefold() != request.attribute.name.casefold() for item in base.attributes
         )
         member = next(
             item
@@ -475,7 +496,7 @@ def _assert_effective_semantics(
 @pytest.mark.onec
 @pytest.mark.parametrize(
     "case_name",
-    ("catalog-attribute", "document-tabular-attribute"),
+    ("catalog-attribute", "document-attribute", "document-tabular-attribute"),
 )
 @pytest.mark.asyncio
 async def test_real_onec_typed_extension_metadata_operations(
@@ -498,7 +519,7 @@ async def test_real_onec_typed_extension_metadata_operations(
     shutil.copytree(FIXTURE, base_source)
     materialized_skills = materialize_cc_1c_skills(skills_root)
     try:
-        if case_name == "document-tabular-attribute":
+        if case_name.startswith("document-"):
             _prepare_document_base(
                 materialized_skills,
                 powershell,
@@ -578,7 +599,7 @@ async def test_real_onec_typed_extension_metadata_operations(
         binding = assessment.binding
         assert binding is not None
 
-        if case_name == "catalog-attribute":
+        if case_name in {"catalog-attribute", "document-attribute"}:
             assert "will be materialized" in assessment.reason
         else:
             assert "already exists" in assessment.reason
@@ -586,9 +607,7 @@ async def test_real_onec_typed_extension_metadata_operations(
                 MetadataInspectionRequest(request.target, MetadataOwnership.EXTENSION)
             )
             section = next(
-                item
-                for item in preseed.tabular_sections
-                if item.name.casefold() == "lines"
+                item for item in preseed.tabular_sections if item.name.casefold() == "lines"
             )
             assert any(item.name.casefold() == "quantity" for item in section.attributes)
 
