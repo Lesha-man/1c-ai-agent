@@ -6,7 +6,7 @@ RDT1C is valuable as an implementation reference for diagnostic workflows, but t
 
 | Capability | Decision | Rationale |
 | --- | --- | --- |
-| Bounded read-only 1C query | **Repository-native implementation** | The official 1C runtime already supports headless query execution. A real disposable-TEST proof succeeded through `V83.COMConnector` without RDT1C. RDT1C's headless query helper exists, but requires the RDT1C runtime/role and adds broader authority than this capability needs. |
+| Bounded read-only 1C query | **Repository-native implementation** | The official 1C runtime already supports headless query execution. A real disposable-TEST proof succeeded through `V83.COMConnector` without invoking RDT1C. RDT1C's headless query helper exists, but requires the RDT1C runtime/role and adds broader authority than this capability needs. |
 | Event-log search/read | **Repository-native implementation** | RDT1C ultimately uses the platform `ВыгрузитьЖурналРегистрации` API and adds useful filtering/presentation logic. A narrow adapter can call the platform API directly and normalize bounded records without installing the full subsystem. |
 | Technological-log analysis | **Repository-native bounded parser for already-collected owned traces; defer collection/DB tracing** | RDT1C contains useful structured parsing ideas, but the implementation is stateful and coupled to RDT1C helpers, threading, process/session state and optional DB-specific tracing. Initial product scope should parse existing run-owned logs only. Universal collection and DB-specific trace/plan work remain separate capabilities. |
 
@@ -20,7 +20,7 @@ No generic `execute_arbitrary_bsl`, code-console, raw RDT1C function dispatch, d
 - Product baseline used for the spike: `1c-ai-agent` main including merge commit `ac9241ad952b4a861dd7bbf9614b96afce520f17`.
 - Real runner: `onec-WIN-SERVER-2016`.
 - 1C executable: `C:\Program Files\1cv8\8.3.27.1644\bin\1cv8.exe`.
-- Runner proof used a fresh disposable file infobase and did not install RDT1C.
+- Runner proof used a fresh disposable file infobase. The proof task did not install, invoke, or load RDT1C; it did not attempt to inventory unrelated software already present on the host.
 
 ## Upstream implementation map
 
@@ -64,7 +64,7 @@ The same processing object also contains state and optional DB-specific behavior
 
 ## Real headless proof
 
-A repository-owned Runner Ops experiment demonstrated that the official 1C runtime can execute a query headlessly without RDT1C.
+A repository-owned Runner Ops experiment demonstrated that the official 1C runtime can execute a query headlessly without invoking RDT1C.
 
 Exact operation:
 
@@ -88,7 +88,7 @@ Successful evidence:
 - COM connection: approximately `2263 ms`.
 - Query execution/result read: approximately `29 ms`.
 - New residual 1C processes after COM release: `0`.
-- RDT1C installed/loaded for the proof: `false`.
+- RDT1C was not invoked or loaded by the proof task, and the task performed no RDT1C installation step.
 
 This proves feasibility of the execution mechanism only. It does **not** mean arbitrary model-supplied query text is safe. A production capability must validate the query contract repository-side before execution.
 
