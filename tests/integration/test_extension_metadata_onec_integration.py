@@ -73,6 +73,7 @@ from tools.workspace import Workspace
 _EXTENSION_NAME = "Issue95MetadataExtension"
 _CATALOG_TARGET = METADATA_EXTENSION_TARGET
 _DOCUMENT_TARGET = ConfigurationTarget("Document", "ExtensionDocumentTarget")
+_TABULAR_CATALOG_TARGET = ConfigurationTarget("Catalog", "ExtensionCatalogTarget")
 _CATALOG_ATTRIBUTE = METADATA_EXTENSION_ATTRIBUTE
 _DOCUMENT_ATTRIBUTE = MetadataAttributeDefinition(
     "Issue95DocumentField",
@@ -82,7 +83,7 @@ _TABULAR_ATTRIBUTE = MetadataAttributeDefinition(
     "Discount",
     MetadataAttributeType.number(15, 2),
 )
-_DOCUMENT_FORM = "ObjectForm"
+_OBJECT_FORM = "ObjectForm"
 
 
 class _ManifestOnlyBaseTools:
@@ -268,7 +269,7 @@ def _prepare_document_base(
             "-ObjectPath",
             str(target),
             "-FormName",
-            _DOCUMENT_FORM,
+            _OBJECT_FORM,
             "-Purpose",
             "Object",
             "-SetDefault",
@@ -277,7 +278,63 @@ def _prepare_document_base(
     )
 
 
-def _borrow_document_with_all_children(
+def _prepare_tabular_catalog_base(
+    skills_root: Path,
+    powershell: Path,
+    base_source: Path,
+    run_root: Path,
+) -> None:
+    spec = run_root / "catalog-tabular-target.json"
+    spec.write_text(
+        json.dumps(
+            {
+                "type": "Catalog",
+                "name": _TABULAR_CATALOG_TARGET.name,
+                "tabularSections": {
+                    "Lines": ["Quantity: Number(15,3)"],
+                },
+            },
+            ensure_ascii=False,
+            separators=(",", ":"),
+        ),
+        encoding="utf-8",
+    )
+    compile_script = (
+        skills_root / ".claude" / "skills" / "meta-compile" / "scripts" / "meta-compile.ps1"
+    )
+    _run_skill(
+        powershell,
+        compile_script,
+        (
+            "-JsonPath",
+            str(spec),
+            "-OutputDir",
+            str(base_source),
+        ),
+        log=run_root / "meta-compile-catalog-tabular.log",
+    )
+    target = base_source / "Catalogs" / f"{_TABULAR_CATALOG_TARGET.name}.xml"
+    if not target.is_file():
+        pytest.fail("meta-compile did not create the Catalog tabular acceptance target")
+
+    form_script = skills_root / ".claude" / "skills" / "form-add" / "scripts" / "form-add.ps1"
+    _run_skill(
+        powershell,
+        form_script,
+        (
+            "-ObjectPath",
+            str(target),
+            "-FormName",
+            _OBJECT_FORM,
+            "-Purpose",
+            "Object",
+            "-SetDefault",
+        ),
+        log=run_root / "form-add-catalog-tabular.log",
+    )
+
+
+def _borrow_tabular_catalog_with_all_children(
     skills_root: Path,
     powershell: Path,
     base_source: Path,
@@ -294,11 +351,11 @@ def _borrow_document_with_all_children(
             "-ConfigPath",
             str(base_source),
             "-Object",
-            f"{_DOCUMENT_TARGET.reference}.Form.{_DOCUMENT_FORM}",
+            f"{_TABULAR_CATALOG_TARGET.reference}.Form.{_OBJECT_FORM}",
             "-BorrowMainAttribute",
             "All",
         ),
-        log=run_root / "cfe-borrow-document-all.log",
+        log=run_root / "cfe-borrow-catalog-tabular-all.log",
     )
 
 
@@ -313,11 +370,11 @@ def _request(case_name: str) -> tuple[MetadataOperationName, MetadataMutationReq
             MetadataOperationName.ADD_ATTRIBUTE,
             AddAttributeRequest(_DOCUMENT_TARGET, _DOCUMENT_ATTRIBUTE),
         )
-    if case_name == "document-tabular-attribute":
+    if case_name == "catalog-tabular-attribute":
         return (
             MetadataOperationName.ADD_TABULAR_SECTION_ATTRIBUTE,
             AddTabularSectionAttributeRequest(
-                _DOCUMENT_TARGET,
+                _TABULAR_CATALOG_TARGET,
                 "Lines",
                 _TABULAR_ATTRIBUTE,
             ),
@@ -496,7 +553,7 @@ def _assert_effective_semantics(
 @pytest.mark.onec
 @pytest.mark.parametrize(
     "case_name",
-    ("catalog-attribute", "document-attribute", "document-tabular-attribute"),
+    ("catalog-attribute", "document-attribute", "catalog-tabular-attribute"),
 )
 @pytest.mark.asyncio
 async def test_real_onec_typed_extension_metadata_operations(
@@ -519,8 +576,15 @@ async def test_real_onec_typed_extension_metadata_operations(
     shutil.copytree(FIXTURE, base_source)
     materialized_skills = materialize_cc_1c_skills(skills_root)
     try:
-        if case_name.startswith("document-"):
+        if case_name == "document-attribute":
             _prepare_document_base(
+                materialized_skills,
+                powershell,
+                base_source,
+                run_root,
+            )
+        elif case_name == "catalog-tabular-attribute":
+            _prepare_tabular_catalog_base(
                 materialized_skills,
                 powershell,
                 base_source,
@@ -534,8 +598,8 @@ async def test_real_onec_typed_extension_metadata_operations(
             extension_source,
             run_root,
         )
-        if case_name == "document-tabular-attribute":
-            _borrow_document_with_all_children(
+        if case_name == "catalog-tabular-attribute":
+            _borrow_tabular_catalog_with_all_children(
                 materialized_skills,
                 powershell,
                 base_source,

@@ -171,9 +171,7 @@ def build_structural_metadata_extension_plan(
         ),
         acceptance_criteria=(designer, database),
         provenance_ids=("realistic-extension-metadata",),
-        metadata_requests=(
-            MetadataPlanRequest(MetadataOperationName.ADD_ATTRIBUTE, request),
-        ),
+        metadata_requests=(MetadataPlanRequest(MetadataOperationName.ADD_ATTRIBUTE, request),),
     )
     state = TaskState.create(task_id=plan.task_id, goal=goal, created_at=now).transition(
         TaskStatus.PLANNING,

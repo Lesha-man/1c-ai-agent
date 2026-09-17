@@ -63,3 +63,11 @@ def test_structural_metadata_realistic_plan_rejects_attribute_widening() -> None
 
     with pytest.raises(ValueError, match="attribute scope"):
         build_structural_metadata_extension_plan(task, now=_NOW)
+
+
+def test_structural_metadata_realistic_plan_rejects_unproven_browser_requirement() -> None:
+    task = structural_metadata_extension_task()
+    task["browser_required"] = True
+
+    with pytest.raises(ValueError, match="policy metadata"):
+        build_structural_metadata_extension_plan(task, now=_NOW)
