@@ -1,0 +1,215 @@
+# RDT1C headless diagnostics spike (#194)
+
+## Decision summary
+
+RDT1C is valuable as an implementation reference for diagnostic workflows, but the evaluated revision should **not** become a runtime dependency or a source-vendoring dependency for the initial autonomous diagnostic surface.
+
+| Capability | Decision | Rationale |
+| --- | --- | --- |
+| Bounded read-only 1C query | **Repository-native implementation** | The official 1C runtime already supports headless query execution. A real disposable-TEST proof succeeded through `V83.COMConnector` without RDT1C. RDT1C's headless query helper exists, but requires the RDT1C runtime/role and adds broader authority than this capability needs. |
+| Event-log search/read | **Repository-native implementation** | RDT1C ultimately uses the platform `ВыгрузитьЖурналРегистрации` API and adds useful filtering/presentation logic. A narrow adapter can call the platform API directly and normalize bounded records without installing the full subsystem. |
+| Technological-log analysis | **Repository-native bounded parser for already-collected owned traces; defer collection/DB tracing** | RDT1C contains useful structured parsing ideas, but the implementation is stateful and coupled to RDT1C helpers, threading, process/session state and optional DB-specific tracing. Initial product scope should parse existing run-owned logs only. Universal collection and DB-specific trace/plan work remain separate capabilities. |
+
+No generic `execute_arbitrary_bsl`, code-console, raw RDT1C function dispatch, direct DB mutation, or unrestricted query console should be exposed to the model.
+
+## Evaluated revisions and runtime
+
+- Upstream: `tormozit/RDT1C`.
+- Exact upstream revision: `51aa429470f5e17944df73c5f15fb49c9d350adc` (2026-08-22).
+- Evaluated repository tree: `bb72f93f9d9887b0615f3eaf98f1cfdcfd80a577`.
+- Product baseline used for the spike: `1c-ai-agent` main including merge commit `ac9241ad952b4a861dd7bbf9614b96afce520f17`.
+- Real runner: `onec-WIN-SERVER-2016`.
+- 1C executable: `C:\Program Files\1cv8\8.3.27.1644\bin\1cv8.exe`.
+- Runner proof used a fresh disposable file infobase and did not install RDT1C.
+
+## Upstream implementation map
+
+### Query console / query execution
+
+Relevant upstream points at the pinned revision:
+
+- `src/DataProcessors/ирКонсольЗапросов/Ext/ObjectModule.bsl` — large query-console object core. It includes much more than a bounded read-only execution primitive, including console state and additional developer-oriented behavior.
+- `src/CommonModules/ирСервер/Ext/Module.bsl::ВыполнитьЗапросЛкс` — exported headless server procedure. It requires the RDT1C role through `ирОбщий.ТребоватьРольИРЛкс`, delegates to the RDT1C common query helper and can return the result via temporary storage.
+- Multiple callers instantiate the query-console form and call its execution entry point, confirming that the user-facing console is strongly form-oriented even though a server-side core also exists.
+
+Conclusion: RDT1C proves that headless execution is feasible, but its runtime is unnecessary for the narrow product capability. The product should own validation, bounds, evidence and authorization while using official platform execution.
+
+### Event log
+
+Relevant upstream points:
+
+- `src/DataProcessors/ирАнализЖурналаРегистрации/Ext/ObjectModule.bsl::ВыгрузитьЖурналРегистрацииЛкс` — exported RDT1C event-log extraction path.
+- The implementation calls the platform global `ВыгрузитьЖурналРегистрации(...)` into a `ТаблицаЗначений`, then performs RDT1C-specific column/filter handling.
+- `src/CommonModules/ирКэш/Ext/Module.bsl::ПустаяТаблицаЖурналРегистрацииЛкс` also calls the platform event-log API directly.
+
+Observed filter concepts include severity/level, transaction status, user, computer, application, event, metadata and server/session-related fields. Those are useful product requirements, but do not require the RDT1C runtime.
+
+### Technological log
+
+Relevant upstream point:
+
+- `src/DataProcessors/ирАнализТехножурнала/Ext/ObjectModule.bsl`.
+
+Concrete reusable design evidence:
+
+- exported `НовыеПараметрыОбработкиФайла(...)`;
+- exported `ПрочитатьФайлЖурнала(Параметры)`;
+- exported result-merging/server-transfer helpers;
+- direct UTF-8 text reading of `.log` files;
+- chunked processing (the evaluated implementation uses approximately 2 MB portions);
+- structured extraction of event type, source file, OS process, timestamp/moment and duration;
+- multi-thread work-queue integration for larger traces.
+
+The same processing object also contains state and optional DB-specific behavior (including DB connection/tracing concerns). Therefore parsing an already-collected trace and configuring/collecting/tracing a live system must remain separate product capabilities.
+
+## Real headless proof
+
+A repository-owned Runner Ops experiment demonstrated that the official 1C runtime can execute a query headlessly without RDT1C.
+
+Exact operation:
+
+1. create a fresh disposable file infobase;
+2. instantiate `V83.COMConnector`;
+3. connect to the fresh infobase;
+4. create the platform `Query` object;
+5. execute the fixed probe query `SELECT 1 AS ProbeValue`;
+6. read the first result value and require it to equal `1`;
+7. release all COM objects, force finalization, and check for new residual `1cv8*` processes;
+8. remove the disposable infobase.
+
+Successful evidence:
+
+- Runner Ops commit: `79807338ef25a4561a6aa9124610ca1321ab3f03`.
+- Runner Ops run: `#86`, run id `35271754561`.
+- Task exit code: `0`.
+- Fixed query SHA-256: `15a833348b83e2e91d8a4d5ff407617b3bfefe6a732e6d8caa1bd9baa3ed23d9`.
+- Result value: `1`.
+- Fresh infobase creation: approximately `2043.9 ms`.
+- COM connection: approximately `2263 ms`.
+- Query execution/result read: approximately `29 ms`.
+- New residual 1C processes after COM release: `0`.
+- RDT1C installed/loaded for the proof: `false`.
+
+This proves feasibility of the execution mechanism only. It does **not** mean arbitrary model-supplied query text is safe. A production capability must validate the query contract repository-side before execution.
+
+## Safety and lifecycle matrix
+
+| Capability | Initial mutation effect | Required trust boundary | Main hidden risks | Initial bounds/cleanup |
+| --- | --- | --- | --- | --- |
+| `execute_readonly_query` | `READ_ONLY` only after validation | Disposable TEST connection is runtime-owned; model supplies semantic query intent only through a validated schema | unsafe/unbounded query text, expensive query, external sources, excessive rows/text, leaking private data | hard timeout; validated read-only grammar/policy; parameter binding; row/column/cell/total-byte limits; exact candidate/infobase identity; close result/COM connection; no arbitrary BSL |
+| `search_event_log` | `READ_ONLY` | Runtime-owned TEST and explicit bounded filter/time window | sensitive users/computers/data/error text, huge log windows, privilege differences, stale file/event-log source | hard time window; max records/text bytes; field allowlist/redaction; platform/backend provenance; explicit truncation; no production target in autonomous workflow |
+| `analyze_tech_log` on existing owned trace | `READ_ONLY` | Trace path must be run-owned and canonical; no arbitrary filesystem path | very large logs, malformed records, private SQL/parameters, CPU/memory pressure, path/reparse escape | canonical owned trace root; max files/bytes/events; streaming/chunk parsing; bounded diagnostics; content fingerprints; explicit truncation |
+| tech-log collection/configuration | **not classified as read-only** | Separate future capability with explicit runtime mutation policy | platform configuration changes, persistent trace files, process/session lifecycle | deferred from initial implementation |
+| DB-specific tracing/plans | **not classified as read-only by default** | Separate explicit DB/backend policy | DB credentials/privileges, direct DB coupling, server-side trace lifecycle | deferred from initial implementation |
+
+Timeout/cancellation must use the repository's existing structured failure semantics. If a future diagnostic action can alter runtime/session/log configuration, its outcome cannot be reported as `READ_ONLY` merely because the returned data is diagnostic.
+
+## Proposed normalized machine-oriented results
+
+These are semantic contracts, not RDT1C-native objects.
+
+### Bounded query result
+
+```text
+backend_identity / platform_version
+candidate_or_test_identity
+query_fingerprint
+selection_reason / validated_query_class
+columns[]: name + normalized type
+rows[]: bounded scalar cells
+row_count_returned
+truncated: bool
+limits
+elapsed_ms
+diagnostics[]
+```
+
+The model must not receive a generic native execution handle. Parameters are data, not code.
+
+### Event-log result
+
+```text
+backend_identity / platform_version
+test_identity
+filter_fingerprint + time_window
+entries[]:
+  timestamp
+  level/status/event
+  application/session/user/computer (policy-redacted where required)
+  metadata/data reference when safely resolvable
+  bounded transaction/comment/error text
+returned_count
+truncated: bool
+elapsed_ms
+diagnostics[]
+```
+
+### Technological-log analysis result
+
+```text
+backend_identity / parser_version
+trace_source_fingerprints[]
+filter / limits
+events[]:
+  timestamp
+  duration_ms
+  event_name
+  process/session/context fields when present
+  db/sdbl/sql identity or bounded hash/text when policy permits
+  error/wait/lock classification when deterministically parsed
+returned_count
+truncated: bool
+bytes_scanned
+elapsed_ms
+diagnostics[]
+```
+
+Unknown fields from newer platform trace formats must remain explicit rather than being silently dropped into fabricated semantics.
+
+## Licensing and maintenance
+
+At the evaluated RDT1C revision:
+
+- GitHub repository metadata reports no detected repository license (`license: null`).
+- The pinned root/tree contains no `LICENSE` or `COPYING` file.
+- Repository search did not identify a clear project license declaration.
+
+Therefore this spike treats upstream source as inspection evidence only. It does **not** vendor, fork, or port substantial RDT1C code. Any future proposal to copy implementation code requires a separately verified license/permission basis first.
+
+This licensing uncertainty is an additional reason to prefer repository-native implementations when the official 1C platform already exposes the necessary primitive.
+
+Maintenance risks of a direct RDT1C backend would also include dependency on internal RDT1C objects/common modules/roles and a much broader installed capability surface than the agent should expose.
+
+## Fit with repository architecture
+
+Merged #160 already provides provider-neutral backend identity and composition (`tools/backends.py`, `OneCToolBackend`, runtime backend identities). The diagnostic contracts should follow the same principle:
+
+```text
+agent semantic diagnostic request
+  -> repository-owned validated diagnostic capability
+  -> selected backend (official/repository-native first)
+  -> normalized bounded evidence
+```
+
+Do not add planner/orchestrator APIs named after RDT1C objects or functions. Backend/version provenance must be durable, and backend unavailability must remain distinct from a diagnostic assertion/result failure.
+
+The existing operation model already has `READ_ONLY`, timeout/cancellation/unknown classifications and bounded evidence concepts. Diagnostic capability names/result types can extend that model without granting mutation authority.
+
+## Follow-up implementation boundaries
+
+After this spike is merged, implementation work should be split by materially different trust/runtime surfaces rather than by RDT1C screens:
+
+1. provider-neutral **read-only runtime diagnostics**: validated bounded 1C query + event-log search using official platform mechanisms and the merged #160 backend seam;
+2. **bounded technological-log parser** for already-collected run-owned traces, with universal collection and DB-specific tracing explicitly deferred.
+
+These follow-ups should be opened only after #194 is complete, in accordance with repository work-in-progress rules. No follow-up should introduce RDT1C code vendoring unless licensing is independently resolved.
+
+## Final assessment
+
+The spike answers the original question with a narrower product direction than "integrate RDT1C":
+
+- RDT1C demonstrates mature diagnostic workflows and useful data-shaping ideas.
+- Query and event-log primitives are already available through official 1C mechanisms and should be repository-native.
+- Tech-log parsing is valuable, but the initial product should parse only owned existing traces with a small, independently implemented parser contract.
+- RDT1C remains a reference/possible future backend only if licensing and runtime-isolation costs are later resolved.
+- Arbitrary BSL/code-console access remains explicitly excluded.
