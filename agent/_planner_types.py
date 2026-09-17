@@ -3,7 +3,12 @@ from __future__ import annotations
 from dataclasses import dataclass
 from enum import StrEnum
 
-from tools.metadata import AddAttributeRequest, MetadataOperationName
+from tools.metadata import (
+    AddAttributeRequest,
+    AddTabularSectionAttributeRequest,
+    MetadataMutationRequest,
+    MetadataOperationName,
+)
 from tools.model import ModelFailure
 from tools.onec import CapabilityName
 
@@ -195,17 +200,22 @@ class VerificationStep:
 @dataclass(frozen=True, slots=True)
 class MetadataPlanRequest:
     operation: MetadataOperationName
-    request: AddAttributeRequest
+    request: MetadataMutationRequest
 
     def __post_init__(self) -> None:
         if not isinstance(self.operation, MetadataOperationName):
             raise PlannerValidationError("metadata plan operation must be repository-owned")
-        if not isinstance(self.request, AddAttributeRequest):
-            raise PlannerValidationError(
-                "metadata plan request must be a typed AddAttributeRequest"
-            )
-        if self.operation is not MetadataOperationName.ADD_ATTRIBUTE:
+        expected_type: type[AddAttributeRequest | AddTabularSectionAttributeRequest]
+        if self.operation is MetadataOperationName.ADD_ATTRIBUTE:
+            expected_type = AddAttributeRequest
+        elif self.operation is MetadataOperationName.ADD_TABULAR_SECTION_ATTRIBUTE:
+            expected_type = AddTabularSectionAttributeRequest
+        else:
             raise PlannerValidationError("unsupported metadata plan operation")
+        if not isinstance(self.request, expected_type):
+            raise PlannerValidationError(
+                "metadata plan request type does not match its repository-owned operation"
+            )
 
 
 @dataclass(frozen=True, slots=True)
