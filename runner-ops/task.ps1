@@ -1,114 +1,130 @@
 $ErrorActionPreference = "Stop"
-Set-Location $env:GITHUB_WORKSPACE
 
-function Get-LineMetrics([string]$Path) {
-    [string[]]$lines = @(Get-Content -LiteralPath $Path)
-    $physical = $lines.Count
-    $blank = 0
-    $commentOnly = 0
-    $ext = [IO.Path]::GetExtension($Path).ToLowerInvariant()
-    $inPsBlock = $false
+$root = Join-Path $env:TEMP ("issue214-eventlog-probe-" + [guid]::NewGuid().ToString("N"))
+$ib = Join-Path $root "ib"
+$summary = Join-Path $env:OPS_RESULTS "summary.json"
 
-    foreach ($line in $lines) {
-        $s = $line.Trim()
-        if ([string]::IsNullOrWhiteSpace($s)) {
-            $blank++
-            continue
-        }
+function Resolve-OneCExecutable {
+    if (-not [String]::IsNullOrWhiteSpace($env:ONEC_BIN)) {
+        $candidate = Join-Path $env:ONEC_BIN "1cv8.exe"
+        if (Test-Path -LiteralPath $candidate -PathType Leaf) { return $candidate }
+    }
+    $candidate = "C:\Program Files\1cv8\8.3.27.1644\bin\1cv8.exe"
+    if (Test-Path -LiteralPath $candidate -PathType Leaf) { return $candidate }
+    throw "1C executable unavailable"
+}
 
-        if ($ext -eq ".py") {
-            if ($s.StartsWith("#")) { $commentOnly++ }
-        }
-        elseif ($ext -eq ".bsl") {
-            if ($s.StartsWith("//")) { $commentOnly++ }
-        }
-        elseif ($ext -eq ".ps1") {
-            if ($inPsBlock) {
-                $commentOnly++
-                if ($s.Contains("#>")) { $inPsBlock = $false }
-                continue
+function Invoke-OneC([string]$OneC, [string[]]$SemanticArgs, [string]$LogName) {
+    $out = Join-Path $env:OPS_RESULTS ($LogName + ".onec.log")
+    $result = Join-Path $env:OPS_RESULTS ($LogName + ".result")
+    $arguments = @($SemanticArgs + @("/Out", $out, "/DumpResult", $result, "/DisableStartupDialogs"))
+    $process = Start-Process -FilePath $OneC -ArgumentList $arguments -Wait -PassThru -NoNewWindow
+    $native = if (Test-Path $result) { (Get-Content $result -Raw).Trim() } else { "<missing>" }
+    if ($process.ExitCode -ne 0 -or $native -ne "0") {
+        throw "$LogName failed: process=$($process.ExitCode) native=$native"
+    }
+}
+
+function Invoke-OneCMethod($Object, [string[]]$Names, [object[]]$Arguments) {
+    $last = $null
+    foreach ($name in $Names) {
+        try {
+            return [pscustomobject]@{
+                Name = $name
+                Value = $Object.GetType().InvokeMember(
+                    $name,
+                    [Reflection.BindingFlags]::InvokeMethod,
+                    $null,
+                    $Object,
+                    $Arguments
+                )
             }
-            if ($s.StartsWith("<#")) {
-                $commentOnly++
-                if (-not $s.Contains("#>")) { $inPsBlock = $true }
-                continue
-            }
-            if ($s.StartsWith("#")) { $commentOnly++ }
+        }
+        catch {
+            $last = $_
         }
     }
+    throw "method unavailable: $($Names -join ', ') / $($last.Exception.GetType().Name)"
+}
 
-    [pscustomobject]@{
-        Physical = $physical
-        Blank = $blank
-        CommentOnly = $commentOnly
-        NonBlank = $physical - $blank
-        Code = $physical - $blank - $commentOnly
+function Get-OneCProperty($Object, [string[]]$Names) {
+    $last = $null
+    foreach ($name in $Names) {
+        try {
+            return [pscustomobject]@{
+                Name = $name
+                Value = $Object.GetType().InvokeMember(
+                    $name,
+                    [Reflection.BindingFlags]::GetProperty,
+                    $null,
+                    $Object,
+                    $null
+                )
+            }
+        }
+        catch {
+            $last = $_
+        }
+    }
+    throw "property unavailable: $($Names -join ', ') / $($last.Exception.GetType().Name)"
+}
+
+function Release-Com($Object) {
+    if ($null -ne $Object -and [Runtime.InteropServices.Marshal]::IsComObject($Object)) {
+        try { [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($Object) } catch {}
     }
 }
 
-$tracked = @(& git -c core.quotepath=false ls-files)
-$codeExts = @(".py", ".ps1", ".bsl")
-$textExts = @(".py", ".ps1", ".bsl", ".yml", ".yaml", ".json", ".toml", ".xml", ".md", ".txt")
-$rows = @()
+$onec = Resolve-OneCExecutable
+$connector = $null
+$connection = $null
+$table = $null
+$filter = $null
+$columns = $null
+try {
+    New-Item -ItemType Directory -Force -Path $root | Out-Null
+    $connectionString = "File=`"$ib`";"
+    Invoke-OneC $onec @("CREATEINFOBASE", $connectionString) "00-create"
 
-foreach ($rel in $tracked) {
-    if ($rel -eq "runner-ops/task.ps1") { continue }
-    $ext = [IO.Path]::GetExtension($rel).ToLowerInvariant()
-    if ($textExts -notcontains $ext) { continue }
-    if (-not (Test-Path -LiteralPath $rel -PathType Leaf)) { continue }
+    $connector = New-Object -ComObject "V83.COMConnector"
+    $connection = $connector.Connect($connectionString)
+    $table = (Invoke-OneCMethod $connection @("NewObject", "НовыйОбъект") @("ValueTable")).Value
+    $filter = (Invoke-OneCMethod $connection @("NewObject", "НовыйОбъект") @("Structure")).Value
 
-    $m = Get-LineMetrics $rel
-    $top = if ($rel.Contains("/")) { $rel.Split("/")[0] } else { "[root]" }
-    $kind = if ($codeExts -contains $ext) { "code" } else { "other-text" }
+    $call = Invoke-OneCMethod $connection @(
+        "UnloadEventLog",
+        "ВыгрузитьЖурналРегистрации"
+    ) @($table, $filter, $null, $null, 20)
 
-    $rows += [pscustomobject]@{
-        Path = $rel
-        Top = $top
-        Ext = $ext
-        Kind = $kind
-        Physical = $m.Physical
-        Blank = $m.Blank
-        CommentOnly = $m.CommentOnly
-        NonBlank = $m.NonBlank
-        Code = $m.Code
+    $count = [int](Invoke-OneCMethod $table @("Count", "Количество") @()).Value
+    $columns = (Get-OneCProperty $table @("Columns", "Колонки")).Value
+    $columnCount = [int](Invoke-OneCMethod $columns @("Count", "Количество") @()).Value
+    $columnNames = @()
+    $limit = [Math]::Min($columnCount, 32)
+    for ($i = 0; $i -lt $limit; $i++) {
+        $column = $null
+        try {
+            $column = (Invoke-OneCMethod $columns @("Get", "Получить") @($i)).Value
+            $name = [string](Get-OneCProperty $column @("Name", "Имя")).Value
+            if ($name.Length -gt 128) { $name = $name.Substring(0, 128) }
+            $columnNames += $name
+        }
+        finally { Release-Com $column }
     }
-}
 
-$codeRows = @($rows | Where-Object Kind -eq "code")
-$productRows = @($codeRows | Where-Object { $_.Top -notin @("tests", "fixtures") })
-
-function Summarize($items) {
-    $a = @($items)
-    [pscustomobject]@{
-        Files = $a.Count
-        Physical = [int](($a | Measure-Object Physical -Sum).Sum)
-        Blank = [int](($a | Measure-Object Blank -Sum).Sum)
-        CommentOnly = [int](($a | Measure-Object CommentOnly -Sum).Sum)
-        NonBlank = [int](($a | Measure-Object NonBlank -Sum).Sum)
-        Code = [int](($a | Measure-Object Code -Sum).Sum)
-    }
+    [ordered]@{
+        platform_executable = $onec
+        disposable_test = $true
+        event_log_method = $call.Name
+        rows = $count
+        columns = $columnCount
+        first_column_names = $columnNames
+    } | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $summary -Encoding UTF8
+    Get-Content -LiteralPath $summary | Write-Host
 }
-
-$byTop = @()
-foreach ($g in ($codeRows | Group-Object Top | Sort-Object Name)) {
-    $s = Summarize $g.Group
-    $byTop += [pscustomobject]@{ Group=$g.Name; Files=$s.Files; Physical=$s.Physical; NonBlank=$s.NonBlank; CommentOnly=$s.CommentOnly; Code=$s.Code }
+finally {
+    foreach ($obj in @($columns, $filter, $table, $connection, $connector)) { Release-Com $obj }
+    $columns = $null; $filter = $null; $table = $null; $connection = $null; $connector = $null
+    [GC]::Collect(); [GC]::WaitForPendingFinalizers()
+    if (Test-Path -LiteralPath $root) { Remove-Item -Recurse -Force $root -ErrorAction SilentlyContinue }
 }
-
-$byExt = @()
-foreach ($g in ($codeRows | Group-Object Ext | Sort-Object Name)) {
-    $s = Summarize $g.Group
-    $byExt += [pscustomobject]@{ Ext=$g.Name; Files=$s.Files; Physical=$s.Physical; NonBlank=$s.NonBlank; CommentOnly=$s.CommentOnly; Code=$s.Code }
-}
-
-$allText = Summarize $rows
-$result = [pscustomobject]@{
-    Commit = (& git rev-parse HEAD).Trim()
-    TrackedFiles = $tracked.Count
-    CodeAll = Summarize $codeRows
-    CodeProduct = Summarize $productRows
-    ByTop = $byTop
-    ByExt = $byExt
-    TextAll = $allText
-}
-$result | ConvertTo-Json -Depth 6 -Compress
