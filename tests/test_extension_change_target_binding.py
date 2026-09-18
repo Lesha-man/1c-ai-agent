@@ -20,6 +20,7 @@ from integrations.effective_configuration import (
 from integrations.extension_module_policy import ExtensionModuleBinding, ExtensionModuleClass
 from tests.executor_test_support import _state_and_plan
 from tests.test_change_mode import _Author, _CheckpointStore, _safe_plan, _workspace
+from tests.test_metadata_executor import _state_and_plan as _metadata_state_and_plan
 from tools.onec import SourcePath
 
 _SHA_A = "a" * 64
@@ -369,3 +370,37 @@ async def test_policy_author_persists_trusted_existing_extension_before_authorin
     assert record.schema_version == 4
     assert workspace.policy_fingerprint == change_target_fingerprint(record)
     assert len(checkpoints.snapshots) == 1
+
+
+@pytest.mark.asyncio
+async def test_selected_existing_extension_blocks_structural_metadata_until_explicitly_wired(
+    tmp_path: Path,
+) -> None:
+    state, plan = _metadata_state_and_plan()
+    workspace = _workspace(tmp_path / "workspace-existing-metadata")
+    workspace.create_task_baseline()
+    task_dir = tmp_path / "task-existing-metadata"
+    task_dir.mkdir()
+    checkpoints = _CheckpointStore()
+    selected_target = ExistingExtensionMutationTarget("CustomerPatch", "e" * 64)
+    store = ChangeTargetStore(task_dir)
+    author = PolicyAwareInitialAuthor(
+        _Author(),
+        workspace,
+        store,
+        checkpoints,
+        mode=ChangeMode.EXTENSION_ONLY,
+        allow_direct_fallback=False,
+        existing_extension_target=selected_target,
+    )
+
+    result = await author.author(state, plan)
+    record = store.load()
+
+    assert result.decision.value == "blocked"
+    assert "#94 code-only BSL" in result.reason
+    assert record is not None
+    assert record.schema_version == 4
+    assert record.mutation_target is None
+    assert record.existing_extension_target == selected_target
+    assert checkpoints.snapshots == []

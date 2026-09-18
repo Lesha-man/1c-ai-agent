@@ -521,18 +521,31 @@ class PolicyAwareInitialAuthor:
         controls: ModelControls = DEFAULT_MODEL_CONTROLS,
     ) -> InitialAuthoringResult:
         try:
-            (
-                eligibility,
-                bindings,
-                metadata_bindings,
-                direct_fallback_safe,
-            ) = await asyncio.to_thread(
-                _extension_assessment,
-                plan,
-                self._workspace,
-                self._preexisting_extensions,
-                skip=self._mode is ChangeMode.DIRECT,
-            )
+            if (
+                self._existing_extension_target is not None
+                and plan.change_class is not PlanChangeClass.CODE_ONLY
+            ):
+                eligibility = ExtensionEligibility(
+                    False,
+                    "selected existing extension target currently supports only "
+                    "repository-certified #94 code-only BSL mutations",
+                )
+                bindings = ()
+                metadata_bindings = ()
+                direct_fallback_safe = False
+            else:
+                (
+                    eligibility,
+                    bindings,
+                    metadata_bindings,
+                    direct_fallback_safe,
+                ) = await asyncio.to_thread(
+                    _extension_assessment,
+                    plan,
+                    self._workspace,
+                    self._preexisting_extensions,
+                    skip=self._mode is ChangeMode.DIRECT,
+                )
             decision = select_change_target(
                 self._mode,
                 eligibility,
