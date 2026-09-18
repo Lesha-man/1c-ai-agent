@@ -411,7 +411,7 @@ class RepositoryTechnologicalLogAnalyzer:
                         if stat.S_ISDIR(entry_info.st_mode):
                             pending.append(path)
                         elif stat.S_ISREG(entry_info.st_mode):
-                            if getattr(entry_info, "st_nlink", 1) != 1:
+                            if getattr(entry_info, "st_nlink", 1) > 1:
                                 raise _Abort(
                                     TechLogFailureKind.SOURCE_VALIDATION,
                                     "tech-log source tree contains a hard-linked file",
@@ -470,7 +470,7 @@ class RepositoryTechnologicalLogAnalyzer:
         if (
             _link_like(before)
             or not stat.S_ISREG(before.st_mode)
-            or getattr(before, "st_nlink", 1) != 1
+            or getattr(before, "st_nlink", 1) > 1
         ):
             raise _Abort(
                 TechLogFailureKind.SOURCE_VALIDATION,

@@ -578,10 +578,7 @@ async def test_event_limit_keeps_full_source_hash_when_all_bytes_were_read(
     path = _write_log(
         root,
         "final-event-limit.log",
-        (
-            b"00:00.000001-1,EXCP,0,t:clientID=1\n"
-            b"00:00.000002-1,EXCP,0,t:clientID=2\n"
-        ),
+        (b"00:00.000001-1,EXCP,0,t:clientID=1\n00:00.000002-1,EXCP,0,t:clientID=2\n"),
     )
 
     result = await analyzer.analyze(
