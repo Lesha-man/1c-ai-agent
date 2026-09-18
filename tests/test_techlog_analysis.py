@@ -644,3 +644,241 @@ async def test_byte_limit_mid_utf8_character_is_truncation_not_format_failure(
     assert result.analysis is not None
     assert result.analysis.events[0].parse_incomplete
     assert "byte_limit" in result.analysis.truncation_reasons
+
+
+@pytest.mark.asyncio
+async def test_field_limit_is_enforced_while_tokenizing_large_fragment_count(
+    tmp_path: Path,
+) -> None:
+    analyzer, root = _analyzer(tmp_path)
+    fields = ",".join(f"k{index}=v" for index in range(20_000))
+    _write_log(
+        root,
+        "many-fields.log",
+        f"00:00.000001-1,EXCP,0,{fields}\n".encode(),
+    )
+
+    result = await analyzer.analyze(
+        TechLogAnalysisRequest(
+            SourcePath("many-fields.log"),
+            limits=TechLogLimits(max_fields_per_record=2, max_record_bytes=512 * 1024),
+        ),
+        OperationControls(timeout_seconds=5),
+    )
+
+    assert result.analysis is not None
+    assert result.analysis.events[0].parse_incomplete
+    assert "field_limit" in result.analysis.truncation_reasons
+    assert len(result.analysis.events[0].unknown_fields) <= 2
+
+
+@pytest.mark.asyncio
+async def test_header_shaped_text_inside_open_multiline_quote_is_not_fabricated_event(
+    tmp_path: Path,
+) -> None:
+    analyzer, root = _analyzer(tmp_path)
+    _write_log(
+        root,
+        "quoted-header.log",
+        (
+            b"00:00.000001-1,EXCP,0,t:clientID=1,Context='first line\n"
+            b"00:00.000002-999999,SDBL,9,Sql='fabricated secret'\n"
+            b"last line'\n"
+            b"00:00.000003-1,QERR,0,t:clientID=2,Descr='real second event'\n"
+        ),
+    )
+
+    result = await analyzer.analyze(
+        TechLogAnalysisRequest(SourcePath("quoted-header.log")),
+        OperationControls(timeout_seconds=5),
+    )
+
+    assert result.analysis is not None
+    assert [event.event_name for event in result.analysis.events] == ["EXCP", "QERR"]
+    assert "fabricated secret" not in repr(result)
+
+
+@pytest.mark.asyncio
+async def test_split_physical_line_continuation_cannot_become_new_header(
+    tmp_path: Path,
+) -> None:
+    analyzer, root = _analyzer(tmp_path)
+    prefix = b"00:00.000001-1,EXCP,0,Descr=" + (b"x" * 32)
+    embedded = b"00:00.000002-999999,SDBL,9,Sql='fabricated'\n"
+    _write_log(root, "split-line.log", prefix + embedded)
+
+    result = await analyzer.analyze(
+        TechLogAnalysisRequest(
+            SourcePath("split-line.log"),
+            limits=TechLogLimits(max_record_bytes=48),
+        ),
+        OperationControls(timeout_seconds=5),
+    )
+
+    assert result.analysis is not None
+    assert [event.event_name for event in result.analysis.events] == ["EXCP"]
+    assert "fabricated" not in repr(result)
+
+
+@pytest.mark.asyncio
+async def test_casefold_tie_uses_original_portable_path_as_deterministic_tiebreaker(
+    tmp_path: Path,
+) -> None:
+    analyzer, root = _analyzer(tmp_path)
+    upper = _write_log(root, "d/A.log", b"00:00.000001-1,EXCP,0\n")
+    lower = root / "d" / "a.log"
+    try:
+        lower.write_bytes(b"00:00.000002-1,QERR,0\n")
+    except OSError:
+        pytest.skip("filesystem does not allow case-distinct paths")
+    if upper.samefile(lower):
+        pytest.skip("filesystem is case-insensitive")
+
+    result = await analyzer.analyze(
+        TechLogAnalysisRequest(
+            SourcePath("d"),
+            limits=TechLogLimits(max_files=1),
+        ),
+        OperationControls(timeout_seconds=5),
+    )
+
+    assert result.analysis is not None
+    assert [item.path.value for item in result.analysis.source_files] == ["d/A.log"]
+
+
+@pytest.mark.asyncio
+async def test_exact_byte_bound_is_complete_not_truncated(tmp_path: Path) -> None:
+    analyzer, root = _analyzer(tmp_path)
+    content = b"00:00.000001-1,EXCP,0,t:clientID=1\n"
+    path = _write_log(root, "exact.log", content)
+
+    result = await analyzer.analyze(
+        TechLogAnalysisRequest(
+            SourcePath("exact.log"),
+            limits=TechLogLimits(max_bytes=len(content)),
+        ),
+        OperationControls(timeout_seconds=5),
+    )
+
+    assert result.analysis is not None
+    assert not result.analysis.truncated
+    source = result.analysis.source_files[0]
+    assert source.complete
+    assert source.scanned_bytes == path.stat().st_size
+
+
+@pytest.mark.asyncio
+async def test_nonportable_discovered_log_name_is_terminal_source_validation(
+    tmp_path: Path,
+) -> None:
+    analyzer, root = _analyzer(tmp_path)
+    invalid = root / "d" / "bad:name.log"
+    invalid.parent.mkdir()
+    try:
+        invalid.write_bytes(b"00:00.000001-1,EXCP,0\n")
+    except OSError:
+        pytest.skip("filesystem does not allow Windows-nonportable file names")
+
+    result = await analyzer.analyze(
+        TechLogAnalysisRequest(SourcePath("d")),
+        OperationControls(timeout_seconds=5),
+    )
+
+    assert result.failure is not None
+    assert result.failure.kind is TechLogFailureKind.SOURCE_VALIDATION
+    assert result.failure.retryability is Retryability.NEVER
+
+
+@pytest.mark.asyncio
+async def test_hardlink_added_during_open_is_rejected(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    analyzer, root = _analyzer(tmp_path)
+    source = _write_log(root, "link-race.log", b"00:00.000001-1,EXCP,0\n")
+    alias = tmp_path / "outside-link-race.log"
+    original_open = techlog_integration._open_readonly_descriptor
+
+    def add_link_then_open(path: Path, expected: os.stat_result) -> int:
+        try:
+            alias.hardlink_to(source)
+        except (OSError, NotImplementedError):
+            pytest.skip("hard links are unavailable")
+        return original_open(path, expected)
+
+    monkeypatch.setattr(
+        techlog_integration,
+        "_open_readonly_descriptor",
+        add_link_then_open,
+    )
+
+    result = await analyzer.analyze(
+        TechLogAnalysisRequest(SourcePath("link-race.log")),
+        OperationControls(timeout_seconds=5),
+    )
+
+    assert result.failure is not None
+    assert result.failure.kind is TechLogFailureKind.SOURCE_VALIDATION
+
+
+@pytest.mark.asyncio
+async def test_hardlink_added_after_open_is_rejected_by_post_read_check(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    analyzer, root = _analyzer(tmp_path)
+    source = _write_log(root, "post-link-race.log", b"00:00.000001-1,EXCP,0\n")
+    alias = tmp_path / "outside-post-link-race.log"
+    original_open = techlog_integration._open_readonly_descriptor
+
+    def open_then_add_link(path: Path, expected: os.stat_result) -> int:
+        descriptor = original_open(path, expected)
+        try:
+            alias.hardlink_to(source)
+        except (OSError, NotImplementedError):
+            os.close(descriptor)
+            pytest.skip("hard links are unavailable")
+        return descriptor
+
+    monkeypatch.setattr(
+        techlog_integration,
+        "_open_readonly_descriptor",
+        open_then_add_link,
+    )
+
+    result = await analyzer.analyze(
+        TechLogAnalysisRequest(SourcePath("post-link-race.log")),
+        OperationControls(timeout_seconds=5),
+    )
+
+    assert result.failure is not None
+    assert result.failure.kind is TechLogFailureKind.SOURCE_VALIDATION
+
+
+def test_descriptor_is_closed_when_fstat_fails(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _, root = _analyzer(tmp_path)
+    source = _write_log(root, "fstat-failure.log", b"00:00.000001-1,EXCP,0\n")
+    expected_stat = source.lstat()
+    original_fstat = techlog_integration.os.fstat
+    original_close = techlog_integration.os.close
+    closed: list[int] = []
+
+    def failing_fstat(descriptor: int) -> os.stat_result:
+        del descriptor
+        raise OSError("synthetic fstat failure")
+
+    def recording_close(descriptor: int) -> None:
+        closed.append(descriptor)
+        original_close(descriptor)
+
+    monkeypatch.setattr(techlog_integration.os, "fstat", failing_fstat)
+    monkeypatch.setattr(techlog_integration.os, "close", recording_close)
+
+    with pytest.raises(Exception, match="identity cannot be verified"):
+        techlog_integration._open_readonly_descriptor(source, expected_stat)
+
+    assert len(closed) == 1
+    monkeypatch.setattr(techlog_integration.os, "fstat", original_fstat)

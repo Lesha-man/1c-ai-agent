@@ -436,7 +436,10 @@ class RepositoryTechnologicalLogAnalyzer:
         return tuple(
             sorted(
                 result,
-                key=lambda item: item.relative_to(root).as_posix().casefold(),
+                key=lambda item: (
+                    _portable_relative(root, item).value.casefold(),
+                    _portable_relative(root, item).value,
+                ),
             )
         )
 
@@ -452,7 +455,7 @@ class RepositoryTechnologicalLogAnalyzer:
         truncation: list[str],
     ) -> _FileScan:
         root = self._settings.owned_root
-        relative = SourcePath(path.relative_to(root).as_posix())
+        relative = _portable_relative(root, path)
         absolute = Path(os.path.abspath(path))
         resolved = Path(os.path.realpath(absolute))
         if not _same_path(absolute, resolved) or not _under_root(root, resolved):
@@ -484,11 +487,18 @@ class RepositoryTechnologicalLogAnalyzer:
         record_lines: list[str] = []
         record_bytes = 0
         record_incomplete = False
+        record_quote: str | None = None
+        physical_continuation = False
         header: re.Match[str] | None = None
         decoder = codecs.getincrementaldecoder("utf-8-sig")("strict")
 
         def flush() -> None:
-            nonlocal valid_headers, record_lines, record_bytes, record_incomplete, header
+            nonlocal valid_headers
+            nonlocal record_lines
+            nonlocal record_bytes
+            nonlocal record_incomplete
+            nonlocal record_quote
+            nonlocal header
             if header is None:
                 return
             if progress.records_scanned >= request.limits.max_records:
@@ -518,6 +528,7 @@ class RepositoryTechnologicalLogAnalyzer:
             record_lines = []
             record_bytes = 0
             record_incomplete = False
+            record_quote = None
             header = None
 
         try:
@@ -528,8 +539,11 @@ class RepositoryTechnologicalLogAnalyzer:
                         self._check_abort(controls, stop, deadline)
                         remaining = request.limits.max_bytes - progress.bytes_scanned
                         if remaining <= 0:
-                            truncation.append("byte_limit")
-                            stop_analysis = True
+                            if stream.tell() < before.st_size:
+                                truncation.append("byte_limit")
+                                if header is not None:
+                                    record_incomplete = True
+                                stop_analysis = True
                             break
                         raw = stream.readline(min(request.limits.max_record_bytes + 1, remaining))
                         if not raw:
@@ -544,13 +558,18 @@ class RepositoryTechnologicalLogAnalyzer:
                                 TechLogFailureKind.FORMAT,
                                 "technological-log input is not valid UTF-8",
                             ) from exc
-                        candidate = _HEADER.match(line)
+                        candidate = (
+                            None
+                            if physical_continuation or record_quote is not None
+                            else _HEADER.match(line)
+                        )
                         if candidate is not None:
                             flush()
                             header = candidate
                             record_lines = [line]
                             record_bytes = len(raw)
                             record_incomplete = record_bytes > request.limits.max_record_bytes
+                            record_quote = _advance_quote_state(line, None)
                             if record_incomplete:
                                 truncation.append("record_size_limit")
                         elif header is None:
@@ -567,6 +586,8 @@ class RepositoryTechnologicalLogAnalyzer:
                                 record_incomplete = True
                                 truncation.append("record_size_limit")
                             record_bytes = next_record_bytes
+                            record_quote = _advance_quote_state(line, record_quote)
+                        physical_continuation = not raw.endswith((b"\n", b"\r"))
                         if (
                             progress.bytes_scanned >= request.limits.max_bytes
                             and stream.tell() < before.st_size
@@ -607,6 +628,7 @@ class RepositoryTechnologicalLogAnalyzer:
         if (
             _link_like(after)
             or not stat.S_ISREG(after.st_mode)
+            or getattr(after, "st_nlink", 1) > 1
             or (before.st_dev, before.st_ino) != (after.st_dev, after.st_ino)
             or before.st_size != after.st_size
             or before.st_mtime_ns != after.st_mtime_ns
@@ -756,10 +778,18 @@ def _open_readonly_descriptor(path: Path, expected: os.stat_result) -> int:
             TechLogFailureKind.SOURCE_VALIDATION,
             "tech-log file cannot be opened without following links",
         ) from exc
-    opened = os.fstat(descriptor)
-    if not stat.S_ISREG(opened.st_mode) or (opened.st_dev, opened.st_ino) != (
-        expected.st_dev,
-        expected.st_ino,
+    try:
+        opened = os.fstat(descriptor)
+    except OSError as exc:
+        os.close(descriptor)
+        raise _Abort(
+            TechLogFailureKind.SOURCE_VALIDATION,
+            "tech-log file identity cannot be verified after opening",
+        ) from exc
+    if (
+        not stat.S_ISREG(opened.st_mode)
+        or getattr(opened, "st_nlink", 1) > 1
+        or (opened.st_dev, opened.st_ino) != (expected.st_dev, expected.st_ino)
     ):
         os.close(descriptor)
         raise _Abort(
@@ -784,14 +814,9 @@ def _deadline_monotonic(
 
 
 def _parse_fields(text: str, max_fields: int) -> _ParsedFields:
-    tokens, incomplete = _split_csv(text)
-    field_limit_hit = False
+    tokens, incomplete, field_limit_hit = _split_csv(text, max_fields)
     values: dict[str, list[str]] = {}
-    for index, token in enumerate(tokens):
-        if index >= max_fields:
-            incomplete = True
-            field_limit_hit = True
-            break
+    for token in tokens:
         if "=" not in token:
             if token.strip():
                 incomplete = True
@@ -809,35 +834,71 @@ def _parse_fields(text: str, max_fields: int) -> _ParsedFields:
     )
 
 
-def _split_csv(text: str) -> tuple[tuple[str, ...], bool]:
+def _split_csv(text: str, max_fields: int) -> tuple[tuple[str, ...], bool, bool]:
     if not text:
-        return (), False
+        return (), False, False
     result: list[str] = []
     buffer: list[str] = []
     quote: str | None = None
+    field_index = 0
+    field_limit_hit = False
+    index = 0
+    while index < len(text):
+        char = text[index]
+        retain = field_index < max_fields
+        if quote is None:
+            if char in {"'", '"'}:
+                quote = char
+                if retain:
+                    buffer.append(char)
+            elif char == ",":
+                if retain:
+                    result.append("".join(buffer))
+                field_index += 1
+                field_limit_hit = field_limit_hit or field_index >= max_fields
+                buffer = []
+            elif retain:
+                buffer.append(char)
+        else:
+            if retain:
+                buffer.append(char)
+            if char == quote:
+                if index + 1 < len(text) and text[index + 1] == quote:
+                    if retain:
+                        buffer.append(text[index + 1])
+                    index += 1
+                else:
+                    quote = None
+        index += 1
+    if field_index < max_fields:
+        result.append("".join(buffer))
+    return tuple(result), quote is not None, field_limit_hit
+
+
+def _advance_quote_state(text: str, quote: str | None) -> str | None:
     index = 0
     while index < len(text):
         char = text[index]
         if quote is None:
             if char in {"'", '"'}:
                 quote = char
-                buffer.append(char)
-            elif char == ",":
-                result.append("".join(buffer))
-                buffer = []
+        elif char == quote:
+            if index + 1 < len(text) and text[index + 1] == quote:
+                index += 1
             else:
-                buffer.append(char)
-        else:
-            buffer.append(char)
-            if char == quote:
-                if index + 1 < len(text) and text[index + 1] == quote:
-                    buffer.append(text[index + 1])
-                    index += 1
-                else:
-                    quote = None
+                quote = None
         index += 1
-    result.append("".join(buffer))
-    return tuple(result), quote is not None
+    return quote
+
+
+def _portable_relative(root: Path, path: Path) -> SourcePath:
+    try:
+        return SourcePath(path.relative_to(root).as_posix())
+    except ValueError as exc:
+        raise _Abort(
+            TechLogFailureKind.SOURCE_VALIDATION,
+            "tech-log source contains a non-portable relative path",
+        ) from exc
 
 
 def _unquote(value: str) -> str:
