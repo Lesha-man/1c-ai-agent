@@ -874,14 +874,14 @@ def test_descriptor_is_closed_when_fstat_fails(
         closed.append(descriptor)
         original_close(descriptor)
 
-    monkeypatch.setattr(techlog_integration.os, "fstat", failing_fstat)
-    monkeypatch.setattr(techlog_integration.os, "close", recording_close)
+    monkeypatch.setattr(os, "fstat", failing_fstat)
+    monkeypatch.setattr(os, "close", recording_close)
 
     with pytest.raises(Exception, match="identity cannot be verified"):
         techlog_integration._open_readonly_descriptor(source, expected_stat)
 
     assert len(closed) == 1
-    monkeypatch.setattr(techlog_integration.os, "fstat", original_fstat)
+    monkeypatch.setattr(os, "fstat", original_fstat)
 
 
 @pytest.mark.asyncio
