@@ -46,7 +46,7 @@ function Get-LineMetrics([string]$Path) {
     }
 }
 
-$tracked = @(& git ls-files)
+$tracked = @(& git -c core.quotepath=false ls-files)
 $codeExts = @(".py", ".ps1", ".bsl")
 $textExts = @(".py", ".ps1", ".bsl", ".yml", ".yaml", ".json", ".toml", ".xml", ".md", ".txt")
 $rows = @()
