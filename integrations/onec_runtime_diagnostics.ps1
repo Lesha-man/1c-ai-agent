@@ -123,11 +123,15 @@ function Convert-Cell($Value, [int]$MaxCellChars, [ref]$RemainingText) {
     $truncated = $full.Length -gt $limit
     $text = if ($limit -eq 0) { "" } elseif ($truncated) { $full.Substring(0, $limit) } else { $full }
     $RemainingText.Value = [Math]::Max(0, [int]$RemainingText.Value - $text.Length)
+    $fullSha256 = $null
+    if ($truncated) {
+        $fullSha256 = Get-Sha256 $full
+    }
     return [ordered]@{
         kind=$kind
         text=$text
         truncated=$truncated
-        full_sha256=if ($truncated) { Get-Sha256 $full } else { $null }
+        full_sha256=$fullSha256
     }
 }
 
@@ -415,9 +419,13 @@ try {
     [IO.File]::WriteAllText($ResultPath, $json, [Text.UTF8Encoding]::new($false))
 }
 catch {
+    $failureKind = "internal"
+    if ($null -eq $connector -or $null -eq $connection) {
+        $failureKind = "platform_startup"
+    }
     $failure = [ordered]@{
         ok=$false
-        failure_kind=if ($null -eq $connector -or $null -eq $connection) { "platform_startup" } else { "internal" }
+        failure_kind=$failureKind
         message=("runtime diagnostics bridge failed: " + $_.Exception.GetType().Name)
     } | ConvertTo-Json -Compress
     try { [IO.File]::WriteAllText($ResultPath, $failure, [Text.UTF8Encoding]::new($false)) } catch {}

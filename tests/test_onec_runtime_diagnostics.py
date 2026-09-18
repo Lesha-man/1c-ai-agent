@@ -30,9 +30,16 @@ from tools.runtime_diagnostics import (
 
 
 class _Runner(ProcessRunner):
-    def __init__(self, payload: dict[str, object], outcome: ProcessOutcome | None = None) -> None:
+    def __init__(
+        self,
+        payload: dict[str, object],
+        outcome: ProcessOutcome | None = None,
+        *,
+        write_result: bool = True,
+    ) -> None:
         self.payload = payload
         self.outcome = outcome or ProcessOutcome(True, 0, 0.02)
+        self.write_result = write_result
         self.requests: list[ProcessRequest] = []
         self.request_payloads: list[dict[str, object]] = []
 
@@ -43,7 +50,8 @@ class _Runner(ProcessRunner):
         request_path = Path(args[args.index("-RequestPath") + 1])
         result_path = Path(args[args.index("-ResultPath") + 1])
         self.request_payloads.append(json.loads(request_path.read_text(encoding="utf-8")))
-        result_path.write_text(json.dumps(self.payload), encoding="utf-8")
+        if self.write_result:
+            result_path.write_text(json.dumps(self.payload), encoding="utf-8")
         return self.outcome
 
 
@@ -85,6 +93,30 @@ async def test_runtime_diagnostics_rejects_unattested_infobase_before_bridge(
         "task-owned disposable TEST" in result.failure.message or "marker" in result.failure.message
     )
     assert runner.requests == []
+
+
+@pytest.mark.asyncio
+async def test_missing_result_reports_bounded_bridge_process_failure(tmp_path: Path) -> None:
+    runner = _Runner(
+        {},
+        ProcessOutcome(
+            True,
+            1,
+            0.02,
+            stderr="ParserError: unexpected token " + ("x" * 2000),
+        ),
+        write_result=False,
+    )
+    adapter = PowerShellComRuntimeDiagnostics(_settings(tmp_path), runner=runner)
+
+    result = await adapter.read_only_query(ReadOnlyQueryRequest("SELECT 1 AS Probe"))
+
+    assert result.status is OperationStatus.FAILED
+    assert result.failure is not None
+    assert result.failure.kind is FailureKind.INTERNAL
+    assert "exit_code=1" in result.failure.message
+    assert "ParserError: unexpected token" in result.failure.message
+    assert len(result.failure.message) < 1400
 
 
 @pytest.mark.asyncio

@@ -336,7 +336,7 @@ class PowerShellComRuntimeDiagnostics:
                 operation,
                 outcome.duration_seconds,
                 FailureKind.INTERNAL,
-                "runtime diagnostics bridge returned no result artifact",
+                _missing_result_message(outcome),
                 Retryability.SAFE,
             )
         if len(raw) > _RESULT_LIMIT_BYTES:
@@ -625,6 +625,18 @@ def _path_has_link_or_reparse_component(path: Path) -> bool:
         ):
             return True
     return False
+
+
+def _missing_result_message(outcome: ProcessOutcome) -> str:
+    message = (
+        "runtime diagnostics bridge returned no result artifact "
+        f"(exit_code={outcome.exit_code})"
+    )
+    output = outcome.stderr.strip() or outcome.stdout.strip()
+    if output:
+        normalized = " ".join(output.split())
+        message += f": {normalized[:1024]}"
+    return message
 
 
 def _unavailable_manifest(reason: str) -> CapabilityManifest:
