@@ -74,6 +74,8 @@ _MESSAGE_KEYS = frozenset(
 _SQL_KEYS = frozenset({"sql", "sdbl", "query", "sqltext", "dbquery"})
 _PROCESS_KEYS = ("process",)
 _THREAD_KEYS = ("osthread", "thread", "t:threadid")
+_PROCESS_VALUE = re.compile(r"[A-Za-z0-9_.-]{1,256}")
+_THREAD_VALUE = re.compile(r"[A-Za-z0-9_.:-]{1,128}")
 _KNOWN_KEYS = _CORRELATION_KEYS | _MESSAGE_KEYS | _SQL_KEYS | frozenset(
     {
         *_PROCESS_KEYS,
@@ -674,8 +676,8 @@ class RepositoryTechnologicalLogAnalyzer:
             event_name=event_name,
             level=int(header.group("level")),
             categories=categories,
-            process=_first_field(parsed.values, _PROCESS_KEYS),
-            os_thread=_first_field(parsed.values, _THREAD_KEYS),
+            process=_safe_first_field(parsed.values, _PROCESS_KEYS, _PROCESS_VALUE),
+            os_thread=_safe_first_field(parsed.values, _THREAD_KEYS, _THREAD_VALUE),
             correlations=correlations,
             correlation_ambiguous=ambiguous,
             correlations_truncated=correlations_truncated,
@@ -883,16 +885,17 @@ def _field_values(
     return tuple(result)
 
 
-def _first_field(
+def _safe_first_field(
     fields: dict[str, tuple[str, ...]],
     keys: tuple[str, ...],
+    pattern: re.Pattern[str],
 ) -> str | None:
     for key in keys:
         values = fields.get(key)
         if values:
             value = values[0].strip()
-            if value:
-                return value[:4096]
+            if pattern.fullmatch(value) is not None:
+                return value
     return None
 
 

@@ -22,6 +22,8 @@ _MAX_EVENT_TEXT_CHARS = 4096
 _SHA256 = re.compile(r"[0-9a-f]{64}")
 _EVENT_NAME = re.compile(r"[A-Za-zА-Яа-яЁё0-9_.:-]{1,128}")
 _MOMENT = re.compile(r"\d{2}:\d{2}\.\d{6}")
+_PROCESS_ID = re.compile(r"[A-Za-z0-9_.-]{1,256}")
+_THREAD_ID = re.compile(r"[A-Za-z0-9_.:-]{1,128}")
 
 _MAX_FILES_HARD = 256
 _MAX_DIRECTORY_ENTRIES_HARD = 100_000
@@ -194,9 +196,15 @@ class TechLogEvent:
             raise ValueError("tech-log event categories must be unique")
         if len(self.correlations) != len({item.key for item in self.correlations}):
             raise ValueError("tech-log event correlations must have unique keys")
+        for label, value, pattern in (
+            ("process", self.process, _PROCESS_ID),
+            ("os_thread", self.os_thread, _THREAD_ID),
+        ):
+            if value is not None and (
+                not isinstance(value, str) or pattern.fullmatch(value) is None
+            ):
+                raise ValueError(f"tech-log {label} is not a safe normalized identity")
         for label, value in (
-            ("process", self.process),
-            ("os_thread", self.os_thread),
             ("message_excerpt", self.message_excerpt),
             ("sql_excerpt", self.sql_excerpt),
         ):

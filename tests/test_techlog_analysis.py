@@ -529,3 +529,24 @@ async def test_hard_linked_trace_is_rejected_when_platform_supports_hardlinks(
 
     assert result.failure is not None
     assert result.failure.kind is TechLogFailureKind.SOURCE_VALIDATION
+
+
+@pytest.mark.asyncio
+async def test_unsafe_raw_process_value_is_not_exposed(
+    tmp_path: Path,
+) -> None:
+    analyzer, root = _analyzer(tmp_path)
+    _write_log(
+        root,
+        "process.log",
+        b"00:00.000001-1,QERR,0,process='C:\\private\\rphost.exe',Descr='failure'\n",
+    )
+
+    result = await analyzer.analyze(
+        TechLogAnalysisRequest(SourcePath("process.log")),
+        OperationControls(timeout_seconds=5),
+    )
+
+    assert result.analysis is not None
+    assert result.analysis.events[0].process is None
+    assert "C:\\private" not in repr(result)
