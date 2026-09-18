@@ -26,6 +26,7 @@ _SHA256 = re.compile(r"[0-9a-f]{64}")
 
 _MAX_QUERY_CHARS_HARD = 32_768
 _MAX_PARAMETERS_HARD = 64
+_MAX_PARAMETER_INTEGER_BITS_HARD = 256
 _MAX_ROWS_HARD = 10_000
 _MAX_COLUMNS_HARD = 256
 _MAX_QUERY_CELLS_HARD = 16_384
@@ -109,6 +110,9 @@ class QueryParameter:
         if isinstance(value, str):
             if "\x00" in value or len(value) > _MAX_CELL_CHARS_HARD:
                 raise ValueError("query string parameter exceeds the contract bound")
+        elif isinstance(value, int) and not isinstance(value, bool):
+            if value.bit_length() > _MAX_PARAMETER_INTEGER_BITS_HARD:
+                raise ValueError("query integer parameter exceeds the contract bound")
         elif isinstance(value, float) and not isfinite(value):
             raise ValueError("query numeric parameter must be finite")
         elif value is not None and not isinstance(value, (bool, int, float)):
