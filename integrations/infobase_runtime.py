@@ -11,16 +11,21 @@ from pathlib import Path
 from typing import Protocol, cast
 from uuid import uuid4
 
+from agent.change_policy import ChangeMode
 from tools.onec import OperationControls
 
-from .effective_configuration import EffectiveConfigurationError, source_tree_fingerprint
+from .effective_configuration import (
+    EffectiveConfigurationError,
+    ExistingExtensionMutationTarget,
+    source_tree_fingerprint,
+)
 from .infobase_intake import (
     InfobaseCredentials,
     InfobaseIntakeSettings,
     PreparedInfobaseCapture,
     SelectedInfobase,
 )
-from .local_runtime_config import LocalRuntimeConfig
+from .local_runtime_config import LocalRuntimeConfig, LocalRuntimeConfigError
 from .runtime_platform_version import (
     PlatformVersionAttestationError,
     attest_onec_platform_build,
@@ -163,21 +168,24 @@ async def reopen_infobase_runtime_input(
 def local_runtime_config_from_capture(
     template: LocalRuntimeConfig,
     capture: PreparedInfobaseCapture,
+    *,
+    selected_existing_extension_name: str | None = None,
+    expected_source_fingerprint: str | None = None,
 ) -> LocalRuntimeConfig:
     """Bind one verified capture directly to the compatibility runtime contract.
 
     Product intake must use ``local_runtime_config_from_runtime_input`` so autonomous edits are
-    isolated from the immutable capture baseline.
+    isolated from the immutable capture baseline. Existing-extension selection is trusted intake
+    input; when selected, its captured fingerprint fixes an extension-only mutation policy.
     """
 
-    updated = template.with_overrides(
-        workspace_root=capture.base_source_root,
-        preexisting_extensions=capture.extensions,
-    )
-    return replace(
-        updated,
-        source_origin=capture.source_origin,
-        source_revision=capture.source_revision,
+    return _bind_capture_runtime_config(
+        template,
+        capture,
+        capture.base_source_root,
+        capture.source_revision,
+        selected_existing_extension_name=selected_existing_extension_name,
+        expected_source_fingerprint=expected_source_fingerprint,
     )
 
 
@@ -186,6 +194,8 @@ async def local_runtime_config_from_runtime_input(
     prepared: PreparedInfobaseRuntimeInput,
     controls: OperationControls,
     *,
+    selected_existing_extension_name: str | None = None,
+    expected_source_fingerprint: str | None = None,
     platform_build_resolver: PlatformBuildResolver = attest_onec_platform_build,
 ) -> LocalRuntimeConfig:
     """Bind the mutable owned workspace only when its immutable baseline remains compatible."""
@@ -205,15 +215,97 @@ async def local_runtime_config_from_runtime_input(
             "runtime 1C platform build differs from the captured selected-infobase baseline"
         )
     _validate_mutable_workspace(prepared.workspace_root)
-    updated = template.with_overrides(
-        workspace_root=prepared.workspace_root,
-        preexisting_extensions=prepared.capture.extensions,
+    return _bind_capture_runtime_config(
+        template,
+        prepared.capture,
+        prepared.workspace_root,
+        prepared.baseline_fingerprint,
+        selected_existing_extension_name=selected_existing_extension_name,
+        expected_source_fingerprint=expected_source_fingerprint,
     )
-    return replace(
-        updated,
-        source_origin=prepared.capture.source_origin,
-        source_revision=prepared.baseline_fingerprint,
+
+
+def _bind_capture_runtime_config(
+    template: LocalRuntimeConfig,
+    capture: PreparedInfobaseCapture,
+    workspace_root: Path,
+    source_revision: str,
+    *,
+    selected_existing_extension_name: str | None,
+    expected_source_fingerprint: str | None,
+) -> LocalRuntimeConfig:
+    target = _capture_existing_extension_target(
+        capture,
+        selected_existing_extension_name,
+        expected_source_fingerprint,
     )
+    if target is not None and template.extension_source_root is not None:
+        raise InfobaseRuntimeInputError(
+            "selected existing extension cannot share intake with a separate extension template"
+        )
+    try:
+        updated = template.with_overrides(
+            workspace_root=workspace_root,
+            preexisting_extensions=capture.extensions,
+            change_mode=(ChangeMode.EXTENSION_ONLY if target is not None else None),
+            allow_direct_fallback=(False if target is not None else None),
+            existing_extension_mutation_target=target,
+        )
+        return replace(
+            updated,
+            source_origin=capture.source_origin,
+            source_revision=source_revision,
+        )
+    except LocalRuntimeConfigError as exc:
+        if target is None:
+            raise
+        raise InfobaseRuntimeInputError(
+            "captured existing-extension target cannot be bound to the runtime policy"
+        ) from exc
+
+
+def _capture_existing_extension_target(
+    capture: PreparedInfobaseCapture,
+    extension_name: str | None,
+    expected_source_fingerprint: str | None,
+) -> ExistingExtensionMutationTarget | None:
+    if extension_name is None:
+        if expected_source_fingerprint is not None:
+            raise InfobaseRuntimeInputError(
+                "expected extension fingerprint requires an explicit selected extension name"
+            )
+        return None
+    if not isinstance(extension_name, str) or not extension_name.strip():
+        raise InfobaseRuntimeInputError(
+            "selected existing extension name must be non-empty trusted text"
+        )
+    key = extension_name.strip().casefold()
+    matches = tuple(item for item in capture.extensions if item.name.casefold() == key)
+    if len(matches) != 1:
+        raise InfobaseRuntimeInputError(
+            "selected existing extension is absent or ambiguous in the captured effective manifest"
+        )
+    selected = matches[0]
+    fingerprint = selected.source_fingerprint
+    if fingerprint is None:
+        raise InfobaseRuntimeInputError(
+            "selected existing extension capture has no authoritative source fingerprint"
+        )
+    if expected_source_fingerprint is not None:
+        try:
+            expected = ExistingExtensionMutationTarget(
+                selected.name,
+                expected_source_fingerprint,
+            )
+        except EffectiveConfigurationError as exc:
+            raise InfobaseRuntimeInputError(
+                "selected existing extension expected fingerprint is invalid"
+            ) from exc
+        if expected.expected_source_fingerprint != fingerprint:
+            raise InfobaseRuntimeInputError(
+                "selected existing extension fingerprint differs from the captured baseline"
+            )
+    return ExistingExtensionMutationTarget(selected.name, fingerprint)
 
 
 async def _resolve_platform_build(

@@ -206,7 +206,9 @@ def test_selected_existing_extension_source_drift_fails_closed(tmp_path: Path) -
     config = cast(Any, SimpleNamespace(selected_existing_extension=selected))
     config_file.write_text("changed externally", encoding="utf-8")
 
-    with pytest.raises(base_runtime.LocalRuntimeError, match="changed after trusted target selection"):
+    with pytest.raises(
+        base_runtime.LocalRuntimeError, match="changed after trusted target selection"
+    ):
         extension_runtime._assert_selected_existing_source(config)
 
 
@@ -248,4 +250,34 @@ def test_selected_existing_extension_report_separates_original_clone_and_candida
     assert payload["candidate_fingerprint"] == source_tree_fingerprint(clone)
     assert payload["candidate_fingerprint"] != payload["source_fingerprint"]
     assert payload["effective_manifest_fingerprint"] == manifest.fingerprint
+    assert payload["effective_configuration"] == manifest.to_dict()
+    serialized = str(payload["effective_configuration"])
+    assert str(original) not in serialized
+    assert str(other_root) not in serialized
     assert source_tree_fingerprint(original) == selected.source_fingerprint
+
+
+def test_selected_existing_extension_policy_rejects_snapshot_identity_drift(
+    tmp_path: Path,
+) -> None:
+    selected_root = tmp_path / "selected-original-policy"
+    stale_snapshot_root = tmp_path / "selected-stale-snapshot"
+    for root, value in ((selected_root, "selected-v1"), (stale_snapshot_root, "selected-v0")):
+        root.mkdir()
+        (root / "Configuration.xml").write_text(value, encoding="utf-8")
+    selected = ExistingExtensionInput(
+        "Selected",
+        selected_root,
+        "fixture:selected",
+        "rev:selected",
+    )
+    stale = ExistingExtensionInput(
+        "Selected",
+        stale_snapshot_root,
+        "fixture:selected",
+        "rev:selected",
+    )
+    config = cast(Any, SimpleNamespace(selected_existing_extension=selected))
+
+    with pytest.raises(base_runtime.LocalRuntimeError, match="identity disagrees"):
+        extension_runtime._policy_preexisting_extensions(config, (stale,))
