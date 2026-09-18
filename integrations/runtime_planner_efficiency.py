@@ -132,9 +132,7 @@ class _PlannerReadTelemetryTools:
         request: ReadOnlyQueryRequest,
         controls: OperationControls = DEFAULT_CONTROLS,
     ) -> OperationResult[ReadOnlyQueryResult]:
-        result = await cast(OneCRuntimeDiagnostics, self._inner).read_only_query(
-            request, controls
-        )
+        result = await cast(OneCRuntimeDiagnostics, self._inner).read_only_query(request, controls)
         self._telemetry.record_source_call(CapabilityName.READ_ONLY_QUERY)
         return result
 
@@ -143,9 +141,7 @@ class _PlannerReadTelemetryTools:
         request: EventLogRequest,
         controls: OperationControls = DEFAULT_CONTROLS,
     ) -> OperationResult[EventLogResult]:
-        result = await cast(OneCRuntimeDiagnostics, self._inner).read_event_log(
-            request, controls
-        )
+        result = await cast(OneCRuntimeDiagnostics, self._inner).read_event_log(request, controls)
         self._telemetry.record_source_call(CapabilityName.READ_EVENT_LOG)
         return result
 

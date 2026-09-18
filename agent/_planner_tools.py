@@ -120,8 +120,7 @@ async def execute_follow_up(
         if query_result.succeeded and query_result.value is not None:
             semantically_truncated = query_result.value.truncated
             provenance += (
-                f":{query_result.value.backend.backend_id}:"
-                f"{query_result.value.backend.revision}"
+                f":{query_result.value.backend.backend_id}:{query_result.value.backend.revision}"
             )
         cancelled = query_result.status is OperationStatus.CANCELLED
     else:
@@ -134,8 +133,7 @@ async def execute_follow_up(
         if event_result.succeeded and event_result.value is not None:
             semantically_truncated = event_result.value.truncated
             provenance += (
-                f":{event_result.value.backend.backend_id}:"
-                f"{event_result.value.backend.revision}"
+                f":{event_result.value.backend.backend_id}:{event_result.value.backend.revision}"
             )
         cancelled = event_result.status is OperationStatus.CANCELLED
 
@@ -240,9 +238,7 @@ def _event_log_payload(
                     "user": item.user,
                     "session": item.session,
                     "transaction_status": (
-                        None
-                        if item.transaction_status is None
-                        else item.transaction_status.value
+                        None if item.transaction_status is None else item.transaction_status.value
                     ),
                     "metadata": item.metadata,
                     "comment": item.comment,

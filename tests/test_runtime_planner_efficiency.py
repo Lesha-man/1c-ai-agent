@@ -266,9 +266,7 @@ def test_planner_context_exposes_runtime_diagnostics_only_as_follow_up_tools() -
 @pytest.mark.asyncio
 async def test_runtime_planner_efficiency_forwards_runtime_diagnostics() -> None:
     raw = _RuntimeDiagnosticTools()
-    planner = instrument_runtime_planner_efficiency(
-        Planner(ScriptedModel(()), cast(Any, raw))
-    )
+    planner = instrument_runtime_planner_efficiency(Planner(ScriptedModel(()), cast(Any, raw)))
     wrapped = cast(OneCRuntimeDiagnostics, planner._inner._tools)
 
     query = await wrapped.read_only_query(

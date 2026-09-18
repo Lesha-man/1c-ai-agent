@@ -7,7 +7,7 @@ import shutil
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 from uuid import uuid4
 
 from tools.backends import ToolBackendIdentity
@@ -101,9 +101,7 @@ class PowerShellComRuntimeDiagnostics:
         else:
             found = shutil.which("powershell.exe", path=env.get("PATH"))
             self._powershell = None if found is None else Path(found)
-        self._backend_identity = repository_runtime_diagnostics_identity(
-            settings.platform_revision
-        )
+        self._backend_identity = repository_runtime_diagnostics_identity(settings.platform_revision)
 
     @property
     def backend_identity(self) -> ToolBackendIdentity:
@@ -134,9 +132,7 @@ class PowerShellComRuntimeDiagnostics:
             "schema_version": 1,
             "kind": "query",
             "text": request.text,
-            "parameters": [
-                {"name": item.name, "value": item.value} for item in request.parameters
-            ],
+            "parameters": [{"name": item.name, "value": item.value} for item in request.parameters],
             "limits": {
                 "max_rows": request.limits.max_rows,
                 "max_columns": request.limits.max_columns,
@@ -146,7 +142,7 @@ class PowerShellComRuntimeDiagnostics:
         }
         result = await self._execute("read_only_query", payload, controls)
         if not result.succeeded:
-            return result
+            return cast(OperationResult[ReadOnlyQueryResult], result)
         assert isinstance(result.value, dict)
         try:
             value = self._query_value(result.value, request)
@@ -180,9 +176,7 @@ class PowerShellComRuntimeDiagnostics:
                 "start": filter_.start.isoformat(),
                 "end": None if filter_.end is None else filter_.end.isoformat(),
                 "levels": [item.value for item in filter_.levels],
-                "transaction_statuses": [
-                    item.value for item in filter_.transaction_statuses
-                ],
+                "transaction_statuses": [item.value for item in filter_.transaction_statuses],
                 "event_names": list(filter_.event_names),
                 "application_names": list(filter_.application_names),
                 "session": filter_.session,
@@ -197,7 +191,7 @@ class PowerShellComRuntimeDiagnostics:
         }
         result = await self._execute("read_event_log", payload, controls)
         if not result.succeeded:
-            return result
+            return cast(OperationResult[EventLogResult], result)
         assert isinstance(result.value, dict)
         try:
             value = self._event_log_value(result.value, request)
@@ -357,7 +351,9 @@ class PowerShellComRuntimeDiagnostics:
                 operation,
                 outcome.duration_seconds,
                 kind,
-                message if isinstance(message, str) and message.strip() else "runtime diagnostics failed",
+                message
+                if isinstance(message, str) and message.strip()
+                else "runtime diagnostics failed",
                 Retryability.NEVER if kind is FailureKind.INVALID_INPUT else Retryability.SAFE,
             )
         evidence = EvidenceRef(

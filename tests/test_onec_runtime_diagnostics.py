@@ -49,7 +49,7 @@ class _Runner(ProcessRunner):
 
 def _settings(tmp_path: Path) -> OneCRuntimeDiagnosticsSettings:
     infobase = tmp_path / "owned-test"
-    infobase.mkdir()
+    infobase.mkdir(parents=True, exist_ok=True)
     (infobase / "1Cv8.1CD").write_bytes(b"fixture")
     powershell = tmp_path / "powershell.exe"
     powershell.write_bytes(b"fake")
@@ -72,12 +72,16 @@ async def test_query_uses_fixed_bridge_and_returns_bounded_authoritative_result(
             "ok": True,
             "kind": "query",
             "columns": ["ProbeValue"],
-            "rows": [[{
-                "kind": "string",
-                "text": "xxxx",
-                "truncated": True,
-                "full_sha256": hashlib.sha256(full.encode()).hexdigest(),
-            }]],
+            "rows": [
+                [
+                    {
+                        "kind": "string",
+                        "text": "xxxx",
+                        "truncated": True,
+                        "full_sha256": hashlib.sha256(full.encode()).hexdigest(),
+                    }
+                ]
+            ],
             "truncated": True,
             "truncation_reasons": ["cell_text_limit"],
         }
@@ -99,7 +103,12 @@ async def test_query_uses_fixed_bridge_and_returns_bounded_authoritative_result(
     assert result.value.rows[0].cells[0].text == "xxxx"
     assert any(item.kind is EvidenceKind.NATIVE_RESULT for item in result.evidence)
     assert runner.requests[0].arguments[0:6] == (
-        "-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File"
+        "-NoLogo",
+        "-NoProfile",
+        "-NonInteractive",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-File",
     )
     assert "SELECT &Value AS ProbeValue" not in runner.requests[0].arguments
     assert runner.request_payloads[0]["kind"] == "query"
@@ -112,19 +121,21 @@ async def test_event_log_semantics_are_data_not_native_dispatch(tmp_path: Path) 
         {
             "ok": True,
             "kind": "event_log",
-            "records": [{
-                "moment": "2026-09-18T10:30:00+00:00",
-                "level": "error",
-                "event_name": "_$Session$_.Start",
-                "application_name": "1CV8C",
-                "user": "",
-                "session": "1",
-                "transaction_status": None,
-                "metadata": "",
-                "comment": "",
-                "data": "",
-                "text_truncated": False,
-            }],
+            "records": [
+                {
+                    "moment": "2026-09-18T10:30:00+00:00",
+                    "level": "error",
+                    "event_name": "_$Session$_.Start",
+                    "application_name": "1CV8C",
+                    "user": "",
+                    "session": "1",
+                    "transaction_status": None,
+                    "metadata": "",
+                    "comment": "",
+                    "data": "",
+                    "text_truncated": False,
+                }
+            ],
             "truncated": False,
             "truncation_reasons": [],
         }
@@ -149,8 +160,10 @@ async def test_event_log_semantics_are_data_not_native_dispatch(tmp_path: Path) 
     assert result.value.records[0].event_name == "_$Session$_.Start"
     payload = runner.request_payloads[0]
     assert payload["kind"] == "event_log"
-    assert payload["filter"]["metadata_names"] == ["Catalog.Products"]
-    assert payload["filter"]["data_references"] == ["Products.Ref:abc"]
+    filter_payload = payload["filter"]
+    assert isinstance(filter_payload, dict)
+    assert filter_payload["metadata_names"] == ["Catalog.Products"]
+    assert filter_payload["data_references"] == ["Products.Ref:abc"]
     assert "native_method" not in payload
     assert "command" not in payload
 
@@ -253,19 +266,21 @@ async def test_native_json_requires_real_booleans_and_event_text_bounds(tmp_path
         {
             "ok": True,
             "kind": "event_log",
-            "records": [{
-                "moment": "2026-09-18T10:30:00+00:00",
-                "level": "error",
-                "event_name": "_$Session$_.Start",
-                "application_name": "too-long",
-                "user": "",
-                "session": "",
-                "transaction_status": None,
-                "metadata": "",
-                "comment": "",
-                "data": "",
-                "text_truncated": "false",
-            }],
+            "records": [
+                {
+                    "moment": "2026-09-18T10:30:00+00:00",
+                    "level": "error",
+                    "event_name": "_$Session$_.Start",
+                    "application_name": "too-long",
+                    "user": "",
+                    "session": "",
+                    "transaction_status": None,
+                    "metadata": "",
+                    "comment": "",
+                    "data": "",
+                    "text_truncated": "false",
+                }
+            ],
             "truncated": False,
             "truncation_reasons": [],
         }

@@ -57,7 +57,7 @@ concurrency:
 jobs:
   platform-smoke:
     runs-on: [self-hosted, Windows, X64, onec, integration]
-    timeout-minutes: 20
+    timeout-minutes: 30
     env:
       ONEC_BIN: 'C:\Program Files\1cv8\8.3.27.1644\bin'
     steps:

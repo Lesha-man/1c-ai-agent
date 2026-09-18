@@ -84,9 +84,7 @@ class QueryLimits:
         _bounded_positive(self.max_rows, _MAX_ROWS_HARD, "max_rows")
         _bounded_positive(self.max_columns, _MAX_COLUMNS_HARD, "max_columns")
         if self.max_rows * self.max_columns > _MAX_QUERY_CELLS_HARD:
-            raise ValueError(
-                "query row/column bounds exceed the hard structural cell budget"
-            )
+            raise ValueError("query row/column bounds exceed the hard structural cell budget")
         _bounded_positive(self.max_cell_chars, _MAX_CELL_CHARS_HARD, "max_cell_chars")
         _bounded_positive(
             self.max_result_text_chars,

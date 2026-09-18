@@ -15,6 +15,7 @@ from tools.backends import (
     ToolBackendIdentity,
 )
 from tools.onec import (
+    DEFAULT_CONTROLS,
     Capability,
     CapabilityManifest,
     CapabilityName,
@@ -352,7 +353,7 @@ class _Diagnostics:
     async def read_only_query(
         self,
         request: ReadOnlyQueryRequest,
-        controls: OperationControls,
+        controls: OperationControls = DEFAULT_CONTROLS,
     ) -> OperationResult[ReadOnlyQueryResult]:
         del request, controls
         self.calls.append("query")
@@ -371,7 +372,7 @@ class _Diagnostics:
     async def read_event_log(
         self,
         request: EventLogRequest,
-        controls: OperationControls,
+        controls: OperationControls = DEFAULT_CONTROLS,
     ) -> OperationResult[EventLogResult]:
         del request, controls
         self.calls.append("event_log")
