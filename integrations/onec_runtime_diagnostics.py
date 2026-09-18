@@ -634,9 +634,7 @@ def _event_record_matches_request(
     request: EventLogRequest,
 ) -> bool:
     filter_ = request.filter
-    if record.moment < filter_.start or (
-        filter_.end is not None and record.moment > filter_.end
-    ):
+    if record.moment < filter_.start or (filter_.end is not None and record.moment > filter_.end):
         return False
     if filter_.levels and record.level not in filter_.levels:
         return False
