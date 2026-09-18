@@ -9,7 +9,7 @@ from enum import StrEnum
 from math import isfinite
 from typing import Protocol
 
-from tools.backends import BackendTrust, ToolBackendDescriptor, ToolBackendIdentity
+from tools.backends import BackendTrust, ToolBackendIdentity
 from tools.onec import (
     DEFAULT_CONTROLS,
     Capability,
@@ -371,22 +371,6 @@ class OneCRuntimeDiagnostics(Protocol):
     ) -> OperationResult[EventLogResult]: ...
 
 
-@dataclass(frozen=True, slots=True)
-class RuntimeDiagnosticsBackend:
-    tools: OneCRuntimeDiagnostics
-    identity: ToolBackendIdentity
-
-    def __post_init__(self) -> None:
-        if not callable(getattr(self.tools, "capabilities", None)):
-            raise TypeError("runtime diagnostics backend must expose capabilities")
-        if not isinstance(self.identity, ToolBackendIdentity):
-            raise TypeError("runtime diagnostics backend identity is invalid")
-
-    @property
-    def descriptor(self) -> ToolBackendDescriptor:
-        return ToolBackendDescriptor(self.identity, self.tools.capabilities())
-
-
 def runtime_diagnostic_capabilities() -> CapabilityManifest:
     return CapabilityManifest(
         (
@@ -631,7 +615,6 @@ __all__ = [
     "QueryValueKind",
     "ReadOnlyQueryRequest",
     "ReadOnlyQueryResult",
-    "RuntimeDiagnosticsBackend",
     "event_log_request_from_arguments",
     "fingerprint_text",
     "read_only_query_request_from_arguments",
