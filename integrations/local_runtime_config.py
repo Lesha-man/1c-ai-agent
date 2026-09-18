@@ -279,8 +279,7 @@ class LocalRuntimeConfig:
             selected_existing is None
             and self.change_mode is not ChangeMode.DIRECT
             and any(
-                item.name.casefold() == extension_name.casefold()
-                for item in normalized_extensions
+                item.name.casefold() == extension_name.casefold() for item in normalized_extensions
             )
         ):
             raise LocalRuntimeConfigError(

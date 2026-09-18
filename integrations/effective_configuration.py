@@ -32,9 +32,7 @@ _EXTENSION_KEYS = frozenset(
         "safe_mode",
     }
 )
-_EXISTING_EXTENSION_TARGET_KEYS = frozenset(
-    {"extension_name", "expected_source_fingerprint"}
-)
+_EXISTING_EXTENSION_TARGET_KEYS = frozenset({"extension_name", "expected_source_fingerprint"})
 
 
 class EffectiveConfigurationError(ValueError):

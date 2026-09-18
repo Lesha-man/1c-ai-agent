@@ -302,7 +302,6 @@ def test_dependency_alias_cannot_hide_extension_source_overlap(tmp_path: Path) -
         replace(config, mcp_root=alias)
 
 
-
 def test_schema_v5_selects_existing_extension_by_exact_fingerprint(tmp_path: Path) -> None:
     selected = _extension(tmp_path / "private", "CustomerPatch")
     fingerprint = selected.source_fingerprint
