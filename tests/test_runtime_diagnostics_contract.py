@@ -139,3 +139,17 @@ def test_query_and_event_log_are_value_required_read_only_operation_names() -> N
         CapabilityName.READ_ONLY_QUERY,
         CapabilityName.READ_EVENT_LOG,
     }
+
+
+def test_results_require_backend_provenance() -> None:
+    from tools.runtime_diagnostics import (
+        EventLogResult,
+        QueryColumn,
+        ReadOnlyQueryResult,
+    )
+
+    identity = repository_runtime_diagnostics_identity("8.3.27.1644")
+    query = ReadOnlyQueryResult(identity, (QueryColumn("Value"),), ())
+    events = EventLogResult(identity, ())
+    assert query.backend == identity
+    assert events.backend == identity

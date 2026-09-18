@@ -1,0 +1,567 @@
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import shutil
+from dataclasses import dataclass
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+from uuid import uuid4
+
+from tools.onec import (
+    DEFAULT_CONTROLS,
+    Diagnostic,
+    EvidenceKind,
+    EvidenceRef,
+    FailureKind,
+    MutationState,
+    OperationControls,
+    OperationFailure,
+    OperationResult,
+    OperationScope,
+    OperationStatus,
+    Retryability,
+)
+from tools.runtime_diagnostics import (
+    EventLogLevel,
+    EventLogRecord,
+    EventLogRequest,
+    EventLogResult,
+    EventLogTransactionStatus,
+    QueryCell,
+    QueryColumn,
+    QueryRow,
+    QueryValueKind,
+    ReadOnlyQueryRequest,
+    ReadOnlyQueryResult,
+    repository_runtime_diagnostics_identity,
+    runtime_diagnostic_capabilities,
+)
+
+from .onec_cli.process import (
+    AsyncOwnedProcessRunner,
+    ProcessOutcome,
+    ProcessRequest,
+    ProcessRunner,
+    ProcessStartupError,
+)
+
+_RESULT_LIMIT_BYTES = 4 * 1024 * 1024
+_SCRIPT = Path(__file__).with_name("onec_runtime_diagnostics.ps1")
+
+
+@dataclass(frozen=True, slots=True)
+class OneCRuntimeDiagnosticsSettings:
+    infobase_path: Path
+    evidence_root: Path
+    platform_revision: str
+    disposable_test_infobase: bool
+    powershell_executable: Path | None = None
+
+    def __post_init__(self) -> None:
+        infobase = Path(os.path.abspath(self.infobase_path))
+        evidence = Path(os.path.abspath(self.evidence_root))
+        if not isinstance(self.platform_revision, str) or not self.platform_revision.strip():
+            raise ValueError("runtime diagnostics platform_revision must be non-empty")
+        if not isinstance(self.disposable_test_infobase, bool):
+            raise TypeError("disposable_test_infobase must be boolean")
+        if evidence == infobase or infobase in evidence.parents:
+            raise ValueError("runtime diagnostics evidence must be outside the TEST infobase")
+        powershell = (
+            Path(os.path.abspath(self.powershell_executable))
+            if self.powershell_executable is not None
+            else None
+        )
+        object.__setattr__(self, "infobase_path", infobase)
+        object.__setattr__(self, "evidence_root", evidence)
+        object.__setattr__(self, "platform_revision", self.platform_revision.strip())
+        object.__setattr__(self, "powershell_executable", powershell)
+
+
+class PowerShellComRuntimeDiagnostics:
+    """Bounded official COM diagnostics for one task-owned disposable file TEST."""
+
+    def __init__(
+        self,
+        settings: OneCRuntimeDiagnosticsSettings,
+        *,
+        runner: ProcessRunner | None = None,
+        environ: dict[str, str] | None = None,
+    ) -> None:
+        self._settings = settings
+        self._runner = runner or AsyncOwnedProcessRunner(capture_limit_chars=8192)
+        env = os.environ if environ is None else environ
+        configured = settings.powershell_executable
+        if configured is not None:
+            self._powershell = configured if configured.is_file() else None
+        else:
+            found = shutil.which("powershell.exe", path=env.get("PATH"))
+            self._powershell = None if found is None else Path(found)
+        self._backend_identity = repository_runtime_diagnostics_identity(
+            settings.platform_revision
+        )
+
+    @property
+    def backend_identity(self):
+        return self._backend_identity
+
+    def capabilities(self):
+        if not self._settings.disposable_test_infobase:
+            return _unavailable_manifest(
+                "runtime diagnostics are restricted to an explicitly disposable TEST infobase"
+            )
+        if self._powershell is None:
+            return _unavailable_manifest("Windows PowerShell is unavailable")
+        if not _SCRIPT.is_file():
+            return _unavailable_manifest("repository runtime diagnostics bridge is unavailable")
+        return runtime_diagnostic_capabilities()
+
+    async def read_only_query(
+        self,
+        request: ReadOnlyQueryRequest,
+        controls: OperationControls = DEFAULT_CONTROLS,
+    ) -> OperationResult[ReadOnlyQueryResult]:
+        if not isinstance(request, ReadOnlyQueryRequest):
+            return self._invalid(
+                request_operation="read_only_query",
+                message="read-only query request has invalid type",
+            )
+        payload = {
+            "schema_version": 1,
+            "kind": "query",
+            "text": request.text,
+            "parameters": [
+                {"name": item.name, "value": item.value} for item in request.parameters
+            ],
+            "limits": {
+                "max_rows": request.limits.max_rows,
+                "max_columns": request.limits.max_columns,
+                "max_cell_chars": request.limits.max_cell_chars,
+                "max_result_text_chars": request.limits.max_result_text_chars,
+            },
+        }
+        result = await self._execute("read_only_query", payload, controls)
+        if not result.succeeded:
+            return result
+        assert isinstance(result.value, dict)
+        try:
+            value = self._query_value(result.value)
+        except (TypeError, ValueError, KeyError) as exc:
+            return self._malformed_success("read_only_query", result, exc)
+        return OperationResult(
+            result.operation,
+            OperationStatus.SUCCEEDED,
+            result.duration_seconds,
+            OperationScope.full(),
+            value=value,
+            evidence=result.evidence,
+            diagnostics=result.diagnostics,
+        )
+
+    async def read_event_log(
+        self,
+        request: EventLogRequest,
+        controls: OperationControls = DEFAULT_CONTROLS,
+    ) -> OperationResult[EventLogResult]:
+        if not isinstance(request, EventLogRequest):
+            return self._invalid(
+                request_operation="read_event_log",
+                message="event-log request has invalid type",
+            )
+        filter_ = request.filter
+        payload = {
+            "schema_version": 1,
+            "kind": "event_log",
+            "filter": {
+                "start": filter_.start.isoformat(),
+                "end": None if filter_.end is None else filter_.end.isoformat(),
+                "levels": [item.value for item in filter_.levels],
+                "transaction_statuses": [
+                    item.value for item in filter_.transaction_statuses
+                ],
+                "event_names": list(filter_.event_names),
+                "application_names": list(filter_.application_names),
+                "session": filter_.session,
+            },
+            "limits": {
+                "max_records": request.limits.max_records,
+                "max_text_chars": request.limits.max_text_chars,
+                "max_total_text_chars": request.limits.max_total_text_chars,
+            },
+        }
+        result = await self._execute("read_event_log", payload, controls)
+        if not result.succeeded:
+            return result
+        assert isinstance(result.value, dict)
+        try:
+            value = self._event_log_value(result.value)
+        except (TypeError, ValueError, KeyError) as exc:
+            return self._malformed_success("read_event_log", result, exc)
+        return OperationResult(
+            result.operation,
+            OperationStatus.SUCCEEDED,
+            result.duration_seconds,
+            OperationScope.full(),
+            value=value,
+            evidence=result.evidence,
+            diagnostics=result.diagnostics,
+        )
+
+    async def _execute(
+        self,
+        operation_name: str,
+        payload: dict[str, object],
+        controls: OperationControls,
+    ) -> OperationResult[dict[str, Any]]:
+        from tools.onec import CapabilityName
+
+        operation = (
+            CapabilityName.READ_ONLY_QUERY
+            if operation_name == "read_only_query"
+            else CapabilityName.READ_EVENT_LOG
+        )
+        manifest = self.capabilities()
+        capability = manifest.get(operation)
+        if capability is None or not capability.available:
+            return OperationResult(
+                operation,
+                OperationStatus.UNAVAILABLE,
+                0.0,
+                OperationScope.full(),
+                failure=OperationFailure(
+                    FailureKind.CAPABILITY_UNAVAILABLE,
+                    (capability.unavailable_reason if capability else None)
+                    or "runtime diagnostics capability is unavailable",
+                    Retryability.NEVER,
+                    MutationState.NOT_MUTATED,
+                ),
+            )
+        assert self._powershell is not None
+        run_dir = self._settings.evidence_root / f"{operation.value}-{uuid4().hex}"
+        run_dir.mkdir(parents=True, exist_ok=False)
+        request_path = run_dir / "request.json"
+        result_path = run_dir / "result.json"
+        request_path.write_text(
+            json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")),
+            encoding="utf-8",
+        )
+        request = ProcessRequest(
+            executable=self._powershell,
+            arguments=(
+                "-NoLogo",
+                "-NoProfile",
+                "-NonInteractive",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-File",
+                str(_SCRIPT),
+                "-InfobasePath",
+                str(self._settings.infobase_path),
+                "-RequestPath",
+                str(request_path),
+                "-ResultPath",
+                str(result_path),
+            ),
+        )
+        try:
+            try:
+                outcome = await self._runner.run(request, controls)
+            except ProcessStartupError as exc:
+                return _failure(
+                    operation,
+                    0.0,
+                    FailureKind.TOOL_STARTUP,
+                    str(exc),
+                    Retryability.SAFE,
+                )
+        finally:
+            request_path.unlink(missing_ok=True)
+
+        if outcome.cancelled:
+            return _failure(
+                operation,
+                outcome.duration_seconds,
+                FailureKind.CANCELLED,
+                "runtime diagnostics operation was cancelled",
+                Retryability.NEVER,
+                status=OperationStatus.CANCELLED,
+            )
+        if outcome.timed_out:
+            return _failure(
+                operation,
+                outcome.duration_seconds,
+                FailureKind.TIMEOUT,
+                "runtime diagnostics operation timed out",
+                Retryability.SAFE,
+            )
+        if not outcome.termination_confirmed:
+            return _failure(
+                operation,
+                outcome.duration_seconds,
+                FailureKind.INTERNAL,
+                "runtime diagnostics process termination could not be confirmed",
+                Retryability.SAFE,
+            )
+        if outcome.exit_code != 0:
+            detail = (outcome.stderr or outcome.stdout or "runtime diagnostics bridge failed").strip()
+            return _failure(
+                operation,
+                outcome.duration_seconds,
+                FailureKind.INTERNAL,
+                detail[:4096],
+                Retryability.SAFE,
+            )
+        try:
+            raw = result_path.read_bytes()
+        except OSError:
+            return _failure(
+                operation,
+                outcome.duration_seconds,
+                FailureKind.INTERNAL,
+                "runtime diagnostics bridge returned no result artifact",
+                Retryability.SAFE,
+            )
+        if len(raw) > _RESULT_LIMIT_BYTES:
+            return _failure(
+                operation,
+                outcome.duration_seconds,
+                FailureKind.INTERNAL,
+                "runtime diagnostics result exceeded repository bound",
+                Retryability.SAFE,
+            )
+        try:
+            decoded = json.loads(raw.decode("utf-8-sig"))
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            return _failure(
+                operation,
+                outcome.duration_seconds,
+                FailureKind.INTERNAL,
+                "runtime diagnostics bridge returned malformed JSON",
+                Retryability.SAFE,
+            )
+        if not isinstance(decoded, dict):
+            return _failure(
+                operation,
+                outcome.duration_seconds,
+                FailureKind.INTERNAL,
+                "runtime diagnostics bridge returned an invalid result shape",
+                Retryability.SAFE,
+            )
+        if decoded.get("ok") is not True:
+            kind = _failure_kind(decoded.get("failure_kind"))
+            message = decoded.get("message")
+            return _failure(
+                operation,
+                outcome.duration_seconds,
+                kind,
+                message if isinstance(message, str) and message.strip() else "runtime diagnostics failed",
+                Retryability.NEVER if kind is FailureKind.INVALID_INPUT else Retryability.SAFE,
+            )
+        evidence = EvidenceRef(
+            f"{run_dir.name}:native-result",
+            EvidenceKind.NATIVE_RESULT,
+            str(result_path),
+            sha256=hashlib.sha256(raw).hexdigest(),
+            media_type="application/json",
+        )
+        diagnostics: list[Diagnostic] = []
+        if outcome.stdout_truncated or outcome.stderr_truncated:
+            diagnostics.append(
+                Diagnostic.bounded(
+                    "onec.runtime_diagnostics.process_output_truncated",
+                    "owned bridge process output was truncated; authoritative JSON result was retained",
+                )
+            )
+        return OperationResult(
+            operation,
+            OperationStatus.SUCCEEDED,
+            outcome.duration_seconds,
+            OperationScope.full(),
+            value=decoded,
+            evidence=(evidence,),
+            diagnostics=tuple(diagnostics),
+        )
+
+    def _query_value(self, payload: dict[str, Any]) -> ReadOnlyQueryResult:
+        if payload.get("kind") != "query":
+            raise ValueError("query result kind mismatch")
+        columns_raw = payload.get("columns")
+        rows_raw = payload.get("rows")
+        if not isinstance(columns_raw, list) or not isinstance(rows_raw, list):
+            raise TypeError("query result rows/columns must be arrays")
+        columns = tuple(QueryColumn(_string(item, "query column")) for item in columns_raw)
+        rows: list[QueryRow] = []
+        for row_raw in rows_raw:
+            if not isinstance(row_raw, list):
+                raise TypeError("query row must be an array")
+            cells: list[QueryCell] = []
+            for cell_raw in row_raw:
+                if not isinstance(cell_raw, dict):
+                    raise TypeError("query cell must be an object")
+                full_sha = cell_raw.get("full_sha256")
+                cells.append(
+                    QueryCell(
+                        QueryValueKind(_string(cell_raw.get("kind"), "query cell kind")),
+                        _string(cell_raw.get("text"), "query cell text", allow_empty=True),
+                        bool(cell_raw.get("truncated", False)),
+                        None if full_sha is None else _string(full_sha, "query cell fingerprint"),
+                    )
+                )
+            rows.append(QueryRow(tuple(cells)))
+        reasons = _reasons(payload.get("truncation_reasons"))
+        return ReadOnlyQueryResult(
+            self._backend_identity,
+            columns,
+            tuple(rows),
+            bool(payload.get("truncated", False)),
+            reasons,
+        )
+
+    def _event_log_value(self, payload: dict[str, Any]) -> EventLogResult:
+        if payload.get("kind") != "event_log":
+            raise ValueError("event-log result kind mismatch")
+        records_raw = payload.get("records")
+        if not isinstance(records_raw, list):
+            raise TypeError("event-log records must be an array")
+        records: list[EventLogRecord] = []
+        for raw in records_raw:
+            if not isinstance(raw, dict):
+                raise TypeError("event-log record must be an object")
+            level_raw = raw.get("level")
+            status_raw = raw.get("transaction_status")
+            moment = datetime.fromisoformat(_string(raw.get("moment"), "event-log moment"))
+            records.append(
+                EventLogRecord(
+                    moment=moment,
+                    level=None if level_raw is None else EventLogLevel(_string(level_raw, "level")),
+                    event_name=_string(raw.get("event_name"), "event name"),
+                    application_name=_string(raw.get("application_name"), "application", allow_empty=True),
+                    user=_string(raw.get("user"), "user", allow_empty=True),
+                    session=_string(raw.get("session"), "session", allow_empty=True),
+                    transaction_status=(
+                        None
+                        if status_raw is None
+                        else EventLogTransactionStatus(_string(status_raw, "transaction status"))
+                    ),
+                    metadata=_string(raw.get("metadata"), "metadata", allow_empty=True),
+                    comment=_string(raw.get("comment"), "comment", allow_empty=True),
+                    data=_string(raw.get("data"), "data", allow_empty=True),
+                    text_truncated=bool(raw.get("text_truncated", False)),
+                )
+            )
+        reasons = _reasons(payload.get("truncation_reasons"))
+        return EventLogResult(
+            self._backend_identity,
+            tuple(records),
+            bool(payload.get("truncated", False)),
+            reasons,
+        )
+
+    def _invalid(self, *, request_operation: str, message: str):
+        from tools.onec import CapabilityName
+
+        operation = (
+            CapabilityName.READ_ONLY_QUERY
+            if request_operation == "read_only_query"
+            else CapabilityName.READ_EVENT_LOG
+        )
+        return _failure(
+            operation,
+            0.0,
+            FailureKind.INVALID_INPUT,
+            message,
+            Retryability.NEVER,
+        )
+
+    def _malformed_success(self, operation_name: str, result, exc: Exception):
+        from tools.onec import CapabilityName
+
+        operation = (
+            CapabilityName.READ_ONLY_QUERY
+            if operation_name == "read_only_query"
+            else CapabilityName.READ_EVENT_LOG
+        )
+        return OperationResult(
+            operation,
+            OperationStatus.FAILED,
+            result.duration_seconds,
+            OperationScope.full(),
+            evidence=result.evidence,
+            diagnostics=result.diagnostics,
+            failure=OperationFailure(
+                FailureKind.INTERNAL,
+                f"runtime diagnostics result normalization failed: {type(exc).__name__}",
+                Retryability.SAFE,
+                MutationState.NOT_MUTATED,
+            ),
+        )
+
+
+def _unavailable_manifest(reason: str):
+    from tools.onec import Capability, CapabilityManifest, CapabilityName, MutationEffect
+
+    return CapabilityManifest(
+        tuple(
+            Capability(
+                name,
+                False,
+                MutationEffect.READ_ONLY,
+                False,
+                False,
+                True,
+                unavailable_reason=reason,
+            )
+            for name in (CapabilityName.READ_ONLY_QUERY, CapabilityName.READ_EVENT_LOG)
+        )
+    )
+
+
+def _failure(
+    operation,
+    duration: float,
+    kind: FailureKind,
+    message: str,
+    retryability: Retryability,
+    *,
+    status: OperationStatus = OperationStatus.FAILED,
+):
+    return OperationResult(
+        operation,
+        status,
+        duration,
+        OperationScope.full(),
+        failure=OperationFailure(
+            kind,
+            message[:4096] or kind.value,
+            retryability,
+            MutationState.NOT_MUTATED,
+        ),
+    )
+
+
+def _failure_kind(value: object) -> FailureKind:
+    if value == "invalid_input":
+        return FailureKind.INVALID_INPUT
+    if value == "platform_startup":
+        return FailureKind.PLATFORM_STARTUP
+    return FailureKind.INTERNAL
+
+
+def _string(value: object, field: str, *, allow_empty: bool = False) -> str:
+    if not isinstance(value, str) or (not allow_empty and not value):
+        raise TypeError(f"{field} must be a string")
+    return value
+
+
+def _reasons(value: object) -> tuple[str, ...]:
+    if not isinstance(value, list) or any(not isinstance(item, str) for item in value):
+        raise TypeError("truncation reasons must be a string array")
+    return tuple(value)
+
+
+__all__ = [
+    "OneCRuntimeDiagnosticsSettings",
+    "PowerShellComRuntimeDiagnostics",
+]

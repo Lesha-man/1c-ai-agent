@@ -184,12 +184,15 @@ class QueryRow:
 
 @dataclass(frozen=True, slots=True)
 class ReadOnlyQueryResult:
+    backend: ToolBackendIdentity
     columns: tuple[QueryColumn, ...]
     rows: tuple[QueryRow, ...]
     truncated: bool = False
     truncation_reasons: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
+        if not isinstance(self.backend, ToolBackendIdentity):
+            raise TypeError("query result backend must be ToolBackendIdentity")
         if not self.columns or len(self.columns) > _MAX_COLUMNS_HARD:
             raise ValueError("query result requires bounded columns")
         if len(self.rows) > _MAX_ROWS_HARD:
@@ -321,11 +324,14 @@ class EventLogRecord:
 
 @dataclass(frozen=True, slots=True)
 class EventLogResult:
+    backend: ToolBackendIdentity
     records: tuple[EventLogRecord, ...]
     truncated: bool = False
     truncation_reasons: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
+        if not isinstance(self.backend, ToolBackendIdentity):
+            raise TypeError("event-log result backend must be ToolBackendIdentity")
         if len(self.records) > _MAX_EVENT_RECORDS_HARD:
             raise ValueError("event-log result exceeds hard record bound")
         _validate_truncation(self.truncated, self.truncation_reasons)

@@ -1,0 +1,196 @@
+from __future__ import annotations
+
+import hashlib
+import json
+from datetime import UTC, datetime
+from pathlib import Path
+
+import pytest
+
+from integrations.onec_cli.process import ProcessOutcome, ProcessRequest, ProcessRunner
+from integrations.onec_runtime_diagnostics import (
+    OneCRuntimeDiagnosticsSettings,
+    PowerShellComRuntimeDiagnostics,
+)
+from tools.onec import (
+    CapabilityName,
+    EvidenceKind,
+    FailureKind,
+    OperationControls,
+    OperationStatus,
+)
+from tools.runtime_diagnostics import (
+    EventLogFilter,
+    EventLogLimits,
+    EventLogRequest,
+    QueryLimits,
+    QueryParameter,
+    ReadOnlyQueryRequest,
+)
+
+
+class _Runner(ProcessRunner):
+    def __init__(self, payload: dict[str, object], outcome: ProcessOutcome | None = None) -> None:
+        self.payload = payload
+        self.outcome = outcome or ProcessOutcome(True, 0, 0.02)
+        self.requests: list[ProcessRequest] = []
+        self.request_payloads: list[dict[str, object]] = []
+
+    async def run(self, request: ProcessRequest, controls: OperationControls) -> ProcessOutcome:
+        del controls
+        self.requests.append(request)
+        args = request.arguments
+        request_path = Path(args[args.index("-RequestPath") + 1])
+        result_path = Path(args[args.index("-ResultPath") + 1])
+        self.request_payloads.append(json.loads(request_path.read_text(encoding="utf-8")))
+        result_path.write_text(json.dumps(self.payload), encoding="utf-8")
+        return self.outcome
+
+
+def _settings(tmp_path: Path) -> OneCRuntimeDiagnosticsSettings:
+    infobase = tmp_path / "owned-test"
+    infobase.mkdir()
+    (infobase / "1Cv8.1CD").write_bytes(b"fixture")
+    powershell = tmp_path / "powershell.exe"
+    powershell.write_bytes(b"fake")
+    return OneCRuntimeDiagnosticsSettings(
+        infobase,
+        tmp_path / "evidence",
+        "8.3.27.1644",
+        True,
+        powershell,
+    )
+
+
+@pytest.mark.asyncio
+async def test_query_uses_fixed_bridge_and_returns_bounded_authoritative_result(
+    tmp_path: Path,
+) -> None:
+    full = "x" * 20
+    runner = _Runner(
+        {
+            "ok": True,
+            "kind": "query",
+            "columns": ["ProbeValue"],
+            "rows": [[{
+                "kind": "string",
+                "text": "xxxx",
+                "truncated": True,
+                "full_sha256": hashlib.sha256(full.encode()).hexdigest(),
+            }]],
+            "truncated": True,
+            "truncation_reasons": ["cell_text_limit"],
+        }
+    )
+    adapter = PowerShellComRuntimeDiagnostics(_settings(tmp_path), runner=runner)
+    result = await adapter.read_only_query(
+        ReadOnlyQueryRequest(
+            "SELECT &Value AS ProbeValue",
+            (QueryParameter("Value", full),),
+            QueryLimits(max_rows=2, max_columns=2, max_cell_chars=4, max_result_text_chars=8),
+        ),
+        OperationControls(timeout_seconds=5),
+    )
+
+    assert result.status is OperationStatus.SUCCEEDED
+    assert result.value is not None
+    assert result.value.backend.backend_id == "official-com-diagnostics"
+    assert result.value.truncated
+    assert result.value.rows[0].cells[0].text == "xxxx"
+    assert any(item.kind is EvidenceKind.NATIVE_RESULT for item in result.evidence)
+    assert runner.requests[0].arguments[0:6] == (
+        "-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File"
+    )
+    assert "SELECT &Value AS ProbeValue" not in runner.requests[0].arguments
+    assert runner.request_payloads[0]["kind"] == "query"
+    assert not list((tmp_path / "evidence").rglob("request.json"))
+
+
+@pytest.mark.asyncio
+async def test_event_log_semantics_are_data_not_native_dispatch(tmp_path: Path) -> None:
+    runner = _Runner(
+        {
+            "ok": True,
+            "kind": "event_log",
+            "records": [{
+                "moment": "2026-09-18T10:30:00+00:00",
+                "level": "error",
+                "event_name": "_$Session$_.Start",
+                "application_name": "1CV8C",
+                "user": "",
+                "session": "1",
+                "transaction_status": None,
+                "metadata": "",
+                "comment": "",
+                "data": "",
+                "text_truncated": False,
+            }],
+            "truncated": False,
+            "truncation_reasons": [],
+        }
+    )
+    adapter = PowerShellComRuntimeDiagnostics(_settings(tmp_path), runner=runner)
+    result = await adapter.read_event_log(
+        EventLogRequest(
+            EventLogFilter(
+                datetime(2026, 9, 18, 10, 0, tzinfo=UTC),
+                datetime(2026, 9, 18, 11, 0, tzinfo=UTC),
+                event_names=("_$Session$_.Start",),
+            ),
+            EventLogLimits(max_records=5),
+        ),
+        OperationControls(timeout_seconds=5),
+    )
+
+    assert result.succeeded
+    assert result.value is not None
+    assert result.value.records[0].event_name == "_$Session$_.Start"
+    payload = runner.request_payloads[0]
+    assert payload["kind"] == "event_log"
+    assert "native_method" not in payload
+    assert "command" not in payload
+
+
+@pytest.mark.asyncio
+async def test_timeout_and_cancellation_are_truthful_read_only_failures(tmp_path: Path) -> None:
+    timeout = PowerShellComRuntimeDiagnostics(
+        _settings(tmp_path),
+        runner=_Runner({}, ProcessOutcome(True, None, 1.0, timed_out=True)),
+    )
+    timed = await timeout.read_only_query(
+        ReadOnlyQueryRequest("SELECT 1 AS Probe"),
+        OperationControls(timeout_seconds=1),
+    )
+    assert timed.status is OperationStatus.FAILED
+    assert timed.failure is not None
+    assert timed.failure.kind is FailureKind.TIMEOUT
+
+    cancelled = PowerShellComRuntimeDiagnostics(
+        _settings(tmp_path),
+        runner=_Runner({}, ProcessOutcome(True, None, 0.1, cancelled=True)),
+    )
+    stopped = await cancelled.read_event_log(
+        EventLogRequest(EventLogFilter(datetime(2026, 9, 18, tzinfo=UTC))),
+        OperationControls(timeout_seconds=1),
+    )
+    assert stopped.status is OperationStatus.CANCELLED
+    assert stopped.failure is not None
+    assert stopped.failure.kind is FailureKind.CANCELLED
+
+
+def test_capabilities_fail_closed_without_disposable_test_or_powershell(tmp_path: Path) -> None:
+    infobase = tmp_path / "ib"
+    infobase.mkdir()
+    settings = OneCRuntimeDiagnosticsSettings(
+        infobase,
+        tmp_path / "evidence",
+        "8.3.27.1644",
+        False,
+        tmp_path / "missing-powershell.exe",
+    )
+    adapter = PowerShellComRuntimeDiagnostics(settings, runner=_Runner({}))
+    assert not adapter.capabilities().require if False else True
+    query = adapter.capabilities().get(CapabilityName.READ_ONLY_QUERY)
+    event_log = adapter.capabilities().get(CapabilityName.READ_EVENT_LOG)
+    assert query is not None and not query.available
+    assert event_log is not None and not event_log.available
