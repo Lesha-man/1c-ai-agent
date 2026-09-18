@@ -90,6 +90,44 @@ function Set-Candidate($Object, [string[]]$Names, $Value) {
     throw ($errors | ConvertTo-Json -Depth 8 -Compress)
 }
 
+function Get-Sha256([string]$Text) {
+    $bytes = [Text.Encoding]::UTF8.GetBytes($Text)
+    $sha = [Security.Cryptography.SHA256]::Create()
+    try {
+        return ([BitConverter]::ToString($sha.ComputeHash($bytes))).Replace("-", "").ToLowerInvariant()
+    }
+    finally { $sha.Dispose() }
+}
+
+function Convert-Cell($Value, [int]$MaxCellChars, [ref]$RemainingText) {
+    if ($null -eq $Value) {
+        return [ordered]@{ kind="null"; text=""; truncated=$false; full_sha256=$null }
+    }
+    $kind = "value"
+    if ($Value -is [bool]) { $kind = "boolean" }
+    elseif ($Value -is [byte] -or $Value -is [int16] -or $Value -is [int32] -or $Value -is [int64] -or
+            $Value -is [uint16] -or $Value -is [uint32] -or $Value -is [uint64]) { $kind = "integer" }
+    elseif ($Value -is [single] -or $Value -is [double] -or $Value -is [decimal]) { $kind = "number" }
+    elseif ($Value -is [datetime]) { $kind = "datetime" }
+    elseif ($Value -is [string]) { $kind = "string" }
+
+    if ($Value -is [datetime]) {
+        $full = $Value.ToString("o", [Globalization.CultureInfo]::InvariantCulture)
+    }
+    elseif ($Value -is [IFormattable]) {
+        $full = $Value.ToString($null, [Globalization.CultureInfo]::InvariantCulture)
+    }
+    else {
+        $full = [string]$Value
+    }
+    $limit = [Math]::Min($MaxCellChars, [Math]::Max(0, [int]$RemainingText.Value))
+    $truncated = $full.Length -gt $limit
+    $text = if ($limit -eq 0) { "" } elseif ($truncated) { $full.Substring(0, $limit) } else { $full }
+    $RemainingText.Value = [Math]::Max(0, [int]$RemainingText.Value - $text.Length)
+    $fullSha256 = if ($truncated) { Get-Sha256 $full } else { $null }
+    return [ordered]@{ kind=$kind; text=$text; truncated=$truncated; full_sha256=$fullSha256 }
+}
+
 function Release-Com($Object) {
     if ($null -ne $Object -and [Runtime.InteropServices.Marshal]::IsComObject($Object)) {
         try { [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($Object) } catch {}
@@ -149,10 +187,23 @@ try {
 
     $cell = $null
     if ($hasRow) {
-        $stage = "cell"
+        $stage = "cell_get"
         $got = Invoke-Candidate $selection @("Get", "Получить") @(0)
-        $cell = [string]$got.value
+        $stage = "cell_convert"
+        $remaining = 64
+        $cell = Convert-Cell $got.value 64 ([ref]$remaining)
     }
+
+    $stage = "payload_json"
+    $probePayload = [ordered]@{
+        ok = $true
+        kind = "query"
+        columns = @("ProbeValue")
+        rows = @(,@($cell))
+        truncated = $false
+        truncation_reasons = @()
+    }
+    $probeJson = $probePayload | ConvertTo-Json -Depth 8 -Compress
 
     [ordered]@{
         success = $true
@@ -166,7 +217,8 @@ try {
         next_method = $next.name
         column_count = $columnCount
         has_row = $hasRow
-        first_cell = $cell
+        converted_cell = $cell
+        payload_json = $probeJson
     } | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $summaryPath -Encoding UTF8
 }
 catch {
