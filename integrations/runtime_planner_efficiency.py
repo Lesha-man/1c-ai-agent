@@ -24,12 +24,21 @@ from tools.onec import (
     SourcePath,
     TextSnapshot,
 )
+from tools.runtime_diagnostics import (
+    EventLogRequest,
+    EventLogResult,
+    OneCRuntimeDiagnostics,
+    ReadOnlyQueryRequest,
+    ReadOnlyQueryResult,
+)
 
 _SCHEMA_VERSION = 1
 _PLANNER_READ_CAPABILITIES = (
     CapabilityName.SEARCH_CODE,
     CapabilityName.READ_TEXT,
     CapabilityName.INSPECT_METADATA,
+    CapabilityName.READ_ONLY_QUERY,
+    CapabilityName.READ_EVENT_LOG,
 )
 
 
@@ -116,6 +125,28 @@ class _PlannerReadTelemetryTools:
             request, controls
         )
         self._telemetry.record_source_call(CapabilityName.INSPECT_METADATA)
+        return result
+
+    async def read_only_query(
+        self,
+        request: ReadOnlyQueryRequest,
+        controls: OperationControls = DEFAULT_CONTROLS,
+    ) -> OperationResult[ReadOnlyQueryResult]:
+        result = await cast(OneCRuntimeDiagnostics, self._inner).read_only_query(
+            request, controls
+        )
+        self._telemetry.record_source_call(CapabilityName.READ_ONLY_QUERY)
+        return result
+
+    async def read_event_log(
+        self,
+        request: EventLogRequest,
+        controls: OperationControls = DEFAULT_CONTROLS,
+    ) -> OperationResult[EventLogResult]:
+        result = await cast(OneCRuntimeDiagnostics, self._inner).read_event_log(
+            request, controls
+        )
+        self._telemetry.record_source_call(CapabilityName.READ_EVENT_LOG)
         return result
 
 

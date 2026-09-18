@@ -48,6 +48,8 @@ async def test_runtime_planner_efficiency_counts_deterministic_source_prefetch()
             "search_code": 0,
             "read_text": 1,
             "inspect_metadata": 0,
+            "read_only_query": 0,
+            "read_event_log": 0,
         },
         "documentation_follow_up_calls": 0,
     }
@@ -167,6 +169,8 @@ def test_runtime_report_exposes_planner_efficiency_at_task_and_planning_stage() 
         "search_code": 0,
         "read_text": 1,
         "inspect_metadata": 0,
+        "read_only_query": 0,
+        "read_event_log": 0,
     }
     stages = payload["model_stages"]
     assert isinstance(stages, dict)
