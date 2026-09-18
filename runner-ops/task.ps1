@@ -8,6 +8,7 @@ $connection = $null
 $query = $null
 $result = $null
 $columns = $null
+$column = $null
 $selection = $null
 
 function Exception-Chain($ErrorRecord) {
@@ -177,6 +178,18 @@ try {
     $countResult = Invoke-Candidate $columns @("Count", "Количество") @()
     $columnCount = [int]$countResult.value
 
+    $stage = "column_get"
+    $gotColumn = Invoke-Candidate $columns @("Get", "Получить") @(0)
+    $column = $gotColumn.value
+
+    $stage = "column_name"
+    $gotColumnName = Get-Candidate $column @("Name", "Имя")
+    $columnName = [string]$gotColumnName.value
+
+    $stage = "column_release"
+    Release-Com $column
+    $column = $null
+
     $stage = "select"
     $selected = Invoke-Candidate $result @("Select", "Выбрать") @()
     $selection = $selected.value
@@ -216,6 +229,9 @@ try {
         select_method = $selected.name
         next_method = $next.name
         column_count = $columnCount
+        column_get_method = $gotColumn.name
+        column_name_property = $gotColumnName.name
+        column_name = $columnName
         has_row = $hasRow
         converted_cell = $cell
         payload_json = $probeJson
@@ -229,7 +245,7 @@ catch {
     } | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $summaryPath -Encoding UTF8
 }
 finally {
-    foreach ($obj in @($selection, $columns, $result, $query, $connection, $connector)) {
+    foreach ($obj in @($selection, $column, $columns, $result, $query, $connection, $connector)) {
         Release-Com $obj
     }
     [GC]::Collect()
