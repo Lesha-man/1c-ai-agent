@@ -540,3 +540,61 @@ async def test_unsafe_raw_process_value_is_not_exposed(
     assert result.analysis is not None
     assert result.analysis.events[0].process is None
     assert "C:\\private" not in repr(result)
+
+
+@pytest.mark.asyncio
+async def test_invalid_moment_and_unsafe_field_name_do_not_become_fabricated_evidence(
+    tmp_path: Path,
+) -> None:
+    analyzer, root = _analyzer(tmp_path)
+    _write_log(
+        root,
+        "invalid-fields.log",
+        (
+            b"99:99.000001-1,EXCP,0,t:clientID=ignored\n"
+            b"00:00.000002-1,EXCP,0,t:clientID=1,bad\x00key=secret,Descr='failure'\n"
+        ),
+    )
+
+    result = await analyzer.analyze(
+        TechLogAnalysisRequest(SourcePath("invalid-fields.log")),
+        OperationControls(timeout_seconds=5),
+    )
+
+    assert result.analysis is not None
+    assert result.analysis.records_scanned == 1
+    assert result.analysis.malformed_records >= 2
+    event = result.analysis.events[0]
+    assert event.parse_incomplete
+    assert all("\x00" not in item for item in event.unknown_fields)
+    assert "secret" not in repr(result)
+
+
+@pytest.mark.asyncio
+async def test_event_limit_keeps_full_source_hash_when_all_bytes_were_read(
+    tmp_path: Path,
+) -> None:
+    analyzer, root = _analyzer(tmp_path)
+    path = _write_log(
+        root,
+        "final-event-limit.log",
+        (
+            b"00:00.000001-1,EXCP,0,t:clientID=1\n"
+            b"00:00.000002-1,EXCP,0,t:clientID=2\n"
+        ),
+    )
+
+    result = await analyzer.analyze(
+        TechLogAnalysisRequest(
+            SourcePath("final-event-limit.log"),
+            limits=TechLogLimits(max_events=1),
+        ),
+        OperationControls(timeout_seconds=5),
+    )
+
+    assert result.analysis is not None
+    source = result.analysis.source_files[0]
+    assert source.scanned_bytes == path.stat().st_size
+    assert source.complete
+    assert source.source_sha256 == hashlib.sha256(path.read_bytes()).hexdigest()
+    assert "event_limit" in result.analysis.truncation_reasons

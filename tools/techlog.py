@@ -21,7 +21,8 @@ _MAX_FAILURE_MESSAGE_CHARS = 4096
 _MAX_EVENT_TEXT_CHARS = 4096
 _SHA256 = re.compile(r"[0-9a-f]{64}")
 _EVENT_NAME = re.compile(r"[A-Za-zА-Яа-яЁё0-9_.:-]{1,128}")
-_MOMENT = re.compile(r"\d{2}:\d{2}\.\d{6}")
+_MOMENT = re.compile(r"[0-5]\d:[0-5]\d\.\d{6}")
+_FIELD_KEY = re.compile(r"[A-Za-zА-Яа-яЁё0-9_.:-]{1,128}")
 _PROCESS_ID = re.compile(r"[A-Za-z0-9_.-]{1,256}")
 _THREAD_ID = re.compile(r"[A-Za-z0-9_.:-]{1,128}")
 
@@ -139,6 +140,14 @@ class TechLogAnalysisRequest:
     filter: TechLogFilter = field(default_factory=TechLogFilter)
     limits: TechLogLimits = field(default_factory=TechLogLimits)
 
+    def __post_init__(self) -> None:
+        if not isinstance(self.source, SourcePath):
+            raise TypeError("tech-log source must be a SourcePath")
+        if not isinstance(self.filter, TechLogFilter):
+            raise TypeError("tech-log filter must be a TechLogFilter")
+        if not isinstance(self.limits, TechLogLimits):
+            raise TypeError("tech-log limits must be TechLogLimits")
+
 
 @dataclass(frozen=True, slots=True)
 class TechLogCorrelation:
@@ -215,7 +224,7 @@ class TechLogEvent:
         for value in (self.message_sha256, self.sql_sha256):
             if value is not None:
                 _digest(value)
-        if any(not item or len(item) > 128 for item in self.unknown_fields):
+        if any(_FIELD_KEY.fullmatch(item) is None for item in self.unknown_fields):
             raise ValueError("tech-log unknown field names are invalid")
 
 

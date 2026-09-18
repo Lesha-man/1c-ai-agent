@@ -38,7 +38,7 @@ from tools.techlog import (
 _PARSER_VERSION = "techlog-parser-v1"
 _REPARSE_POINT = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
 _HEADER = re.compile(
-    r"^(?P<moment>\d{2}:\d{2}\.\d{6})-(?P<duration>\d{1,20}),"
+    r"^(?P<moment>[0-5]\d:[0-5]\d\.\d{6})-(?P<duration>\d{1,20}),"
     r"(?P<event>[A-Za-zА-Яа-яЁё0-9_.:-]{1,128}),(?P<level>\d{1,10})"
     r"(?:,(?P<fields>.*))?$"
 )
@@ -76,6 +76,7 @@ _PROCESS_KEYS = ("process",)
 _THREAD_KEYS = ("osthread", "thread", "t:threadid")
 _PROCESS_VALUE = re.compile(r"[A-Za-z0-9_.-]{1,256}")
 _THREAD_VALUE = re.compile(r"[A-Za-z0-9_.:-]{1,128}")
+_FIELD_KEY = re.compile(r"[A-Za-zА-Яа-яЁё0-9_.:-]{1,128}")
 _KNOWN_KEYS = (
     _CORRELATION_KEYS
     | _MESSAGE_KEYS
@@ -379,48 +380,53 @@ class RepositoryTechnologicalLogAnalyzer:
             self._check_abort(controls, stop, deadline)
             directory = pending.pop()
             try:
-                entries = sorted(os.scandir(directory), key=lambda item: item.name.casefold())
+                with os.scandir(directory) as iterator:
+                    entries: list[os.DirEntry[str]] = []
+                    for entry in iterator:
+                        self._check_abort(controls, stop, deadline)
+                        entries_seen += 1
+                        if entries_seen > request.limits.max_directory_entries:
+                            raise _Abort(
+                                TechLogFailureKind.SOURCE_VALIDATION,
+                                "tech-log source exceeds directory-entry validation bound",
+                            )
+                        entries.append(entry)
+                    entries.sort(key=lambda item: item.name.casefold())
+                    for entry in entries:
+                        self._check_abort(controls, stop, deadline)
+                        try:
+                            entry_info = entry.stat(follow_symlinks=False)
+                        except OSError as exc:
+                            raise _Abort(
+                                TechLogFailureKind.SOURCE_VALIDATION,
+                                "tech-log source entry cannot be inspected",
+                            ) from exc
+                        path = Path(entry.path)
+                        if _link_like(entry_info):
+                            raise _Abort(
+                                TechLogFailureKind.SOURCE_VALIDATION,
+                                "tech-log source tree contains a link/reparse point",
+                            )
+                        if stat.S_ISDIR(entry_info.st_mode):
+                            pending.append(path)
+                        elif stat.S_ISREG(entry_info.st_mode):
+                            if getattr(entry_info, "st_nlink", 1) != 1:
+                                raise _Abort(
+                                    TechLogFailureKind.SOURCE_VALIDATION,
+                                    "tech-log source tree contains a hard-linked file",
+                                )
+                            if path.suffix.casefold() == ".log":
+                                result.append(path)
+                        else:
+                            raise _Abort(
+                                TechLogFailureKind.SOURCE_VALIDATION,
+                                "tech-log source tree contains a non-file entry",
+                            )
             except OSError as exc:
                 raise _Abort(
                     TechLogFailureKind.SOURCE_VALIDATION,
                     "tech-log directory cannot be enumerated safely",
                 ) from exc
-            for entry in entries:
-                self._check_abort(controls, stop, deadline)
-                entries_seen += 1
-                if entries_seen > request.limits.max_directory_entries:
-                    raise _Abort(
-                        TechLogFailureKind.SOURCE_VALIDATION,
-                        "tech-log source exceeds directory-entry validation bound",
-                    )
-                try:
-                    entry_info = entry.stat(follow_symlinks=False)
-                except OSError as exc:
-                    raise _Abort(
-                        TechLogFailureKind.SOURCE_VALIDATION,
-                        "tech-log source entry cannot be inspected",
-                    ) from exc
-                path = Path(entry.path)
-                if _link_like(entry_info):
-                    raise _Abort(
-                        TechLogFailureKind.SOURCE_VALIDATION,
-                        "tech-log source tree contains a link/reparse point",
-                    )
-                if stat.S_ISDIR(entry_info.st_mode):
-                    pending.append(path)
-                elif stat.S_ISREG(entry_info.st_mode):
-                    if getattr(entry_info, "st_nlink", 1) != 1:
-                        raise _Abort(
-                            TechLogFailureKind.SOURCE_VALIDATION,
-                            "tech-log source tree contains a hard-linked file",
-                        )
-                    if path.suffix.casefold() == ".log":
-                        result.append(path)
-                else:
-                    raise _Abort(
-                        TechLogFailureKind.SOURCE_VALIDATION,
-                        "tech-log source tree contains a non-file entry",
-                    )
         if not result:
             raise _Abort(
                 TechLogFailureKind.SOURCE_VALIDATION,
@@ -549,11 +555,16 @@ class RepositoryTechnologicalLogAnalyzer:
                             if line.strip():
                                 progress.malformed_records += 1
                         else:
-                            record_lines.append(line)
-                            record_bytes += len(raw)
-                            if record_bytes > request.limits.max_record_bytes:
+                            next_record_bytes = record_bytes + len(raw)
+                            if (
+                                not record_overflow
+                                and next_record_bytes <= request.limits.max_record_bytes
+                            ):
+                                record_lines.append(line)
+                            if next_record_bytes > request.limits.max_record_bytes:
                                 record_overflow = True
                                 truncation.append("record_size_limit")
+                            record_bytes = next_record_bytes
                         if (
                             progress.bytes_scanned >= request.limits.max_bytes
                             and stream.tell() < before.st_size
@@ -565,7 +576,7 @@ class RepositoryTechnologicalLogAnalyzer:
                         flush()
                 except _StopAnalysis:
                     stop_analysis = True
-                file_complete = stream.tell() >= before.st_size and not stop_analysis
+                file_bytes_complete = stream.tell() >= before.st_size
         except OSError as exc:
             raise _Abort(
                 TechLogFailureKind.SOURCE_VALIDATION,
@@ -593,7 +604,7 @@ class RepositoryTechnologicalLogAnalyzer:
                 TechLogFailureKind.SOURCE_VALIDATION,
                 "tech-log file changed while it was being analyzed",
             )
-        complete = file_complete and scanned == before.st_size
+        complete = file_bytes_complete and scanned == before.st_size
         source = TechLogSourceFile(
             relative,
             before.st_size,
@@ -775,7 +786,7 @@ def _parse_fields(text: str, max_fields: int) -> _ParsedFields:
             continue
         raw_key, raw_value = token.split("=", 1)
         key = raw_key.strip().casefold()
-        if not key or len(key) > 128 or any(character.isspace() for character in key):
+        if _FIELD_KEY.fullmatch(key) is None:
             incomplete = True
             continue
         values.setdefault(key, []).append(_unquote(raw_value.strip()))

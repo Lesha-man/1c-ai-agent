@@ -8,9 +8,10 @@ invoke RDT1C, run BSL, or access a DB directly.
 
 The backend is constructed with one trusted `owned_root`. A request contains only a portable
 relative `SourcePath` below that root. Before reading, the parser rejects path escapes,
-symlinks/reparse points and non-regular source entries. Directory traversal is itself bounded and
-must complete its safety inspection; exceeding the directory-entry validation bound fails closed
-rather than treating an uninspected tree as trusted.
+symlinks/reparse points and non-regular source entries. Directory traversal is itself bounded before sorting/materializing entries and must complete its
+safety inspection; exceeding the directory-entry validation bound fails closed rather than treating
+an uninspected tree as trusted. Regular trace files must also be single-link files, so a hard link
+inside the approved root cannot be used as an alias for an external inode.
 
 Only regular `.log` files are analyzed. A directly selected non-`.log` file and invalid UTF-8
 fail closed. Other regular files inside a selected directory are not interpreted as traces.
@@ -18,7 +19,8 @@ fail closed. Other regular files inside a selected directory are not interpreted
 ## Bounds and data minimization
 
 `TechLogLimits` bounds files parsed, validated directory entries, bytes, records, returned events,
-record bytes, parsed fields, output text and correlation/unknown-field state. File enumeration is
+record bytes (including retained continuation text), parsed fields, output text and
+correlation/unknown-field state. File enumeration is
 deterministic. Hitting parse/output limits returns a successful but explicitly `truncated`
 analysis with reason codes; input-format or trust failures are structured failures.
 
