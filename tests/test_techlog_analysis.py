@@ -882,3 +882,26 @@ def test_descriptor_is_closed_when_fstat_fails(
 
     assert len(closed) == 1
     monkeypatch.setattr(techlog_integration.os, "fstat", original_fstat)
+
+
+@pytest.mark.asyncio
+async def test_crlf_split_between_carriage_return_and_newline_stays_same_physical_line(
+    tmp_path: Path,
+) -> None:
+    analyzer, root = _analyzer(tmp_path)
+    prefix = b"00:00.000001-1,EXCP,0,Descr=" + (b"x" * 14)
+    assert len(prefix) == 48
+    content = prefix + b"\r\n00:00.000002-1,QERR,0,Descr='real'\r\n"
+    _write_log(root, "crlf-boundary.log", content)
+
+    result = await analyzer.analyze(
+        TechLogAnalysisRequest(
+            SourcePath("crlf-boundary.log"),
+            limits=TechLogLimits(max_record_bytes=48),
+        ),
+        OperationControls(timeout_seconds=5),
+    )
+
+    assert result.analysis is not None
+    assert [event.event_name for event in result.analysis.events] == ["EXCP", "QERR"]
+    assert result.analysis.events[0].parse_incomplete

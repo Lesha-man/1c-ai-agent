@@ -587,7 +587,7 @@ class RepositoryTechnologicalLogAnalyzer:
                                 truncation.append("record_size_limit")
                             record_bytes = next_record_bytes
                             record_quote = _advance_quote_state(line, record_quote)
-                        physical_continuation = not raw.endswith((b"\n", b"\r"))
+                        physical_continuation = not raw.endswith(b"\n")
                         if (
                             progress.bytes_scanned >= request.limits.max_bytes
                             and stream.tell() < before.st_size
