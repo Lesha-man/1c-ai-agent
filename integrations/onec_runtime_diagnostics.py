@@ -150,7 +150,7 @@ class PowerShellComRuntimeDiagnostics:
             return result
         assert isinstance(result.value, dict)
         try:
-            value = self._query_value(result.value)
+            value = self._query_value(result.value, request)
         except (TypeError, ValueError, KeyError) as exc:
             return self._malformed_success("read_only_query", result, exc)
         return OperationResult(
@@ -199,7 +199,7 @@ class PowerShellComRuntimeDiagnostics:
             return result
         assert isinstance(result.value, dict)
         try:
-            value = self._event_log_value(result.value)
+            value = self._event_log_value(result.value, request)
         except (TypeError, ValueError, KeyError) as exc:
             return self._malformed_success("read_event_log", result, exc)
         return OperationResult(
@@ -384,15 +384,24 @@ class PowerShellComRuntimeDiagnostics:
             diagnostics=tuple(diagnostics),
         )
 
-    def _query_value(self, payload: dict[str, Any]) -> ReadOnlyQueryResult:
+    def _query_value(
+        self,
+        payload: dict[str, Any],
+        request: ReadOnlyQueryRequest,
+    ) -> ReadOnlyQueryResult:
         if payload.get("kind") != "query":
             raise ValueError("query result kind mismatch")
         columns_raw = payload.get("columns")
         rows_raw = payload.get("rows")
         if not isinstance(columns_raw, list) or not isinstance(rows_raw, list):
             raise TypeError("query result rows/columns must be arrays")
+        if len(columns_raw) > request.limits.max_columns:
+            raise ValueError("query result exceeded requested column bound")
+        if len(rows_raw) > request.limits.max_rows:
+            raise ValueError("query result exceeded requested row bound")
         columns = tuple(QueryColumn(_string(item, "query column")) for item in columns_raw)
         rows: list[QueryRow] = []
+        text_chars = 0
         for row_raw in rows_raw:
             if not isinstance(row_raw, list):
                 raise TypeError("query row must be an array")
@@ -401,11 +410,17 @@ class PowerShellComRuntimeDiagnostics:
                 if not isinstance(cell_raw, dict):
                     raise TypeError("query cell must be an object")
                 full_sha = cell_raw.get("full_sha256")
+                text = _string(cell_raw.get("text"), "query cell text", allow_empty=True)
+                if len(text) > request.limits.max_cell_chars:
+                    raise ValueError("query cell exceeded requested text bound")
+                text_chars += len(text)
+                if text_chars > request.limits.max_result_text_chars:
+                    raise ValueError("query result exceeded requested total text bound")
                 cells.append(
                     QueryCell(
                         QueryValueKind(_string(cell_raw.get("kind"), "query cell kind")),
-                        _string(cell_raw.get("text"), "query cell text", allow_empty=True),
-                        bool(cell_raw.get("truncated", False)),
+                        text,
+                        _boolean(cell_raw.get("truncated"), "query cell truncated"),
                         None if full_sha is None else _string(full_sha, "query cell fingerprint"),
                     )
                 )
@@ -415,47 +430,72 @@ class PowerShellComRuntimeDiagnostics:
             self._backend_identity,
             columns,
             tuple(rows),
-            bool(payload.get("truncated", False)),
+            _boolean(payload.get("truncated"), "query result truncated"),
             reasons,
         )
 
-    def _event_log_value(self, payload: dict[str, Any]) -> EventLogResult:
+    def _event_log_value(
+        self,
+        payload: dict[str, Any],
+        request: EventLogRequest,
+    ) -> EventLogResult:
         if payload.get("kind") != "event_log":
             raise ValueError("event-log result kind mismatch")
         records_raw = payload.get("records")
         if not isinstance(records_raw, list):
             raise TypeError("event-log records must be an array")
+        if len(records_raw) > request.limits.max_records:
+            raise ValueError("event-log result exceeded requested record bound")
         records: list[EventLogRecord] = []
+        total_text = 0
         for raw in records_raw:
             if not isinstance(raw, dict):
                 raise TypeError("event-log record must be an object")
             level_raw = raw.get("level")
             status_raw = raw.get("transaction_status")
             moment = datetime.fromisoformat(_string(raw.get("moment"), "event-log moment"))
+            text_fields = {
+                "application_name": _string(
+                    raw.get("application_name"), "application", allow_empty=True
+                ),
+                "user": _string(raw.get("user"), "user", allow_empty=True),
+                "session": _string(raw.get("session"), "session", allow_empty=True),
+                "metadata": _string(raw.get("metadata"), "metadata", allow_empty=True),
+                "comment": _string(raw.get("comment"), "comment", allow_empty=True),
+                "data": _string(raw.get("data"), "data", allow_empty=True),
+            }
+            if any(len(value) > request.limits.max_text_chars for value in text_fields.values()):
+                raise ValueError("event-log field exceeded requested text bound")
+            total_text += sum(len(value) for value in text_fields.values())
+            if total_text > request.limits.max_total_text_chars:
+                raise ValueError("event-log result exceeded requested total text bound")
             records.append(
                 EventLogRecord(
                     moment=moment,
                     level=None if level_raw is None else EventLogLevel(_string(level_raw, "level")),
                     event_name=_string(raw.get("event_name"), "event name"),
-                    application_name=_string(raw.get("application_name"), "application", allow_empty=True),
-                    user=_string(raw.get("user"), "user", allow_empty=True),
-                    session=_string(raw.get("session"), "session", allow_empty=True),
+                    application_name=text_fields["application_name"],
+                    user=text_fields["user"],
+                    session=text_fields["session"],
                     transaction_status=(
                         None
                         if status_raw is None
                         else EventLogTransactionStatus(_string(status_raw, "transaction status"))
                     ),
-                    metadata=_string(raw.get("metadata"), "metadata", allow_empty=True),
-                    comment=_string(raw.get("comment"), "comment", allow_empty=True),
-                    data=_string(raw.get("data"), "data", allow_empty=True),
-                    text_truncated=bool(raw.get("text_truncated", False)),
+                    metadata=text_fields["metadata"],
+                    comment=text_fields["comment"],
+                    data=text_fields["data"],
+                    text_truncated=_boolean(
+                        raw.get("text_truncated"),
+                        "event-log text_truncated",
+                    ),
                 )
             )
         reasons = _reasons(payload.get("truncation_reasons"))
         return EventLogResult(
             self._backend_identity,
             tuple(records),
-            bool(payload.get("truncated", False)),
+            _boolean(payload.get("truncated"), "event-log result truncated"),
             reasons,
         )
 
@@ -553,6 +593,12 @@ def _failure_kind(value: object) -> FailureKind:
     if value == "platform_startup":
         return FailureKind.PLATFORM_STARTUP
     return FailureKind.INTERNAL
+
+
+def _boolean(value: object, field: str) -> bool:
+    if not isinstance(value, bool):
+        raise TypeError(f"{field} must be a boolean")
+    return value
 
 
 def _string(value: object, field: str, *, allow_empty: bool = False) -> str:

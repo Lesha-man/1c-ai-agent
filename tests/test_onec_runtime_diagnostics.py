@@ -216,3 +216,64 @@ async def test_structured_bridge_failure_is_not_lost_to_process_status(tmp_path:
     assert result.failure is not None
     assert result.failure.kind is FailureKind.PLATFORM_STARTUP
     assert "COM connection failed" in result.failure.message
+
+
+@pytest.mark.asyncio
+async def test_native_json_cannot_exceed_request_specific_query_bounds(tmp_path: Path) -> None:
+    runner = _Runner(
+        {
+            "ok": True,
+            "kind": "query",
+            "columns": ["A", "B"],
+            "rows": [],
+            "truncated": False,
+            "truncation_reasons": [],
+        }
+    )
+    adapter = PowerShellComRuntimeDiagnostics(_settings(tmp_path), runner=runner)
+    result = await adapter.read_only_query(
+        ReadOnlyQueryRequest(
+            "SELECT 1 AS A",
+            limits=QueryLimits(max_columns=1),
+        ),
+        OperationControls(timeout_seconds=5),
+    )
+    assert result.status is OperationStatus.FAILED
+    assert result.failure is not None
+    assert result.failure.kind is FailureKind.INTERNAL
+
+
+@pytest.mark.asyncio
+async def test_native_json_requires_real_booleans_and_event_text_bounds(tmp_path: Path) -> None:
+    runner = _Runner(
+        {
+            "ok": True,
+            "kind": "event_log",
+            "records": [{
+                "moment": "2026-09-18T10:30:00+00:00",
+                "level": "error",
+                "event_name": "_$Session$_.Start",
+                "application_name": "too-long",
+                "user": "",
+                "session": "",
+                "transaction_status": None,
+                "metadata": "",
+                "comment": "",
+                "data": "",
+                "text_truncated": "false",
+            }],
+            "truncated": False,
+            "truncation_reasons": [],
+        }
+    )
+    adapter = PowerShellComRuntimeDiagnostics(_settings(tmp_path), runner=runner)
+    result = await adapter.read_event_log(
+        EventLogRequest(
+            EventLogFilter(datetime(2026, 9, 18, tzinfo=UTC)),
+            EventLogLimits(max_records=1, max_text_chars=4, max_total_text_chars=16),
+        ),
+        OperationControls(timeout_seconds=5),
+    )
+    assert result.status is OperationStatus.FAILED
+    assert result.failure is not None
+    assert result.failure.kind is FailureKind.INTERNAL
