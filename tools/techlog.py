@@ -21,6 +21,7 @@ _MAX_FAILURE_MESSAGE_CHARS = 4096
 _MAX_EVENT_TEXT_CHARS = 4096
 _SHA256 = re.compile(r"[0-9a-f]{64}")
 _EVENT_NAME = re.compile(r"[A-Za-zА-Яа-яЁё0-9_.:-]{1,128}")
+_MOMENT = re.compile(r"\d{2}:\d{2}\.\d{6}")
 
 _MAX_FILES_HARD = 256
 _MAX_DIRECTORY_ENTRIES_HARD = 100_000
@@ -164,6 +165,7 @@ class TechLogEvent:
     os_thread: str | None = None
     correlations: tuple[TechLogCorrelation, ...] = ()
     correlation_ambiguous: bool = False
+    correlations_truncated: bool = False
     correlation_incomplete: bool = False
     parse_incomplete: bool = False
     message_sha256: str | None = None
@@ -176,8 +178,12 @@ class TechLogEvent:
     def __post_init__(self) -> None:
         if self.record_index < 1:
             raise ValueError("tech-log record_index must be positive")
+        if _MOMENT.fullmatch(self.moment) is None:
+            raise ValueError("tech-log moment is invalid")
         if self.duration_us < 0 or not isfinite(self.duration_ms) or self.duration_ms < 0:
             raise ValueError("tech-log duration must be non-negative")
+        if not isinstance(self.level, int) or isinstance(self.level, bool) or self.level < 0:
+            raise ValueError("tech-log level must be a non-negative integer")
         if _EVENT_NAME.fullmatch(self.event_name) is None:
             raise ValueError("tech-log event_name is invalid")
         if not self.categories or any(

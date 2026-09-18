@@ -203,6 +203,8 @@ async def test_malformed_record_and_unknown_fields_are_bounded_not_fabricated(
     assert event.parse_incomplete
     assert len(event.unknown_fields) == 1
     assert event.unknown_fields_truncated
+    assert result.analysis.truncated
+    assert "unknown_field_limit" in result.analysis.truncation_reasons
     assert any(item.code == "techlog.malformed-records" for item in result.diagnostics)
 
 
@@ -455,3 +457,75 @@ async def test_server_context_name_is_hashed_not_exposed_as_raw_process(
     context = next(item for item in event.correlations if item.key == "p:processname")
     assert context.value_sha256 == hashlib.sha256(b"PRIVATE_BASE").hexdigest()
     assert "PRIVATE_BASE" not in repr(result)
+
+
+@pytest.mark.asyncio
+async def test_field_record_and_correlation_limits_are_explicit_not_ambiguous(
+    tmp_path: Path,
+) -> None:
+    analyzer, root = _analyzer(tmp_path)
+    _write_log(
+        root,
+        "limits.log",
+        (
+            "00:00.000001-1,EXCP,0,t:clientID=1,session=2,callid=3,"
+            "UnknownA=1,UnknownB=2,Context='" + "x" * 256 + "'\n"
+        ).encode(),
+    )
+
+    correlation_limited = await analyzer.analyze(
+        TechLogAnalysisRequest(
+            SourcePath("limits.log"),
+            limits=TechLogLimits(max_correlations_per_event=1),
+        ),
+        OperationControls(timeout_seconds=5),
+    )
+    assert correlation_limited.analysis is not None
+    event = correlation_limited.analysis.events[0]
+    assert event.correlations_truncated
+    assert not event.correlation_ambiguous
+    assert "correlation_limit" in correlation_limited.analysis.truncation_reasons
+
+    field_limited = await analyzer.analyze(
+        TechLogAnalysisRequest(
+            SourcePath("limits.log"),
+            limits=TechLogLimits(max_fields_per_record=2),
+        ),
+        OperationControls(timeout_seconds=5),
+    )
+    assert field_limited.analysis is not None
+    assert field_limited.analysis.events[0].parse_incomplete
+    assert "field_limit" in field_limited.analysis.truncation_reasons
+
+    record_limited = await analyzer.analyze(
+        TechLogAnalysisRequest(
+            SourcePath("limits.log"),
+            limits=TechLogLimits(max_record_bytes=64),
+        ),
+        OperationControls(timeout_seconds=5),
+    )
+    assert record_limited.analysis is not None
+    assert record_limited.analysis.events[0].parse_incomplete
+    assert "record_size_limit" in record_limited.analysis.truncation_reasons
+
+
+@pytest.mark.asyncio
+async def test_hard_linked_trace_is_rejected_when_platform_supports_hardlinks(
+    tmp_path: Path,
+) -> None:
+    analyzer, root = _analyzer(tmp_path)
+    outside = tmp_path / "outside-hardlink.log"
+    outside.write_text("00:00.000001-1,EXCP,0\n", encoding="utf-8")
+    linked = root / "linked.log"
+    try:
+        linked.hardlink_to(outside)
+    except (OSError, NotImplementedError):
+        pytest.skip("hard links are unavailable")
+
+    result = await analyzer.analyze(
+        TechLogAnalysisRequest(SourcePath("linked.log")),
+        OperationControls(timeout_seconds=5),
+    )
+
+    assert result.failure is not None
+    assert result.failure.kind is TechLogFailureKind.SOURCE_VALIDATION

@@ -38,8 +38,8 @@ from tools.techlog import (
 _PARSER_VERSION = "techlog-parser-v1"
 _REPARSE_POINT = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
 _HEADER = re.compile(
-    r"^(?P<moment>\d{2}:\d{2}\.\d{6})-(?P<duration>\d+),"
-    r"(?P<event>[A-Za-zА-Яа-яЁё0-9_.:-]{1,128}),(?P<level>-?\d+)"
+    r"^(?P<moment>\d{2}:\d{2}\.\d{6})-(?P<duration>\d{1,20}),"
+    r"(?P<event>[A-Za-zА-Яа-яЁё0-9_.:-]{1,128}),(?P<level>\d{1,10})"
     r"(?:,(?P<fields>.*))?$"
 )
 _CORRELATION_KEYS = frozenset(
@@ -135,6 +135,7 @@ class _Progress:
 class _ParsedFields:
     values: dict[str, tuple[str, ...]]
     incomplete: bool
+    field_limit_hit: bool
 
 
 @dataclass(frozen=True, slots=True)
@@ -405,6 +406,11 @@ class RepositoryTechnologicalLogAnalyzer:
                 if stat.S_ISDIR(entry_info.st_mode):
                     pending.append(path)
                 elif stat.S_ISREG(entry_info.st_mode):
+                    if getattr(entry_info, "st_nlink", 1) != 1:
+                        raise _Abort(
+                            TechLogFailureKind.SOURCE_VALIDATION,
+                            "tech-log source tree contains a hard-linked file",
+                        )
                     if path.suffix.casefold() == ".log":
                         result.append(path)
                 else:
@@ -451,10 +457,14 @@ class RepositoryTechnologicalLogAnalyzer:
                 TechLogFailureKind.SOURCE_VALIDATION,
                 "tech-log file became unavailable before analysis",
             ) from exc
-        if _link_like(before) or not stat.S_ISREG(before.st_mode):
+        if (
+            _link_like(before)
+            or not stat.S_ISREG(before.st_mode)
+            or getattr(before, "st_nlink", 1) != 1
+        ):
             raise _Abort(
                 TechLogFailureKind.SOURCE_VALIDATION,
-                "tech-log source changed type before analysis",
+                "tech-log source changed type or hard-link identity before analysis",
             )
         flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0)
         try:
@@ -552,6 +562,8 @@ class RepositoryTechnologicalLogAnalyzer:
                             record_lines = [line]
                             record_bytes = len(raw)
                             record_overflow = record_bytes > request.limits.max_record_bytes
+                            if record_overflow:
+                                truncation.append("record_size_limit")
                         elif header is None:
                             if line.strip():
                                 progress.malformed_records += 1
@@ -560,6 +572,7 @@ class RepositoryTechnologicalLogAnalyzer:
                             record_bytes += len(raw)
                             if record_bytes > request.limits.max_record_bytes:
                                 record_overflow = True
+                                truncation.append("record_size_limit")
                         if progress.bytes_scanned >= request.limits.max_bytes:
                             if stream.tell() < before.st_size:
                                 truncation.append("byte_limit")
@@ -623,6 +636,8 @@ class RepositoryTechnologicalLogAnalyzer:
         parse_incomplete = record_incomplete or parsed.incomplete
         if parse_incomplete:
             progress.malformed_records += 1
+        if parsed.field_limit_hit:
+            truncation.append("field_limit")
         event_name = header.group("event").upper()
         duration_us = int(header.group("duration"))
         duration_ms = duration_us / 1000.0
@@ -632,19 +647,23 @@ class RepositoryTechnologicalLogAnalyzer:
         if not any(item in request.filter.categories for item in categories):
             return None
 
-        correlations, ambiguous = _correlations(
+        correlations, ambiguous, correlations_truncated = _correlations(
             parsed.values,
             request.limits.max_correlations_per_event,
         )
         incomplete = not correlations
         if ambiguous:
             progress.correlations_ambiguous += 1
+        if correlations_truncated:
+            truncation.append("correlation_limit")
         if incomplete:
             progress.correlations_incomplete += 1
         message_values = _field_values(parsed.values, _MESSAGE_KEYS)
         sql_values = _field_values(parsed.values, _SQL_KEYS)
         unknown = tuple(sorted(key for key in parsed.values if key not in _KNOWN_KEYS))
         unknown_truncated = len(unknown) > request.limits.max_unknown_fields_per_event
+        if unknown_truncated:
+            truncation.append("unknown_field_limit")
         unknown = unknown[: request.limits.max_unknown_fields_per_event]
         return TechLogEvent(
             source=source,
@@ -659,6 +678,7 @@ class RepositoryTechnologicalLogAnalyzer:
             os_thread=_first_field(parsed.values, _THREAD_KEYS),
             correlations=correlations,
             correlation_ambiguous=ambiguous,
+            correlations_truncated=correlations_truncated,
             correlation_incomplete=incomplete,
             parse_incomplete=parse_incomplete,
             message_sha256=_hash_values(message_values),
@@ -737,10 +757,12 @@ def _deadline_monotonic(
 
 def _parse_fields(text: str, max_fields: int) -> _ParsedFields:
     tokens, incomplete = _split_csv(text)
+    field_limit_hit = False
     values: dict[str, list[str]] = {}
     for index, token in enumerate(tokens):
         if index >= max_fields:
             incomplete = True
+            field_limit_hit = True
             break
         if "=" not in token:
             if token.strip():
@@ -755,6 +777,7 @@ def _parse_fields(text: str, max_fields: int) -> _ParsedFields:
     return _ParsedFields(
         {key: tuple(items) for key, items in values.items()},
         incomplete,
+        field_limit_hit,
     )
 
 
@@ -834,9 +857,10 @@ def _classify(
 def _correlations(
     fields: dict[str, tuple[str, ...]],
     maximum: int,
-) -> tuple[tuple[TechLogCorrelation, ...], bool]:
+) -> tuple[tuple[TechLogCorrelation, ...], bool, bool]:
     result: list[TechLogCorrelation] = []
     ambiguous = False
+    truncated = False
     for key in sorted(set(fields) & _CORRELATION_KEYS):
         values = tuple(value for value in fields[key] if value)
         digests = tuple(dict.fromkeys(_hash_text(value) for value in values))
@@ -845,8 +869,8 @@ def _correlations(
         if digests and len(result) < maximum:
             result.append(TechLogCorrelation(key, digests[0]))
         elif digests:
-            ambiguous = True
-    return tuple(result), ambiguous
+            truncated = True
+    return tuple(result), ambiguous, truncated
 
 
 def _field_values(
