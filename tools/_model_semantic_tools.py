@@ -163,12 +163,22 @@ _ARGUMENTS = {
             ),
             JsonProperty("session", _DIAGNOSTIC_IDENTITY, required=False),
             JsonProperty(
+                "metadata_names",
+                JsonSchema(JsonType.ARRAY, items=_DIAGNOSTIC_IDENTITY, max_items=32),
+                required=False,
+            ),
+            JsonProperty(
+                "data_references",
+                JsonSchema(JsonType.ARRAY, items=_DIAGNOSTIC_IDENTITY, max_items=32),
+                required=False,
+            ),
+            JsonProperty(
                 "max_records",
                 JsonSchema(JsonType.INTEGER, minimum=1, maximum=1000),
                 required=False,
             ),
         ),
-        max_properties=8,
+        max_properties=10,
     ),
 }
 

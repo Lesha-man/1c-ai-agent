@@ -240,6 +240,8 @@ class EventLogFilter:
     event_names: tuple[str, ...] = ()
     application_names: tuple[str, ...] = ()
     session: str | None = None
+    metadata_names: tuple[str, ...] = ()
+    data_references: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         _aware(self.start, "event-log start")
@@ -268,6 +270,16 @@ class EventLogFilter:
             if not session or "\x00" in session or len(session) > 256:
                 raise ValueError("event-log session filter exceeds the contract bound")
             object.__setattr__(self, "session", session)
+        object.__setattr__(
+            self,
+            "metadata_names",
+            _bounded_filter_values(self.metadata_names, "metadata names"),
+        )
+        object.__setattr__(
+            self,
+            "data_references",
+            _bounded_filter_values(self.data_references, "data references"),
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -421,6 +433,8 @@ def event_log_request_from_arguments(
         "event_names",
         "application_names",
         "session",
+        "metadata_names",
+        "data_references",
         "max_records",
     }
     if "start" not in arguments or not set(arguments).issubset(allowed):
@@ -444,6 +458,14 @@ def event_log_request_from_arguments(
         arguments.get("application_names", ()),
         "application names",
     )
+    metadata_names = _string_sequence(
+        arguments.get("metadata_names", ()),
+        "metadata names",
+    )
+    data_references = _string_sequence(
+        arguments.get("data_references", ()),
+        "data references",
+    )
     session = arguments.get("session")
     if session is not None and not isinstance(session, str):
         raise TypeError("event-log session must be a string")
@@ -459,6 +481,8 @@ def event_log_request_from_arguments(
             event_names=events,
             application_names=applications,
             session=session,
+            metadata_names=metadata_names,
+            data_references=data_references,
         ),
         EventLogLimits(max_records=max_records),
     )

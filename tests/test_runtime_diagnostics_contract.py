@@ -121,6 +121,8 @@ def test_event_log_filter_requires_bounded_aware_semantic_values() -> None:
             event_names=("_$Session$_.Start",),
             application_names=("1CV8C",),
             session="session-1",
+            metadata_names=("Catalog.Products",),
+            data_references=("Products.Ref:abc",),
         ),
         EventLogLimits(max_records=20, max_text_chars=512, max_total_text_chars=4096),
     )
@@ -175,11 +177,15 @@ def test_model_argument_helpers_share_query_and_event_log_validation() -> None:
             "end": "2026-09-18T11:00:00+00:00",
             "levels": ["error"],
             "event_names": ["_$Session$_.Start"],
+            "metadata_names": ["Catalog.Products"],
+            "data_references": ["Products.Ref:abc"],
             "max_records": 25,
         }
     )
     assert event.limits.max_records == 25
     assert event.filter.levels == (EventLogLevel.ERROR,)
+    assert event.filter.metadata_names == ("Catalog.Products",)
+    assert event.filter.data_references == ("Products.Ref:abc",)
 
 
 def test_query_parameters_must_exactly_match_query_references() -> None:

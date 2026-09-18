@@ -6,7 +6,7 @@ disposable file TEST:
 - `read_only_query`: one repository-validated SELECT-style 1C query with scalar parameters and
   bounded rows, columns, cells, total returned text and duration;
 - `read_event_log`: a bounded semantic event-log window with optional event/level/application/
-  session/transaction filters and bounded record/text output.
+  session/transaction/metadata/data-reference filters and bounded record/text output.
 
 The product contract is `tools.runtime_diagnostics`. Native execution is isolated in
 `integrations.onec_runtime_diagnostics` and a fixed repository-owned PowerShell bridge. Request

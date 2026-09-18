@@ -320,6 +320,16 @@ try {
         foreach ($item in @($request.filter.levels)) { $wantedLevels[[string]$item] = $true }
         $wantedStatuses = @{}
         foreach ($item in @($request.filter.transaction_statuses)) { $wantedStatuses[[string]$item] = $true }
+        $wantedMetadata = @{}
+        foreach ($item in @($request.filter.metadata_names)) {
+            $key = ([string]$item).ToLowerInvariant()
+            $wantedMetadata[$key] = $true
+        }
+        $wantedData = @{}
+        foreach ($item in @($request.filter.data_references)) {
+            $key = ([string]$item).ToLowerInvariant()
+            $wantedData[$key] = $true
+        }
 
         $records = @()
         $reasons = New-Object 'Collections.Generic.List[string]'
@@ -340,12 +350,16 @@ try {
                 $application = [string](Get-RowValue $row $columnMap @("Application", "Приложение"))
                 $session = [string](Get-RowValue $row $columnMap @("Session", "Сеанс"))
                 $transaction = Normalize-Transaction ([string](Get-RowValue $row $columnMap @("TransactionStatus", "СтатусТранзакции")))
+                $metadataValue = [string](Get-RowValue $row $columnMap @("Metadata", "Метаданные"))
+                $dataValue = [string](Get-RowValue $row $columnMap @("Data", "Данные", "DataPresentation", "ПредставлениеДанных"))
 
                 if ($wantedEvents.Count -gt 0 -and -not $wantedEvents.ContainsKey($eventName.ToLowerInvariant())) { continue }
                 if ($wantedApps.Count -gt 0 -and -not $wantedApps.ContainsKey($application.ToLowerInvariant())) { continue }
                 if ($wantedLevels.Count -gt 0 -and ($null -eq $level -or -not $wantedLevels.ContainsKey($level))) { continue }
                 if ($wantedStatuses.Count -gt 0 -and ($null -eq $transaction -or -not $wantedStatuses.ContainsKey($transaction))) { continue }
                 if ($null -ne $request.filter.session -and $session -ne [string]$request.filter.session) { continue }
+                if ($wantedMetadata.Count -gt 0 -and -not $wantedMetadata.ContainsKey($metadataValue.ToLowerInvariant())) { continue }
+                if ($wantedData.Count -gt 0 -and -not $wantedData.ContainsKey($dataValue.ToLowerInvariant())) { continue }
 
                 if ($records.Count -ge [int]$request.limits.max_records) {
                     Add-Reason $reasons "record_limit"
@@ -353,9 +367,9 @@ try {
                 }
                 $textTruncated = $false
                 $user = Bound-Text (Get-RowValue $row $columnMap @("User", "Пользователь")) ([int]$request.limits.max_text_chars) ([ref]$remainingText) ([ref]$textTruncated)
-                $metadata = Bound-Text (Get-RowValue $row $columnMap @("Metadata", "Метаданные")) ([int]$request.limits.max_text_chars) ([ref]$remainingText) ([ref]$textTruncated)
+                $metadata = Bound-Text $metadataValue ([int]$request.limits.max_text_chars) ([ref]$remainingText) ([ref]$textTruncated)
                 $comment = Bound-Text (Get-RowValue $row $columnMap @("Comment", "Комментарий")) ([int]$request.limits.max_text_chars) ([ref]$remainingText) ([ref]$textTruncated)
-                $data = Bound-Text (Get-RowValue $row $columnMap @("Data", "Данные", "DataPresentation", "ПредставлениеДанных")) ([int]$request.limits.max_text_chars) ([ref]$remainingText) ([ref]$textTruncated)
+                $data = Bound-Text $dataValue ([int]$request.limits.max_text_chars) ([ref]$remainingText) ([ref]$textTruncated)
                 $boundedApplication = Bound-Text $application ([int]$request.limits.max_text_chars) ([ref]$remainingText) ([ref]$textTruncated)
                 $boundedSession = Bound-Text $session ([int]$request.limits.max_text_chars) ([ref]$remainingText) ([ref]$textTruncated)
                 if ($textTruncated) { Add-Reason $reasons "text_limit" }
