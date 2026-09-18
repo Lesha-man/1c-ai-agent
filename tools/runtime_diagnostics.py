@@ -20,7 +20,7 @@ from tools.onec import (
 )
 
 _IDENTIFIER = re.compile(r"[A-Za-zА-Яа-яЁё_][A-Za-zА-Яа-яЁё0-9_]{0,127}")
-_EVENT_NAME = re.compile(r"[A-Za-zА-Яа-яЁё0-9_.:-]{1,256}")
+_EVENT_NAME = re.compile(r"[A-Za-zА-Яа-яЁё0-9_.$:-]{1,256}")
 _SHA256 = re.compile(r"[0-9a-f]{64}")
 
 _MAX_QUERY_CHARS_HARD = 32_768
