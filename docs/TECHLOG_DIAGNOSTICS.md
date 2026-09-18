@@ -14,7 +14,8 @@ an uninspected tree as trusted. Regular trace files must also be single-link fil
 inside the approved root cannot be used as an alias for an external inode.
 
 Only regular `.log` files are analyzed. A directly selected non-`.log` file and invalid UTF-8
-fail closed. Other regular files inside a selected directory are not interpreted as traces.
+fail closed. UTF-8 decoding is incremental, so byte/record bounds may split a multibyte character
+without fabricating an encoding failure; a byte-boundary cut remains explicit truncation. Other regular files inside a selected directory are not interpreted as traces.
 
 ## Bounds and data minimization
 

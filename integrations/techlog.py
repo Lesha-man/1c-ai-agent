@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import codecs
 import hashlib
 import os
 import re
@@ -482,11 +483,12 @@ class RepositoryTechnologicalLogAnalyzer:
         valid_headers = 0
         record_lines: list[str] = []
         record_bytes = 0
-        record_overflow = False
+        record_incomplete = False
         header: re.Match[str] | None = None
+        decoder = codecs.getincrementaldecoder("utf-8-sig")("strict")
 
         def flush() -> None:
-            nonlocal valid_headers, record_lines, record_bytes, record_overflow, header
+            nonlocal valid_headers, record_lines, record_bytes, record_incomplete, header
             if header is None:
                 return
             if progress.records_scanned >= request.limits.max_records:
@@ -505,7 +507,7 @@ class RepositoryTechnologicalLogAnalyzer:
                 tail,
                 request,
                 progress,
-                record_overflow,
+                record_incomplete,
                 truncation,
             )
             if event is not None:
@@ -515,7 +517,7 @@ class RepositoryTechnologicalLogAnalyzer:
                 events.append(event)
             record_lines = []
             record_bytes = 0
-            record_overflow = False
+            record_incomplete = False
             header = None
 
         try:
@@ -536,7 +538,7 @@ class RepositoryTechnologicalLogAnalyzer:
                         scanned += len(raw)
                         progress.bytes_scanned += len(raw)
                         try:
-                            line = raw.decode("utf-8-sig", errors="strict").rstrip("\r\n")
+                            line = decoder.decode(raw, final=False).rstrip("\r\n")
                         except UnicodeDecodeError as exc:
                             raise _Abort(
                                 TechLogFailureKind.FORMAT,
@@ -548,8 +550,8 @@ class RepositoryTechnologicalLogAnalyzer:
                             header = candidate
                             record_lines = [line]
                             record_bytes = len(raw)
-                            record_overflow = record_bytes > request.limits.max_record_bytes
-                            if record_overflow:
+                            record_incomplete = record_bytes > request.limits.max_record_bytes
+                            if record_incomplete:
                                 truncation.append("record_size_limit")
                         elif header is None:
                             if line.strip():
@@ -557,12 +559,12 @@ class RepositoryTechnologicalLogAnalyzer:
                         else:
                             next_record_bytes = record_bytes + len(raw)
                             if (
-                                not record_overflow
+                                not record_incomplete
                                 and next_record_bytes <= request.limits.max_record_bytes
                             ):
                                 record_lines.append(line)
                             if next_record_bytes > request.limits.max_record_bytes:
-                                record_overflow = True
+                                record_incomplete = True
                                 truncation.append("record_size_limit")
                             record_bytes = next_record_bytes
                         if (
@@ -570,8 +572,18 @@ class RepositoryTechnologicalLogAnalyzer:
                             and stream.tell() < before.st_size
                         ):
                             truncation.append("byte_limit")
+                            if header is not None:
+                                record_incomplete = True
                             stop_analysis = True
                             break
+                    if not stop_analysis:
+                        try:
+                            decoder.decode(b"", final=True)
+                        except UnicodeDecodeError as exc:
+                            raise _Abort(
+                                TechLogFailureKind.FORMAT,
+                                "technological-log input ends with invalid UTF-8",
+                            ) from exc
                     if header is not None:
                         flush()
                 except _StopAnalysis:

@@ -598,3 +598,52 @@ async def test_event_limit_keeps_full_source_hash_when_all_bytes_were_read(
     assert source.complete
     assert source.source_sha256 == hashlib.sha256(path.read_bytes()).hexdigest()
     assert "event_limit" in result.analysis.truncation_reasons
+
+
+@pytest.mark.asyncio
+async def test_utf8_character_split_at_record_read_bound_is_not_false_format_failure(
+    tmp_path: Path,
+) -> None:
+    analyzer, root = _analyzer(tmp_path)
+    prefix = "00:00.000001-1,EXCP,0,t:clientID=1,Descr='"
+    pad_bytes = 64 - len(prefix.encode("utf-8"))
+    assert pad_bytes > 0
+    content = (prefix + ("x" * pad_bytes) + "Я'\n").encode("utf-8")
+    _write_log(root, "utf8-boundary.log", content)
+
+    result = await analyzer.analyze(
+        TechLogAnalysisRequest(
+            SourcePath("utf8-boundary.log"),
+            limits=TechLogLimits(max_record_bytes=64),
+        ),
+        OperationControls(timeout_seconds=5),
+    )
+
+    assert result.status is OperationStatus.SUCCEEDED
+    assert result.analysis is not None
+    assert result.analysis.events[0].parse_incomplete
+    assert "record_size_limit" in result.analysis.truncation_reasons
+
+
+@pytest.mark.asyncio
+async def test_byte_limit_mid_utf8_character_is_truncation_not_format_failure(
+    tmp_path: Path,
+) -> None:
+    analyzer, root = _analyzer(tmp_path)
+    prefix = "00:00.000001-1,EXCP,0,t:clientID=1,Descr='"
+    before_multibyte = len(prefix.encode("utf-8")) + 8
+    content = (prefix + ("x" * 8) + "Я'\n").encode("utf-8")
+    _write_log(root, "utf8-byte-limit.log", content)
+
+    result = await analyzer.analyze(
+        TechLogAnalysisRequest(
+            SourcePath("utf8-byte-limit.log"),
+            limits=TechLogLimits(max_bytes=before_multibyte + 1),
+        ),
+        OperationControls(timeout_seconds=5),
+    )
+
+    assert result.status is OperationStatus.SUCCEEDED
+    assert result.analysis is not None
+    assert result.analysis.events[0].parse_incomplete
+    assert "byte_limit" in result.analysis.truncation_reasons
