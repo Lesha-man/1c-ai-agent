@@ -28,6 +28,7 @@ _MAX_QUERY_CHARS_HARD = 32_768
 _MAX_PARAMETERS_HARD = 64
 _MAX_ROWS_HARD = 10_000
 _MAX_COLUMNS_HARD = 256
+_MAX_QUERY_CELLS_HARD = 16_384
 _MAX_CELL_CHARS_HARD = 16_384
 _MAX_RESULT_TEXT_CHARS_HARD = 2 * 1024 * 1024
 _MAX_FILTER_VALUES_HARD = 128
@@ -82,6 +83,10 @@ class QueryLimits:
         _bounded_positive(self.max_parameters, _MAX_PARAMETERS_HARD, "max_parameters")
         _bounded_positive(self.max_rows, _MAX_ROWS_HARD, "max_rows")
         _bounded_positive(self.max_columns, _MAX_COLUMNS_HARD, "max_columns")
+        if self.max_rows * self.max_columns > _MAX_QUERY_CELLS_HARD:
+            raise ValueError(
+                "query row/column bounds exceed the hard structural cell budget"
+            )
         _bounded_positive(self.max_cell_chars, _MAX_CELL_CHARS_HARD, "max_cell_chars")
         _bounded_positive(
             self.max_result_text_chars,

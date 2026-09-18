@@ -95,6 +95,9 @@ def test_query_request_bounds_parameters_rows_columns_and_cells() -> None:
         )
     with pytest.raises(ValueError):
         QueryLimits(max_rows=0)
+    with pytest.raises(ValueError, match="structural cell budget"):
+        QueryLimits(max_rows=10_000, max_columns=256)
+    QueryLimits(max_rows=256, max_columns=64)
     with pytest.raises(ValueError):
         QueryParameter("Bad.Name", 1)
     with pytest.raises(ValueError):
