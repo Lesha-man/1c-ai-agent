@@ -55,6 +55,14 @@ class _Runner(ProcessRunner):
         return self.outcome
 
 
+def test_windows_powershell_bridge_is_utf8_bom_encoded() -> None:
+    bridge = Path(__file__).parents[1] / "integrations" / "onec_runtime_diagnostics.ps1"
+    content = bridge.read_bytes()
+
+    assert content.startswith(b"\xef\xbb\xbf")
+    assert content.decode("utf-8-sig").startswith("param(")
+
+
 def _settings(tmp_path: Path) -> OneCRuntimeDiagnosticsSettings:
     run_root = tmp_path / "owned-run"
     infobase = run_root / "infobase"
