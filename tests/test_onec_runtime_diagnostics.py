@@ -195,9 +195,9 @@ async def test_event_log_semantics_are_data_not_native_dispatch(tmp_path: Path) 
                     "user": "",
                     "session": "1",
                     "transaction_status": None,
-                    "metadata": "",
+                    "metadata": "Catalog.Products",
                     "comment": "",
-                    "data": "",
+                    "data": "Products.Ref:abc",
                     "text_truncated": False,
                 }
             ],
@@ -231,6 +231,47 @@ async def test_event_log_semantics_are_data_not_native_dispatch(tmp_path: Path) 
     assert filter_payload["data_references"] == ["Products.Ref:abc"]
     assert "native_method" not in payload
     assert "command" not in payload
+
+
+@pytest.mark.asyncio
+async def test_event_log_rejects_records_outside_the_semantic_request(tmp_path: Path) -> None:
+    runner = _Runner(
+        {
+            "ok": True,
+            "kind": "event_log",
+            "records": [
+                {
+                    "moment": "2026-09-18T09:59:59+00:00",
+                    "level": "error",
+                    "event_name": "_$Session$_.Start",
+                    "application_name": "1CV8C",
+                    "user": "",
+                    "session": "1",
+                    "transaction_status": None,
+                    "metadata": "",
+                    "comment": "",
+                    "data": "",
+                    "text_truncated": False,
+                }
+            ],
+            "truncated": False,
+            "truncation_reasons": [],
+        }
+    )
+    adapter = PowerShellComRuntimeDiagnostics(_settings(tmp_path), runner=runner)
+
+    result = await adapter.read_event_log(
+        EventLogRequest(
+            EventLogFilter(
+                datetime(2026, 9, 18, 10, 0, tzinfo=UTC),
+                datetime(2026, 9, 18, 11, 0, tzinfo=UTC),
+            )
+        )
+    )
+
+    assert result.status is OperationStatus.FAILED
+    assert result.failure is not None
+    assert result.failure.kind is FailureKind.INTERNAL
 
 
 @pytest.mark.asyncio

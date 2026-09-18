@@ -496,28 +496,29 @@ class PowerShellComRuntimeDiagnostics:
             total_text += sum(len(value) for value in text_fields.values())
             if total_text > request.limits.max_total_text_chars:
                 raise ValueError("event-log result exceeded requested total text bound")
-            records.append(
-                EventLogRecord(
-                    moment=moment,
-                    level=None if level_raw is None else EventLogLevel(_string(level_raw, "level")),
-                    event_name=_string(raw.get("event_name"), "event name"),
-                    application_name=text_fields["application_name"],
-                    user=text_fields["user"],
-                    session=text_fields["session"],
-                    transaction_status=(
-                        None
-                        if status_raw is None
-                        else EventLogTransactionStatus(_string(status_raw, "transaction status"))
-                    ),
-                    metadata=text_fields["metadata"],
-                    comment=text_fields["comment"],
-                    data=text_fields["data"],
-                    text_truncated=_boolean(
-                        raw.get("text_truncated"),
-                        "event-log text_truncated",
-                    ),
-                )
+            record = EventLogRecord(
+                moment=moment,
+                level=None if level_raw is None else EventLogLevel(_string(level_raw, "level")),
+                event_name=_string(raw.get("event_name"), "event name"),
+                application_name=text_fields["application_name"],
+                user=text_fields["user"],
+                session=text_fields["session"],
+                transaction_status=(
+                    None
+                    if status_raw is None
+                    else EventLogTransactionStatus(_string(status_raw, "transaction status"))
+                ),
+                metadata=text_fields["metadata"],
+                comment=text_fields["comment"],
+                data=text_fields["data"],
+                text_truncated=_boolean(
+                    raw.get("text_truncated"),
+                    "event-log text_truncated",
+                ),
             )
+            if not _event_record_matches_request(record, request):
+                raise ValueError("event-log result did not satisfy the semantic request")
+            records.append(record)
         reasons = _reasons(payload.get("truncation_reasons"))
         return EventLogResult(
             self._backend_identity,
@@ -626,6 +627,41 @@ def _path_has_link_or_reparse_component(path: Path) -> bool:
         ):
             return True
     return False
+
+
+def _event_record_matches_request(
+    record: EventLogRecord,
+    request: EventLogRequest,
+) -> bool:
+    filter_ = request.filter
+    if record.moment < filter_.start or (
+        filter_.end is not None and record.moment > filter_.end
+    ):
+        return False
+    if filter_.levels and record.level not in filter_.levels:
+        return False
+    if (
+        filter_.transaction_statuses
+        and record.transaction_status not in filter_.transaction_statuses
+    ):
+        return False
+    if filter_.event_names and record.event_name.casefold() not in {
+        item.casefold() for item in filter_.event_names
+    }:
+        return False
+    if filter_.application_names and record.application_name.casefold() not in {
+        item.casefold() for item in filter_.application_names
+    }:
+        return False
+    if filter_.session is not None and record.session != filter_.session:
+        return False
+    if filter_.metadata_names and record.metadata.casefold() not in {
+        item.casefold() for item in filter_.metadata_names
+    }:
+        return False
+    return not filter_.data_references or record.data.casefold() in {
+        item.casefold() for item in filter_.data_references
+    }
 
 
 def _missing_result_message(outcome: ProcessOutcome) -> str:

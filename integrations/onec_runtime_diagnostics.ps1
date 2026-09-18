@@ -341,6 +341,19 @@ try {
             $wantedData[$key] = $true
         }
 
+        $requestedStart = [DateTimeOffset]::Parse(
+            [string]$request.filter.start,
+            [Globalization.CultureInfo]::InvariantCulture
+        ).LocalDateTime
+        $requestedEnd = if ($null -eq $request.filter.end) {
+            $null
+        }
+        else {
+            [DateTimeOffset]::Parse(
+                [string]$request.filter.end,
+                [Globalization.CultureInfo]::InvariantCulture
+            ).LocalDateTime
+        }
         $records = @()
         $reasons = New-Object 'Collections.Generic.List[string]'
         $remainingText = [int]$request.limits.max_total_text_chars
@@ -355,6 +368,9 @@ try {
                 $momentValue = Get-RowValue $row $columnMap @("Date", "Дата")
                 $eventValue = Get-RowValue $row $columnMap @("Event", "Событие")
                 if ($null -eq $momentValue -or $null -eq $eventValue) { continue }
+                $recordMoment = [datetime]$momentValue
+                if ($recordMoment -lt $requestedStart) { continue }
+                if ($null -ne $requestedEnd -and $recordMoment -gt $requestedEnd) { continue }
                 $eventName = [string]$eventValue
                 $level = Normalize-Level ([string](Get-RowValue $row $columnMap @("Level", "Уровень")))
                 $application = [string](Get-RowValue $row $columnMap @("Application", "Приложение"))
