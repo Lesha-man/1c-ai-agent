@@ -10,8 +10,11 @@ from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
+from tools.backends import ToolBackendIdentity
 from tools.onec import (
     DEFAULT_CONTROLS,
+    CapabilityManifest,
+    CapabilityName,
     Diagnostic,
     EvidenceKind,
     EvidenceRef,
@@ -104,10 +107,10 @@ class PowerShellComRuntimeDiagnostics:
         )
 
     @property
-    def backend_identity(self):
+    def backend_identity(self) -> ToolBackendIdentity:
         return self._backend_identity
 
-    def capabilities(self):
+    def capabilities(self) -> CapabilityManifest:
         if not self._settings.disposable_test_infobase:
             return _unavailable_manifest(
                 "runtime diagnostics are restricted to an explicitly disposable TEST infobase"
@@ -215,8 +218,6 @@ class PowerShellComRuntimeDiagnostics:
         payload: dict[str, object],
         controls: OperationControls,
     ) -> OperationResult[dict[str, Any]]:
-        from tools.onec import CapabilityName
-
         operation = (
             CapabilityName.READ_ONLY_QUERY
             if operation_name == "read_only_query"
@@ -458,9 +459,12 @@ class PowerShellComRuntimeDiagnostics:
             reasons,
         )
 
-    def _invalid(self, *, request_operation: str, message: str):
-        from tools.onec import CapabilityName
-
+    def _invalid(
+        self,
+        *,
+        request_operation: str,
+        message: str,
+    ) -> OperationResult[Any]:
         operation = (
             CapabilityName.READ_ONLY_QUERY
             if request_operation == "read_only_query"
@@ -474,9 +478,12 @@ class PowerShellComRuntimeDiagnostics:
             Retryability.NEVER,
         )
 
-    def _malformed_success(self, operation_name: str, result, exc: Exception):
-        from tools.onec import CapabilityName
-
+    def _malformed_success(
+        self,
+        operation_name: str,
+        result: OperationResult[dict[str, Any]],
+        exc: Exception,
+    ) -> OperationResult[Any]:
         operation = (
             CapabilityName.READ_ONLY_QUERY
             if operation_name == "read_only_query"
@@ -498,8 +505,8 @@ class PowerShellComRuntimeDiagnostics:
         )
 
 
-def _unavailable_manifest(reason: str):
-    from tools.onec import Capability, CapabilityManifest, CapabilityName, MutationEffect
+def _unavailable_manifest(reason: str) -> CapabilityManifest:
+    from tools.onec import Capability, MutationEffect
 
     return CapabilityManifest(
         tuple(
@@ -518,14 +525,14 @@ def _unavailable_manifest(reason: str):
 
 
 def _failure(
-    operation,
+    operation: CapabilityName,
     duration: float,
     kind: FailureKind,
     message: str,
     retryability: Retryability,
     *,
     status: OperationStatus = OperationStatus.FAILED,
-):
+) -> OperationResult[Any]:
     return OperationResult(
         operation,
         status,

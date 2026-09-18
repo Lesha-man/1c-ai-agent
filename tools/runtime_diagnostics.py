@@ -132,6 +132,15 @@ class ReadOnlyQueryRequest:
         names = tuple(item.name.casefold() for item in self.parameters)
         if len(names) != len(set(names)):
             raise ValueError("query parameter names must be unique case-insensitively")
+        references = {
+            item.casefold()
+            for item in re.findall(
+                r"&([A-Za-zА-Яа-яЁё_][A-Za-zА-Яа-яЁё0-9_]{0,127})",
+                _query_code_without_strings(text),
+            )
+        }
+        if references != set(names):
+            raise ValueError("query parameter references must exactly match supplied parameters")
         object.__setattr__(self, "text", text)
 
 

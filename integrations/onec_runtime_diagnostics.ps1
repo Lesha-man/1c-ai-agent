@@ -308,9 +308,15 @@ try {
             finally { Release-Com $column }
         }
         $wantedEvents = @{}
-        foreach ($item in @($request.filter.event_names)) { $wantedEvents[[string]$item.ToLowerInvariant()] = $true }
+        foreach ($item in @($request.filter.event_names)) {
+            $key = ([string]$item).ToLowerInvariant()
+            $wantedEvents[$key] = $true
+        }
         $wantedApps = @{}
-        foreach ($item in @($request.filter.application_names)) { $wantedApps[[string]$item.ToLowerInvariant()] = $true }
+        foreach ($item in @($request.filter.application_names)) {
+            $key = ([string]$item).ToLowerInvariant()
+            $wantedApps[$key] = $true
+        }
         $wantedLevels = @{}
         foreach ($item in @($request.filter.levels)) { $wantedLevels[[string]$item] = $true }
         $wantedStatuses = @{}

@@ -177,3 +177,17 @@ def test_model_argument_helpers_share_query_and_event_log_validation() -> None:
     )
     assert event.limits.max_records == 25
     assert event.filter.levels == (EventLogLevel.ERROR,)
+
+
+def test_query_parameters_must_exactly_match_query_references() -> None:
+    ReadOnlyQueryRequest(
+        "SELECT &Value AS Value",
+        (QueryParameter("Value", 1),),
+    )
+    with pytest.raises(ValueError):
+        ReadOnlyQueryRequest("SELECT &Missing AS Value")
+    with pytest.raises(ValueError):
+        ReadOnlyQueryRequest(
+            "SELECT 1 AS Value",
+            (QueryParameter("Unused", 1),),
+        )
