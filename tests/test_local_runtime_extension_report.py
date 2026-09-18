@@ -11,7 +11,11 @@ from agent.report import FinalReport
 from integrations import local_runtime_base as base_runtime
 from integrations import local_runtime_extension_mode as extension_runtime
 from integrations.change_mode import ChangeTargetStore
-from integrations.effective_configuration import ExistingExtensionInput
+from integrations.effective_configuration import (
+    EffectiveConfigurationManifest,
+    ExistingExtensionInput,
+    source_tree_fingerprint,
+)
 from integrations.extension_module_policy import ExtensionModuleBinding, ExtensionModuleClass
 from integrations.local_runtime_extension_mode import LocalRuntimeSession
 from tests.executor_test_support import _state_and_plan
@@ -166,3 +170,82 @@ def test_extension_final_report_exposes_durable_logical_and_physical_binding(
     assert bindings[0]["physical_source"] == _FORM.value
     assert attempts[0]["mutation_target"] == MutationTarget.EXTENSION.value
     assert finalized.path == task_dir / "final-report.json"
+
+
+def test_selected_existing_extension_policy_filters_only_its_immutable_original(
+    tmp_path: Path,
+) -> None:
+    selected_root = tmp_path / "selected"
+    other_root = tmp_path / "other"
+    for root, value in ((selected_root, "selected"), (other_root, "other")):
+        root.mkdir()
+        (root / "Configuration.xml").write_text(value, encoding="utf-8")
+    selected = ExistingExtensionInput("Selected", selected_root, "fixture:selected", "rev:selected")
+    other = ExistingExtensionInput("Other", other_root, "fixture:other", "rev:other")
+    config = cast(Any, SimpleNamespace(selected_existing_extension=selected))
+
+    filtered = extension_runtime._policy_preexisting_extensions(
+        config,
+        (other, selected),
+    )
+
+    assert filtered == (other,)
+
+
+def test_selected_existing_extension_source_drift_fails_closed(tmp_path: Path) -> None:
+    source = tmp_path / "selected-drift"
+    source.mkdir()
+    config_file = source / "Configuration.xml"
+    config_file.write_text("baseline", encoding="utf-8")
+    selected = ExistingExtensionInput(
+        "Selected",
+        source,
+        "fixture:selected",
+        "rev:selected",
+    )
+    config = cast(Any, SimpleNamespace(selected_existing_extension=selected))
+    config_file.write_text("changed externally", encoding="utf-8")
+
+    with pytest.raises(base_runtime.LocalRuntimeError, match="changed after trusted target selection"):
+        extension_runtime._assert_selected_existing_source(config)
+
+
+def test_selected_existing_extension_report_separates_original_clone_and_candidate(
+    tmp_path: Path,
+) -> None:
+    original = tmp_path / "selected-original"
+    clone = tmp_path / "selected-clone"
+    other_root = tmp_path / "other-extension"
+    original.mkdir()
+    clone.mkdir()
+    other_root.mkdir()
+    (original / "Configuration.xml").write_text("selected", encoding="utf-8")
+    (clone / "Configuration.xml").write_text("selected changed", encoding="utf-8")
+    (other_root / "Configuration.xml").write_text("other", encoding="utf-8")
+    selected = ExistingExtensionInput(
+        "Selected",
+        original,
+        "fixture:selected",
+        "rev:selected",
+    )
+    other = ExistingExtensionInput("Other", other_root, "fixture:other", "rev:other")
+    manifest = EffectiveConfigurationManifest("fixture:base", "rev:base", (selected, other))
+    config = cast(
+        Any,
+        SimpleNamespace(
+            selected_existing_extension=selected,
+            effective_configuration_manifest=manifest,
+        ),
+    )
+    workspace = cast(Any, SimpleNamespace(extension_root=clone))
+
+    payload = extension_runtime._selected_existing_extension_report(config, workspace)
+
+    assert payload is not None
+    assert payload["extension_name"] == "Selected"
+    assert payload["source_fingerprint"] == selected.source_fingerprint
+    assert payload["clone_baseline_fingerprint"] == selected.source_fingerprint
+    assert payload["candidate_fingerprint"] == source_tree_fingerprint(clone)
+    assert payload["candidate_fingerprint"] != payload["source_fingerprint"]
+    assert payload["effective_manifest_fingerprint"] == manifest.fingerprint
+    assert source_tree_fingerprint(original) == selected.source_fingerprint

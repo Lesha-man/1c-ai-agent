@@ -152,11 +152,13 @@ class ChangeTargetRecord:
             )
         object.__setattr__(self, "extension_bindings", normalized)
         object.__setattr__(self, "extension_metadata_bindings", metadata_normalized)
-        if self.schema_version != _EXISTING_EXTENSION_TARGET_SCHEMA_VERSION:
-            if self.existing_extension_target is not None:
-                raise ValueError(
-                    "legacy change-target schemas cannot contain an existing extension target"
-                )
+        if (
+            self.schema_version != _EXISTING_EXTENSION_TARGET_SCHEMA_VERSION
+            and self.existing_extension_target is not None
+        ):
+            raise ValueError(
+                "legacy change-target schemas cannot contain an existing extension target"
+            )
         if self.schema_version == _LEGACY_TARGET_SCHEMA_VERSION:
             if normalized or metadata_normalized:
                 raise ValueError("legacy change-target records cannot contain extension bindings")
@@ -180,7 +182,9 @@ class ChangeTargetRecord:
             if self.mutation_target is MutationTarget.BASE_CONFIGURATION:
                 raise ValueError("selected existing extension cannot bind a base mutation target")
             if normalized and metadata_normalized:
-                raise ValueError("selected existing extension cannot mix module and metadata bindings")
+                raise ValueError(
+                    "selected existing extension cannot mix module and metadata bindings"
+                )
             if self.mutation_target is MutationTarget.EXTENSION and not (
                 normalized or metadata_normalized
             ):
@@ -254,7 +258,8 @@ class ChangeTargetStore:
             )
             metadata_bindings = (
                 ()
-                if schema_version not in {
+                if schema_version
+                not in {
                     _METADATA_TARGET_SCHEMA_VERSION,
                     _EXISTING_EXTENSION_TARGET_SCHEMA_VERSION,
                 }
@@ -296,10 +301,7 @@ class ChangeTargetStore:
         existing_extension_target: ExistingExtensionMutationTarget | None = None,
     ) -> ChangeTargetRecord:
         current = self.load()
-        if (
-            current is not None
-            and current.existing_extension_target != existing_extension_target
-        ):
+        if current is not None and current.existing_extension_target != existing_extension_target:
             raise ChangeModeError(
                 "resume/change policy would select a different existing extension target"
             )
@@ -337,26 +339,32 @@ class ChangeTargetStore:
                     raise ChangeModeError(
                         "resume/change policy would select a different durable mutation target"
                     )
-                if current.schema_version in {
-                    _TARGET_SCHEMA_VERSION,
-                    _EXISTING_EXTENSION_TARGET_SCHEMA_VERSION,
-                } and current.extension_bindings:
-                    if _binding_identities(current.extension_bindings) != _binding_identities(
-                        requested.extension_bindings
-                    ):
-                        raise ChangeModeError(
-                            "resume/change policy would select different durable extension modules"
-                        )
-                elif current.schema_version in {
-                    _METADATA_TARGET_SCHEMA_VERSION,
-                    _EXISTING_EXTENSION_TARGET_SCHEMA_VERSION,
-                } and current.extension_metadata_bindings:
-                    if _metadata_binding_identities(
-                        current.extension_metadata_bindings
-                    ) != _metadata_binding_identities(requested.extension_metadata_bindings):
-                        raise ChangeModeError(
-                            "resume/change policy would select different durable extension metadata"
-                        )
+                if (
+                    current.schema_version
+                    in {
+                        _TARGET_SCHEMA_VERSION,
+                        _EXISTING_EXTENSION_TARGET_SCHEMA_VERSION,
+                    }
+                    and current.extension_bindings
+                    and _binding_identities(current.extension_bindings)
+                    != _binding_identities(requested.extension_bindings)
+                ):
+                    raise ChangeModeError(
+                        "resume/change policy would select different durable extension modules"
+                    )
+                if (
+                    current.schema_version
+                    in {
+                        _METADATA_TARGET_SCHEMA_VERSION,
+                        _EXISTING_EXTENSION_TARGET_SCHEMA_VERSION,
+                    }
+                    and current.extension_metadata_bindings
+                    and _metadata_binding_identities(current.extension_metadata_bindings)
+                    != _metadata_binding_identities(requested.extension_metadata_bindings)
+                ):
+                    raise ChangeModeError(
+                        "resume/change policy would select different durable extension metadata"
+                    )
                 if current.schema_version in {
                     _TARGET_SCHEMA_VERSION,
                     _METADATA_TARGET_SCHEMA_VERSION,
