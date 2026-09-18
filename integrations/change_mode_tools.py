@@ -33,6 +33,12 @@ from tools.onec import (
     TestScenarioId,
     TextSnapshot,
 )
+from tools.runtime_diagnostics import (
+    EventLogRequest,
+    EventLogResult,
+    ReadOnlyQueryRequest,
+    ReadOnlyQueryResult,
+)
 from tools.workspace import WorkspaceError, WorkspacePath
 
 from .cc_1c_skills.extension_metadata import (
@@ -168,6 +174,20 @@ class ChangeModeOneCTools:
         controls: OperationControls = DEFAULT_CONTROLS,
     ) -> OperationResult[MetadataInspection]:
         return await self._base.inspect_metadata(request, controls)
+
+    async def read_only_query(
+        self,
+        request: ReadOnlyQueryRequest,
+        controls: OperationControls = DEFAULT_CONTROLS,
+    ) -> OperationResult[ReadOnlyQueryResult]:
+        return await self._base.read_only_query(request, controls)
+
+    async def read_event_log(
+        self,
+        request: EventLogRequest,
+        controls: OperationControls = DEFAULT_CONTROLS,
+    ) -> OperationResult[EventLogResult]:
+        return await self._base.read_event_log(request, controls)
 
     async def write_text(
         self,

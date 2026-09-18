@@ -54,6 +54,13 @@ from tools.onec import (
     TestScenarioId,
     TextSnapshot,
 )
+from tools.runtime_diagnostics import (
+    EventLogRequest,
+    EventLogResult,
+    OneCRuntimeDiagnostics,
+    ReadOnlyQueryRequest,
+    ReadOnlyQueryResult,
+)
 from tools.workspace import Workspace, WorkspaceError, WorkspacePath
 
 
@@ -73,6 +80,7 @@ class ProductOneCTools:
         enterprise_backend_identity: ToolBackendIdentity | None = None,
         enterprise_backends: tuple[OneCToolBackend, ...] = (),
         enterprise_selection_policy: BackendSelectionPolicy | None = None,
+        runtime_diagnostics: OneCRuntimeDiagnostics | None = None,
     ) -> None:
         if enterprise is not None and enterprise_backends:
             raise ValueError("enterprise and enterprise_backends are mutually exclusive")
@@ -103,6 +111,7 @@ class ProductOneCTools:
         self._cli = cli
         self._workspace = workspace
         self._enterprise = enterprise
+        self._runtime_diagnostics = runtime_diagnostics
         self._source_backend_identity = source_backend_identity or _default_backend_identity(
             "source",
             mcp,
@@ -181,31 +190,38 @@ class ProductOneCTools:
                     )
                 ),
             )
-        return CapabilityManifest(
+        capabilities = [
+            _capability(mcp, CapabilityName.SEARCH_CODE),
+            _capability(mcp, CapabilityName.READ_TEXT),
+            inspection,
+            Capability(
+                CapabilityName.WRITE_TEXT,
+                True,
+                MutationEffect.WORKSPACE,
+                True,
+                True,
+                True,
+                limitations=("existing workspace source files only",),
+            ),
+            _capability(mcp, CapabilityName.DUMP_OBJECTS),
+            _capability(mcp, CapabilityName.LOAD_CHANGES),
+            _capability(cli, CapabilityName.CHECK_CONFIGURATION),
+            _capability(cli, CapabilityName.UPDATE_DATABASE),
             (
-                _capability(mcp, CapabilityName.SEARCH_CODE),
-                _capability(mcp, CapabilityName.READ_TEXT),
-                inspection,
-                Capability(
-                    CapabilityName.WRITE_TEXT,
-                    True,
-                    MutationEffect.WORKSPACE,
-                    True,
-                    True,
-                    True,
-                    limitations=("existing workspace source files only",),
-                ),
-                _capability(mcp, CapabilityName.DUMP_OBJECTS),
-                _capability(mcp, CapabilityName.LOAD_CHANGES),
-                _capability(cli, CapabilityName.CHECK_CONFIGURATION),
-                _capability(cli, CapabilityName.UPDATE_DATABASE),
+                _unavailable_run_test()
+                if enterprise is None
+                else _capability(enterprise, CapabilityName.RUN_TEST)
+            ),
+        ]
+        if self._runtime_diagnostics is not None:
+            diagnostics = self._runtime_diagnostics.capabilities()
+            capabilities.extend(
                 (
-                    _unavailable_run_test()
-                    if enterprise is None
-                    else _capability(enterprise, CapabilityName.RUN_TEST)
-                ),
+                    _capability(diagnostics, CapabilityName.READ_ONLY_QUERY),
+                    _capability(diagnostics, CapabilityName.READ_EVENT_LOG),
+                )
             )
-        )
+        return CapabilityManifest(tuple(capabilities))
 
     def backend_selection(self) -> ToolBackendSelectionManifest:
         """Return the exact capability owners used by this runtime composition."""
@@ -256,6 +272,20 @@ class ProductOneCTools:
                         self._enterprise.capabilities(),
                     ),
                     (CapabilityName.RUN_TEST,),
+                ),
+            )
+        if self._runtime_diagnostics is not None:
+            owners = (
+                *owners,
+                (
+                    ToolBackendDescriptor(
+                        self._runtime_diagnostics.backend_identity,
+                        self._runtime_diagnostics.capabilities(),
+                    ),
+                    (
+                        CapabilityName.READ_ONLY_QUERY,
+                        CapabilityName.READ_EVENT_LOG,
+                    ),
                 ),
             )
         selections: list[CapabilityBackendSelection] = []
@@ -415,6 +445,30 @@ class ProductOneCTools:
             scope,
             value=inspection,
         )
+
+    async def read_only_query(
+        self,
+        request: ReadOnlyQueryRequest,
+        controls: OperationControls = DEFAULT_CONTROLS,
+    ) -> OperationResult[ReadOnlyQueryResult]:
+        if self._runtime_diagnostics is None:
+            return cast(
+                OperationResult[ReadOnlyQueryResult],
+                _unavailable_runtime_diagnostic(CapabilityName.READ_ONLY_QUERY),
+            )
+        return await self._runtime_diagnostics.read_only_query(request, controls)
+
+    async def read_event_log(
+        self,
+        request: EventLogRequest,
+        controls: OperationControls = DEFAULT_CONTROLS,
+    ) -> OperationResult[EventLogResult]:
+        if self._runtime_diagnostics is None:
+            return cast(
+                OperationResult[EventLogResult],
+                _unavailable_runtime_diagnostic(CapabilityName.READ_EVENT_LOG),
+            )
+        return await self._runtime_diagnostics.read_event_log(request, controls)
 
     async def write_text(
         self,
@@ -736,3 +790,18 @@ def _failure(
 
 
 __all__ = ["ProductOneCTools"]
+
+
+def _unavailable_runtime_diagnostic(name: CapabilityName) -> OperationResult[object]:
+    return OperationResult(
+        name,
+        OperationStatus.UNAVAILABLE,
+        0.0,
+        OperationScope.full(),
+        failure=OperationFailure(
+            FailureKind.CAPABILITY_UNAVAILABLE,
+            "runtime diagnostics backend is not configured",
+            Retryability.NEVER,
+            MutationState.NOT_MUTATED,
+        ),
+    )
