@@ -45,7 +45,6 @@ from tools.runtime_diagnostics import (
 
 from .onec_cli.process import (
     AsyncOwnedProcessRunner,
-    ProcessOutcome,
     ProcessRequest,
     ProcessRunner,
     ProcessStartupError,

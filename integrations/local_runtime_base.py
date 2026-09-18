@@ -80,13 +80,13 @@ from .onec_cli import (
     resolve_onec_executable,
 )
 from .onec_cli.process import AsyncOwnedProcessRunner
+from .onec_mcp import UPSTREAM_REPOSITORY as MCP_REPOSITORY
+from .onec_mcp import UPSTREAM_REVISION as MCP_REVISION
+from .onec_mcp import OneCMcpSettings, OneCMcpTools
 from .onec_runtime_diagnostics import (
     OneCRuntimeDiagnosticsSettings,
     PowerShellComRuntimeDiagnostics,
 )
-from .onec_mcp import UPSTREAM_REPOSITORY as MCP_REPOSITORY
-from .onec_mcp import UPSTREAM_REVISION as MCP_REVISION
-from .onec_mcp import OneCMcpSettings, OneCMcpTools
 from .resumable_workspace import ResumableFilesystemWorkspace
 from .runtime_tools import ProductOneCTools
 

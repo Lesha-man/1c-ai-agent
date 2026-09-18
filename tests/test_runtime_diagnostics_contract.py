@@ -126,7 +126,7 @@ def test_event_log_filter_requires_bounded_aware_semantic_values() -> None:
     with pytest.raises(ValueError):
         EventLogFilter(end, start)
     with pytest.raises(ValueError):
-        EventLogFilter(datetime(2026, 9, 18, 10, 0))
+        EventLogFilter(start.replace(tzinfo=None))
     with pytest.raises(ValueError):
         EventLogFilter(start, levels=(EventLogLevel.ERROR, EventLogLevel.ERROR))
     with pytest.raises(ValueError):

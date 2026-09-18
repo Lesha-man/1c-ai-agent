@@ -13,13 +13,6 @@ from tools.metadata_inspection import (
     MetadataOwnership,
 )
 from tools.model import ToolCallIntent
-from tools.runtime_diagnostics import (
-    EventLogResult,
-    OneCRuntimeDiagnostics,
-    ReadOnlyQueryResult,
-    event_log_request_from_arguments,
-    read_only_query_request_from_arguments,
-)
 from tools.onec import (
     CapabilityName,
     ConfigurationTarget,
@@ -30,6 +23,13 @@ from tools.onec import (
     SearchMatch,
     SourcePath,
     TextSnapshot,
+)
+from tools.runtime_diagnostics import (
+    EventLogResult,
+    OneCRuntimeDiagnostics,
+    ReadOnlyQueryResult,
+    event_log_request_from_arguments,
+    read_only_query_request_from_arguments,
 )
 
 from ._planner_context import FollowUpEvidence

@@ -2,11 +2,11 @@ from __future__ import annotations
 
 import hashlib
 import re
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import StrEnum
 from math import isfinite
-from collections.abc import Mapping
 from typing import Protocol
 
 from tools.backends import BackendTrust, ToolBackendDescriptor, ToolBackendIdentity
