@@ -545,9 +545,7 @@ def _policy_preexisting_extensions(
     selected = _selected_existing_extension(config)
     if selected is None:
         return extensions
-    matches = tuple(
-        item for item in extensions if item.name.casefold() == selected.name.casefold()
-    )
+    matches = tuple(item for item in extensions if item.name.casefold() == selected.name.casefold())
     if len(matches) != 1:
         raise _base.LocalRuntimeError(
             "selected existing extension immutable snapshot is absent or ambiguous"
@@ -556,9 +554,7 @@ def _policy_preexisting_extensions(
         raise _base.LocalRuntimeError(
             "selected existing extension immutable snapshot identity disagrees with trusted input"
         )
-    return tuple(
-        item for item in extensions if item.name.casefold() != selected.name.casefold()
-    )
+    return tuple(item for item in extensions if item.name.casefold() != selected.name.casefold())
 
 
 def _selected_existing_extension(config: LocalRuntimeConfig) -> ExistingExtensionInput | None:

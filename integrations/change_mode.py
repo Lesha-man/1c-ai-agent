@@ -520,6 +520,10 @@ class PolicyAwareInitialAuthor:
         *,
         controls: ModelControls = DEFAULT_MODEL_CONTROLS,
     ) -> InitialAuthoringResult:
+        eligibility: ExtensionEligibility
+        bindings: tuple[ExtensionModuleBinding, ...]
+        metadata_bindings: tuple[ExtensionMetadataTargetBinding, ...]
+        direct_fallback_safe: bool
         try:
             if (
                 self._existing_extension_target is not None

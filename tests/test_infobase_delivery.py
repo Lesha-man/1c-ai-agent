@@ -1088,7 +1088,9 @@ async def test_selected_existing_extension_applies_only_after_explicit_delivery_
 
         assert report.outcome is DeliveryOutcome.APPLIED
         assert len(context.runner.requests) == 4
-        assert all("-Extension CustomerPatch" in command for command in context.runner.command_texts)
+        assert all(
+            "-Extension CustomerPatch" in command for command in context.runner.command_texts
+        )
         assert source_tree_fingerprint(context.capture.extensions[0].source_root) == (
             target.expected_source_fingerprint
         )
