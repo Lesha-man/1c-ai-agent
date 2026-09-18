@@ -815,6 +815,7 @@ def _deadline_monotonic(
 
 def _parse_fields(text: str, max_fields: int) -> _ParsedFields:
     tokens, incomplete, field_limit_hit = _split_csv(text, max_fields)
+    incomplete = incomplete or field_limit_hit
     values: dict[str, list[str]] = {}
     for token in tokens:
         if "=" not in token:

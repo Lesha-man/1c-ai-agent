@@ -862,8 +862,8 @@ def test_descriptor_is_closed_when_fstat_fails(
     _, root = _analyzer(tmp_path)
     source = _write_log(root, "fstat-failure.log", b"00:00.000001-1,EXCP,0\n")
     expected_stat = source.lstat()
-    original_fstat = techlog_integration.os.fstat
-    original_close = techlog_integration.os.close
+    original_fstat = os.fstat
+    original_close = os.close
     closed: list[int] = []
 
     def failing_fstat(descriptor: int) -> os.stat_result:
@@ -889,7 +889,7 @@ async def test_crlf_split_between_carriage_return_and_newline_stays_same_physica
     tmp_path: Path,
 ) -> None:
     analyzer, root = _analyzer(tmp_path)
-    prefix = b"00:00.000001-1,EXCP,0,Descr=" + (b"x" * 14)
+    prefix = b"00:00.000001-1,EXCP,0,Descr=" + (b"x" * 20)
     assert len(prefix) == 48
     content = prefix + b"\r\n00:00.000002-1,QERR,0,Descr='real'\r\n"
     _write_log(root, "crlf-boundary.log", content)
