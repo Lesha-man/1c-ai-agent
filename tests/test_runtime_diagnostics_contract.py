@@ -153,3 +153,27 @@ def test_results_require_backend_provenance() -> None:
     events = EventLogResult(identity, ())
     assert query.backend == identity
     assert events.backend == identity
+
+
+def test_model_argument_helpers_share_query_and_event_log_validation() -> None:
+    from tools.runtime_diagnostics import (
+        event_log_request_from_arguments,
+        read_only_query_request_from_arguments,
+    )
+
+    query = read_only_query_request_from_arguments({"text": "SELECT 1 AS Probe"})
+    assert query.text == "SELECT 1 AS Probe"
+    with pytest.raises(ValueError):
+        read_only_query_request_from_arguments({"text": "SELECT 1; SELECT 2"})
+
+    event = event_log_request_from_arguments(
+        {
+            "start": "2026-09-18T10:00:00+00:00",
+            "end": "2026-09-18T11:00:00+00:00",
+            "levels": ["error"],
+            "event_names": ["_$Session$_.Start"],
+            "max_records": 25,
+        }
+    )
+    assert event.limits.max_records == 25
+    assert event.filter.levels == (EventLogLevel.ERROR,)

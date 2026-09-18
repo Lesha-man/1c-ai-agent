@@ -22,6 +22,19 @@ _TARGET = JsonSchema(
     ),
     max_properties=3,
 )
+_DIAGNOSTIC_EVENT_NAME = JsonSchema(JsonType.STRING, max_length=256)
+_DIAGNOSTIC_IDENTITY = JsonSchema(JsonType.STRING, max_length=256)
+_DIAGNOSTIC_TIME = JsonSchema(JsonType.STRING, max_length=64)
+_DIAGNOSTIC_LEVEL = JsonSchema(
+    JsonType.STRING,
+    enum_values=("error", "warning", "information", "note"),
+    max_length=16,
+)
+_DIAGNOSTIC_TRANSACTION = JsonSchema(
+    JsonType.STRING,
+    enum_values=("committed", "rolled_back", "not_finished", "no_transaction"),
+    max_length=32,
+)
 _INSPECTION_TARGET = JsonSchema(
     JsonType.OBJECT,
     properties=(
@@ -62,6 +75,12 @@ _DESCRIPTIONS = {
         "Run the explicit repository-owned database-configuration update capability."
     ),
     CapabilityName.RUN_TEST: "Run one repository-owned semantic acceptance-test scenario.",
+    CapabilityName.READ_ONLY_QUERY: (
+        "Execute one bounded repository-validated read-only SELECT-style query against the task-owned disposable TEST."
+    ),
+    CapabilityName.READ_EVENT_LOG: (
+        "Read one bounded semantic event-log window from the task-owned disposable TEST."
+    ),
 }
 
 _ARGUMENTS = {
@@ -111,6 +130,45 @@ _ARGUMENTS = {
         JsonType.OBJECT,
         properties=(JsonProperty("scenario", JsonSchema(JsonType.STRING, max_length=512)),),
         max_properties=1,
+    ),
+    CapabilityName.READ_ONLY_QUERY: JsonSchema(
+        JsonType.OBJECT,
+        properties=(JsonProperty("text", JsonSchema(JsonType.STRING, max_length=8192)),),
+        max_properties=1,
+    ),
+    CapabilityName.READ_EVENT_LOG: JsonSchema(
+        JsonType.OBJECT,
+        properties=(
+            JsonProperty("start", _DIAGNOSTIC_TIME),
+            JsonProperty("end", _DIAGNOSTIC_TIME, required=False),
+            JsonProperty(
+                "levels",
+                JsonSchema(JsonType.ARRAY, items=_DIAGNOSTIC_LEVEL, max_items=4),
+                required=False,
+            ),
+            JsonProperty(
+                "transaction_statuses",
+                JsonSchema(JsonType.ARRAY, items=_DIAGNOSTIC_TRANSACTION, max_items=4),
+                required=False,
+            ),
+            JsonProperty(
+                "event_names",
+                JsonSchema(JsonType.ARRAY, items=_DIAGNOSTIC_EVENT_NAME, max_items=32),
+                required=False,
+            ),
+            JsonProperty(
+                "application_names",
+                JsonSchema(JsonType.ARRAY, items=_DIAGNOSTIC_IDENTITY, max_items=32),
+                required=False,
+            ),
+            JsonProperty("session", _DIAGNOSTIC_IDENTITY, required=False),
+            JsonProperty(
+                "max_records",
+                JsonSchema(JsonType.INTEGER, minimum=1, maximum=1000),
+                required=False,
+            ),
+        ),
+        max_properties=8,
     ),
 }
 

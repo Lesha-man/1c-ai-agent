@@ -6,6 +6,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from enum import StrEnum
 from math import isfinite
+from collections.abc import Mapping
 from typing import Protocol
 
 from tools.backends import BackendTrust, ToolBackendDescriptor, ToolBackendIdentity
@@ -400,6 +401,71 @@ def runtime_diagnostic_capabilities() -> CapabilityManifest:
     )
 
 
+def read_only_query_request_from_arguments(
+    arguments: Mapping[str, object],
+) -> ReadOnlyQueryRequest:
+    if set(arguments) != {"text"}:
+        raise ValueError("query arguments require exactly one text field")
+    text = arguments["text"]
+    if not isinstance(text, str):
+        raise TypeError("query text argument must be a string")
+    return ReadOnlyQueryRequest(text)
+
+
+def event_log_request_from_arguments(
+    arguments: Mapping[str, object],
+) -> EventLogRequest:
+    allowed = {
+        "start",
+        "end",
+        "levels",
+        "transaction_statuses",
+        "event_names",
+        "application_names",
+        "session",
+        "max_records",
+    }
+    if "start" not in arguments or not set(arguments).issubset(allowed):
+        raise ValueError("event-log arguments require start and supported semantic filters only")
+    start = _parse_aware_datetime(arguments["start"], "event-log start")
+    end_raw = arguments.get("end")
+    end = None if end_raw is None else _parse_aware_datetime(end_raw, "event-log end")
+    levels = tuple(
+        EventLogLevel(item)
+        for item in _string_sequence(arguments.get("levels", ()), "event-log levels")
+    )
+    statuses = tuple(
+        EventLogTransactionStatus(item)
+        for item in _string_sequence(
+            arguments.get("transaction_statuses", ()),
+            "event-log transaction statuses",
+        )
+    )
+    events = _string_sequence(arguments.get("event_names", ()), "event names")
+    applications = _string_sequence(
+        arguments.get("application_names", ()),
+        "application names",
+    )
+    session = arguments.get("session")
+    if session is not None and not isinstance(session, str):
+        raise TypeError("event-log session must be a string")
+    max_records = arguments.get("max_records", EventLogLimits().max_records)
+    if isinstance(max_records, bool) or not isinstance(max_records, int):
+        raise TypeError("event-log max_records must be an integer")
+    return EventLogRequest(
+        EventLogFilter(
+            start,
+            end,
+            levels=levels,
+            transaction_statuses=statuses,
+            event_names=events,
+            application_names=applications,
+            session=session,
+        ),
+        EventLogLimits(max_records=max_records),
+    )
+
+
 def validate_read_only_query(text: str, *, max_chars: int = 8192) -> str:
     if not isinstance(text, str):
         raise TypeError("query text must be a string")
@@ -418,6 +484,23 @@ def validate_read_only_query(text: str, *, max_chars: int = 8192) -> str:
     if "FOR UPDATE" in collapsed or "ДЛЯ ИЗМЕНЕНИЯ" in collapsed:
         raise ValueError("query locking semantics are not allowed")
     return normalized
+
+
+def _parse_aware_datetime(value: object, field_name: str) -> datetime:
+    if not isinstance(value, str):
+        raise TypeError(f"{field_name} must be an ISO-8601 string")
+    try:
+        parsed = datetime.fromisoformat(value)
+    except ValueError as exc:
+        raise ValueError(f"{field_name} must be ISO-8601") from exc
+    _aware(parsed, field_name)
+    return parsed
+
+
+def _string_sequence(value: object, field_name: str) -> tuple[str, ...]:
+    if not isinstance(value, (tuple, list)) or any(not isinstance(item, str) for item in value):
+        raise TypeError(f"{field_name} must be an array of strings")
+    return tuple(value)
 
 
 def _query_code_without_strings(text: str) -> str:
@@ -535,7 +618,9 @@ __all__ = [
     "ReadOnlyQueryRequest",
     "ReadOnlyQueryResult",
     "RuntimeDiagnosticsBackend",
+    "event_log_request_from_arguments",
     "fingerprint_text",
+    "read_only_query_request_from_arguments",
     "repository_runtime_diagnostics_identity",
     "runtime_diagnostic_capabilities",
     "validate_read_only_query",

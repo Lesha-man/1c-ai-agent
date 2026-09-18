@@ -30,6 +30,10 @@ from ._model_json import (
 )
 from ._model_request import DEFAULT_MODEL_CONTROLS, ModelControls, ModelRequest
 from .onec import CapabilityName, ConfigurationTarget, SourcePath, TestScenarioId
+from .runtime_diagnostics import (
+    event_log_request_from_arguments,
+    read_only_query_request_from_arguments,
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -539,6 +543,10 @@ def _validate_semantic_tool_arguments(name: CapabilityName, payload: str) -> Non
             SourcePath(path)
     elif name is CapabilityName.RUN_TEST:
         TestScenarioId(_required_string_argument(value, "scenario"))
+    elif name is CapabilityName.READ_ONLY_QUERY:
+        read_only_query_request_from_arguments(value)
+    elif name is CapabilityName.READ_EVENT_LOG:
+        event_log_request_from_arguments(value)
 
 
 def _required_string_argument(value: Mapping[str, object], name: str) -> str:

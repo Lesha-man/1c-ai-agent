@@ -13,6 +13,13 @@ from tools.metadata_inspection import (
     MetadataOwnership,
 )
 from tools.model import ToolCallIntent
+from tools.runtime_diagnostics import (
+    EventLogResult,
+    OneCRuntimeDiagnostics,
+    ReadOnlyQueryResult,
+    event_log_request_from_arguments,
+    read_only_query_request_from_arguments,
+)
 from tools.onec import (
     CapabilityName,
     ConfigurationTarget,
@@ -34,6 +41,8 @@ _READ_ONLY_FOLLOW_UPS = frozenset(
         CapabilityName.SEARCH_CODE,
         CapabilityName.READ_TEXT,
         CapabilityName.INSPECT_METADATA,
+        CapabilityName.READ_ONLY_QUERY,
+        CapabilityName.READ_EVENT_LOG,
     }
 )
 _MAX_SEARCH_MATCHES = 32
@@ -81,7 +90,7 @@ async def execute_follow_up(
         if read_result.succeeded and read_result.value is not None:
             refs.update(_path_refs(read_result.value.path))
         cancelled = read_result.status is OperationStatus.CANCELLED
-    else:
+    elif call.name is CapabilityName.INSPECT_METADATA:
         request = _metadata_request_argument(args, "target")
         inspection_result = await cast(MetadataInspectionTools, tools).inspect_metadata(
             request,
@@ -101,6 +110,34 @@ async def execute_follow_up(
             refs.add(inspection.provenance.source_path.value)
             refs.update(item.source_path.value for item in inspection.modules)
         cancelled = inspection_result.status is OperationStatus.CANCELLED
+    elif call.name is CapabilityName.READ_ONLY_QUERY:
+        query_result = await cast(OneCRuntimeDiagnostics, tools).read_only_query(
+            read_only_query_request_from_arguments(args),
+            controls,
+        )
+        payload = _query_diagnostic_payload(query_result)
+        provenance = "read_only_query"
+        if query_result.succeeded and query_result.value is not None:
+            semantically_truncated = query_result.value.truncated
+            provenance += (
+                f":{query_result.value.backend.backend_id}:"
+                f"{query_result.value.backend.revision}"
+            )
+        cancelled = query_result.status is OperationStatus.CANCELLED
+    else:
+        event_result = await cast(OneCRuntimeDiagnostics, tools).read_event_log(
+            event_log_request_from_arguments(args),
+            controls,
+        )
+        payload = _event_log_payload(event_result)
+        provenance = "read_event_log"
+        if event_result.succeeded and event_result.value is not None:
+            semantically_truncated = event_result.value.truncated
+            provenance += (
+                f":{event_result.value.backend.backend_id}:"
+                f"{event_result.value.backend.revision}"
+            )
+        cancelled = event_result.status is OperationStatus.CANCELLED
 
     evidence_id = f"followup-{call.call_id}"
     payload["evidence_id"] = evidence_id
@@ -153,6 +190,69 @@ def _read_payload(
             "path": snapshot.path.value,
             "sha256": snapshot.sha256,
             "content": snapshot.content[:max_chars],
+        }
+    return payload
+
+
+def _query_diagnostic_payload(
+    result: OperationResult[ReadOnlyQueryResult],
+) -> dict[str, object]:
+    payload: dict[str, object] = {"status": result.status.value}
+    _attach_failure(payload, result)
+    value = result.value
+    if value is not None:
+        payload["query"] = {
+            "backend": value.backend.to_dict(),
+            "columns": [item.name for item in value.columns],
+            "rows": [
+                [
+                    {
+                        "kind": cell.kind.value,
+                        "text": cell.text,
+                        "truncated": cell.truncated,
+                        "full_sha256": cell.full_sha256,
+                    }
+                    for cell in row.cells
+                ]
+                for row in value.rows
+            ],
+            "truncated": value.truncated,
+            "truncation_reasons": list(value.truncation_reasons),
+        }
+    return payload
+
+
+def _event_log_payload(
+    result: OperationResult[EventLogResult],
+) -> dict[str, object]:
+    payload: dict[str, object] = {"status": result.status.value}
+    _attach_failure(payload, result)
+    value = result.value
+    if value is not None:
+        payload["event_log"] = {
+            "backend": value.backend.to_dict(),
+            "records": [
+                {
+                    "moment": item.moment.isoformat(),
+                    "level": None if item.level is None else item.level.value,
+                    "event_name": item.event_name,
+                    "application_name": item.application_name,
+                    "user": item.user,
+                    "session": item.session,
+                    "transaction_status": (
+                        None
+                        if item.transaction_status is None
+                        else item.transaction_status.value
+                    ),
+                    "metadata": item.metadata,
+                    "comment": item.comment,
+                    "data": item.data,
+                    "text_truncated": item.text_truncated,
+                }
+                for item in value.records
+            ],
+            "truncated": value.truncated,
+            "truncation_reasons": list(value.truncation_reasons),
         }
     return payload
 
