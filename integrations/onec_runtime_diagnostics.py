@@ -46,6 +46,7 @@ from tools.runtime_diagnostics import (
 
 from .onec_cli.process import (
     AsyncOwnedProcessRunner,
+    ProcessOutcome,
     ProcessRequest,
     ProcessRunner,
     ProcessStartupError,
@@ -629,8 +630,7 @@ def _path_has_link_or_reparse_component(path: Path) -> bool:
 
 def _missing_result_message(outcome: ProcessOutcome) -> str:
     message = (
-        "runtime diagnostics bridge returned no result artifact "
-        f"(exit_code={outcome.exit_code})"
+        f"runtime diagnostics bridge returned no result artifact (exit_code={outcome.exit_code})"
     )
     output = outcome.stderr.strip() or outcome.stdout.strip()
     if output:

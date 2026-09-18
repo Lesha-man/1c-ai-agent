@@ -7,10 +7,11 @@ from typing import cast
 import pytest
 
 from agent._planner_tools import _bounded_payload, execute_follow_up
-from tools.model import ToolCallIntent
 from tools.backends import BackendTrust, ToolBackendIdentity
+from tools.model import ToolCallIntent
 from tools.onec import (
     DEFAULT_CONTROLS,
+    CapabilityManifest,
     CapabilityName,
     OneCTools,
     OperationResult,
@@ -22,12 +23,12 @@ from tools.onec import (
 from tools.runtime_diagnostics import (
     EventLogRequest,
     EventLogResult,
-    ReadOnlyQueryRequest,
-    ReadOnlyQueryResult,
     QueryCell,
     QueryColumn,
     QueryRow,
     QueryValueKind,
+    ReadOnlyQueryRequest,
+    ReadOnlyQueryResult,
     runtime_diagnostic_capabilities,
 )
 
@@ -86,7 +87,7 @@ class RuntimeDiagnosticTools:
             BackendTrust.REPOSITORY,
         )
 
-    def capabilities(self):
+    def capabilities(self) -> CapabilityManifest:
         return runtime_diagnostic_capabilities()
 
     async def read_only_query(
