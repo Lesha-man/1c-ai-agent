@@ -1,257 +1,87 @@
 ﻿$ErrorActionPreference = "Stop"
-$root = Join-Path $env:TEMP ("issue214-query-probe-" + [guid]::NewGuid().ToString("N"))
-$ib = Join-Path $root "ib"
-$summaryPath = Join-Path $env:OPS_RESULTS "query-probe.json"
-$stage = "start"
-$connector = $null
-$connection = $null
-$query = $null
-$result = $null
-$columns = $null
-$column = $null
-$selection = $null
-
-function Exception-Chain($ErrorRecord) {
-    $items = New-Object 'Collections.Generic.List[object]'
-    $current = $ErrorRecord.Exception
-    $depth = 0
-    while ($null -ne $current -and $depth -lt 8) {
-        [void]$items.Add([ordered]@{
-            type = $current.GetType().FullName
-            message = ([string]$current.Message).Substring(0, [Math]::Min(1024, ([string]$current.Message).Length))
-            hresult = $current.HResult
-        })
-        $current = $current.InnerException
-        $depth++
-    }
-    return @($items)
-}
-
-function Invoke-Candidate($Object, [string[]]$Names, [object[]]$Arguments) {
-    $errors = @()
-    foreach ($name in $Names) {
-        try {
-            return [pscustomobject]@{
-                name = $name
-                value = $Object.GetType().InvokeMember(
-                    $name,
-                    [Reflection.BindingFlags]::InvokeMethod,
-                    $null,
-                    $Object,
-                    $Arguments
-                )
-            }
-        }
-        catch {
-            $errors += [ordered]@{ name=$name; chain=(Exception-Chain $_) }
-        }
-    }
-    throw ($errors | ConvertTo-Json -Depth 8 -Compress)
-}
-
-function Get-Candidate($Object, [string[]]$Names) {
-    $errors = @()
-    foreach ($name in $Names) {
-        try {
-            return [pscustomobject]@{
-                name = $name
-                value = $Object.GetType().InvokeMember(
-                    $name,
-                    [Reflection.BindingFlags]::GetProperty,
-                    $null,
-                    $Object,
-                    $null
-                )
-            }
-        }
-        catch {
-            $errors += [ordered]@{ name=$name; chain=(Exception-Chain $_) }
-        }
-    }
-    throw ($errors | ConvertTo-Json -Depth 8 -Compress)
-}
-
-function Set-Candidate($Object, [string[]]$Names, $Value) {
-    $errors = @()
-    foreach ($name in $Names) {
-        try {
-            [void]$Object.GetType().InvokeMember(
-                $name,
-                [Reflection.BindingFlags]::SetProperty,
-                $null,
-                $Object,
-                @($Value)
-            )
-            return $name
-        }
-        catch {
-            $errors += [ordered]@{ name=$name; chain=(Exception-Chain $_) }
-        }
-    }
-    throw ($errors | ConvertTo-Json -Depth 8 -Compress)
-}
-
-function Get-Sha256([string]$Text) {
-    $bytes = [Text.Encoding]::UTF8.GetBytes($Text)
-    $sha = [Security.Cryptography.SHA256]::Create()
-    try {
-        return ([BitConverter]::ToString($sha.ComputeHash($bytes))).Replace("-", "").ToLowerInvariant()
-    }
-    finally { $sha.Dispose() }
-}
-
-function Convert-Cell($Value, [int]$MaxCellChars, [ref]$RemainingText) {
-    if ($null -eq $Value) {
-        return [ordered]@{ kind="null"; text=""; truncated=$false; full_sha256=$null }
-    }
-    $kind = "value"
-    if ($Value -is [bool]) { $kind = "boolean" }
-    elseif ($Value -is [byte] -or $Value -is [int16] -or $Value -is [int32] -or $Value -is [int64] -or
-            $Value -is [uint16] -or $Value -is [uint32] -or $Value -is [uint64]) { $kind = "integer" }
-    elseif ($Value -is [single] -or $Value -is [double] -or $Value -is [decimal]) { $kind = "number" }
-    elseif ($Value -is [datetime]) { $kind = "datetime" }
-    elseif ($Value -is [string]) { $kind = "string" }
-
-    if ($Value -is [datetime]) {
-        $full = $Value.ToString("o", [Globalization.CultureInfo]::InvariantCulture)
-    }
-    elseif ($Value -is [IFormattable]) {
-        $full = $Value.ToString($null, [Globalization.CultureInfo]::InvariantCulture)
-    }
-    else {
-        $full = [string]$Value
-    }
-    $limit = [Math]::Min($MaxCellChars, [Math]::Max(0, [int]$RemainingText.Value))
-    $truncated = $full.Length -gt $limit
-    $text = if ($limit -eq 0) { "" } elseif ($truncated) { $full.Substring(0, $limit) } else { $full }
-    $RemainingText.Value = [Math]::Max(0, [int]$RemainingText.Value - $text.Length)
-    $fullSha256 = if ($truncated) { Get-Sha256 $full } else { $null }
-    return [ordered]@{ kind=$kind; text=$text; truncated=$truncated; full_sha256=$fullSha256 }
-}
-
-function Release-Com($Object) {
-    if ($null -ne $Object -and [Runtime.InteropServices.Marshal]::IsComObject($Object)) {
-        try { [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($Object) } catch {}
-    }
-}
+$target = "938f5744ab40b2e15c440a8ca80b6089ef0a69dd"
+$root = Join-Path $env:TEMP ("issue214-focused-" + [guid]::NewGuid().ToString("N"))
+$repo = Join-Path $root "repo"
+$summary = Join-Path $env:OPS_RESULTS "focused-pytest.json"
+$workspace = $env:GITHUB_WORKSPACE
+$testExit = $null
+$tail = @()
 
 try {
     New-Item -ItemType Directory -Force -Path $root | Out-Null
-    $onec = "C:\Program Files\1cv8\8.3.27.1644\bin\1cv8.exe"
-    if (-not (Test-Path -LiteralPath $onec -PathType Leaf)) { throw "1C executable unavailable" }
-    $stage = "create_infobase"
-    $connectionString = "File=`"$ib`";"
-    $process = Start-Process -FilePath $onec -ArgumentList @(
-        "CREATEINFOBASE", $connectionString, "/DisableStartupDialogs"
-    ) -Wait -PassThru -NoNewWindow
-    if ($process.ExitCode -ne 0) { throw "CREATEINFOBASE failed: $($process.ExitCode)" }
+    & git -C $workspace fetch --no-tags --depth=1 origin $target
+    if ($LASTEXITCODE -ne 0) { throw "git fetch of target failed" }
+    & git -C $workspace worktree add --detach $repo $target
+    if ($LASTEXITCODE -ne 0) { throw "temporary worktree creation failed" }
 
-    $stage = "connect"
-    $connector = New-Object -ComObject "V83.COMConnector"
-    $connection = $connector.Connect($connectionString)
-
-    $stage = "new_query"
-    $newQueryErrors = @()
-    foreach ($typeName in @("Query", "Запрос")) {
-        try {
-            $created = Invoke-Candidate $connection @("NewObject", "НовыйОбъект") @($typeName)
-            $query = $created.value
-            $newQuery = [ordered]@{ method=$created.name; type_name=$typeName }
-            break
-        }
-        catch { $newQueryErrors += [ordered]@{ type_name=$typeName; detail=$_.Exception.Message } }
+    $bridgePath = Join-Path $repo "integrations\onec_runtime_diagnostics.ps1"
+    $content = [IO.File]::ReadAllText($bridgePath, [Text.Encoding]::UTF8)
+    $content = $content.Replace(
+        '$connector = $null',
+        '$stage = "initialize"' + [Environment]::NewLine + '$connector = $null'
+    )
+    $markers = [ordered]@{
+        '    $request = Get-Content' = '    $stage = "read_request"' + [Environment]::NewLine + '    $request = Get-Content'
+        '    $connector = New-Object' = '    $stage = "create_connector"' + [Environment]::NewLine + '    $connector = New-Object'
+        '    $connection = $connector.Connect' = '    $stage = "connect"' + [Environment]::NewLine + '    $connection = $connector.Connect'
+        '        $query = New-OneCObject' = '        $stage = "new_query"' + [Environment]::NewLine + '        $query = New-OneCObject'
+        '        Set-ComProperty $query' = '        $stage = "set_query_text"' + [Environment]::NewLine + '        Set-ComProperty $query'
+        '        foreach ($parameter in @($request.parameters))' = '        $stage = "set_parameters"' + [Environment]::NewLine + '        foreach ($parameter in @($request.parameters))'
+        '        $queryResult = Invoke-ComMethod' = '        $stage = "execute_query"' + [Environment]::NewLine + '        $queryResult = Invoke-ComMethod'
+        '        $columns = Get-ComProperty $queryResult' = '        $stage = "get_columns"' + [Environment]::NewLine + '        $columns = Get-ComProperty $queryResult'
+        '        $columnCount = Get-Count $columns' = '        $stage = "count_columns"' + [Environment]::NewLine + '        $columnCount = Get-Count $columns'
+        '                $column = Get-Indexed $columns $i' = '                $stage = "get_column"' + [Environment]::NewLine + '                $column = Get-Indexed $columns $i'
+        '                $name = [string](Get-ComProperty $column' = '                $stage = "get_column_name"' + [Environment]::NewLine + '                $name = [string](Get-ComProperty $column'
+        '        $selection = Invoke-ComMethod $queryResult' = '        $stage = "select_rows"' + [Environment]::NewLine + '        $selection = Invoke-ComMethod $queryResult'
+        '        while ([bool](Invoke-ComMethod $selection' = '        $stage = "next_row"' + [Environment]::NewLine + '        while ([bool](Invoke-ComMethod $selection'
+        '                $value = Get-Indexed $selection $i' = '                $stage = "get_cell"' + [Environment]::NewLine + '                $value = Get-Indexed $selection $i'
+        '                $cell = Convert-Cell' = '                $stage = "convert_cell"' + [Environment]::NewLine + '                $cell = Convert-Cell'
+        '    $json = $payload | ConvertTo-Json' = '    $stage = "serialize_payload"' + [Environment]::NewLine + '    $json = $payload | ConvertTo-Json'
     }
-    if ($null -eq $query) { throw ($newQueryErrors | ConvertTo-Json -Depth 8 -Compress) }
-
-    $stage = "set_text"
-    $textProperty = Set-Candidate $query @("Text", "Текст") "SELECT 1 AS ProbeValue"
-
-    $stage = "execute"
-    $executed = Invoke-Candidate $query @("Execute", "Выполнить") @()
-    $result = $executed.value
-
-    $stage = "columns"
-    $gotColumns = Get-Candidate $result @("Columns", "Колонки")
-    $columns = $gotColumns.value
-
-    $stage = "column_count"
-    $countResult = Invoke-Candidate $columns @("Count", "Количество") @()
-    $columnCount = [int]$countResult.value
-
-    $stage = "column_get"
-    $gotColumn = Invoke-Candidate $columns @("Get", "Получить") @(0)
-    $column = $gotColumn.value
-
-    $stage = "column_name"
-    $gotColumnName = Get-Candidate $column @("Name", "Имя")
-    $columnName = [string]$gotColumnName.value
-
-    $stage = "column_release"
-    Release-Com $column
-    $column = $null
-
-    $stage = "select"
-    $selected = Invoke-Candidate $result @("Select", "Выбрать") @()
-    $selection = $selected.value
-
-    $stage = "next"
-    $next = Invoke-Candidate $selection @("Next", "Следующий") @()
-    $hasRow = [bool]$next.value
-
-    $cell = $null
-    if ($hasRow) {
-        $stage = "cell_get"
-        $got = Invoke-Candidate $selection @("Get", "Получить") @(0)
-        $stage = "cell_convert"
-        $remaining = 64
-        $cell = Convert-Cell $got.value 64 ([ref]$remaining)
+    foreach ($entry in $markers.GetEnumerator()) {
+        if (-not $content.Contains($entry.Key)) { throw "diagnostic marker target missing: $($entry.Key)" }
+        $content = $content.Replace($entry.Key, $entry.Value)
     }
+    $oldFailure = '        message=("runtime diagnostics bridge failed: " + $_.Exception.GetType().Name)'
+    $newFailure = '        message=("runtime diagnostics bridge failed at " + $stage + ": " + $_.Exception.GetType().Name + " / " + $_.Exception.Message + " / inner=" + $(if ($null -eq $_.Exception.InnerException) { "none" } else { $_.Exception.InnerException.GetType().FullName + ": " + $_.Exception.InnerException.Message }))'
+    if (-not $content.Contains($oldFailure)) { throw "failure diagnostic target missing" }
+    $content = $content.Replace($oldFailure, $newFailure)
+    [IO.File]::WriteAllText($bridgePath, $content, [Text.UTF8Encoding]::new($true))
 
-    $stage = "payload_json"
-    $probePayload = [ordered]@{
-        ok = $true
-        kind = "query"
-        columns = @("ProbeValue")
-        rows = @(,@($cell))
-        truncated = $false
-        truncation_reasons = @()
+    $env:ONEC_BIN = "C:\Program Files\1cv8\8.3.27.1644\bin"
+    $env:ONEC_EXE = Join-Path $env:ONEC_BIN "1cv8.exe"
+    $env:ONEC_IBCMD = Join-Path $env:ONEC_BIN "ibcmd.exe"
+    $env:ONEC_TEST_PROFILE = "full"
+    $log = Join-Path $env:OPS_RESULTS "focused-pytest.log"
+    Push-Location $repo
+    try {
+        & python -u -m pytest -vv -s "tests/integration/test_runtime_diagnostics_onec_integration.py::test_runtime_diagnostics_query_rejection_and_event_log_on_disposable_test" 2>&1 |
+            Tee-Object -FilePath $log
+        $testExit = $LASTEXITCODE
     }
-    $probeJson = $probePayload | ConvertTo-Json -Depth 8 -Compress
-
+    finally { Pop-Location }
+    $tail = @(Get-Content -LiteralPath $log -Tail 120)
     [ordered]@{
-        success = $true
-        stage = "complete"
-        new_query = $newQuery
-        text_property = $textProperty
-        execute_method = $executed.name
-        columns_property = $gotColumns.name
-        count_method = $countResult.name
-        select_method = $selected.name
-        next_method = $next.name
-        column_count = $columnCount
-        column_get_method = $gotColumn.name
-        column_name_property = $gotColumnName.name
-        column_name = $columnName
-        has_row = $hasRow
-        converted_cell = $cell
-        payload_json = $probeJson
-    } | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $summaryPath -Encoding UTF8
+        target_sha = $target
+        pytest_exit_code = $testExit
+        log_tail = $tail
+    } | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $summary -Encoding UTF8
 }
 catch {
     [ordered]@{
-        success = $false
-        stage = $stage
-        chain = Exception-Chain $_
-    } | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $summaryPath -Encoding UTF8
+        target_sha = $target
+        probe_error_type = $_.Exception.GetType().FullName
+        probe_error = $_.Exception.Message
+        pytest_exit_code = $testExit
+        log_tail = $tail
+    } | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $summary -Encoding UTF8
 }
 finally {
-    foreach ($obj in @($selection, $column, $columns, $result, $query, $connection, $connector)) {
-        Release-Com $obj
+    if (Test-Path -LiteralPath $repo) {
+        & git -C $workspace worktree remove --force $repo 2>$null
     }
-    [GC]::Collect()
-    [GC]::WaitForPendingFinalizers()
     if (Test-Path -LiteralPath $root) {
         Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue
     }
 }
-Get-Content -LiteralPath $summaryPath -Raw | Write-Host
+Get-Content -LiteralPath $summary -Raw | Write-Host
