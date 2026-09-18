@@ -20,8 +20,11 @@ from .effective_configuration import (
     EffectiveConfigurationError,
     EffectiveConfigurationManifest,
     ExistingExtensionInput,
+    ExistingExtensionMutationTarget,
     normalize_existing_extensions,
+    parse_existing_extension_mutation_target,
     parse_existing_extensions,
+    resolve_existing_extension_mutation_target,
 )
 from .llm import provider_spec
 from .model_profiles import ModelProfile
@@ -34,12 +37,14 @@ _LEGACY_CONFIG_SCHEMA_VERSION = 1
 _CHANGE_POLICY_CONFIG_SCHEMA_VERSION = 2
 _MODEL_PROFILE_CONFIG_SCHEMA_VERSION = 3
 _EFFECTIVE_CONFIGURATION_CONFIG_SCHEMA_VERSION = 4
+_EXISTING_EXTENSION_TARGET_CONFIG_SCHEMA_VERSION = 5
 _SUPPORTED_CONFIG_SCHEMA_VERSIONS = frozenset(
     {
         _LEGACY_CONFIG_SCHEMA_VERSION,
         _CHANGE_POLICY_CONFIG_SCHEMA_VERSION,
         _MODEL_PROFILE_CONFIG_SCHEMA_VERSION,
         _EFFECTIVE_CONFIGURATION_CONFIG_SCHEMA_VERSION,
+        _EXISTING_EXTENSION_TARGET_CONFIG_SCHEMA_VERSION,
     }
 )
 _TASK_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{7,127}$")
@@ -70,6 +75,7 @@ _ALLOWED_KEYS = frozenset(
         "extension_source_root",
         "extension_name",
         "preexisting_extensions",
+        "existing_extension_mutation_target",
     }
 )
 _PROFILE_KEYS = frozenset({"provider", "model", "api_key_env", "reasoning_effort"})
@@ -115,6 +121,7 @@ class LocalRuntimeConfig:
     schema_version: int = _CHANGE_POLICY_CONFIG_SCHEMA_VERSION
     model_profiles: tuple[tuple[ModelStage, ModelProfile], ...] = ()
     preexisting_extensions: tuple[ExistingExtensionInput, ...] = ()
+    existing_extension_mutation_target: ExistingExtensionMutationTarget | None = None
     configuration_check_profile: ConfigurationCheckProfile = ConfigurationCheckProfile.STRICT
 
     def __post_init__(self) -> None:
@@ -138,6 +145,13 @@ class LocalRuntimeConfig:
         ):
             raise LocalRuntimeConfigError(
                 "preexisting_extensions requires local runtime config schema version 4"
+            )
+        if (
+            self.schema_version < _EXISTING_EXTENSION_TARGET_CONFIG_SCHEMA_VERSION
+            and self.existing_extension_mutation_target is not None
+        ):
+            raise LocalRuntimeConfigError(
+                "existing_extension_mutation_target requires local runtime config schema version 5"
             )
         for name in ("provider", "model", "api_key_env", "source_origin", "source_revision"):
             value = getattr(self, name)
@@ -194,6 +208,28 @@ class LocalRuntimeConfig:
         object.__setattr__(self, "model_profiles", normalized_profiles)
         object.__setattr__(self, "preexisting_extensions", normalized_extensions)
 
+        selected_existing: ExistingExtensionInput | None = None
+        if self.existing_extension_mutation_target is not None:
+            try:
+                selected_existing = resolve_existing_extension_mutation_target(
+                    self.existing_extension_mutation_target,
+                    normalized_extensions,
+                )
+            except (TypeError, EffectiveConfigurationError) as exc:
+                raise LocalRuntimeConfigError(str(exc)) from None
+            if self.change_mode is ChangeMode.DIRECT:
+                raise LocalRuntimeConfigError(
+                    "existing extension mutation target requires an extension change mode"
+                )
+            if self.allow_direct_fallback:
+                raise LocalRuntimeConfigError(
+                    "existing extension mutation target cannot allow direct/base fallback"
+                )
+            if self.extension_source_root is not None:
+                raise LocalRuntimeConfigError(
+                    "existing extension mutation target cannot also use extension_source_root"
+                )
+
         if self.max_attempts < 1 or self.max_attempts > 12:
             raise LocalRuntimeConfigError("max_attempts must be between 1 and 12")
         if self.max_cycles < 1 or self.max_cycles > 12:
@@ -239,12 +275,40 @@ class LocalRuntimeConfig:
                         "pre-existing extension source must be separate from "
                         f"{dependency_label} dependency root"
                     )
-        if self.change_mode is not ChangeMode.DIRECT and any(
-            item.name.casefold() == extension_name.casefold() for item in normalized_extensions
+        if (
+            selected_existing is None
+            and self.change_mode is not ChangeMode.DIRECT
+            and any(
+                item.name.casefold() == extension_name.casefold()
+                for item in normalized_extensions
+            )
         ):
             raise LocalRuntimeConfigError(
                 "task-owned extension name collides with a pre-existing extension"
             )
+
+    @property
+    def selected_existing_extension(self) -> ExistingExtensionInput | None:
+        target = self.existing_extension_mutation_target
+        if target is None:
+            return None
+        try:
+            return resolve_existing_extension_mutation_target(
+                target,
+                self.preexisting_extensions,
+            )
+        except (TypeError, EffectiveConfigurationError) as exc:
+            raise LocalRuntimeConfigError(str(exc)) from None
+
+    @property
+    def mutation_extension_name(self) -> str:
+        selected = self.selected_existing_extension
+        return self.extension_name if selected is None else selected.name
+
+    @property
+    def mutation_extension_source_root(self) -> Path | None:
+        selected = self.selected_existing_extension
+        return self.extension_source_root if selected is None else selected.source_root
 
     @property
     def runtime_identity(self) -> RuntimeIdentity:
@@ -326,6 +390,12 @@ class LocalRuntimeConfig:
             }
         if self.schema_version >= _EFFECTIVE_CONFIGURATION_CONFIG_SCHEMA_VERSION:
             payload["effective_configuration"] = self.effective_configuration_manifest.to_dict()
+        if self.schema_version >= _EXISTING_EXTENSION_TARGET_CONFIG_SCHEMA_VERSION:
+            payload["existing_extension_mutation_target"] = (
+                None
+                if self.existing_extension_mutation_target is None
+                else self.existing_extension_mutation_target.to_dict()
+            )
         if self.configuration_check_profile is not ConfigurationCheckProfile.STRICT:
             payload["configuration_check_profile"] = self.configuration_check_profile.value
         return payload
@@ -348,6 +418,7 @@ class LocalRuntimeConfig:
         extension_source_root: Path | None = None,
         extension_name: str | None = None,
         preexisting_extensions: tuple[ExistingExtensionInput, ...] | None = None,
+        existing_extension_mutation_target: ExistingExtensionMutationTarget | None = None,
         configuration_check_profile: ConfigurationCheckProfile | None = None,
     ) -> LocalRuntimeConfig:
         if (
@@ -405,8 +476,18 @@ class LocalRuntimeConfig:
             or selected_extension_source is not None
         ):
             selected_schema = _CHANGE_POLICY_CONFIG_SCHEMA_VERSION
+        selected_existing_target = (
+            self.existing_extension_mutation_target
+            if existing_extension_mutation_target is None
+            else existing_extension_mutation_target
+        )
         if selected_existing and selected_schema < _EFFECTIVE_CONFIGURATION_CONFIG_SCHEMA_VERSION:
             selected_schema = _EFFECTIVE_CONFIGURATION_CONFIG_SCHEMA_VERSION
+        if (
+            selected_existing_target is not None
+            and selected_schema < _EXISTING_EXTENSION_TARGET_CONFIG_SCHEMA_VERSION
+        ):
+            selected_schema = _EXISTING_EXTENSION_TARGET_CONFIG_SCHEMA_VERSION
         updated = replace(
             self,
             workspace_root=(
@@ -437,6 +518,7 @@ class LocalRuntimeConfig:
             extension_name=self.extension_name if extension_name is None else extension_name,
             schema_version=selected_schema,
             preexisting_extensions=selected_existing,
+            existing_extension_mutation_target=selected_existing_target,
             configuration_check_profile=selected_check_profile,
         )
         _validate_input_paths(updated)
@@ -492,6 +574,13 @@ def load_local_runtime_config(path: Path) -> LocalRuntimeConfig:
         raise LocalRuntimeConfigError(
             "preexisting_extensions requires local runtime config schema version 4"
         )
+    if (
+        schema < _EXISTING_EXTENSION_TARGET_CONFIG_SCHEMA_VERSION
+        and "existing_extension_mutation_target" in value
+    ):
+        raise LocalRuntimeConfigError(
+            "existing_extension_mutation_target requires local runtime config schema version 5"
+        )
     base = config_path.parent
     workspace = _path(value, "workspace_root", base=base, required=True)
     task_root = _path(value, "task_root", base=base, required=True)
@@ -526,6 +615,9 @@ def load_local_runtime_config(path: Path) -> LocalRuntimeConfig:
         existing_extensions = parse_existing_extensions(
             value.get("preexisting_extensions"),
             base=base,
+        )
+        existing_extension_target = parse_existing_extension_mutation_target(
+            value.get("existing_extension_mutation_target")
         )
     except EffectiveConfigurationError as exc:
         raise LocalRuntimeConfigError(str(exc)) from None
@@ -566,6 +658,7 @@ def load_local_runtime_config(path: Path) -> LocalRuntimeConfig:
         schema_version=schema,
         model_profiles=profiles,
         preexisting_extensions=existing_extensions,
+        existing_extension_mutation_target=existing_extension_target,
     )
     _validate_input_paths(config)
     return config
