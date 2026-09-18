@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import StrEnum
 from math import isfinite
 from typing import Protocol
@@ -136,8 +136,8 @@ class TechLogFilter:
 @dataclass(frozen=True, slots=True)
 class TechLogAnalysisRequest:
     source: SourcePath
-    filter: TechLogFilter = TechLogFilter()
-    limits: TechLogLimits = TechLogLimits()
+    filter: TechLogFilter = field(default_factory=TechLogFilter)
+    limits: TechLogLimits = field(default_factory=TechLogLimits)
 
 
 @dataclass(frozen=True, slots=True)
@@ -209,9 +209,7 @@ class TechLogEvent:
             ("sql_excerpt", self.sql_excerpt),
         ):
             if value is not None and (
-                not isinstance(value, str)
-                or "\x00" in value
-                or len(value) > _MAX_EVENT_TEXT_CHARS
+                not isinstance(value, str) or "\x00" in value or len(value) > _MAX_EVENT_TEXT_CHARS
             ):
                 raise ValueError(f"tech-log {label} exceeds the contract bound")
         for value in (self.message_sha256, self.sql_sha256):
@@ -236,9 +234,7 @@ class TechLogSourceFile:
         object.__setattr__(self, "scanned_sha256", _digest(self.scanned_sha256))
         if self.source_sha256 is not None:
             object.__setattr__(self, "source_sha256", _digest(self.source_sha256))
-        if self.complete and (
-            self.scanned_bytes != self.size_bytes or self.source_sha256 is None
-        ):
+        if self.complete and (self.scanned_bytes != self.size_bytes or self.source_sha256 is None):
             raise ValueError("complete tech-log source requires a full fingerprint")
         if not self.complete and self.source_sha256 is not None:
             raise ValueError("partial tech-log source cannot claim a full fingerprint")
@@ -295,12 +291,16 @@ class TechLogFailure:
             raise ValueError("tech-log failure is invalid or exceeds its contract bound")
         if self.mutation_state is not MutationState.NOT_MUTATED:
             raise ValueError("tech-log analysis is read-only and cannot report mutation")
-        if self.kind in {
-            TechLogFailureKind.INVALID_REQUEST,
-            TechLogFailureKind.SOURCE_VALIDATION,
-            TechLogFailureKind.FORMAT,
-            TechLogFailureKind.CANCELLED,
-        } and self.retryability is not Retryability.NEVER:
+        if (
+            self.kind
+            in {
+                TechLogFailureKind.INVALID_REQUEST,
+                TechLogFailureKind.SOURCE_VALIDATION,
+                TechLogFailureKind.FORMAT,
+                TechLogFailureKind.CANCELLED,
+            }
+            and self.retryability is not Retryability.NEVER
+        ):
             raise ValueError("terminal tech-log failure must not be retryable")
 
 

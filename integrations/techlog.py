@@ -8,7 +8,7 @@ import stat
 import threading
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
 from time import perf_counter
 
@@ -76,22 +76,27 @@ _PROCESS_KEYS = ("process",)
 _THREAD_KEYS = ("osthread", "thread", "t:threadid")
 _PROCESS_VALUE = re.compile(r"[A-Za-z0-9_.-]{1,256}")
 _THREAD_VALUE = re.compile(r"[A-Za-z0-9_.:-]{1,128}")
-_KNOWN_KEYS = _CORRELATION_KEYS | _MESSAGE_KEYS | _SQL_KEYS | frozenset(
-    {
-        *_PROCESS_KEYS,
-        *_THREAD_KEYS,
-        "usr",
-        "user",
-        "database",
-        "dbms",
-        "func",
-        "cpu",
-        "cputime",
-        "memory",
-        "memorypeak",
-        "iname",
-        "mname",
-    }
+_KNOWN_KEYS = (
+    _CORRELATION_KEYS
+    | _MESSAGE_KEYS
+    | _SQL_KEYS
+    | frozenset(
+        {
+            *_PROCESS_KEYS,
+            *_THREAD_KEYS,
+            "usr",
+            "user",
+            "database",
+            "dbms",
+            "func",
+            "cpu",
+            "cputime",
+            "memory",
+            "memorypeak",
+            "iname",
+            "mname",
+        }
+    )
 )
 
 
@@ -157,7 +162,7 @@ class RepositoryTechnologicalLogAnalyzer:
     ) -> None:
         self._settings = settings
         self._clock = clock
-        self._utcnow = utcnow or (lambda: datetime.now(timezone.utc))
+        self._utcnow = utcnow or (lambda: datetime.now(UTC))
         self._identity = ToolBackendIdentity(
             "repository-techlog",
             "Lesha-man/1c-ai-agent",
@@ -189,10 +194,7 @@ class RepositoryTechnologicalLogAnalyzer:
             analysis, diagnostics = await asyncio.shield(worker)
         except asyncio.CancelledError:
             stop.set()
-            try:
-                await asyncio.shield(worker)
-            except Exception:
-                pass
+            await asyncio.gather(asyncio.shield(worker), return_exceptions=True)
             raise
         except _Abort as exc:
             status = (
@@ -225,7 +227,7 @@ class RepositoryTechnologicalLogAnalyzer:
                     MutationState.NOT_MUTATED,
                 ),
             )
-        except Exception:
+        except (OSError, OverflowError, TypeError, ValueError):
             return TechLogAnalysisResult(
                 TechLogOperationName.ANALYZE,
                 OperationStatus.FAILED,
@@ -304,8 +306,7 @@ class RepositoryTechnologicalLogAnalyzer:
             diagnostics.append(
                 Diagnostic.bounded(
                     "techlog.truncated",
-                    "analysis stopped at repository bounds: "
-                    + ",".join(dict.fromkeys(truncation)),
+                    "analysis stopped at repository bounds: " + ",".join(dict.fromkeys(truncation)),
                 )
             )
         reasons = tuple(dict.fromkeys(truncation))
@@ -468,27 +469,7 @@ class RepositoryTechnologicalLogAnalyzer:
                 TechLogFailureKind.SOURCE_VALIDATION,
                 "tech-log source changed type or hard-link identity before analysis",
             )
-        flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0)
-        try:
-            descriptor = os.open(path, flags)
-        except OSError as exc:
-            raise _Abort(
-                TechLogFailureKind.SOURCE_VALIDATION,
-                "tech-log file cannot be opened without following links",
-            ) from exc
-        try:
-            opened = os.fstat(descriptor)
-            if (
-                not stat.S_ISREG(opened.st_mode)
-                or (opened.st_dev, opened.st_ino) != (before.st_dev, before.st_ino)
-            ):
-                raise _Abort(
-                    TechLogFailureKind.SOURCE_VALIDATION,
-                    "tech-log file identity changed while opening",
-                )
-        except BaseException:
-            os.close(descriptor)
-            raise
+        descriptor = _open_readonly_descriptor(path, before)
         digest = hashlib.sha256()
         scanned = 0
         stop_analysis = False
@@ -542,9 +523,7 @@ class RepositoryTechnologicalLogAnalyzer:
                             truncation.append("byte_limit")
                             stop_analysis = True
                             break
-                        raw = stream.readline(
-                            min(request.limits.max_record_bytes + 1, remaining)
-                        )
+                        raw = stream.readline(min(request.limits.max_record_bytes + 1, remaining))
                         if not raw:
                             break
                         digest.update(raw)
@@ -575,11 +554,13 @@ class RepositoryTechnologicalLogAnalyzer:
                             if record_bytes > request.limits.max_record_bytes:
                                 record_overflow = True
                                 truncation.append("record_size_limit")
-                        if progress.bytes_scanned >= request.limits.max_bytes:
-                            if stream.tell() < before.st_size:
-                                truncation.append("byte_limit")
-                                stop_analysis = True
-                                break
+                        if (
+                            progress.bytes_scanned >= request.limits.max_bytes
+                            and stream.tell() < before.st_size
+                        ):
+                            truncation.append("byte_limit")
+                            stop_analysis = True
+                            break
                     if header is not None:
                         flush()
                 except _StopAnalysis:
@@ -743,6 +724,28 @@ class RepositoryTechnologicalLogAnalyzer:
             )
 
 
+def _open_readonly_descriptor(path: Path, expected: os.stat_result) -> int:
+    flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        descriptor = os.open(path, flags)
+    except OSError as exc:
+        raise _Abort(
+            TechLogFailureKind.SOURCE_VALIDATION,
+            "tech-log file cannot be opened without following links",
+        ) from exc
+    opened = os.fstat(descriptor)
+    if not stat.S_ISREG(opened.st_mode) or (opened.st_dev, opened.st_ino) != (
+        expected.st_dev,
+        expected.st_ino,
+    ):
+        os.close(descriptor)
+        raise _Abort(
+            TechLogFailureKind.SOURCE_VALIDATION,
+            "tech-log file identity changed while opening",
+        )
+    return descriptor
+
+
 def _deadline_monotonic(
     controls: OperationControls,
     started: float,
@@ -834,9 +837,7 @@ def _classify(
         categories.append(TechLogCategory.ERROR)
     if "DEADLOCK" in event_name:
         categories.append(TechLogCategory.DEADLOCK)
-    if event_name in {"TLOCK", "LOCK"} or (
-        "LOCK" in event_name and "DEADLOCK" not in event_name
-    ):
+    if event_name in {"TLOCK", "LOCK"} or ("LOCK" in event_name and "DEADLOCK" not in event_name):
         categories.append(TechLogCategory.LOCK)
     if "WAIT" in event_name or event_name == "TTIMEOUT":
         categories.append(TechLogCategory.WAIT)

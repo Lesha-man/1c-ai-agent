@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import os
 from pathlib import Path
 
 import pytest
@@ -69,15 +70,15 @@ async def test_normalizes_high_value_events_without_leaking_sensitive_text(
         root,
         "rphost/24010101.log",
         (
-            "11:34.653004-793936992,CALL,1,process=rphost,p:processName=MY_BASE,"
-            "t:clientID=3154,Usr=Ivanov\n"
-            "11:35.000001-2500,EXCP,2,process=rphost,t:clientID=3154,"
-            "exception='boom, secret',Context='Procedure Secret()'\n"
-            "11:35.010000-3000,TLOCK,2,t:clientID=3154,Locks='Catalog.Products'\n"
-            "11:35.020000-4000,TDEADLOCK,2,t:clientID=3154\n"
-            "11:35.030000-5000,SDBL,2,t:clientID=3154,"
-            "Sql='select * from private_table where id=7',Database='srv\\db'\n"
-        ).encode("utf-8"),
+            b"11:34.653004-793936992,CALL,1,process=rphost,p:processName=MY_BASE,"
+            b"t:clientID=3154,Usr=Ivanov\n"
+            b"11:35.000001-2500,EXCP,2,process=rphost,t:clientID=3154,"
+            b"exception='boom, secret',Context='Procedure Secret()'\n"
+            b"11:35.010000-3000,TLOCK,2,t:clientID=3154,Locks='Catalog.Products'\n"
+            b"11:35.020000-4000,TDEADLOCK,2,t:clientID=3154\n"
+            b"11:35.030000-5000,SDBL,2,t:clientID=3154,"
+            b"Sql='select * from private_table where id=7',Database='srv\\db'\n"
+        ),
     )
 
     result = await analyzer.analyze(
@@ -105,9 +106,7 @@ async def test_normalizes_high_value_events_without_leaking_sensitive_text(
     serialized = repr(result)
     assert "private_table" not in serialized
     assert "Procedure Secret" not in serialized
-    assert by_name["EXCP"].correlations[0].value_sha256 == hashlib.sha256(
-        b"3154"
-    ).hexdigest()
+    assert by_name["EXCP"].correlations[0].value_sha256 == hashlib.sha256(b"3154").hexdigest()
     assert analysis.source_files[0].complete
     assert analysis.source_files[0].source_sha256 is not None
     assert result.backend_identity.backend_id == "repository-techlog"
@@ -122,10 +121,7 @@ async def test_sensitive_excerpts_require_trusted_backend_setting_and_stay_bound
     _write_log(
         root,
         "trace.log",
-        (
-            "00:00.000001-1,EXCP,0,t:clientID=1,"
-            "exception='" + "x" * 200 + "'\n"
-        ).encode(),
+        ("00:00.000001-1,EXCP,0,t:clientID=1,exception='" + "x" * 200 + "'\n").encode(),
     )
 
     result = await analyzer.analyze(
@@ -153,11 +149,11 @@ async def test_multiline_context_and_ambiguous_correlation_remain_explicit(
         root,
         "trace.log",
         (
-            "00:00.000001-50,EXCP,1,t:clientID=1,t:clientID=2,"
-            "Context='first line\n"
-            "second,line'\n"
-            "00:00.000002-10,QERR,1,Descr='no correlation'\n"
-        ).encode(),
+            b"00:00.000001-50,EXCP,1,t:clientID=1,t:clientID=2,"
+            b"Context='first line\n"
+            b"second,line'\n"
+            b"00:00.000002-10,QERR,1,Descr='no correlation'\n"
+        ),
     )
 
     result = await analyzer.analyze(
@@ -183,10 +179,10 @@ async def test_malformed_record_and_unknown_fields_are_bounded_not_fabricated(
         root,
         "trace.log",
         (
-            "garbage before first event\n"
-            "00:00.000001-10,EXCP,0,t:clientID=1,"
-            "UnknownA=one,UnknownB=two,Context='unterminated\n"
-        ).encode(),
+            b"garbage before first event\n"
+            b"00:00.000001-10,EXCP,0,t:clientID=1,"
+            b"UnknownA=one,UnknownB=two,Context='unterminated\n"
+        ),
     )
 
     result = await analyzer.analyze(
@@ -217,8 +213,7 @@ async def test_event_limit_reports_truncation_and_partial_source_fingerprint(
         root,
         "trace.log",
         "".join(
-            f"00:00.{index:06d}-1000,EXCP,0,t:clientID={index}\n"
-            for index in range(1, 10)
+            f"00:00.{index:06d}-1000,EXCP,0,t:clientID={index}\n" for index in range(1, 10)
         ).encode(),
     )
 
@@ -345,8 +340,7 @@ async def test_timeout_and_cancellation_close_source_and_never_report_mutation(
         root,
         "trace.log",
         "".join(
-            f"00:00.{index % 1_000_000:06d}-10,EXCP,0,t:clientID={index}\n"
-            for index in range(500)
+            f"00:00.{index % 1_000_000:06d}-10,EXCP,0,t:clientID={index}\n" for index in range(500)
         ).encode(),
     )
 
@@ -401,29 +395,25 @@ async def test_open_time_symlink_substitution_is_rejected(
         "00:00.000001-1,EXCP,0,Context='outside secret'\n",
         encoding="utf-8",
     )
-    original_open = techlog_integration.os.open
+    original_open = techlog_integration._open_readonly_descriptor
     swapped = False
 
-    def substitute_then_open(
-        path: str | bytes | Path,
-        flags: int,
-        mode: int = 0o777,
-        *,
-        dir_fd: int | None = None,
-    ) -> int:
+    def substitute_then_open(path: Path, expected: os.stat_result) -> int:
         nonlocal swapped
-        if not swapped and Path(path) == source:
+        if not swapped and path == source:
             try:
                 source.unlink()
                 source.symlink_to(outside)
             except (OSError, NotImplementedError):
                 pytest.skip("symlink substitution is unavailable")
             swapped = True
-        if dir_fd is None:
-            return original_open(path, flags, mode)
-        return original_open(path, flags, mode, dir_fd=dir_fd)
+        return original_open(path, expected)
 
-    monkeypatch.setattr(techlog_integration.os, "open", substitute_then_open)
+    monkeypatch.setattr(
+        techlog_integration,
+        "_open_readonly_descriptor",
+        substitute_then_open,
+    )
 
     result = await analyzer.analyze(
         TechLogAnalysisRequest(SourcePath("race.log")),
