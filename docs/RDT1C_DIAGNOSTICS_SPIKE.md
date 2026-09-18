@@ -105,6 +105,19 @@ Successful evidence:
 
 This proves feasibility of the execution mechanism only. It does **not** mean arbitrary model-supplied query text is safe. A production capability must validate the query contract repository-side before execution.
 
+### Measurement boundaries
+
+The Runner Ops proof is intentionally narrow evidence, not a performance benchmark:
+
+- it measured only one fixed query on a fresh **file** infobase under 1C **8.3.27.1644**;
+- it did not measure realistic data volumes, event-log extraction latency, technological-log parser throughput/memory, timeout/cancellation behavior, or client-server execution;
+- no minimum supported 1C platform/configuration version was established beyond the observed 8.3.27.1644 environment; a production backend must declare and capability-check its supported runtime assumptions;
+- direct RDT1C installation/loading overhead was not measured because the recommended initial designs do not depend on the RDT1C runtime, so that unmeasured performance is not a basis for the decision;
+- the `rdt1c_installed: false` field written by the proof script is a task-declared scenario marker, **not** a host software inventory result. The supported claim is only that this task did not install, invoke, or load RDT1C.
+
+The experiment invoked the 1C platform and local PowerShell/COM only; it did not call a model/provider endpoint. Any later production diagnostic implementation still needs dedicated bounded-load and cancellation tests for its exact backend.
+
+
 ## Safety and lifecycle matrix
 
 | Capability | Initial mutation effect | Required trust boundary | Main hidden risks | Initial bounds/cleanup |
