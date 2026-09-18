@@ -393,7 +393,7 @@ catch {
         message=("runtime diagnostics bridge failed: " + $_.Exception.GetType().Name)
     } | ConvertTo-Json -Compress
     try { [IO.File]::WriteAllText($ResultPath, $failure, [Text.UTF8Encoding]::new($false)) } catch {}
-    exit 1
+    exit 0
 }
 finally {
     foreach ($object in @($columns, $selection, $queryResult, $query, $filter, $table, $connection, $connector)) {

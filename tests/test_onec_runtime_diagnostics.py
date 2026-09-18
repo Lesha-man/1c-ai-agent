@@ -189,8 +189,30 @@ def test_capabilities_fail_closed_without_disposable_test_or_powershell(tmp_path
         tmp_path / "missing-powershell.exe",
     )
     adapter = PowerShellComRuntimeDiagnostics(settings, runner=_Runner({}))
-    assert not adapter.capabilities().require if False else True
     query = adapter.capabilities().get(CapabilityName.READ_ONLY_QUERY)
     event_log = adapter.capabilities().get(CapabilityName.READ_EVENT_LOG)
     assert query is not None and not query.available
     assert event_log is not None and not event_log.available
+
+
+@pytest.mark.asyncio
+async def test_structured_bridge_failure_is_not_lost_to_process_status(tmp_path: Path) -> None:
+    runner = _Runner(
+        {
+            "ok": False,
+            "failure_kind": "platform_startup",
+            "message": "COM connection failed",
+        },
+        ProcessOutcome(True, 1, 0.02),
+    )
+    adapter = PowerShellComRuntimeDiagnostics(_settings(tmp_path), runner=runner)
+
+    result = await adapter.read_only_query(
+        ReadOnlyQueryRequest("SELECT 1 AS Probe"),
+        OperationControls(timeout_seconds=5),
+    )
+
+    assert result.status is OperationStatus.FAILED
+    assert result.failure is not None
+    assert result.failure.kind is FailureKind.PLATFORM_STARTUP
+    assert "COM connection failed" in result.failure.message

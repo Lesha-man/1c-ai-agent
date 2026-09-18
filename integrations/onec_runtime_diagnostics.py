@@ -304,15 +304,6 @@ class PowerShellComRuntimeDiagnostics:
                 "runtime diagnostics process termination could not be confirmed",
                 Retryability.SAFE,
             )
-        if outcome.exit_code != 0:
-            detail = (outcome.stderr or outcome.stdout or "runtime diagnostics bridge failed").strip()
-            return _failure(
-                operation,
-                outcome.duration_seconds,
-                FailureKind.INTERNAL,
-                detail[:4096],
-                Retryability.SAFE,
-            )
         try:
             raw = result_path.read_bytes()
         except OSError:
@@ -347,6 +338,14 @@ class PowerShellComRuntimeDiagnostics:
                 outcome.duration_seconds,
                 FailureKind.INTERNAL,
                 "runtime diagnostics bridge returned an invalid result shape",
+                Retryability.SAFE,
+            )
+        if outcome.exit_code != 0 and decoded.get("ok") is True:
+            return _failure(
+                operation,
+                outcome.duration_seconds,
+                FailureKind.INTERNAL,
+                "runtime diagnostics bridge exited unsuccessfully despite a success payload",
                 Retryability.SAFE,
             )
         if decoded.get("ok") is not True:
