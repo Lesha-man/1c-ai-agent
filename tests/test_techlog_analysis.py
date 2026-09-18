@@ -1,0 +1,386 @@
+from __future__ import annotations
+
+import hashlib
+from pathlib import Path
+
+import pytest
+
+from integrations.techlog import (
+    RepositoryTechLogAnalyzerSettings,
+    RepositoryTechnologicalLogAnalyzer,
+)
+from tools.onec import OperationControls, OperationStatus, Retryability, SourcePath
+from tools.techlog import (
+    TechLogAnalysisRequest,
+    TechLogCategory,
+    TechLogFailureKind,
+    TechLogFilter,
+    TechLogLimits,
+)
+
+
+class _CancelAfter:
+    def __init__(self, checks: int) -> None:
+        self.remaining = checks
+
+    @property
+    def is_cancelled(self) -> bool:
+        self.remaining -= 1
+        return self.remaining <= 0
+
+
+class _TickClock:
+    def __init__(self) -> None:
+        self.value = 0.0
+
+    def __call__(self) -> float:
+        self.value += 1.0
+        return self.value
+
+
+def _analyzer(
+    tmp_path: Path,
+    *,
+    excerpts: bool = False,
+) -> tuple[RepositoryTechnologicalLogAnalyzer, Path]:
+    root = tmp_path / "owned"
+    root.mkdir()
+    settings = RepositoryTechLogAnalyzerSettings(
+        root,
+        allow_sensitive_text_excerpts=excerpts,
+    )
+    return RepositoryTechnologicalLogAnalyzer(settings), settings.owned_root
+
+
+def _write_log(root: Path, relative: str, content: bytes) -> Path:
+    path = root / relative
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(content)
+    return path
+
+
+@pytest.mark.asyncio
+async def test_normalizes_high_value_events_without_leaking_sensitive_text(
+    tmp_path: Path,
+) -> None:
+    analyzer, root = _analyzer(tmp_path)
+    _write_log(
+        root,
+        "rphost/24010101.log",
+        (
+            "11:34.653004-793936992,CALL,1,process=rphost,p:processName=MY_BASE,"
+            "t:clientID=3154,Usr=Ivanov\n"
+            "11:35.000001-2500,EXCP,2,process=rphost,t:clientID=3154,"
+            "exception='boom, secret',Context='Procedure Secret()'\n"
+            "11:35.010000-3000,TLOCK,2,t:clientID=3154,Locks='Catalog.Products'\n"
+            "11:35.020000-4000,TDEADLOCK,2,t:clientID=3154\n"
+            "11:35.030000-5000,SDBL,2,t:clientID=3154,"
+            "Sql='select * from private_table where id=7',Database='srv\\db'\n"
+        ).encode("utf-8"),
+    )
+
+    result = await analyzer.analyze(
+        TechLogAnalysisRequest(SourcePath("rphost")),
+        OperationControls(timeout_seconds=5),
+    )
+
+    assert result.succeeded
+    assert result.analysis is not None
+    analysis = result.analysis
+    assert analysis.records_scanned == 5
+    assert len(analysis.events) == 5
+    by_name = {item.event_name: item for item in analysis.events}
+    assert TechLogCategory.SLOW in by_name["CALL"].categories
+    assert TechLogCategory.ERROR in by_name["EXCP"].categories
+    assert TechLogCategory.LOCK in by_name["TLOCK"].categories
+    assert TechLogCategory.DEADLOCK in by_name["TDEADLOCK"].categories
+    assert TechLogCategory.DATABASE in by_name["SDBL"].categories
+    assert by_name["CALL"].duration_us == 793936992
+    assert by_name["CALL"].duration_ms == pytest.approx(793936.992)
+    assert by_name["EXCP"].message_sha256 is not None
+    assert by_name["EXCP"].message_excerpt is None
+    assert by_name["SDBL"].sql_sha256 is not None
+    assert by_name["SDBL"].sql_excerpt is None
+    serialized = repr(result)
+    assert "private_table" not in serialized
+    assert "Procedure Secret" not in serialized
+    assert by_name["EXCP"].correlations[0].value_sha256 == hashlib.sha256(
+        b"3154"
+    ).hexdigest()
+    assert analysis.source_files[0].complete
+    assert analysis.source_files[0].source_sha256 is not None
+    assert result.backend_identity.backend_id == "repository-techlog"
+    assert result.parser_version == "techlog-parser-v1"
+
+
+@pytest.mark.asyncio
+async def test_sensitive_excerpts_require_trusted_backend_setting_and_stay_bounded(
+    tmp_path: Path,
+) -> None:
+    analyzer, root = _analyzer(tmp_path, excerpts=True)
+    _write_log(
+        root,
+        "trace.log",
+        (
+            "00:00.000001-1,EXCP,0,t:clientID=1,"
+            "exception='" + "x" * 200 + "'\n"
+        ).encode(),
+    )
+
+    result = await analyzer.analyze(
+        TechLogAnalysisRequest(
+            SourcePath("trace.log"),
+            limits=TechLogLimits(max_output_text_chars=32),
+        ),
+        OperationControls(timeout_seconds=5),
+    )
+
+    assert result.analysis is not None
+    event = result.analysis.events[0]
+    assert event.message_excerpt is not None
+    assert len(event.message_excerpt) == 32
+    assert result.analysis.truncated
+    assert "output_text_limit" in result.analysis.truncation_reasons
+
+
+@pytest.mark.asyncio
+async def test_multiline_context_and_ambiguous_correlation_remain_explicit(
+    tmp_path: Path,
+) -> None:
+    analyzer, root = _analyzer(tmp_path)
+    _write_log(
+        root,
+        "trace.log",
+        (
+            "00:00.000001-50,EXCP,1,t:clientID=1,t:clientID=2,"
+            "Context='first line\n"
+            "second,line'\n"
+            "00:00.000002-10,QERR,1,Descr='no correlation'\n"
+        ).encode(),
+    )
+
+    result = await analyzer.analyze(
+        TechLogAnalysisRequest(SourcePath("trace.log")),
+        OperationControls(timeout_seconds=5),
+    )
+
+    assert result.analysis is not None
+    first, second = result.analysis.events
+    assert first.correlation_ambiguous
+    assert not first.correlation_incomplete
+    assert second.correlation_incomplete
+    assert result.analysis.correlations_ambiguous == 1
+    assert result.analysis.correlations_incomplete == 1
+
+
+@pytest.mark.asyncio
+async def test_malformed_record_and_unknown_fields_are_bounded_not_fabricated(
+    tmp_path: Path,
+) -> None:
+    analyzer, root = _analyzer(tmp_path)
+    _write_log(
+        root,
+        "trace.log",
+        (
+            "garbage before first event\n"
+            "00:00.000001-10,EXCP,0,t:clientID=1,"
+            "UnknownA=one,UnknownB=two,Context='unterminated\n"
+        ).encode(),
+    )
+
+    result = await analyzer.analyze(
+        TechLogAnalysisRequest(
+            SourcePath("trace.log"),
+            limits=TechLogLimits(max_unknown_fields_per_event=1),
+        ),
+        OperationControls(timeout_seconds=5),
+    )
+
+    assert result.analysis is not None
+    assert result.analysis.malformed_records >= 2
+    event = result.analysis.events[0]
+    assert event.parse_incomplete
+    assert len(event.unknown_fields) == 1
+    assert event.unknown_fields_truncated
+    assert any(item.code == "techlog.malformed-records" for item in result.diagnostics)
+
+
+@pytest.mark.asyncio
+async def test_event_limit_reports_truncation_and_partial_source_fingerprint(
+    tmp_path: Path,
+) -> None:
+    analyzer, root = _analyzer(tmp_path)
+    _write_log(
+        root,
+        "trace.log",
+        "".join(
+            f"00:00.{index:06d}-1000,EXCP,0,t:clientID={index}\n"
+            for index in range(1, 10)
+        ).encode(),
+    )
+
+    result = await analyzer.analyze(
+        TechLogAnalysisRequest(
+            SourcePath("trace.log"),
+            limits=TechLogLimits(max_records=3, max_events=2, max_bytes=4096),
+        ),
+        OperationControls(timeout_seconds=5),
+    )
+
+    assert result.analysis is not None
+    assert len(result.analysis.events) == 2
+    assert result.analysis.truncated
+    assert "event_limit" in result.analysis.truncation_reasons
+    assert not result.analysis.source_files[0].complete
+    assert result.analysis.source_files[0].source_sha256 is None
+
+
+@pytest.mark.asyncio
+async def test_directory_file_limit_is_deterministic_and_tree_is_fully_validated(
+    tmp_path: Path,
+) -> None:
+    analyzer, root = _analyzer(tmp_path)
+    for index in range(3):
+        _write_log(
+            root,
+            f"d/{index}.log",
+            f"00:00.00000{index + 1}-10,EXCP,0,t:clientID={index}\n".encode(),
+        )
+
+    result = await analyzer.analyze(
+        TechLogAnalysisRequest(
+            SourcePath("d"),
+            limits=TechLogLimits(max_files=2),
+        ),
+        OperationControls(timeout_seconds=5),
+    )
+
+    assert result.analysis is not None
+    assert result.analysis.files_discovered == 3
+    assert [item.path.value for item in result.analysis.source_files] == [
+        "d/0.log",
+        "d/1.log",
+    ]
+    assert result.analysis.truncation_reasons == ("file_limit",)
+
+
+@pytest.mark.asyncio
+async def test_invalid_utf8_and_unsupported_file_fail_read_only(tmp_path: Path) -> None:
+    analyzer, root = _analyzer(tmp_path)
+    _write_log(root, "bad.log", b"\xff\xfe\x00")
+    _write_log(root, "other.txt", b"text")
+
+    bad = await analyzer.analyze(
+        TechLogAnalysisRequest(SourcePath("bad.log")),
+        OperationControls(timeout_seconds=5),
+    )
+    unsupported = await analyzer.analyze(
+        TechLogAnalysisRequest(SourcePath("other.txt")),
+        OperationControls(timeout_seconds=5),
+    )
+
+    assert bad.status is OperationStatus.FAILED
+    assert bad.failure is not None
+    assert bad.failure.kind is TechLogFailureKind.FORMAT
+    assert bad.failure.mutation_state.value == "not_mutated"
+    assert unsupported.failure is not None
+    assert unsupported.failure.kind is TechLogFailureKind.SOURCE_VALIDATION
+
+
+@pytest.mark.asyncio
+async def test_directory_entry_bound_fails_before_partial_trust(tmp_path: Path) -> None:
+    analyzer, root = _analyzer(tmp_path)
+    for index in range(3):
+        _write_log(
+            root,
+            f"d/{index}.log",
+            f"00:00.00000{index + 1}-10,EXCP,0\n".encode(),
+        )
+
+    result = await analyzer.analyze(
+        TechLogAnalysisRequest(
+            SourcePath("d"),
+            limits=TechLogLimits(max_directory_entries=2),
+        ),
+        OperationControls(timeout_seconds=5),
+    )
+
+    assert result.failure is not None
+    assert result.failure.kind is TechLogFailureKind.SOURCE_VALIDATION
+    assert result.failure.retryability is Retryability.NEVER
+
+
+@pytest.mark.asyncio
+async def test_symlink_escape_is_rejected_when_platform_supports_symlinks(
+    tmp_path: Path,
+) -> None:
+    analyzer, root = _analyzer(tmp_path)
+    outside = tmp_path / "outside.log"
+    outside.write_text("00:00.000001-1,EXCP,0\n", encoding="utf-8")
+    link = root / "escape.log"
+    try:
+        link.symlink_to(outside)
+    except (OSError, NotImplementedError):
+        pytest.skip("symlinks are unavailable")
+
+    result = await analyzer.analyze(
+        TechLogAnalysisRequest(SourcePath("escape.log")),
+        OperationControls(timeout_seconds=5),
+    )
+
+    assert result.failure is not None
+    assert result.failure.kind is TechLogFailureKind.SOURCE_VALIDATION
+
+
+@pytest.mark.asyncio
+async def test_timeout_and_cancellation_close_source_and_never_report_mutation(
+    tmp_path: Path,
+) -> None:
+    root = tmp_path / "owned"
+    root.mkdir()
+    path = _write_log(
+        root,
+        "trace.log",
+        "".join(
+            f"00:00.{index % 1_000_000:06d}-10,EXCP,0,t:clientID={index}\n"
+            for index in range(500)
+        ).encode(),
+    )
+
+    timeout_analyzer = RepositoryTechnologicalLogAnalyzer(
+        RepositoryTechLogAnalyzerSettings(root),
+        clock=_TickClock(),
+    )
+    timeout = await timeout_analyzer.analyze(
+        TechLogAnalysisRequest(SourcePath("trace.log")),
+        OperationControls(timeout_seconds=0.5),
+    )
+    assert timeout.failure is not None
+    assert timeout.failure.kind is TechLogFailureKind.TIMEOUT
+    assert timeout.failure.retryability is Retryability.SAFE
+    assert timeout.failure.mutation_state.value == "not_mutated"
+
+    cancelled = await RepositoryTechnologicalLogAnalyzer(
+        RepositoryTechLogAnalyzerSettings(root)
+    ).analyze(
+        TechLogAnalysisRequest(SourcePath("trace.log")),
+        OperationControls(timeout_seconds=5, cancellation=_CancelAfter(5)),
+    )
+    assert cancelled.status is OperationStatus.CANCELLED
+    assert cancelled.failure is not None
+    assert cancelled.failure.kind is TechLogFailureKind.CANCELLED
+    assert cancelled.failure.mutation_state.value == "not_mutated"
+
+    path.unlink()
+    assert not path.exists()
+
+
+def test_contract_rejects_unbounded_or_ambiguous_requests() -> None:
+    with pytest.raises(ValueError):
+        TechLogLimits(max_files=0)
+    with pytest.raises(ValueError):
+        TechLogLimits(max_bytes=2 * 1024 * 1024 * 1024)
+    with pytest.raises(ValueError):
+        TechLogFilter(categories=())
+    with pytest.raises(ValueError):
+        TechLogFilter(event_names=("CALL", "call"))
