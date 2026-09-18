@@ -436,18 +436,46 @@ class RepositoryTechnologicalLogAnalyzer:
     ) -> _FileScan:
         root = self._settings.owned_root
         relative = SourcePath(path.relative_to(root).as_posix())
+        absolute = Path(os.path.abspath(path))
+        resolved = Path(os.path.realpath(absolute))
+        if not _same_path(absolute, resolved) or not _under_root(root, resolved):
+            raise _Abort(
+                TechLogFailureKind.SOURCE_VALIDATION,
+                "tech-log file changed into a link/reparse alias before analysis",
+            )
         try:
-            before = path.stat()
+            before = path.lstat()
         except OSError as exc:
             raise _Abort(
                 TechLogFailureKind.SOURCE_VALIDATION,
                 "tech-log file became unavailable before analysis",
             ) from exc
-        if not stat.S_ISREG(before.st_mode):
+        if _link_like(before) or not stat.S_ISREG(before.st_mode):
             raise _Abort(
                 TechLogFailureKind.SOURCE_VALIDATION,
                 "tech-log source changed type before analysis",
             )
+        flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0)
+        try:
+            descriptor = os.open(path, flags)
+        except OSError as exc:
+            raise _Abort(
+                TechLogFailureKind.SOURCE_VALIDATION,
+                "tech-log file cannot be opened without following links",
+            ) from exc
+        try:
+            opened = os.fstat(descriptor)
+            if (
+                not stat.S_ISREG(opened.st_mode)
+                or (opened.st_dev, opened.st_ino) != (before.st_dev, before.st_ino)
+            ):
+                raise _Abort(
+                    TechLogFailureKind.SOURCE_VALIDATION,
+                    "tech-log file identity changed while opening",
+                )
+        except BaseException:
+            os.close(descriptor)
+            raise
         digest = hashlib.sha256()
         scanned = 0
         stop_analysis = False
@@ -491,7 +519,8 @@ class RepositoryTechnologicalLogAnalyzer:
             header = None
 
         try:
-            with path.open("rb") as stream:
+            with os.fdopen(descriptor, "rb", closefd=True) as stream:
+                descriptor = -1
                 try:
                     while True:
                         self._check_abort(controls, stop, deadline)
@@ -545,15 +574,21 @@ class RepositoryTechnologicalLogAnalyzer:
                 TechLogFailureKind.SOURCE_VALIDATION,
                 "tech-log file cannot be read",
             ) from exc
+        finally:
+            if descriptor >= 0:
+                os.close(descriptor)
         try:
-            after = path.stat()
+            after = path.lstat()
         except OSError as exc:
             raise _Abort(
                 TechLogFailureKind.SOURCE_VALIDATION,
                 "tech-log file disappeared during analysis",
             ) from exc
         if (
-            before.st_size != after.st_size
+            _link_like(after)
+            or not stat.S_ISREG(after.st_mode)
+            or (before.st_dev, before.st_ino) != (after.st_dev, after.st_ino)
+            or before.st_size != after.st_size
             or before.st_mtime_ns != after.st_mtime_ns
             or after.st_size < scanned
         ):

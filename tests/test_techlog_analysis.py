@@ -5,6 +5,7 @@ from pathlib import Path
 
 import pytest
 
+from integrations import techlog as techlog_integration
 from integrations.techlog import (
     RepositoryTechLogAnalyzerSettings,
     RepositoryTechnologicalLogAnalyzer,
@@ -384,3 +385,49 @@ def test_contract_rejects_unbounded_or_ambiguous_requests() -> None:
         TechLogFilter(categories=())
     with pytest.raises(ValueError):
         TechLogFilter(event_names=("CALL", "call"))
+
+
+@pytest.mark.asyncio
+async def test_open_time_symlink_substitution_is_rejected(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    analyzer, root = _analyzer(tmp_path)
+    source = _write_log(root, "race.log", b"00:00.000001-1,EXCP,0\n")
+    outside = tmp_path / "outside-race.log"
+    outside.write_text(
+        "00:00.000001-1,EXCP,0,Context='outside secret'\n",
+        encoding="utf-8",
+    )
+    original_open = techlog_integration.os.open
+    swapped = False
+
+    def substitute_then_open(
+        path: str | bytes | Path,
+        flags: int,
+        mode: int = 0o777,
+        *,
+        dir_fd: int | None = None,
+    ) -> int:
+        nonlocal swapped
+        if not swapped and Path(path) == source:
+            try:
+                source.unlink()
+                source.symlink_to(outside)
+            except (OSError, NotImplementedError):
+                pytest.skip("symlink substitution is unavailable")
+            swapped = True
+        if dir_fd is None:
+            return original_open(path, flags, mode)
+        return original_open(path, flags, mode, dir_fd=dir_fd)
+
+    monkeypatch.setattr(techlog_integration.os, "open", substitute_then_open)
+
+    result = await analyzer.analyze(
+        TechLogAnalysisRequest(SourcePath("race.log")),
+        OperationControls(timeout_seconds=5),
+    )
+
+    assert result.failure is not None
+    assert result.failure.kind is TechLogFailureKind.SOURCE_VALIDATION
+    assert "outside secret" not in repr(result)
