@@ -34,7 +34,7 @@ A successful `check_configuration` result must include repository-owned `NATIVE_
 
 A successful `update_database` result must likewise include repository-owned `NATIVE_RESULT` evidence for the authoritative database-update observation. A zero `/UpdateDBCfg` process exit without that result cannot be labelled `SUCCEEDED`.
 
-A successful value-returning operation (`search_code`, `read_text`, `dump_objects`, `run_test`) must contain its typed value; an empty collection is a valid value, while `None` means the adapter failed to provide the requested result and cannot be labelled successful.
+A successful value-returning operation (`search_code`, `read_text`, `dump_objects`, `run_test`, `read_only_query`, or `read_event_log`) must contain its typed value; an empty collection is a valid value, while `None` means the adapter failed to provide the requested result and cannot be labelled successful.
 
 For `run_test`, transport/execution success is still not acceptance success: `OperationStatus.SUCCEEDED` requires a `TestObservation` whose `passed` field is true. A completed scenario whose assertion failed must be represented as an `ACCEPTANCE_TEST` failure, not as a successful operation carrying `passed=False`.
 
@@ -46,7 +46,7 @@ For `run_test`, transport/execution success is still not acceptance success: `Op
 
 Dedicated statuses are also semantic, not decoration: `UNAVAILABLE` pairs only with `CAPABILITY_UNAVAILABLE`, `CANCELLED` only with `CANCELLED`, and `UNKNOWN` only with `UNKNOWN_STATE`. Those special failure kinds must not be hidden under generic `FAILED`.
 
-Semantic read-only operations (`search_code`, `read_text`, `check_configuration`) cannot report `MUTATED` or `UNKNOWN` mutation state on failure. A contradictory result is rejected at the contract boundary instead of forcing later recovery code to reconcile a mutation that the operation cannot perform.
+Semantic read-only operations (`search_code`, `read_text`, `inspect_metadata`, `check_configuration`, `read_only_query`, and `read_event_log`) cannot report `MUTATED` or `UNKNOWN` mutation state on failure. A contradictory result is rejected at the contract boundary instead of forcing later recovery code to reconcile a mutation that the operation cannot perform.
 
 ## Failure mapping
 

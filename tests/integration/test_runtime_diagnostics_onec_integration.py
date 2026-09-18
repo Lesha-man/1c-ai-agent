@@ -70,6 +70,27 @@ async def test_runtime_diagnostics_query_rejection_and_event_log_on_disposable_t
         assert query.value.backend.backend_id == "official-com-diagnostics"
         assert any(item.kind is EvidenceKind.NATIVE_RESULT for item in query.evidence)
 
+        budgeted_query = await adapter.read_only_query(
+            ReadOnlyQueryRequest(
+                'SELECT "abcdef" AS ProbeValue',
+                limits=QueryLimits(
+                    max_query_chars=256,
+                    max_parameters=2,
+                    max_rows=4,
+                    max_columns=4,
+                    max_cell_chars=64,
+                    max_result_text_chars=4,
+                ),
+            ),
+            controls,
+        )
+        assert budgeted_query.status is OperationStatus.SUCCEEDED
+        assert budgeted_query.value is not None
+        assert budgeted_query.value.truncated
+        assert budgeted_query.value.truncation_reasons == ("result_text_limit",)
+        assert budgeted_query.value.rows[0].cells[0].text == "abcd"
+        assert budgeted_query.value.rows[0].cells[0].truncated
+
         with pytest.raises(ValueError):
             ReadOnlyQueryRequest("SELECT 1; DELETE FROM Catalog.Products")
 

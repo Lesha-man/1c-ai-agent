@@ -253,7 +253,13 @@ try {
                 $before = $remainingText
                 $cell = Convert-Cell $value ([int]$request.limits.max_cell_chars) ([ref]$remainingText)
                 if ($cell.truncated) {
-                    Add-Reason $reasons $(if ($before -le 0) { "result_text_limit" } else { "cell_text_limit" })
+                    $maxCellChars = [int]$request.limits.max_cell_chars
+                    if ($before -le $maxCellChars) {
+                        Add-Reason $reasons "result_text_limit"
+                    }
+                    if ($before -ge $maxCellChars) {
+                        Add-Reason $reasons "cell_text_limit"
+                    }
                 }
                 $cells += $cell
             }

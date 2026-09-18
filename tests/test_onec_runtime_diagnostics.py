@@ -81,7 +81,9 @@ async def test_runtime_diagnostics_rejects_unattested_infobase_before_bridge(
     assert result.status is OperationStatus.FAILED
     assert result.failure is not None
     assert result.failure.kind is FailureKind.SOURCE_VALIDATION
-    assert "task-owned disposable TEST" in result.failure.message or "marker" in result.failure.message
+    assert (
+        "task-owned disposable TEST" in result.failure.message or "marker" in result.failure.message
+    )
     assert runner.requests == []
 
 
@@ -219,8 +221,8 @@ async def test_timeout_and_cancellation_are_truthful_read_only_failures(tmp_path
 
 
 def test_capabilities_fail_closed_without_disposable_test_or_powershell(tmp_path: Path) -> None:
-    infobase = tmp_path / "ib"
-    infobase.mkdir()
+    infobase = tmp_path / "run" / "ib"
+    infobase.mkdir(parents=True)
     settings = OneCRuntimeDiagnosticsSettings(
         infobase,
         tmp_path / "evidence",
