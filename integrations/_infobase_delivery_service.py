@@ -44,6 +44,7 @@ from integrations._infobase_delivery_state import (
 )
 from integrations.effective_configuration import (
     EffectiveConfigurationError,
+    ExistingExtensionMutationTarget,
     _copy_tree,
     source_tree_fingerprint,
 )
@@ -164,6 +165,7 @@ class InfobaseDeliveryService:
         onec_executable: Path,
         store: InfobaseDeliveryStore,
         evidence_root: Path,
+        existing_extension_target: ExistingExtensionMutationTarget | None = None,
         runner: ProcessRunner | None = None,
         recapturer: DestinationRecapturer | None = None,
         post_verifier: DestinationPostVerifier | None = None,
@@ -181,6 +183,7 @@ class InfobaseDeliveryService:
         self._onec_executable = Path(onec_executable)
         self._store = store
         self._evidence_root = Path(evidence_root)
+        self._existing_extension_target = existing_extension_target
         self._runner = runner or AsyncOwnedProcessRunner()
         self._recapturer = recapturer or ProductDestinationRecapturer(
             self._onec_executable,
@@ -201,6 +204,7 @@ class InfobaseDeliveryService:
             self._selected,
             mutation_target=self._mutation_target,
             extension_name=self._extension_name,
+            existing_extension_target=self._existing_extension_target,
         )
         self._store.persist_candidate(candidate)
         return candidate
@@ -226,6 +230,7 @@ class InfobaseDeliveryService:
             self._selected,
             mutation_target=self._mutation_target,
             extension_name=self._extension_name,
+            existing_extension_target=self._existing_extension_target,
         )
         if current.fingerprint != candidate.fingerprint:
             return self._report(
@@ -738,6 +743,7 @@ def build_delivery_candidate(
     *,
     mutation_target: MutationTarget,
     extension_name: str,
+    existing_extension_target: ExistingExtensionMutationTarget | None = None,
 ) -> DeliveryCandidate:
     """Build one immutable delivery identity from the fully verified current task."""
 
@@ -751,6 +757,12 @@ def build_delivery_candidate(
         raise InfobaseDeliveryError(
             "delivery workspace differs from the #97 prepared runtime input"
         )
+    _validate_existing_extension_delivery_target(
+        prepared,
+        mutation_target,
+        extension_name,
+        existing_extension_target,
+    )
     if state.task_id != plan.task_id:
         raise InfobaseDeliveryError("delivery plan belongs to a different task")
     if not state.plan_revisions:
@@ -856,6 +868,7 @@ def build_delivery_candidate(
             mutation_target,
             source_root,
             extension_name,
+            existing_extension_target,
         ),
     )
 
@@ -924,11 +937,43 @@ def _selected_source_root(workspace: Workspace, target: MutationTarget) -> Path:
     return extension_root
 
 
+def _validate_existing_extension_delivery_target(
+    prepared: PreparedInfobaseRuntimeInput,
+    mutation_target: MutationTarget,
+    extension_name: str,
+    existing_extension_target: ExistingExtensionMutationTarget | None,
+) -> None:
+    if existing_extension_target is None:
+        return
+    if mutation_target is not MutationTarget.EXTENSION:
+        raise InfobaseDeliveryError(
+            "selected existing extension delivery requires the extension mutation target"
+        )
+    if extension_name.casefold() != existing_extension_target.extension_name.casefold():
+        raise InfobaseDeliveryError(
+            "delivery extension name differs from the trusted existing-extension target"
+        )
+    matches = tuple(
+        item
+        for item in prepared.capture.extensions
+        if item.name.casefold() == existing_extension_target.extension_name.casefold()
+    )
+    if len(matches) != 1:
+        raise InfobaseDeliveryError(
+            "trusted existing-extension delivery target is absent or ambiguous in the capture"
+        )
+    if matches[0].source_fingerprint != existing_extension_target.expected_source_fingerprint:
+        raise InfobaseDeliveryError(
+            "trusted existing-extension delivery fingerprint differs from the captured baseline"
+        )
+
+
 def _expected_post_capture_fingerprint(
     prepared: PreparedInfobaseRuntimeInput,
     target: MutationTarget,
     source_root: Path,
     extension_name: str,
+    existing_extension_target: ExistingExtensionMutationTarget | None,
 ) -> str:
     extensions = [
         (
@@ -943,18 +988,26 @@ def _expected_post_capture_fingerprint(
         base_content = source_content_fingerprint(source_root)
     else:
         base_content = source_content_fingerprint(prepared.capture.base_source_root)
-        if any(name.casefold() == extension_name.casefold() for name, _, _, _ in extensions):
-            raise InfobaseDeliveryError(
-                "task-owned delivery extension collides with captured destination extension"
-            )
-        extensions.append(
-            (
-                extension_name,
-                source_content_fingerprint(source_root),
-                True,
-                True,
-            )
+        matches = tuple(
+            index
+            for index, (name, _, _, _) in enumerate(extensions)
+            if name.casefold() == extension_name.casefold()
         )
+        candidate = source_content_fingerprint(source_root)
+        if existing_extension_target is None:
+            if matches:
+                raise InfobaseDeliveryError(
+                    "task-owned delivery extension collides with captured destination extension"
+                )
+            extensions.append((extension_name, candidate, True, True))
+        else:
+            if len(matches) != 1:
+                raise InfobaseDeliveryError(
+                    "trusted existing-extension delivery target is absent or ambiguous"
+                )
+            index = matches[0]
+            name, _, active, safe_mode = extensions[index]
+            extensions[index] = (name, candidate, active, safe_mode)
     return configuration_content_fingerprint(
         prepared.capture.destination_identity,
         base_content,

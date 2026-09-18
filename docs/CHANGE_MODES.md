@@ -99,6 +99,11 @@ code-only BSL mutations. Structural metadata/form plans remain blocked for this 
 are explicitly wired and covered as selected-existing capabilities, even if a separate generic
 task-extension capability exists.
 
+Apply-back remains #98's explicit verified-candidate/approval action. Its normal same-name collision
+guard remains fail-closed for generic task extensions; replacement of a captured existing extension
+is permitted only when delivery receives the same trusted selected-extension name and original
+source fingerprint and both match the captured destination layer.
+
 ## Durable target, resume and rollback
 
 After the validated plan exists, repository policy records `change-target.json` beside durable task

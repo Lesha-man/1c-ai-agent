@@ -34,7 +34,11 @@ from agent.state import (
 from integrations import _infobase_delivery_service as delivery_service
 from integrations._infobase_delivery_content import source_content_fingerprint
 from integrations._infobase_delivery_state import fingerprint_json
-from integrations.effective_configuration import source_tree_fingerprint
+from integrations.effective_configuration import (
+    ExistingExtensionInput,
+    ExistingExtensionMutationTarget,
+    source_tree_fingerprint,
+)
 from integrations.infobase_delivery import (
     DeliveryApproval,
     DeliveryCandidate,
@@ -170,11 +174,15 @@ async def _matching_build(executable: Path, controls: OperationControls) -> str:
     return _PLATFORM_BUILD
 
 
-def _capture_fingerprint(destination: str, base_fingerprint: str) -> str:
+def _capture_fingerprint(
+    destination: str,
+    base_fingerprint: str,
+    extensions: tuple[ExistingExtensionInput, ...] = (),
+) -> str:
     payload = {
         "destination_identity": destination,
         "base_source_fingerprint": base_fingerprint,
-        "extensions": [],
+        "extensions": [item.manifest_payload() for item in extensions],
     }
     return hashlib.sha256(
         json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
@@ -907,3 +915,182 @@ def test_owned_cleanup_continues_and_emits_evidence_after_failure(
         "other_removed": True,
         "cleanup_errors": ["OSError"],
     }
+
+
+def _selected_existing_delivery_context(
+    tmp_path: Path,
+) -> tuple[_Context, ScopedRuntimeWorkspace, ExistingExtensionMutationTarget]:
+    context = _Context(tmp_path)
+    context.workspace.rollback_task()
+    original_root = context.capture.capture_root / "extensions" / "CustomerPatch"
+    original_root.mkdir(parents=True)
+    (original_root / "Configuration.xml").write_text("extension-before\n", encoding="utf-8")
+    original = ExistingExtensionInput(
+        "CustomerPatch",
+        original_root,
+        "selected-infobase-extension:CustomerPatch",
+        "rev-customer-patch",
+    )
+    original_fingerprint = original.source_fingerprint
+    assert original_fingerprint is not None
+    capture = PreparedInfobaseCapture(
+        context.capture.capture_root,
+        context.capture.display_name,
+        context.capture.transport,
+        context.capture.destination_identity,
+        context.capture.base_source_root,
+        context.capture.base_source_fingerprint,
+        (original,),
+        _capture_fingerprint(
+            context.capture.destination_identity,
+            context.capture.base_source_fingerprint,
+            (original,),
+        ),
+    )
+    context.capture = capture
+    context.prepared = PreparedInfobaseRuntimeInput(
+        capture,
+        context.prepared.workspace_root,
+        _PLATFORM_BUILD,
+        _baseline_fingerprint(capture),
+    )
+    clone_root = tmp_path / "selected-existing-clone"
+    clone_root.mkdir()
+    (clone_root / "Configuration.xml").write_text("extension-before\n", encoding="utf-8")
+    workspace = ScopedRuntimeWorkspace(
+        context.prepared.workspace_root,
+        clone_root,
+        base_state_root=tmp_path / "selected-existing-base-state",
+        extension_state_root=tmp_path / "selected-existing-extension-state",
+    )
+    workspace.create_task_baseline()
+    workspace.bind_target(MutationTarget.EXTENSION)
+    workspace.write_bytes(WorkspacePath("Configuration.xml"), b"extension-after\n")
+    return (
+        context,
+        workspace,
+        ExistingExtensionMutationTarget("CustomerPatch", original_fingerprint),
+    )
+
+
+def test_delivery_keeps_generic_extension_collision_fail_closed(tmp_path: Path) -> None:
+    context, workspace, _ = _selected_existing_delivery_context(tmp_path)
+    try:
+        with pytest.raises(InfobaseDeliveryError, match="collides with captured"):
+            delivery_service.build_delivery_candidate(
+                context.state,
+                context.plan,
+                _Gate(),
+                workspace,
+                context.prepared,
+                context.selected,
+                mutation_target=MutationTarget.EXTENSION,
+                extension_name="CustomerPatch",
+            )
+    finally:
+        workspace.cleanup()
+
+
+def test_selected_existing_delivery_requires_exact_captured_target_identity(
+    tmp_path: Path,
+) -> None:
+    context, workspace, target = _selected_existing_delivery_context(tmp_path)
+    try:
+        candidate = delivery_service.build_delivery_candidate(
+            context.state,
+            context.plan,
+            _Gate(),
+            workspace,
+            context.prepared,
+            context.selected,
+            mutation_target=MutationTarget.EXTENSION,
+            extension_name="CustomerPatch",
+            existing_extension_target=target,
+        )
+
+        assert candidate.extension_name == "CustomerPatch"
+        assert candidate.mutation_target == MutationTarget.EXTENSION.value
+        assert candidate.source_fingerprint == source_tree_fingerprint(workspace.extension_root)
+
+        with pytest.raises(InfobaseDeliveryError, match="fingerprint differs"):
+            delivery_service.build_delivery_candidate(
+                context.state,
+                context.plan,
+                _Gate(),
+                workspace,
+                context.prepared,
+                context.selected,
+                mutation_target=MutationTarget.EXTENSION,
+                extension_name="CustomerPatch",
+                existing_extension_target=ExistingExtensionMutationTarget(
+                    "CustomerPatch",
+                    "f" * 64,
+                ),
+            )
+        with pytest.raises(InfobaseDeliveryError, match="name differs"):
+            delivery_service.build_delivery_candidate(
+                context.state,
+                context.plan,
+                _Gate(),
+                workspace,
+                context.prepared,
+                context.selected,
+                mutation_target=MutationTarget.EXTENSION,
+                extension_name="OtherPatch",
+                existing_extension_target=target,
+            )
+    finally:
+        workspace.cleanup()
+
+
+@pytest.mark.asyncio
+async def test_selected_existing_extension_applies_only_after_explicit_delivery_approval(
+    tmp_path: Path,
+) -> None:
+    context, workspace, target = _selected_existing_delivery_context(tmp_path)
+    service = InfobaseDeliveryService(
+        state=context.state,
+        plan=context.plan,
+        gate=_Gate(),
+        workspace=workspace,
+        prepared=context.prepared,
+        selected=context.selected,
+        credentials=InfobaseCredentials("delivery-user", _SECRET),
+        mutation_target=MutationTarget.EXTENSION,
+        extension_name="CustomerPatch",
+        onec_executable=context.executable,
+        store=context.store,
+        evidence_root=context.evidence_root,
+        existing_extension_target=target,
+        runner=context.runner,
+        recapturer=context.recapturer,
+        post_verifier=context.post_verifier,
+        platform_build_resolver=_matching_build,
+    )
+    try:
+        candidate = service.prepare_candidate()
+        with pytest.raises(InfobaseDeliveryError):
+            await service.apply()
+        assert context.runner.requests == []
+
+        service.record_approval(
+            DeliveryApproval.for_candidate(
+                candidate,
+                approval_id="selected-existing-approval",
+                approved_at=T6,
+            )
+        )
+        context.recapturer.values = [
+            context.capture.capture_fingerprint,
+            candidate.expected_post_capture_fingerprint,
+        ]
+        report = await service.apply()
+
+        assert report.outcome is DeliveryOutcome.APPLIED
+        assert len(context.runner.requests) == 4
+        assert all("-Extension CustomerPatch" in command for command in context.runner.command_texts)
+        assert source_tree_fingerprint(context.capture.extensions[0].source_root) == (
+            target.expected_source_fingerprint
+        )
+    finally:
+        workspace.cleanup()
