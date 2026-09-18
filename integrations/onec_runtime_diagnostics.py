@@ -186,6 +186,8 @@ class PowerShellComRuntimeDiagnostics:
                 "event_names": list(filter_.event_names),
                 "application_names": list(filter_.application_names),
                 "session": filter_.session,
+                "metadata_names": list(filter_.metadata_names),
+                "data_references": list(filter_.data_references),
             },
             "limits": {
                 "max_records": request.limits.max_records,

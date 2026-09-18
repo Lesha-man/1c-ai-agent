@@ -136,6 +136,8 @@ async def test_event_log_semantics_are_data_not_native_dispatch(tmp_path: Path) 
                 datetime(2026, 9, 18, 10, 0, tzinfo=UTC),
                 datetime(2026, 9, 18, 11, 0, tzinfo=UTC),
                 event_names=("_$Session$_.Start",),
+                metadata_names=("Catalog.Products",),
+                data_references=("Products.Ref:abc",),
             ),
             EventLogLimits(max_records=5),
         ),
@@ -147,6 +149,8 @@ async def test_event_log_semantics_are_data_not_native_dispatch(tmp_path: Path) 
     assert result.value.records[0].event_name == "_$Session$_.Start"
     payload = runner.request_payloads[0]
     assert payload["kind"] == "event_log"
+    assert payload["filter"]["metadata_names"] == ["Catalog.Products"]
+    assert payload["filter"]["data_references"] == ["Products.Ref:abc"]
     assert "native_method" not in payload
     assert "command" not in payload
 
