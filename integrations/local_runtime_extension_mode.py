@@ -79,6 +79,7 @@ class _LocalRecovery(_base._LocalRecovery):
         self._extension = extension
 
     async def _recreate_test_environment(self, controls: OperationControls) -> None:
+        _assert_selected_existing_source(self._config)
         await self._bindings.mcp.close()
         await self._environment.recreate(controls)
         # Preserve the historical monkeypatch boundary used by recovery tests and integrators.
