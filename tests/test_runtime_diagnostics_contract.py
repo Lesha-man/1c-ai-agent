@@ -102,11 +102,12 @@ def test_query_request_bounds_parameters_rows_columns_and_cells() -> None:
         QueryParameter("Bad.Name", 1)
     with pytest.raises(ValueError):
         QueryParameter("Value", float("inf"))
-    QueryParameter("Value", (1 << 256) - 1)
+    QueryParameter("Value", (1 << 63) - 1)
+    QueryParameter("Value", -(1 << 63))
     with pytest.raises(ValueError, match="integer parameter"):
-        QueryParameter("Value", 1 << 256)
+        QueryParameter("Value", 1 << 63)
     with pytest.raises(ValueError, match="integer parameter"):
-        QueryParameter("Value", -(1 << 256))
+        QueryParameter("Value", -(1 << 63) - 1)
 
     digest = fingerprint_text("long value")
     cell = QueryCell(QueryValueKind.STRING, "long", truncated=True, full_sha256=digest)
