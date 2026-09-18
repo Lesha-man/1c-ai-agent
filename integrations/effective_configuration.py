@@ -32,6 +32,7 @@ _EXTENSION_KEYS = frozenset(
         "safe_mode",
     }
 )
+_EXISTING_EXTENSION_TARGET_KEYS = frozenset({"extension_name", "expected_source_fingerprint"})
 
 
 class EffectiveConfigurationError(ValueError):
@@ -90,6 +91,33 @@ class ExistingExtensionInput:
             "source_fingerprint": fingerprint,
             "active": self.active,
             "safe_mode": self.safe_mode,
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class ExistingExtensionMutationTarget:
+    """Trusted operator selection of one immutable effective extension as mutation target."""
+
+    extension_name: str
+    expected_source_fingerprint: str
+
+    def __post_init__(self) -> None:
+        name = self.extension_name.strip()
+        if _IDENTIFIER.fullmatch(name) is None:
+            raise EffectiveConfigurationError(
+                "existing extension mutation target name must be one safe 1C identifier"
+            )
+        object.__setattr__(self, "extension_name", name)
+        object.__setattr__(
+            self,
+            "expected_source_fingerprint",
+            _digest(self.expected_source_fingerprint),
+        )
+
+    def to_dict(self) -> dict[str, str]:
+        return {
+            "extension_name": self.extension_name,
+            "expected_source_fingerprint": self.expected_source_fingerprint,
         }
 
 
@@ -208,6 +236,59 @@ def parse_existing_extensions(
             )
         )
     return normalize_existing_extensions(tuple(items))
+
+
+def parse_existing_extension_mutation_target(
+    raw: object,
+) -> ExistingExtensionMutationTarget | None:
+    if raw is None:
+        return None
+    if not isinstance(raw, dict) or any(not isinstance(key, str) for key in raw):
+        raise EffectiveConfigurationError(
+            "existing_extension_mutation_target must be an object or null"
+        )
+    unknown = sorted(set(raw) - _EXISTING_EXTENSION_TARGET_KEYS)
+    missing = sorted(_EXISTING_EXTENSION_TARGET_KEYS - set(raw))
+    if unknown or missing:
+        raise EffectiveConfigurationError(
+            "existing_extension_mutation_target must contain exactly "
+            "extension_name and expected_source_fingerprint"
+        )
+    name = raw["extension_name"]
+    fingerprint = raw["expected_source_fingerprint"]
+    if not isinstance(name, str) or not isinstance(fingerprint, str):
+        raise EffectiveConfigurationError(
+            "existing_extension_mutation_target fields must be strings"
+        )
+    return ExistingExtensionMutationTarget(name, fingerprint)
+
+
+def resolve_existing_extension_mutation_target(
+    target: ExistingExtensionMutationTarget,
+    extensions: tuple[ExistingExtensionInput, ...],
+) -> ExistingExtensionInput:
+    if not isinstance(target, ExistingExtensionMutationTarget):
+        raise TypeError("target must be an ExistingExtensionMutationTarget")
+    normalized = normalize_existing_extensions(extensions)
+    matches = tuple(
+        item for item in normalized if item.name.casefold() == target.extension_name.casefold()
+    )
+    if len(matches) != 1:
+        raise EffectiveConfigurationError(
+            f"selected existing extension is not present in the effective manifest: "
+            f"{target.extension_name}"
+        )
+    selected = matches[0]
+    fingerprint = selected.source_fingerprint
+    if fingerprint is None or fingerprint != target.expected_source_fingerprint:
+        raise EffectiveConfigurationError(
+            f"selected existing extension fingerprint mismatch: {selected.name}"
+        )
+    if not selected.active or not selected.safe_mode:
+        raise EffectiveConfigurationError(
+            f"selected existing extension has unsupported attachment state: {selected.name}"
+        )
+    return selected
 
 
 def prepare_existing_extension_snapshot(

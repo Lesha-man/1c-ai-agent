@@ -33,6 +33,12 @@ from .cc_1c_skills.metadata import PinnedMetadataEditor
 from .change_mode import ChangeModeError, ChangeTargetStore, PolicyAwareInitialAuthor
 from .change_mode_tools import ChangeModeOneCTools
 from .disposable_onec import DisposableOneCEnvironment, DisposableOneCError
+from .effective_configuration import (
+    EffectiveConfigurationError,
+    ExistingExtensionInput,
+    ExistingExtensionMutationTarget,
+    source_tree_fingerprint,
+)
 from .extension_metadata_target import ExtensionMetadataTargetBinding
 from .extension_scoped_workspace import ExtensionScopedRuntimeWorkspace
 from .local_runtime_config import LocalRuntimeConfig, LocalTaskPaths
@@ -73,6 +79,7 @@ class _LocalRecovery(_base._LocalRecovery):
         self._extension = extension
 
     async def _recreate_test_environment(self, controls: OperationControls) -> None:
+        _assert_selected_existing_source(self._config)
         await self._bindings.mcp.close()
         await self._environment.recreate(controls)
         # Preserve the historical monkeypatch boundary used by recovery tests and integrators.
@@ -155,12 +162,14 @@ class LocalRuntimeSession(_base.LocalRuntimeSession):
     async def run(self, *, now: Callable[[], str]) -> RuntimeRunResult:
         if isinstance(self.workspace, ScopedRuntimeWorkspace):
             try:
+                _assert_selected_existing_source(self.config)
                 ChangeTargetStore(self.paths.task_dir).assert_resume(
                     state=self.store.load_state(),
                     mode=self.config.change_mode,
                     workspace=self.workspace,
+                    existing_extension_target=_existing_extension_target(self.config),
                 )
-            except ChangeModeError:
+            except (ChangeModeError, _base.LocalRuntimeError):
                 return _base._sanitized_runtime_failure(
                     self.store,
                     "change-mode resume preflight failed",
@@ -177,6 +186,9 @@ class LocalRuntimeSession(_base.LocalRuntimeSession):
                 ) from exc
             manifest = self.store.load_manifest()
             diff, diff_scopes = self.workspace.diff_with_scope_summary(manifest.baseline)
+            selected = _selected_existing_extension(self.config)
+            if selected is not None:
+                _assert_selected_existing_source(self.config)
             payload = build_final_report(
                 result.state,
                 diff,
@@ -228,6 +240,10 @@ class LocalRuntimeSession(_base.LocalRuntimeSession):
                     else [item.to_dict() for item in target.extension_metadata_bindings]
                 ),
                 "diff_scopes": diff_scopes,
+                "selected_existing_extension": _selected_existing_extension_report(
+                    self.config,
+                    self.workspace if isinstance(self.workspace, ScopedRuntimeWorkspace) else None,
+                ),
             }
         )
         report = FinalReport(payload)
@@ -261,8 +277,9 @@ def create_new_local_session(
             "new task paths already exist; refusing to overwrite runtime state"
         )
 
-    copy_extension_source(config.extension_source_root, extension_source)
+    copy_extension_source(_mutation_extension_source_root(config), extension_source)
     try:
+        _assert_initial_selected_clone(config, extension_source)
         workspace = ExtensionScopedRuntimeWorkspace(
             config.workspace_root,
             extension_source,
@@ -321,6 +338,7 @@ def resume_local_session(
         raise _base.LocalRuntimeError(
             "resume task path does not match configured task-root identity"
         )
+    _assert_selected_existing_source(config)
     manifest = store.load_manifest()
     workspace = ExtensionScopedRuntimeWorkspace.reopen(
         config.workspace_root,
@@ -336,6 +354,7 @@ def resume_local_session(
             state=state,
             mode=config.change_mode,
             workspace=workspace,
+            existing_extension_target=_existing_extension_target(config),
         )
     except ChangeModeError as exc:
         raise _base.LocalRuntimeError(
@@ -364,6 +383,10 @@ def _upgrade_session(
         session.paths,
         workspace,
         session.environment,
+    )
+    policy_extensions = _policy_preexisting_extensions(
+        session.config,
+        session.environment.settings.preexisting_extensions,
     )
     target_store = ChangeTargetStore(session.paths.task_dir)
     extension_workspace = (
@@ -396,7 +419,7 @@ def _upgrade_session(
             extension_metadata_binding=lambda target: _extension_metadata_binding(
                 target_store, target
             ),
-            preexisting_extensions=session.environment.settings.preexisting_extensions,
+            preexisting_extensions=policy_extensions,
         )
     else:
         # Preserve the historical monkeypatch/integrator constructor seam. Production
@@ -421,7 +444,8 @@ def _upgrade_session(
         session.store,
         mode=session.config.change_mode,
         allow_direct_fallback=session.config.allow_direct_fallback,
-        preexisting_extensions=session.environment.settings.preexisting_extensions,
+        preexisting_extensions=policy_extensions,
+        existing_extension_target=_existing_extension_target(session.config),
     )
     base_orchestrator = cast(RepairOrchestrator, runner._orchestrator)
     base_orchestrator._source_search_invalidator = recovery.invalidate_source_search
@@ -497,7 +521,7 @@ def _extension_adapter(
     workspace: ScopedRuntimeWorkspace,
     environment: DisposableOneCEnvironment,
 ) -> OneCExtensionAdapter | None:
-    if config.extension_source_root is None:
+    if _mutation_extension_source_root(config) is None:
         return None
     executable, reason = resolve_onec_executable(config.onec_executable)
     if executable is None:
@@ -506,12 +530,143 @@ def _extension_adapter(
         OneCExtensionSettings(
             infobase_path=environment.infobase_path,
             source_root=workspace.extension_root,
-            extension_name=config.extension_name,
+            extension_name=_mutation_extension_name(config),
             evidence_root=paths.evidence_root / "extension-cli",
             executable=executable,
             disposable_test_infobase=True,
         )
     )
+
+
+def _policy_preexisting_extensions(
+    config: LocalRuntimeConfig,
+    extensions: tuple[ExistingExtensionInput, ...],
+) -> tuple[ExistingExtensionInput, ...]:
+    selected = _selected_existing_extension(config)
+    if selected is None:
+        return extensions
+    matches = tuple(item for item in extensions if item.name.casefold() == selected.name.casefold())
+    if len(matches) != 1:
+        raise _base.LocalRuntimeError(
+            "selected existing extension immutable snapshot is absent or ambiguous"
+        )
+    if matches[0].manifest_payload() != selected.manifest_payload():
+        raise _base.LocalRuntimeError(
+            "selected existing extension immutable snapshot identity disagrees with trusted input"
+        )
+    return tuple(item for item in extensions if item.name.casefold() != selected.name.casefold())
+
+
+def _selected_existing_extension(config: LocalRuntimeConfig) -> ExistingExtensionInput | None:
+    selected = getattr(config, "selected_existing_extension", None)
+    if selected is None:
+        return None
+    if not isinstance(selected, ExistingExtensionInput):
+        raise _base.LocalRuntimeError("selected existing extension identity is invalid")
+    return selected
+
+
+def _existing_extension_target(
+    config: LocalRuntimeConfig,
+) -> ExistingExtensionMutationTarget | None:
+    selected = _selected_existing_extension(config)
+    if selected is None:
+        return None
+    fingerprint = selected.source_fingerprint
+    if fingerprint is None:
+        raise _base.LocalRuntimeError(
+            "selected existing extension has no authoritative source fingerprint"
+        )
+    return ExistingExtensionMutationTarget(selected.name, fingerprint)
+
+
+def _mutation_extension_source_root(config: LocalRuntimeConfig) -> Path | None:
+    selected = _selected_existing_extension(config)
+    if selected is not None:
+        return selected.source_root
+    return getattr(config, "extension_source_root", None)
+
+
+def _mutation_extension_name(config: LocalRuntimeConfig) -> str:
+    selected = _selected_existing_extension(config)
+    if selected is not None:
+        return selected.name
+    value = getattr(config, "extension_name", "OneCAIAgent")
+    if not isinstance(value, str) or not value.strip():
+        raise _base.LocalRuntimeError("extension name is unavailable")
+    return value.strip()
+
+
+def _assert_selected_existing_source(config: LocalRuntimeConfig) -> ExistingExtensionInput | None:
+    selected = _selected_existing_extension(config)
+    if selected is None:
+        return None
+    expected = selected.source_fingerprint
+    if expected is None:
+        raise _base.LocalRuntimeError(
+            "selected existing extension has no authoritative source fingerprint"
+        )
+    try:
+        actual = source_tree_fingerprint(selected.source_root)
+    except EffectiveConfigurationError as exc:
+        raise _base.LocalRuntimeError(
+            "selected existing extension source is unavailable or unsafe"
+        ) from exc
+    if actual != expected:
+        raise _base.LocalRuntimeError(
+            "selected existing extension source changed after trusted target selection"
+        )
+    return selected
+
+
+def _assert_initial_selected_clone(config: LocalRuntimeConfig, clone_root: Path) -> None:
+    selected = _assert_selected_existing_source(config)
+    if selected is None:
+        return
+    expected = selected.source_fingerprint
+    assert expected is not None
+    try:
+        actual = source_tree_fingerprint(clone_root)
+    except EffectiveConfigurationError as exc:
+        raise _base.LocalRuntimeError(
+            "selected existing extension task-owned clone is unavailable or unsafe"
+        ) from exc
+    if actual != expected:
+        raise _base.LocalRuntimeError(
+            "selected existing extension task-owned clone differs from its immutable baseline"
+        )
+
+
+def _selected_existing_extension_report(
+    config: LocalRuntimeConfig,
+    workspace: ScopedRuntimeWorkspace | None,
+) -> dict[str, object] | None:
+    selected = _selected_existing_extension(config)
+    if selected is None:
+        return None
+    baseline = selected.source_fingerprint
+    if baseline is None:
+        raise _base.LocalRuntimeError(
+            "selected existing extension source fingerprint is unavailable"
+        )
+    candidate: str | None = None
+    if workspace is not None:
+        try:
+            candidate = source_tree_fingerprint(workspace.extension_root)
+        except EffectiveConfigurationError as exc:
+            raise _base.LocalRuntimeError(
+                "selected existing extension candidate fingerprint is unavailable"
+            ) from exc
+    return {
+        "extension_name": selected.name,
+        "source_origin": selected.source_origin,
+        "source_revision": selected.source_revision,
+        "source_fingerprint": baseline,
+        "clone_baseline_fingerprint": baseline,
+        "candidate_fingerprint": candidate,
+        "effective_manifest_fingerprint": config.effective_configuration_manifest.fingerprint,
+        "effective_configuration": config.effective_configuration_manifest.to_dict(),
+    }
 
 
 def _extension_task_paths(paths: LocalTaskPaths) -> tuple[Path, Path]:

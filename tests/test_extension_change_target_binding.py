@@ -13,10 +13,14 @@ from integrations.change_mode import (
     PolicyAwareInitialAuthor,
     change_target_fingerprint,
 )
-from integrations.effective_configuration import ExistingExtensionInput
+from integrations.effective_configuration import (
+    ExistingExtensionInput,
+    ExistingExtensionMutationTarget,
+)
 from integrations.extension_module_policy import ExtensionModuleBinding, ExtensionModuleClass
 from tests.executor_test_support import _state_and_plan
 from tests.test_change_mode import _Author, _CheckpointStore, _safe_plan, _workspace
+from tests.test_metadata_executor import _state_and_plan as _metadata_state_and_plan
 from tools.onec import SourcePath
 
 _SHA_A = "a" * 64
@@ -246,3 +250,157 @@ async def test_recognized_unsupported_module_can_use_explicit_direct_fallback(
     assert record.mutation_target is MutationTarget.BASE_CONFIGURATION
     assert record.schema_version == 1
     assert len(checkpoints.snapshots) == 1
+
+
+def test_selected_existing_extension_identity_is_durable_across_replan(tmp_path: Path) -> None:
+    _, plan = _state_and_plan()
+    task_dir = tmp_path / "task-existing-target"
+    task_dir.mkdir()
+    store = ChangeTargetStore(task_dir)
+    selected_target = ExistingExtensionMutationTarget("CustomerPatch", "e" * 64)
+    selected = store.record_decision(
+        task_id=plan.task_id,
+        mode=ChangeMode.EXTENSION_ONLY,
+        target=MutationTarget.EXTENSION,
+        plan=plan,
+        reason="trusted existing extension",
+        extension_bindings=(_binding(),),
+        existing_extension_target=selected_target,
+    )
+    replanned = replace(plan, plan_id="plan-existing-2", revision=2)
+
+    updated = store.record_decision(
+        task_id=plan.task_id,
+        mode=ChangeMode.EXTENSION_ONLY,
+        target=MutationTarget.EXTENSION,
+        plan=replanned,
+        reason="same trusted existing extension",
+        extension_bindings=(_binding(extension_sha="f" * 64),),
+        existing_extension_target=selected_target,
+    )
+
+    assert selected.schema_version == 4
+    assert updated.existing_extension_target == selected_target
+    assert updated.extension_bindings == selected.extension_bindings
+    assert change_target_fingerprint(updated) == change_target_fingerprint(selected)
+    with pytest.raises(ChangeModeError, match="different existing extension target"):
+        store.record_decision(
+            task_id=plan.task_id,
+            mode=ChangeMode.EXTENSION_ONLY,
+            target=MutationTarget.EXTENSION,
+            plan=replanned,
+            reason="attempted target switch",
+            extension_bindings=(_binding(),),
+            existing_extension_target=ExistingExtensionMutationTarget(
+                "OtherPatch",
+                "f" * 64,
+            ),
+        )
+
+
+def test_resume_rejects_trusted_existing_extension_target_change(tmp_path: Path) -> None:
+    state, plan = _state_and_plan()
+    workspace = _workspace(tmp_path / "workspace-existing-target")
+    workspace.create_task_baseline()
+    task_dir = tmp_path / "task-existing-resume"
+    task_dir.mkdir()
+    store = ChangeTargetStore(task_dir)
+    selected_target = ExistingExtensionMutationTarget("CustomerPatch", "e" * 64)
+    record = store.record_decision(
+        task_id=plan.task_id,
+        mode=ChangeMode.EXTENSION_ONLY,
+        target=MutationTarget.EXTENSION,
+        plan=plan,
+        reason="trusted existing extension",
+        extension_bindings=(_binding(),),
+        existing_extension_target=selected_target,
+    )
+    workspace.bind_policy(change_target_fingerprint(record), MutationTarget.EXTENSION)
+
+    assert (
+        store.assert_resume(
+            state=state,
+            mode=ChangeMode.EXTENSION_ONLY,
+            workspace=workspace,
+            existing_extension_target=selected_target,
+        )
+        == record
+    )
+    with pytest.raises(ChangeModeError, match="trusted existing extension target changed"):
+        store.assert_resume(
+            state=state,
+            mode=ChangeMode.EXTENSION_ONLY,
+            workspace=workspace,
+            existing_extension_target=ExistingExtensionMutationTarget(
+                "OtherPatch",
+                "f" * 64,
+            ),
+        )
+
+
+@pytest.mark.asyncio
+async def test_policy_author_persists_trusted_existing_extension_before_authoring(
+    tmp_path: Path,
+) -> None:
+    state, plan = _state_and_plan()
+    plan = _safe_plan(plan)
+    workspace = _workspace(tmp_path / "workspace-author-existing")
+    workspace.create_task_baseline()
+    task_dir = tmp_path / "task-author-existing"
+    task_dir.mkdir()
+    store = ChangeTargetStore(task_dir)
+    checkpoints = _CheckpointStore()
+    selected_target = ExistingExtensionMutationTarget("CustomerPatch", "e" * 64)
+    author = PolicyAwareInitialAuthor(
+        _Author(),
+        workspace,
+        store,
+        checkpoints,
+        mode=ChangeMode.EXTENSION_ONLY,
+        allow_direct_fallback=False,
+        existing_extension_target=selected_target,
+    )
+
+    result = await author.author(state, plan)
+    record = store.load()
+
+    assert result.decision.value == "succeeded"
+    assert record is not None
+    assert record.existing_extension_target == selected_target
+    assert record.schema_version == 4
+    assert workspace.policy_fingerprint == change_target_fingerprint(record)
+    assert len(checkpoints.snapshots) == 1
+
+
+@pytest.mark.asyncio
+async def test_selected_existing_extension_blocks_structural_metadata_until_explicitly_wired(
+    tmp_path: Path,
+) -> None:
+    state, plan = _metadata_state_and_plan()
+    workspace = _workspace(tmp_path / "workspace-existing-metadata")
+    workspace.create_task_baseline()
+    task_dir = tmp_path / "task-existing-metadata"
+    task_dir.mkdir()
+    checkpoints = _CheckpointStore()
+    selected_target = ExistingExtensionMutationTarget("CustomerPatch", "e" * 64)
+    store = ChangeTargetStore(task_dir)
+    author = PolicyAwareInitialAuthor(
+        _Author(),
+        workspace,
+        store,
+        checkpoints,
+        mode=ChangeMode.EXTENSION_ONLY,
+        allow_direct_fallback=False,
+        existing_extension_target=selected_target,
+    )
+
+    result = await author.author(state, plan)
+    record = store.load()
+
+    assert result.decision.value == "blocked"
+    assert "#94 code-only BSL" in result.reason
+    assert record is not None
+    assert record.schema_version == 4
+    assert record.mutation_target is None
+    assert record.existing_extension_target == selected_target
+    assert checkpoints.snapshots == []

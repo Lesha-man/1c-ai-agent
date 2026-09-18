@@ -178,6 +178,57 @@ def test_capture_preserves_effective_extensions_as_separate_runtime_inputs(tmp_p
     assert config.effective_configuration_manifest.fingerprint
 
 
+def test_capture_can_bind_trusted_existing_extension_name_to_captured_fingerprint(
+    tmp_path: Path,
+) -> None:
+    template = _template(tmp_path)
+    capture = _capture(tmp_path, with_extension=True)
+    selected = capture.extensions[0]
+    fingerprint = selected.source_fingerprint
+    assert fingerprint is not None
+
+    config = local_runtime_config_from_capture(
+        template,
+        capture,
+        selected_existing_extension_name="existing",
+    )
+
+    assert config.schema_version == 5
+    assert config.change_mode is ChangeMode.EXTENSION_ONLY
+    assert not config.allow_direct_fallback
+    assert config.selected_existing_extension == selected
+    assert config.existing_extension_mutation_target is not None
+    assert config.existing_extension_mutation_target.extension_name == "Existing"
+    assert config.existing_extension_mutation_target.expected_source_fingerprint == fingerprint
+
+
+def test_capture_existing_extension_selection_fails_closed_on_unknown_or_drifted_target(
+    tmp_path: Path,
+) -> None:
+    template = _template(tmp_path)
+    capture = _capture(tmp_path, with_extension=True)
+
+    with pytest.raises(InfobaseRuntimeInputError, match="absent or ambiguous"):
+        local_runtime_config_from_capture(
+            template,
+            capture,
+            selected_existing_extension_name="Missing",
+        )
+    with pytest.raises(InfobaseRuntimeInputError, match="differs from the captured baseline"):
+        local_runtime_config_from_capture(
+            template,
+            capture,
+            selected_existing_extension_name="Existing",
+            expected_source_fingerprint="a" * 64,
+        )
+    with pytest.raises(InfobaseRuntimeInputError, match="requires an explicit selected"):
+        local_runtime_config_from_capture(
+            template,
+            capture,
+            expected_source_fingerprint="a" * 64,
+        )
+
+
 def test_runtime_identity_contains_only_sanitized_capture_identity(tmp_path: Path) -> None:
     template = _template(tmp_path)
     capture = _capture(tmp_path)
@@ -286,6 +337,22 @@ async def test_runtime_config_uses_composite_baseline_identity_and_blocks_wrong_
     assert config.source_revision == prepared.baseline_fingerprint
     assert config.runtime_identity.source_revision == prepared.baseline_fingerprint
     assert [item.name for item in config.preexisting_extensions] == ["Existing"]
+
+    selected = await local_runtime_config_from_runtime_input(
+        template,
+        prepared,
+        controls,
+        selected_existing_extension_name="Existing",
+        platform_build_resolver=_matching_build,
+    )
+    assert selected.change_mode is ChangeMode.EXTENSION_ONLY
+    assert selected.selected_existing_extension == capture.extensions[0]
+    assert selected.existing_extension_mutation_target is not None
+    assert (
+        selected.existing_extension_mutation_target.expected_source_fingerprint
+        == capture.extensions[0].source_fingerprint
+    )
+
     with pytest.raises(InfobaseRuntimeInputError, match="differs"):
         await local_runtime_config_from_runtime_input(
             template,

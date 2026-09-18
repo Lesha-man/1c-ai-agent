@@ -25,7 +25,10 @@ Config schema versioning preserves existing durable behavior:
 - schema `2` is the current contract. A newly created schema-2 config defaults to
   `extension-first` when `change_mode` is omitted;
 - explicitly introducing extension policy through runtime overrides upgrades a legacy config to
-  schema `2` rather than silently reinterpreting schema `1`.
+  schema `2` rather than silently reinterpreting schema `1`;
+- schema `4` adds the immutable effective-configuration manifest with pre-existing extensions;
+- schema `5` adds a trusted `existing_extension_mutation_target` bound by extension name and
+  exact source fingerprint. That selection is runtime/operator input, never model output.
 
 The repository-certified extension-safe subset remains deliberately bounded. Code-only/source-
 edit plans may target the legacy managed application module, a managed-client common module, or a
@@ -61,6 +64,46 @@ template itself. Resume reopens that task-owned copy and therefore does not requ
 template to remain present. If no template is configured, an extension-first task is not silently
 converted to a direct edit.
 
+### Selecting one existing extension
+
+Schema 5 can select one extension already present in the immutable effective manifest:
+
+```json
+{
+  "schema_version": 5,
+  "change_mode": "extension-only",
+  "allow_direct_fallback": false,
+  "existing_extension_mutation_target": {
+    "extension_name": "OurCustomizations",
+    "expected_source_fingerprint": "<sha256>"
+  }
+}
+```
+
+The selected name is resolved only against the trusted pre-existing-extension manifest. Unknown
+names, fingerprint mismatch, direct/base fallback, or a simultaneous separate
+`extension_source_root` fail before mutation. For selected-infobase product intake the caller may
+supply the trusted extension name after capture; the runtime binds it to the fingerprint captured
+from that exact effective manifest and forces `extension-only`.
+
+Selection grants permission only to a **task-owned clone**. The authoritative selected-extension
+source remains immutable. The clone must initially have the same tree fingerprint, then all
+authoring/repair uses the existing isolated extension workspace and the original extension name for
+Designer `-Extension` operations. The immutable selected layer stays in the fresh TEST baseline;
+the current clone is then loaded over that same extension identity. Other pre-existing extensions
+remain read-only conflict evidence and are never filtered unless their immutable snapshot identity
+exactly matches the trusted selected layer.
+
+The first selected-existing implementation intentionally permits only repository-certified #94
+code-only BSL mutations. Structural metadata/form plans remain blocked for this target until they
+are explicitly wired and covered as selected-existing capabilities, even if a separate generic
+task-extension capability exists.
+
+Apply-back remains #98's explicit verified-candidate/approval action. Its normal same-name collision
+guard remains fail-closed for generic task extensions; replacement of a captured existing extension
+is permitted only when delivery receives the same trusted selected-extension name and original
+source fingerprint and both match the captured destination layer.
+
 ## Durable target, resume and rollback
 
 After the validated plan exists, repository policy records `change-target.json` beside durable task
@@ -78,7 +121,10 @@ identity** (schema/task/mode/effective target and schema-2 binding identities), 
 permits provenance and authored extension bytes to advance without switching mutation scope or
 adoption mapping. Normal resume requires sidecar provenance to match the latest persisted plan and
 the checkpoint fingerprint to match the immutable target. Existing schema-1 managed-application
-tasks remain resumable and cannot silently widen to another module class.
+tasks remain resumable and cannot silently widen to another module class. Selected-existing tasks
+use change-target schema 4, which adds the trusted extension name/fingerprint to the immutable
+policy fingerprint. Replan, repair and resume must present that same identity; switching extension
+or changing the authoritative selected source fails closed.
 
 There is one deliberately narrow crash-recovery window: if `change-target.json` was durably written
 but the matching policy checkpoint was not yet saved, resume may continue only while task state is
@@ -94,12 +140,17 @@ Base and extension sources have independent snapshot stores. Task/attempt snapsh
 stores into one durable checkpoint, and rollback restores **both** scopes. Unknown 1C mutation
 state still follows the existing rule: recreate the disposable TEST before retry. If the effective
 target is the extension, reconciliation also reloads the task-owned extension into the fresh TEST,
-runs extension `CheckConfig`, then extension `UpdateDBCfg` before verification can continue. Source
-rollback never substitutes for infobase reconciliation.
+runs extension `CheckConfig`, then extension `UpdateDBCfg` before verification can continue. For
+a selected existing target, recovery first revalidates the authoritative selected source
+fingerprint; drift blocks recovery before TEST recreation. Source rollback never substitutes for
+infobase reconciliation.
 
 The public final report records `change_mode`, `mutation_target`, `change_policy_reason`,
 `change_policy_provenance` (schema version plus the current accepted plan id/revision), typed
-`extension_bindings`, and `diff_scopes`. Binding hashes describe the source/adoption evidence at
+`extension_bindings`, and `diff_scopes`. For a selected existing extension it additionally
+records the original extension identity/fingerprint, clone baseline, verified candidate fingerprint
+and the sanitized complete effective-configuration manifest (including immutable extension
+fingerprints, never source paths). Binding hashes describe the source/adoption evidence at
 target selection; the final diff remains authoritative for authored bytes. Base paths retain
 historical relative names for compatibility; extension changes are namespaced as `extension/...`
 in the public diff. Scope totals/provenance are computed structurally from the independent
