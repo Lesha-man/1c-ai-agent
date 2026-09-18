@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 import shutil
+import stat
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -52,6 +53,9 @@ from .onec_cli.process import (
 
 _RESULT_LIMIT_BYTES = 4 * 1024 * 1024
 _SCRIPT = Path(__file__).with_name("onec_runtime_diagnostics.ps1")
+_DISPOSABLE_TEST_MARKER = ".onec-ai-disposable-test"
+_DISPOSABLE_TEST_MARKER_VALUE = "onec-ai-disposable-test-v1"
+_WINDOWS_REPARSE_POINT = 0x400
 
 
 @dataclass(frozen=True, slots=True)
@@ -69,8 +73,11 @@ class OneCRuntimeDiagnosticsSettings:
             raise ValueError("runtime diagnostics platform_revision must be non-empty")
         if not isinstance(self.disposable_test_infobase, bool):
             raise TypeError("disposable_test_infobase must be boolean")
-        if evidence == infobase or infobase in evidence.parents:
-            raise ValueError("runtime diagnostics evidence must be outside the TEST infobase")
+        run_root = infobase.parent
+        if run_root == Path(run_root.anchor):
+            raise ValueError("runtime diagnostics disposable run root cannot be a filesystem root")
+        if evidence == run_root or run_root in evidence.parents:
+            raise ValueError("runtime diagnostics evidence must be outside the disposable run root")
         powershell = (
             Path(os.path.abspath(self.powershell_executable))
             if self.powershell_executable is not None
@@ -234,15 +241,37 @@ class PowerShellComRuntimeDiagnostics:
                     MutationState.NOT_MUTATED,
                 ),
             )
+        attestation_problem = _disposable_test_attestation_problem(self._settings)
+        if attestation_problem is not None:
+            return _failure(
+                operation,
+                0.0,
+                FailureKind.SOURCE_VALIDATION,
+                attestation_problem,
+                Retryability.NEVER,
+            )
         assert self._powershell is not None
         run_dir = self._settings.evidence_root / f"{operation.value}-{uuid4().hex}"
-        run_dir.mkdir(parents=True, exist_ok=False)
         request_path = run_dir / "request.json"
         result_path = run_dir / "result.json"
-        request_path.write_text(
-            json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")),
-            encoding="utf-8",
-        )
+        try:
+            run_dir.mkdir(parents=True, exist_ok=False)
+            request_path.write_text(
+                json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")),
+                encoding="utf-8",
+            )
+        except OSError:
+            try:
+                run_dir.rmdir()
+            except OSError:
+                pass
+            return _failure(
+                operation,
+                0.0,
+                FailureKind.TOOL_STARTUP,
+                "runtime diagnostics evidence path could not be prepared",
+                Retryability.SAFE,
+            )
         request = ProcessRequest(
             executable=self._powershell,
             arguments=(
@@ -540,6 +569,62 @@ class PowerShellComRuntimeDiagnostics:
                 MutationState.NOT_MUTATED,
             ),
         )
+
+
+def _disposable_test_attestation_problem(
+    settings: OneCRuntimeDiagnosticsSettings,
+) -> str | None:
+    run_root = settings.infobase_path.parent
+    database = settings.infobase_path / "1Cv8.1CD"
+    marker = run_root / _DISPOSABLE_TEST_MARKER
+    for label, path, expected_directory in (
+        ("disposable run root", run_root, True),
+        ("disposable TEST infobase", settings.infobase_path, True),
+        ("disposable TEST database", database, False),
+        ("disposable run marker", marker, False),
+    ):
+        if _path_has_link_or_reparse_component(path):
+            return f"runtime diagnostics {label} contains a link or reparse point"
+        try:
+            info = path.lstat()
+        except OSError:
+            return f"runtime diagnostics {label} is unavailable"
+        if expected_directory:
+            valid = stat.S_ISDIR(info.st_mode)
+        else:
+            valid = stat.S_ISREG(info.st_mode)
+        if not valid:
+            kind = "directory" if expected_directory else "file"
+            return f"runtime diagnostics {label} is not a real {kind}"
+    if _path_has_link_or_reparse_component(settings.evidence_root):
+        return "runtime diagnostics evidence path contains a link or reparse point"
+    try:
+        marker_value = marker.read_text(encoding="utf-8").strip()
+    except (OSError, UnicodeError):
+        return "runtime diagnostics disposable run marker cannot be read"
+    if marker_value != _DISPOSABLE_TEST_MARKER_VALUE:
+        return "runtime diagnostics infobase is not marked as a task-owned disposable TEST"
+    return None
+
+
+def _path_has_link_or_reparse_component(path: Path) -> bool:
+    absolute = Path(os.path.abspath(path))
+    current = Path(absolute.anchor)
+    parts = absolute.parts[1:] if absolute.anchor else absolute.parts
+    for part in parts:
+        current = current / part
+        try:
+            info = current.lstat()
+        except FileNotFoundError:
+            return False
+        except OSError:
+            return True
+        if (
+            stat.S_ISLNK(info.st_mode)
+            or getattr(info, "st_file_attributes", 0) & _WINDOWS_REPARSE_POINT
+        ):
+            return True
+    return False
 
 
 def _unavailable_manifest(reason: str) -> CapabilityManifest:

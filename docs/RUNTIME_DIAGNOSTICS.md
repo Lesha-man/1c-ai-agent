@@ -14,9 +14,11 @@ data is passed through an owned JSON file; no model value is interpolated into P
 `-Command`, BSL, COM method names or provider dispatch.
 
 The first backend uses the official `V83.COMConnector` against the task-owned disposable file
-infobase only. The backend identity and platform revision are carried in every successful
-structured result and the normalized `OperationResult` records duration, failure/truncation and
-an authoritative bounded JSON `NATIVE_RESULT` artifact.
+infobase only. Immediately before every bridge launch it re-attests the repository disposable-run
+marker plus real non-link/reparse run-root, infobase and `1Cv8.1CD` paths; the caller's disposable
+flag alone never authorizes a connection. The backend identity and platform revision are carried in
+every successful structured result and the normalized `OperationResult` records duration,
+failure/truncation and an authoritative bounded JSON `NATIVE_RESULT` artifact.
 
 Query validation rejects batches/comments, temporary-table semantics, locking and known
 mutating/native-execution tokens before the bridge starts. Timeout/cancellation operate through

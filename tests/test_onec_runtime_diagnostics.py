@@ -48,8 +48,13 @@ class _Runner(ProcessRunner):
 
 
 def _settings(tmp_path: Path) -> OneCRuntimeDiagnosticsSettings:
-    infobase = tmp_path / "owned-test"
+    run_root = tmp_path / "owned-run"
+    infobase = run_root / "infobase"
     infobase.mkdir(parents=True, exist_ok=True)
+    (run_root / ".onec-ai-disposable-test").write_text(
+        "onec-ai-disposable-test-v1\n",
+        encoding="utf-8",
+    )
     (infobase / "1Cv8.1CD").write_bytes(b"fixture")
     powershell = tmp_path / "powershell.exe"
     powershell.write_bytes(b"fake")
@@ -60,6 +65,24 @@ def _settings(tmp_path: Path) -> OneCRuntimeDiagnosticsSettings:
         True,
         powershell,
     )
+
+
+@pytest.mark.asyncio
+async def test_runtime_diagnostics_rejects_unattested_infobase_before_bridge(
+    tmp_path: Path,
+) -> None:
+    settings = _settings(tmp_path)
+    (settings.infobase_path.parent / ".onec-ai-disposable-test").unlink()
+    runner = _Runner({"ok": True, "kind": "query", "columns": ["Probe"], "rows": []})
+    adapter = PowerShellComRuntimeDiagnostics(settings, runner=runner)
+
+    result = await adapter.read_only_query(ReadOnlyQueryRequest("SELECT 1 AS Probe"))
+
+    assert result.status is OperationStatus.FAILED
+    assert result.failure is not None
+    assert result.failure.kind is FailureKind.SOURCE_VALIDATION
+    assert "task-owned disposable TEST" in result.failure.message or "marker" in result.failure.message
+    assert runner.requests == []
 
 
 @pytest.mark.asyncio

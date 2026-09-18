@@ -29,7 +29,13 @@ async def test_runtime_diagnostics_query_rejection_and_event_log_on_disposable_t
     onec_testconfiguration_baseline: OneCTestBaseline,
 ) -> None:
     baseline = onec_testconfiguration_baseline
-    infobase = baseline.clone_to(tmp_path / "runtime-diagnostics-test")
+    run_root = tmp_path / "runtime-diagnostics-run"
+    run_root.mkdir()
+    (run_root / ".onec-ai-disposable-test").write_text(
+        "onec-ai-disposable-test-v1\n",
+        encoding="utf-8",
+    )
+    infobase = baseline.clone_to(run_root / "infobase")
     evidence = tmp_path / "runtime-diagnostics-evidence"
     adapter = PowerShellComRuntimeDiagnostics(
         OneCRuntimeDiagnosticsSettings(
@@ -85,6 +91,6 @@ async def test_runtime_diagnostics_query_rejection_and_event_log_on_disposable_t
         assert event_log.value.backend.backend_id == "official-com-diagnostics"
         assert any(item.kind is EvidenceKind.NATIVE_RESULT for item in event_log.evidence)
     finally:
-        shutil.rmtree(infobase, ignore_errors=False)
+        shutil.rmtree(run_root, ignore_errors=False)
 
-    assert not infobase.exists()
+    assert not run_root.exists()
