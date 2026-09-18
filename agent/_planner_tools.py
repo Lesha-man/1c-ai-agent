@@ -116,7 +116,9 @@ async def execute_follow_up(
             controls,
         )
         payload = _query_diagnostic_payload(query_result)
-        provenance = "read_only_query"
+        payload["semantic_request"] = args
+        request_sha256 = _semantic_request_sha256(args)
+        provenance = f"read_only_query:request-sha256={request_sha256}"
         if query_result.succeeded and query_result.value is not None:
             semantically_truncated = query_result.value.truncated
             provenance += (
@@ -129,7 +131,9 @@ async def execute_follow_up(
             controls,
         )
         payload = _event_log_payload(event_result)
-        provenance = "read_event_log"
+        payload["semantic_request"] = args
+        request_sha256 = _semantic_request_sha256(args)
+        provenance = f"read_event_log:request-sha256={request_sha256}"
         if event_result.succeeded and event_result.value is not None:
             semantically_truncated = event_result.value.truncated
             provenance += (
@@ -330,6 +334,16 @@ def _member_payload(item: MetadataMember) -> dict[str, object]:
         "kind": item.kind.value,
         "type": item.type_summary,
     }
+
+
+def _semantic_request_sha256(arguments: dict[str, object]) -> str:
+    canonical = json.dumps(
+        arguments,
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+    )
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
 def _attach_failure(payload: dict[str, object], result: OperationResult[Any]) -> None:
