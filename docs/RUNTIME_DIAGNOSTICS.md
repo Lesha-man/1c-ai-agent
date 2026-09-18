@@ -23,8 +23,11 @@ mutating/native-execution tokens before the bridge starts. Timeout/cancellation 
 the repository owned-process runner and terminate only the owned bridge process tree.
 
 Event-log export applies the requested time window through the official global-context
-`UnloadEventLog` / `ВыгрузитьЖурналРегистрации` API, uses a bounded native export size, then
-normalizes and post-filters supported semantic fields. Unknown provider payloads are not exposed.
+`UnloadEventLog` / `ВыгрузитьЖурналРегистрации` API. The platform's fifth argument is treated
+as a bounded raw-record count (never as bytes): the bridge scans at most 4,096 native records and
+sets `native_record_limit` conservatively when that bound is reached. It then normalizes and
+post-filters supported semantic fields; returned records are independently capped at 1,000 and by
+the request-specific text budgets. Unknown provider payloads are not exposed.
 
 This capability is not production/customer-infobase automation and does not expose arbitrary
 BSL, query-console/native function dispatch, RDT1C runtime APIs, technological-log collection or

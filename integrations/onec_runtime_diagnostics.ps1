@@ -277,16 +277,15 @@ try {
             $filter = $null
             try {
                 $filter = Make-Filter $connection $request.filter $english
-                $exportBound = [Math]::Min(
-                    8388608,
+                $nativeRecordLimit = [Math]::Min(
+                    4096,
                     [Math]::Max(
-                        65536,
-                        ([int]$request.limits.max_total_text_chars * 16) +
-                        ([int]$request.limits.max_records * 2048)
+                        128,
+                        ([int]$request.limits.max_records * 8) + 1
                     )
                 )
                 [void](Invoke-ComMethod $connection @("UnloadEventLog", "ВыгрузитьЖурналРегистрации") @(
-                    $table, $filter, $null, $null, $exportBound
+                    $table, $filter, $null, $null, $nativeRecordLimit
                 ))
                 $nativeSucceeded = $true
                 break
@@ -326,6 +325,9 @@ try {
         $reasons = New-Object 'Collections.Generic.List[string]'
         $remainingText = [int]$request.limits.max_total_text_chars
         $count = Get-Count $table
+        if ($count -ge $nativeRecordLimit) {
+            Add-Reason $reasons "native_record_limit"
+        }
         for ($rowIndex = 0; $rowIndex -lt $count; $rowIndex++) {
             $row = $null
             try {

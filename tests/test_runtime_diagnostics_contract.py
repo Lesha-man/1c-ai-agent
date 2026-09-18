@@ -194,3 +194,9 @@ def test_query_parameters_must_exactly_match_query_references() -> None:
             "SELECT 1 AS Value",
             (QueryParameter("Unused", 1),),
         )
+
+
+def test_event_log_hard_record_bound_matches_native_bounded_design() -> None:
+    EventLogLimits(max_records=1_000)
+    with pytest.raises(ValueError):
+        EventLogLimits(max_records=1_001)
