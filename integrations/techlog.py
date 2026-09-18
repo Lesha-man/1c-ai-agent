@@ -56,6 +56,7 @@ _CORRELATION_KEYS = frozenset(
         "callid",
         "requestid",
         "contextid",
+        "p:processname",
     }
 )
 _MESSAGE_KEYS = frozenset(
@@ -71,7 +72,7 @@ _MESSAGE_KEYS = frozenset(
     }
 )
 _SQL_KEYS = frozenset({"sql", "sdbl", "query", "sqltext", "dbquery"})
-_PROCESS_KEYS = ("process", "p:processname")
+_PROCESS_KEYS = ("process",)
 _THREAD_KEYS = ("osthread", "thread", "t:threadid")
 _KNOWN_KEYS = _CORRELATION_KEYS | _MESSAGE_KEYS | _SQL_KEYS | frozenset(
     {

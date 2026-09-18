@@ -431,3 +431,27 @@ async def test_open_time_symlink_substitution_is_rejected(
     assert result.failure is not None
     assert result.failure.kind is TechLogFailureKind.SOURCE_VALIDATION
     assert "outside secret" not in repr(result)
+
+
+@pytest.mark.asyncio
+async def test_server_context_name_is_hashed_not_exposed_as_raw_process(
+    tmp_path: Path,
+) -> None:
+    analyzer, root = _analyzer(tmp_path)
+    _write_log(
+        root,
+        "context.log",
+        b"00:00.000001-1,QERR,0,p:processName=PRIVATE_BASE,Descr='failure'\n",
+    )
+
+    result = await analyzer.analyze(
+        TechLogAnalysisRequest(SourcePath("context.log")),
+        OperationControls(timeout_seconds=5),
+    )
+
+    assert result.analysis is not None
+    event = result.analysis.events[0]
+    assert event.process is None
+    context = next(item for item in event.correlations if item.key == "p:processname")
+    assert context.value_sha256 == hashlib.sha256(b"PRIVATE_BASE").hexdigest()
+    assert "PRIVATE_BASE" not in repr(result)
