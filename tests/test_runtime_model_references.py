@@ -6,6 +6,7 @@ from dataclasses import replace
 
 import pytest
 
+from agent._planner_documentation import PlannerDocumentationRequest
 from agent.authoring_references import (
     AuthoringReference,
     AuthoringReferenceBundle,
@@ -27,8 +28,7 @@ from tools.model import (
     ModelRequest,
     RawModelResponse,
 )
-from tools.onec import SourcePath
-from agent._planner_documentation import PlannerDocumentationRequest
+from tools.onec import OperationControls, SourcePath
 from tools.onec_docs import (
     DocumentationResult,
     DocumentationSnippet,
@@ -41,10 +41,6 @@ from tools.onec_standards import (
     StandardsSource,
     StandardsStatus,
 )
-
-
-
-
 
 
 class _FakeDocumentation:
@@ -437,9 +433,7 @@ async def test_reference_gateway_shares_one_hard_budget_between_project_and_v8st
     assert "initial-edit-style-references" in ids
     assert "initial-edit-official-standards" in ids
     project_segment = next(
-        item
-        for item in received.segments
-        if item.segment_id == "initial-edit-style-references"
+        item for item in received.segments if item.segment_id == "initial-edit-style-references"
     )
     project_payload = json.loads(project_segment.content)
     assert project_payload["kind"] == "project-local-bsl-reference"
@@ -447,9 +441,7 @@ async def test_reference_gateway_shares_one_hard_budget_between_project_and_v8st
     assert received.budget == request.budget
     assert _context_chars(received) <= request.budget.max_total_chars
     standards_segment = next(
-        item
-        for item in received.segments
-        if item.segment_id == "initial-edit-official-standards"
+        item for item in received.segments if item.segment_id == "initial-edit-official-standards"
     )
     assert "official-1c-standard" in standards_segment.content
 
@@ -517,8 +509,12 @@ async def test_initial_authoring_exact_version_docs_share_common_budget() -> Non
     received = inner.received_requests[0]
     ids = {item.segment_id for item in received.segments}
     assert "initial-edit-style-references" in ids
-    assert "initial-edit-official-documentation" in ids
-    assert "initial-edit-official-standards" in ids
+    assert "initial-edit-official-knowledge" in ids
+    official = next(
+        item for item in received.segments if item.segment_id == "initial-edit-official-knowledge"
+    )
+    assert "official-1c-documentation" in official.content
+    assert "official-1c-standard" in official.content
     assert received.budget == request.budget
     assert _context_chars(received) <= request.budget.max_total_chars
 

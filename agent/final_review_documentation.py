@@ -39,16 +39,6 @@ from ._planner_documentation import (
 )
 from ._planner_tools import execute_follow_up
 from ._planner_types import PlannerValidationError
-from .knowledge_context import (
-    KnowledgeBudget,
-    KnowledgeKind,
-    KnowledgeLookupMode,
-    KnowledgeSelection,
-    KnowledgeStage,
-    KnowledgeTelemetry,
-    select_knowledge,
-)
-from .knowledge_standards import standards_knowledge_candidates
 from .final_review import (
     MAX_FINAL_REVIEW_CONTEXT_CHARS,
     MAX_FINAL_REVIEW_EVIDENCE,
@@ -65,6 +55,16 @@ from .final_review_followup import (
     _material_repair_problem,
 )
 from .final_review_runtime import FinalReviewInvocation
+from .knowledge_context import (
+    KnowledgeBudget,
+    KnowledgeKind,
+    KnowledgeLookupMode,
+    KnowledgeSelection,
+    KnowledgeStage,
+    KnowledgeTelemetry,
+    select_knowledge,
+)
+from .knowledge_standards import standards_knowledge_candidates
 
 _MAX_REVIEW_STANDARDS_CHARS = 4_096
 _MAX_REVIEW_STANDARDS_ITEMS = 3
@@ -112,14 +112,11 @@ class DocumentationFinalReviewer(ReadOnlyFinalReviewer):
         round_number: int,
         controls: ModelControls,
     ) -> FinalReviewInvocation:
-        try:
-            candidate = await _with_review_standards(
-                candidate,
-                self._standards_provider,
-                self._knowledge_telemetry,
-            )
-        except asyncio.CancelledError:
-            raise
+        candidate = await _with_review_standards(
+            candidate,
+            self._standards_provider,
+            self._knowledge_telemetry,
+        )
         try:
             documentation = self._documentation_supplier()
         except Exception as exc:  # noqa: BLE001
@@ -424,7 +421,6 @@ class DocumentationFinalReviewer(ReadOnlyFinalReviewer):
             return FinalReviewInvocation(parsed, model_turn_consumed)
 
 
-
 async def _with_review_standards(
     candidate: FinalReviewCandidate,
     provider: OfficialStandardsProvider | None,
@@ -494,10 +490,7 @@ async def _with_review_standards(
             _review_standard_evidence_id(item.evidence_id, item.content_sha256),
             FinalReviewEvidenceKind.STANDARDS,
             item.context_content,
-            (
-                f"official-v8std:{item.source}#{item.section};"
-                f"sha256={item.content_sha256}"
-            ),
+            (f"official-v8std:{item.source}#{item.section};sha256={item.content_sha256}"),
         )
         for item in selection.evidence
     )
@@ -514,11 +507,7 @@ async def _with_review_standards(
 
 def _review_standards_query(candidate: FinalReviewCandidate) -> str:
     diff = next(
-        (
-            item.content
-            for item in candidate.evidence
-            if item.kind is FinalReviewEvidenceKind.DIFF
-        ),
+        (item.content for item in candidate.evidence if item.kind is FinalReviewEvidenceKind.DIFF),
         "",
     )
     pieces = (

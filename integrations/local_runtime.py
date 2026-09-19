@@ -10,8 +10,8 @@ from typing import Any, cast
 from agent._planner_documentation import DocumentationEvidenceError
 from agent.change_policy import ChangeMode, MutationTarget
 from agent.final_review_runtime import final_review_report_payload
-from agent.orchestrator import RepairOrchestrator
 from agent.knowledge_context import KnowledgeTelemetry
+from agent.orchestrator import RepairOrchestrator
 from agent.planner import Planner
 from agent.report import FinalReport, ModelReportProvenance, persist_final_report
 from agent.retry import RetryController
@@ -401,13 +401,20 @@ def _attach_runtime_model_profiles(
     for controller in controllers:
         controller._model = repair_model
     try:
-        attach_runtime_final_review(
-            session.runner._orchestrator,
-            session.workspace,
-            pool.model(ModelStage.FINAL_REVIEW),
-            standards_provider,
-            getattr(planner, "_knowledge_telemetry", None),
-        )
+        if standards_provider is None:
+            attach_runtime_final_review(
+                session.runner._orchestrator,
+                session.workspace,
+                pool.model(ModelStage.FINAL_REVIEW),
+            )
+        else:
+            attach_runtime_final_review(
+                session.runner._orchestrator,
+                session.workspace,
+                pool.model(ModelStage.FINAL_REVIEW),
+                standards_provider,
+                getattr(planner, "_knowledge_telemetry", None),
+            )
     except RuntimeFinalReviewError as exc:
         raise LocalRuntimeError(f"cannot compose final-review stage: {exc}") from exc
     session.model = planning_model

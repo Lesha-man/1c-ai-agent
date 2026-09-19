@@ -7,8 +7,8 @@ from agent._planner_documentation import PlannerDocumentationPort
 from agent._repair_documentation import current_repair_operation_controls
 from agent.change_policy import MutationTarget
 from agent.final_review_documentation import DocumentationFinalReviewer
-from agent.knowledge_context import KnowledgeTelemetry
 from agent.final_review_runtime import FinalReviewAcceptanceVerifier, FinalReviewGate
+from agent.knowledge_context import KnowledgeTelemetry
 from agent.orchestrator import RepairOrchestrator
 from tools.model import ModelGateway
 from tools.onec import OneCTools

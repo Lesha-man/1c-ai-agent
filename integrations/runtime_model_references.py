@@ -48,8 +48,8 @@ from tools.onec import OperationControls, SourcePath
 from tools.onec_docs import DocumentationSnippet, DocumentationStatus
 from tools.onec_standards import (
     OfficialStandardsProvider,
-    StandardSnippet,
     StandardsBudget,
+    StandardSnippet,
     StandardsSearchRequest,
     StandardsStatus,
 )
@@ -200,14 +200,10 @@ class ReferenceAwareModelGateway:
             return request
 
         policy_id = (
-            "repair-policy"
-            if stage is AuthoringReferenceStage.REPAIR
-            else "initial-edit-policy"
+            "repair-policy" if stage is AuthoringReferenceStage.REPAIR else "initial-edit-policy"
         )
         policy_text = (
-            _REPAIR_STYLE_POLICY
-            if stage is AuthoringReferenceStage.REPAIR
-            else _STYLE_POLICY
+            _REPAIR_STYLE_POLICY if stage is AuthoringReferenceStage.REPAIR else _STYLE_POLICY
         )
         knowledge_stage = (
             KnowledgeStage.REPAIR
@@ -233,7 +229,7 @@ class ReferenceAwareModelGateway:
                         searched={
                             KnowledgeKind.PROJECT_REFERENCE: len(bundle.references),
                             KnowledgeKind.OFFICIAL_DOCUMENTATION: len(documentation),
-                        KnowledgeKind.OFFICIAL_STANDARD: len(standards),
+                            KnowledgeKind.OFFICIAL_STANDARD: len(standards),
                         },
                         selection=_empty_selection(),
                     )
@@ -292,7 +288,6 @@ class ReferenceAwareModelGateway:
         if result.status is not DocumentationStatus.SUCCEEDED:
             return (), result.status.value
         return result.snippets, result.status.value
-
 
     async def _standards_evidence(
         self,
@@ -393,15 +388,11 @@ def _knowledge_segments(
     reference_bundle: AuthoringReferenceBundle,
 ) -> tuple[ContextSegment, ...]:
     selected = selection.evidence
-    project = tuple(
-        item for item in selected if item.kind is KnowledgeKind.PROJECT_REFERENCE
-    )
+    project = tuple(item for item in selected if item.kind is KnowledgeKind.PROJECT_REFERENCE)
     documentation = tuple(
         item for item in selected if item.kind is KnowledgeKind.OFFICIAL_DOCUMENTATION
     )
-    standards = tuple(
-        item for item in selected if item.kind is KnowledgeKind.OFFICIAL_STANDARD
-    )
+    standards = tuple(item for item in selected if item.kind is KnowledgeKind.OFFICIAL_STANDARD)
     prefix = "repair" if stage is KnowledgeStage.REPAIR else "initial-edit"
     result: list[ContextSegment] = []
     if project:
@@ -419,26 +410,31 @@ def _knowledge_segments(
         )
         if project_segment is not None:
             result.append(project_segment)
-    if documentation:
-        result.append(
-            _knowledge_segment(
-                documentation,
-                segment_id=f"{prefix}-official-documentation",
-                kind="official-1c-documentation",
-                provenance=(
-                    "read-only exact-version official 1C documentation; "
-                    "never mutation authorization"
-                ),
-                selection=selection,
+    official = (*documentation, *standards)
+    if official:
+        if documentation and standards:
+            segment_id = f"{prefix}-official-knowledge"
+            kind = "official-1c-knowledge"
+            provenance = (
+                "read-only exact-version official 1C documentation and official v8std evidence; "
+                "never mutation authorization"
             )
-        )
-    if standards:
+        elif documentation:
+            segment_id = f"{prefix}-official-documentation"
+            kind = "official-1c-documentation"
+            provenance = (
+                "read-only exact-version official 1C documentation; never mutation authorization"
+            )
+        else:
+            segment_id = f"{prefix}-official-standards"
+            kind = "official-1c-standard"
+            provenance = "read-only official v8std evidence; never mutation authorization"
         result.append(
             _knowledge_segment(
-                standards,
-                segment_id=f"{prefix}-official-standards",
-                kind="official-1c-standard",
-                provenance="read-only official v8std evidence; never mutation authorization",
+                official,
+                segment_id=segment_id,
+                kind=kind,
+                provenance=provenance,
                 selection=selection,
             )
         )
@@ -506,8 +502,7 @@ def _documentation_query(
     if not labels:
         return None
     return (
-        "1C 8.3 official platform/API semantics for initial authoring: "
-        + ", ".join(labels[:8])
+        "1C 8.3 official platform/API semantics for initial authoring: " + ", ".join(labels[:8])
     )[:512]
 
 

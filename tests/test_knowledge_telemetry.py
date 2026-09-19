@@ -56,12 +56,22 @@ def test_knowledge_telemetry_is_bounded_and_contains_no_raw_snippets() -> None:
     assert payload["schema_version"] == 1
     assert payload["events"] == 1
     assert payload["work_units"] == 1
-    assert payload["selected_evidence_ids"] == ["project-1", "std-1"]
+    assert payload["selected_evidence_ids"] == ["std-1", "project-1"]
     assert payload["cited_evidence_ids"] == ["std-1"]
-    assert payload["stages"]["authoring"]["automatic_lookups"] == 1
-    assert payload["stages"]["authoring"]["cache_hits"] == 1
-    assert payload["kinds"]["official-1c-standard"]["searched"] == 3
-    assert payload["kinds"]["project-local-bsl-reference"]["selected"] == 1
+    stages = payload["stages"]
+    assert isinstance(stages, dict)
+    authoring = stages["authoring"]
+    assert isinstance(authoring, dict)
+    assert authoring["automatic_lookups"] == 1
+    assert authoring["cache_hits"] == 1
+    kinds = payload["kinds"]
+    assert isinstance(kinds, dict)
+    standards = kinds["official-1c-standard"]
+    references = kinds["project-local-bsl-reference"]
+    assert isinstance(standards, dict)
+    assert isinstance(references, dict)
+    assert standards["searched"] == 3
+    assert references["selected"] == 1
     serialized = repr(payload)
     assert "secret standards text" not in serialized
     assert "private source text" not in serialized
@@ -103,5 +113,9 @@ def test_model_requested_lookup_and_required_omission_are_distinct_metrics() -> 
     )
     payload = telemetry.report_payload()
 
-    assert payload["stages"]["repair"]["model_requested_lookups"] == 1
-    assert payload["stages"]["repair"]["required_omission_events"] == 1
+    stages = payload["stages"]
+    assert isinstance(stages, dict)
+    repair = stages["repair"]
+    assert isinstance(repair, dict)
+    assert repair["model_requested_lookups"] == 1
+    assert repair["required_omission_events"] == 1
