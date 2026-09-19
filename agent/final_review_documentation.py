@@ -11,6 +11,12 @@ from tools.onec import (
     OperationControls,
 )
 from tools.onec_docs import DocumentationStatus
+from tools.onec_standards import (
+    OfficialStandardsProvider,
+    StandardsBudget,
+    StandardsSearchRequest,
+    StandardsStatus,
+)
 
 from ._final_review_documentation import (
     FINAL_REVIEW_DOCUMENTATION_OUTPUT_SCHEMA,
@@ -32,8 +38,11 @@ from ._planner_documentation import (
 )
 from ._planner_tools import execute_follow_up
 from ._planner_types import PlannerValidationError
+from .knowledge_context import KnowledgeBudget, KnowledgeStage, select_knowledge
+from .knowledge_standards import standards_knowledge_candidates
 from .final_review import (
     MAX_FINAL_REVIEW_CONTEXT_CHARS,
+    MAX_FINAL_REVIEW_EVIDENCE,
     FinalReviewCandidate,
     FinalReviewError,
     FinalReviewEvidence,
@@ -47,6 +56,10 @@ from .final_review_followup import (
     _material_repair_problem,
 )
 from .final_review_runtime import FinalReviewInvocation
+
+_MAX_REVIEW_STANDARDS_CHARS = 4_096
+_MAX_REVIEW_STANDARDS_ITEMS = 3
+_MAX_REVIEW_STANDARD_ITEM_CHARS = 2_048
 
 _READ_ONLY_REVIEW_TOOLS = frozenset(
     {
@@ -73,10 +86,12 @@ class DocumentationFinalReviewer(ReadOnlyFinalReviewer):
         tools: OneCTools,
         *,
         documentation_supplier: DocumentationSupplier,
+        standards_provider: OfficialStandardsProvider | None = None,
         operation_controls_supplier: OperationControlsSupplier = _default_operation_controls,
     ) -> None:
         super().__init__(model, tools)
         self._documentation_supplier = documentation_supplier
+        self._standards_provider = standards_provider
         self._operation_controls_supplier = operation_controls_supplier
 
     async def review(
@@ -86,6 +101,13 @@ class DocumentationFinalReviewer(ReadOnlyFinalReviewer):
         round_number: int,
         controls: ModelControls,
     ) -> FinalReviewInvocation:
+        try:
+            candidate = await _with_review_standards(
+                candidate,
+                self._standards_provider,
+            )
+        except asyncio.CancelledError:
+            raise
         try:
             documentation = self._documentation_supplier()
         except Exception as exc:  # noqa: BLE001
@@ -378,6 +400,94 @@ class DocumentationFinalReviewer(ReadOnlyFinalReviewer):
                     True,
                 )
             return FinalReviewInvocation(parsed, model_turn_consumed)
+
+
+
+async def _with_review_standards(
+    candidate: FinalReviewCandidate,
+    provider: OfficialStandardsProvider | None,
+) -> FinalReviewCandidate:
+    if provider is None:
+        return candidate
+    remaining_items = MAX_FINAL_REVIEW_EVIDENCE - len(candidate.evidence)
+    remaining_chars = MAX_FINAL_REVIEW_CONTEXT_CHARS - context_chars(candidate)
+    max_chars = min(_MAX_REVIEW_STANDARDS_CHARS, remaining_chars)
+    if remaining_items <= 0 or max_chars < 256:
+        return candidate
+
+    try:
+        result = await provider.search(
+            StandardsSearchRequest(
+                _review_standards_query(candidate),
+                StandardsBudget(
+                    result_limit=min(_MAX_REVIEW_STANDARDS_ITEMS, remaining_items),
+                    max_context_bytes=max_chars,
+                ),
+            )
+        )
+    except asyncio.CancelledError:
+        raise
+    except (RuntimeError, TypeError, ValueError):
+        return candidate
+    if result.status is not StandardsStatus.SUCCEEDED or not result.snippets:
+        return candidate
+
+    selection = select_knowledge(
+        standards_knowledge_candidates(result.snippets),
+        stage=KnowledgeStage.REVIEW,
+        budget=KnowledgeBudget(
+            max_chars=max_chars,
+            max_estimated_tokens=max(1, max_chars // 4),
+            max_items=min(_MAX_REVIEW_STANDARDS_ITEMS, remaining_items),
+            max_item_chars=min(_MAX_REVIEW_STANDARD_ITEM_CHARS, max_chars),
+        ),
+    )
+    evidence = tuple(
+        FinalReviewEvidence(
+            _review_standard_evidence_id(item.evidence_id, item.content_sha256),
+            FinalReviewEvidenceKind.STANDARDS,
+            item.context_content,
+            (
+                f"official-v8std:{item.source}#{item.section};"
+                f"sha256={item.content_sha256}"
+            ),
+        )
+        for item in selection.evidence
+    )
+    if not evidence:
+        return candidate
+    try:
+        augmented = replace(candidate, evidence=(*candidate.evidence, *evidence))
+    except (FinalReviewError, ValueError):
+        return candidate
+    if context_chars(augmented) > MAX_FINAL_REVIEW_CONTEXT_CHARS:
+        return candidate
+    return augmented
+
+
+def _review_standards_query(candidate: FinalReviewCandidate) -> str:
+    diff = next(
+        (
+            item.content
+            for item in candidate.evidence
+            if item.kind is FinalReviewEvidenceKind.DIFF
+        ),
+        "",
+    )
+    pieces = (
+        "1C development standards adversarial final review",
+        candidate.goal,
+        " ".join(candidate.changed_resources[:8]),
+        diff[:256],
+    )
+    return " | ".join(" ".join(item.split()) for item in pieces if item)[:512]
+
+
+def _review_standard_evidence_id(evidence_id: str, content_sha256: str) -> str:
+    import hashlib
+
+    digest = hashlib.sha256(f"{evidence_id}\n{content_sha256}".encode()).hexdigest()
+    return f"final-review-standard-{digest[:24]}"
 
 
 __all__ = ["DocumentationFinalReviewer"]

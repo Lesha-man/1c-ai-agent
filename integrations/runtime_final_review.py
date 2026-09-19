@@ -11,6 +11,7 @@ from agent.final_review_runtime import FinalReviewAcceptanceVerifier, FinalRevie
 from agent.orchestrator import RepairOrchestrator
 from tools.model import ModelGateway
 from tools.onec import OneCTools
+from tools.onec_standards import OfficialStandardsProvider
 from tools.workspace import Workspace
 
 
@@ -22,6 +23,7 @@ def attach_runtime_final_review(
     orchestrator: object,
     workspace: Workspace,
     model: ModelGateway,
+    standards_provider: OfficialStandardsProvider | None = None,
 ) -> None:
     """Install one review gate before executor load and deterministic completion."""
 
@@ -31,6 +33,7 @@ def attach_runtime_final_review(
             workspace,
             model,
             MutationTarget.BASE_CONFIGURATION.value,
+            standards_provider,
         )
         return
 
@@ -48,12 +51,14 @@ def attach_runtime_final_review(
         workspace,
         model,
         MutationTarget.BASE_CONFIGURATION.value,
+        standards_provider,
     )
     _attach(
         extension,
         workspace,
         model,
         MutationTarget.EXTENSION.value,
+        standards_provider,
     )
 
 
@@ -62,6 +67,7 @@ def _attach(
     workspace: Workspace,
     model: ModelGateway,
     mutation_target: str,
+    standards_provider: OfficialStandardsProvider | None,
 ) -> None:
     current = getattr(orchestrator, "_verifier", None)
     if isinstance(current, FinalReviewAcceptanceVerifier):
@@ -82,6 +88,7 @@ def _attach(
         model,
         cast(OneCTools, tools),
         documentation_supplier=_documentation_supplier(orchestrator),
+        standards_provider=standards_provider,
         operation_controls_supplier=lambda _controls: current_repair_operation_controls(),
     )
     gate = FinalReviewGate(

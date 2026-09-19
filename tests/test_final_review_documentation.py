@@ -43,6 +43,12 @@ from tools.onec_docs import (
     DocumentationSource,
     DocumentationStatus,
 )
+from tools.onec_standards import (
+    StandardSnippet,
+    StandardsResult,
+    StandardsSource,
+    StandardsStatus,
+)
 from tools.workspace import Workspace
 
 NOW = "2026-08-19T14:00:00Z"
@@ -64,6 +70,76 @@ def _snippet(text: str = "Official exact-version semantic evidence.") -> Documen
 
 def _documentation_evidence_id() -> str:
     return documentation_follow_up_evidence((_snippet(),))[0].segment_id
+
+
+
+
+class FakeStandardsProvider:
+    def __init__(self, *, status: StandardsStatus = StandardsStatus.SUCCEEDED) -> None:
+        self.status = status
+        self.searches: list[object] = []
+
+    async def search(self, request: object) -> StandardsResult:
+        self.searches.append(request)
+        if self.status is not StandardsStatus.SUCCEEDED:
+            return StandardsResult(self.status, message="standards unavailable")
+        text = "Keep client/server calls explicit and bounded."
+        snippet = StandardSnippet(
+            evidence_id="v8std:std995:0",
+            standard_id="std995",
+            title="Client/server calls",
+            section="Boundaries",
+            applicability="Managed application",
+            text=text,
+            canonical_locator="https://its.1c.ru/db/v8std/content/995/hdoc",
+            source=StandardsSource.ITS,
+            synced_at=NOW,
+            content_sha256=hashlib.sha256(text.encode()).hexdigest(),
+            corpus_revision="f" * 64,
+            chunk_index=0,
+        )
+        return StandardsResult(
+            StandardsStatus.SUCCEEDED,
+            (snippet,),
+            corpus_revision=snippet.corpus_revision,
+            corpus_complete=True,
+        )
+
+    async def read(self, request: object) -> StandardsResult:
+        raise AssertionError(f"unexpected standards read: {request!r}")
+
+
+class StandardsVisiblePassModel:
+    def __init__(self) -> None:
+        self.calls = 0
+
+    async def invoke(
+        self,
+        request: ModelRequest,
+        controls: ModelControls = DEFAULT_MODEL_CONTROLS,
+    ) -> ModelTurnResult:
+        del controls
+        self.calls += 1
+        visible = "\n".join(item.content for item in request.segments)
+        assert "official-1c-standard" in visible
+        assert "Keep client/server calls explicit and bounded." in visible
+        state = next(item for item in request.segments if item.segment_id == "final-review-state")
+        fingerprint = json.loads(state.content)["candidate_fingerprint"]
+        return normalize_response(
+            request,
+            RawModelResponse(
+                ModelFinishReason.STOP,
+                structured_output_json=json.dumps(
+                    {
+                        "decision": "pass",
+                        "candidate_fingerprint": fingerprint,
+                        "reason": "Current candidate satisfies visible evidence.",
+                        "findings": [],
+                    }
+                ),
+            ),
+            duration_seconds=0.0,
+        )
 
 
 class FakeDocumentationPort:
@@ -293,3 +369,51 @@ async def test_runtime_final_review_late_binds_docs_and_preserves_operation_cont
     assert documentation.controls
     assert documentation.controls[0].timeout_seconds == 17.0
     assert documentation.controls[0].cancellation is cancellation
+
+
+@pytest.mark.asyncio
+async def test_final_review_prefetches_candidate_bound_official_standards() -> None:
+    workspace = FakeWorkspace()
+    tools = FakeTools(workspace)
+    standards = FakeStandardsProvider()
+    model = StandardsVisiblePassModel()
+    reviewer = DocumentationFinalReviewer(
+        model,
+        cast(OneCTools, tools),
+        documentation_supplier=lambda: None,
+        standards_provider=standards,
+    )
+
+    invocation = await reviewer.review(
+        _candidate(),
+        round_number=1,
+        controls=DEFAULT_MODEL_CONTROLS,
+    )
+
+    assert invocation.result.decision is FinalReviewDecision.PASS
+    assert model.calls == 1
+    assert len(standards.searches) == 1
+
+
+@pytest.mark.asyncio
+async def test_unavailable_final_review_standards_do_not_invent_evidence() -> None:
+    workspace = FakeWorkspace()
+    tools = FakeTools(workspace)
+    standards = FakeStandardsProvider(status=StandardsStatus.CACHE_MISSING)
+    model = CachedDocumentationPassModel()
+    documentation = FakeDocumentationPort(cached=(_snippet(),))
+    reviewer = DocumentationFinalReviewer(
+        model,
+        cast(OneCTools, tools),
+        documentation_supplier=lambda: documentation,
+        standards_provider=standards,
+    )
+
+    invocation = await reviewer.review(
+        _candidate(),
+        round_number=1,
+        controls=DEFAULT_MODEL_CONTROLS,
+    )
+
+    assert invocation.result.decision is FinalReviewDecision.PASS
+    assert len(standards.searches) == 1

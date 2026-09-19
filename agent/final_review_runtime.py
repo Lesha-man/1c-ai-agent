@@ -1844,6 +1844,8 @@ def _supporting_kind(source: str) -> FinalReviewEvidenceKind:
     lowered = source.casefold()
     if "documentation" in lowered:
         return FinalReviewEvidenceKind.DOCUMENTATION
+    if "standard" in lowered or "v8std" in lowered:
+        return FinalReviewEvidenceKind.STANDARDS
     if "metadata" in lowered:
         return FinalReviewEvidenceKind.METADATA
     return FinalReviewEvidenceKind.DISCOVERY

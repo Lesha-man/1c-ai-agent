@@ -286,7 +286,10 @@ def create_new_local_session(
     if isinstance(session, (_DirectLocalRuntimeSession, _ExtensionLocalRuntimeSession)):
         session.config = config
         if model_profiles_enabled:
-            _attach_runtime_model_profiles(session)
+            _attach_runtime_model_profiles(
+                session,
+                standards_provider=standards_provider,
+            )
         _attach_runtime_standards(session, standards_provider)
         _attach_runtime_authoring_references(session)
         _attach_runtime_documentation(
@@ -321,7 +324,10 @@ def resume_local_session(
     if isinstance(session, (_DirectLocalRuntimeSession, _ExtensionLocalRuntimeSession)):
         session.config = config
         if model_profiles_enabled:
-            _attach_runtime_model_profiles(session)
+            _attach_runtime_model_profiles(
+                session,
+                standards_provider=standards_provider,
+            )
         _attach_runtime_standards(session, standards_provider)
         _attach_runtime_authoring_references(session)
         _attach_runtime_documentation(
@@ -369,6 +375,8 @@ def _validate_stage_credentials(config: LocalRuntimeConfig) -> None:
 
 def _attach_runtime_model_profiles(
     session: _DirectLocalRuntimeSession | _ExtensionLocalRuntimeSession,
+    *,
+    standards_provider: OfficialStandardsProvider | None,
 ) -> None:
     planner = session.runner._planner
     if not hasattr(planner, "_model"):
@@ -394,6 +402,7 @@ def _attach_runtime_model_profiles(
             session.runner._orchestrator,
             session.workspace,
             pool.model(ModelStage.FINAL_REVIEW),
+            standards_provider,
         )
     except RuntimeFinalReviewError as exc:
         raise LocalRuntimeError(f"cannot compose final-review stage: {exc}") from exc

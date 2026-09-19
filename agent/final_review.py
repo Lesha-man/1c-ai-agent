@@ -50,6 +50,7 @@ class FinalReviewEvidenceKind(StrEnum):
     DISCOVERY = "discovery"
     METADATA = "metadata"
     DOCUMENTATION = "documentation"
+    STANDARDS = "standards"
 
 
 @dataclass(frozen=True, slots=True)
