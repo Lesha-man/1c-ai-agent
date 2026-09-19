@@ -19,7 +19,10 @@ Turn a natural-language 1C development task into a verified change in a TEST inf
 
 **Coding agents** work on this GitHub repository through Issues/PRs.
 
-**The product agent** is what this repository is building. It will later perform autonomous 1C development tasks for end users.
+**The product agent** is what this repository is building. In the target commercial composition its
+planning/orchestration/model access runs in the SaaS control plane, while privileged 1C execution
+runs through an enrolled customer-side worker. The existing local runtime remains a supported
+developer/integration harness over the same agent and semantic tool contracts.
 
 The disposable 1C infobases used by CI are integration-test fixtures for the coding agents, not customer development databases.
 
@@ -39,26 +42,32 @@ GitHub Issue bodies remain authoritative for each task's scope, dependencies, pa
 
 ## Architecture
 
+The commercial target is SaaS-first without moving the 1C platform or local credentials into the
+cloud:
+
 ```text
-User task
-   |
-   v
-Agent Core
-(planner / orchestrator / verifier / retry / state)
-   |
-   v
-Unified 1C Tools API
-   |
-   +--> cc-1c-skills
-   +--> 1C_mcp
-   +--> 1C CLI / Designer
-   +--> Git/workspace
-   |
-   v
-Disposable 1C TEST infobase
+User browser
+    |
+    v
+1C AI Developer SaaS
+(web/API/auth + agent orchestration + model access)
+    |
+    | authenticated outbound worker channel
+    v
+Customer-side 1C Worker
+(local semantic OneCTools execution + workspace + disposable TEST)
+    |
+    v
+Explicitly registered DEV/TEST 1C infobase
 ```
 
-See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for boundaries and phases.
+The cloud agent still reasons only in repository-owned semantic capabilities. The worker never
+exposes a generic shell, arbitrary filesystem API, raw SQL, or native-command proxy. Local CLI
+composition bypasses the network boundary but reuses the same agent/task/tool contracts.
+
+See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for ownership boundaries and
+[`docs/REMOTE_WORKER_PROTOCOL.md`](docs/REMOTE_WORKER_PROTOCOL.md) for the versioned
+transport-independent remote semantic protocol.
 
 ## Current development environment
 
@@ -72,9 +81,13 @@ C:\Program Files\1cv8\8.3.27.1644\bin
 
 This is a CI default only. Other machines can override it with `ONEC_BIN`; product code must not depend on this absolute path.
 
-## Local Product Alpha runner
+## Local development/Product Alpha runner
 
-The durable Product Alpha shell accepts one natural-language task, creates its own disposable TEST infobase, preserves task state/evidence for safe resume, and emits human- or machine-readable final reports. Local secrets stay in environment variables; `runtime.local.json` is intentionally ignored and `runtime.local.example.json` contains only non-secret configuration.
+The durable local shell accepts one natural-language task, creates its own disposable TEST infobase,
+preserves task state/evidence for safe resume, and emits human- or machine-readable final reports.
+It remains the supported development/integration harness; it is not the normal commercial end-user
+UI. Local secrets stay in environment variables; `runtime.local.json` is intentionally ignored and
+`runtime.local.example.json` contains only non-secret configuration.
 
 See [`docs/LOCAL_RUNTIME.md`](docs/LOCAL_RUNTIME.md) for the supported command, resume/cancellation semantics, task artifacts and stable exit codes.
 
@@ -95,7 +108,8 @@ Local platform smoke command:
 .\scripts\ci\smoke-onec-platform.ps1
 ```
 
-The next infrastructure milestone is to add a deterministic source fixture under `fixtures/onec/` and real dump/edit/load/check integration tests over fresh temporary infobases.
+The real-platform suite uses repository-controlled fixtures and fresh run-owned disposable TEST
+infobases; it does not depend on a manually maintained customer database.
 
 See [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md).
 
@@ -111,16 +125,14 @@ tests/              unit and real-platform integration tests
 docs/               architecture and development contracts
 ```
 
-## MVP non-goals
+## Commercialization scope
 
-Until the autonomous technical core is proven, defer:
+The autonomous technical-core gates have been proven, so SaaS is now the target commercial product
+architecture rather than an indefinitely deferred idea. Implementation proceeds from the
+SaaS/worker contract into the customer worker, cloud runtime, tenant/security boundary, web UI,
+distribution, operations and billing as separate reviewable Issues.
 
-- SaaS backend and billing;
-- GUI and installer;
-- production-base automation;
-- customer deployment automation;
-- advanced privacy/DLP policies;
-- multi-user collaboration;
-- broad support for every configuration/platform version.
-
-The first milestone is successful when the product agent can autonomously complete several real tasks against disposable/controlled TEST environments, including at least one failure -> fix -> retest cycle.
+Still out of scope for the current architecture layer are production-base automation, direct DBMS
+manipulation, a cloud-hosted copy of the customer's 1C platform, generic remote administration, and
+unbounded support for every configuration/platform version. External beta and paid-beta gates remain
+separate from the architecture contract; see [`docs/MVP_BACKLOG.md`](docs/MVP_BACKLOG.md).
