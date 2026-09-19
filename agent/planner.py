@@ -67,6 +67,13 @@ from ._planner_types import (
     VerificationStep,
 )
 from .discovery import DISCOVERY_SCHEMA_VERSION, DiscoveryBundle
+from .knowledge_context import (
+    KnowledgeKind,
+    KnowledgeLookupMode,
+    KnowledgeSelection,
+    KnowledgeStage,
+    KnowledgeTelemetry,
+)
 from .knowledge_standards import (
     PlannerStandardsOperation,
     parse_standards_request,
@@ -109,6 +116,7 @@ class Planner:
         self._documentation = documentation
         self._standards = standards
         self._budget = budget
+        self._knowledge_telemetry = KnowledgeTelemetry()
 
     async def plan(
         self,
@@ -214,6 +222,9 @@ class Planner:
             known_documentation_locators.update(item.canonical_locator for item in cached)
 
         if self._standards is not None:
+            standards_result = None
+            standards_outcome = "error"
+            selection = _empty_knowledge_selection()
             try:
                 standards_result = await self._standards.search(
                     StandardsSearchRequest(
@@ -224,6 +235,7 @@ class Planner:
                         ),
                     )
                 )
+                standards_outcome = standards_result.status.value
             except asyncio.CancelledError:
                 return self._non_plan_result(
                     planning_state,
@@ -257,6 +269,17 @@ class Planner:
                         continue
                     planning_state = planning_state.add_evidence(evidence, updated_at=now)
                     existing_state_ids.add(evidence.evidence_id)
+            self._knowledge_telemetry.record_selection(
+                stage=KnowledgeStage.PLANNING,
+                lookup_mode=KnowledgeLookupMode.AUTOMATIC,
+                outcome=standards_outcome,
+                searched={
+                    KnowledgeKind.OFFICIAL_STANDARD: (
+                        0 if standards_result is None else len(standards_result.snippets)
+                    )
+                },
+                selection=selection,
+            )
 
         prefetch_call = select_prefetch_call(discovery, available)
         if prefetch_call is not None:
@@ -803,6 +826,13 @@ class Planner:
                 standards_calls += 1
                 standards_follow_up_calls += 1
                 if standards_result.status is not StandardsStatus.SUCCEEDED:
+                    self._knowledge_telemetry.record_selection(
+                        stage=KnowledgeStage.PLANNING,
+                        lookup_mode=KnowledgeLookupMode.MODEL_REQUESTED,
+                        outcome=standards_result.status.value,
+                        searched={KnowledgeKind.OFFICIAL_STANDARD: 0},
+                        selection=_empty_knowledge_selection(),
+                    )
                     detail = standards_result.message or standards_result.status.value
                     return self._standards_blocked_result(
                         planning_state,
@@ -822,6 +852,15 @@ class Planner:
                         if standards_request.operation is PlannerStandardsOperation.READ
                         else frozenset(standards_evidence_ids)
                     ),
+                )
+                self._knowledge_telemetry.record_selection(
+                    stage=KnowledgeStage.PLANNING,
+                    lookup_mode=KnowledgeLookupMode.MODEL_REQUESTED,
+                    outcome=standards_result.status.value,
+                    searched={
+                        KnowledgeKind.OFFICIAL_STANDARD: len(standards_result.snippets)
+                    },
+                    selection=selection,
                 )
                 new_evidence = standards_follow_up_evidence(selection)
                 if not new_evidence:
@@ -985,6 +1024,7 @@ class Planner:
                     model_turns=turn,
                     follow_up_calls=source_follow_up_calls + documentation_calls + standards_calls,
                 )
+            self._knowledge_telemetry.record_citations(plan.provenance_ids)
             return PlanningResult(
                 PlanningDecision.PLAN,
                 next_state,
@@ -1345,6 +1385,10 @@ def _add_documentation_state_evidence(
         updated = updated.add_evidence(evidence, updated_at=now)
         existing.add(evidence.evidence_id)
     return updated
+
+
+def _empty_knowledge_selection() -> KnowledgeSelection:
+    return KnowledgeSelection((), 0, 0, 0, 0, (), False)
 
 
 def _validate_discovery_binding(

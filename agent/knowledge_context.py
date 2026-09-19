@@ -391,10 +391,11 @@ class KnowledgeTelemetry:
         self.cited_evidence_ids.update(evidence_ids)
 
     def report_payload(self) -> dict[str, object]:
-        stages: dict[str, dict[str, object]] = {}
+        stages: dict[str, dict[str, int]] = {}
         kinds: dict[str, dict[str, int]] = {}
         selected_ids: list[str] = []
         seen_ids: set[str] = set()
+        selected_ids_truncated = False
         work_units: set[str] = set()
         for event in self.events:
             stage = stages.setdefault(
@@ -408,21 +409,19 @@ class KnowledgeTelemetry:
                     "cache_hits": 0,
                 },
             )
-            stage["events"] = int(stage["events"]) + 1
+            stage["events"] = stage["events"] + 1
             lookup_key = (
                 "automatic_lookups"
                 if event.lookup_mode is KnowledgeLookupMode.AUTOMATIC
                 else "model_requested_lookups"
             )
-            stage[lookup_key] = int(stage[lookup_key]) + 1
+            stage[lookup_key] = stage[lookup_key] + 1
             if event.truncated:
-                stage["truncation_events"] = int(stage["truncation_events"]) + 1
+                stage["truncation_events"] = stage["truncation_events"] + 1
             if event.required_omitted:
-                stage["required_omission_events"] = (
-                    int(stage["required_omission_events"]) + 1
-                )
+                stage["required_omission_events"] += 1
             if event.cache_hit:
-                stage["cache_hits"] = int(stage["cache_hits"]) + 1
+                stage["cache_hits"] = stage["cache_hits"] + 1
             if event.work_unit_id is not None:
                 work_units.add(event.work_unit_id)
             for metric_name, values in (
@@ -443,9 +442,12 @@ class KnowledgeTelemetry:
                     )
                     bucket[metric_name] += value
             for evidence_id in event.selected_evidence_ids:
-                if evidence_id in seen_ids or len(selected_ids) >= 64:
+                if evidence_id in seen_ids:
                     continue
                 seen_ids.add(evidence_id)
+                if len(selected_ids) >= 64:
+                    selected_ids_truncated = True
+                    continue
                 selected_ids.append(evidence_id)
         return {
             "schema_version": 1,
@@ -454,7 +456,7 @@ class KnowledgeTelemetry:
             "kinds": kinds,
             "work_units": len(work_units),
             "selected_evidence_ids": selected_ids,
-            "selected_evidence_ids_truncated": len(seen_ids) > len(selected_ids),
+            "selected_evidence_ids_truncated": selected_ids_truncated,
             "cited_evidence_ids": sorted(self.cited_evidence_ids)[:64],
             "cited_evidence_ids_truncated": len(self.cited_evidence_ids) > 64,
         }
