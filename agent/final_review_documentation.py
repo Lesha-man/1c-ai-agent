@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 from dataclasses import replace
 
 from tools.model import ModelControls, ModelGateway
@@ -484,8 +485,6 @@ def _review_standards_query(candidate: FinalReviewCandidate) -> str:
 
 
 def _review_standard_evidence_id(evidence_id: str, content_sha256: str) -> str:
-    import hashlib
-
     digest = hashlib.sha256(f"{evidence_id}\n{content_sha256}".encode()).hexdigest()
     return f"final-review-standard-{digest[:24]}"
 

@@ -376,7 +376,7 @@ def _validate_stage_credentials(config: LocalRuntimeConfig) -> None:
 def _attach_runtime_model_profiles(
     session: _DirectLocalRuntimeSession | _ExtensionLocalRuntimeSession,
     *,
-    standards_provider: OfficialStandardsProvider | None,
+    standards_provider: OfficialStandardsProvider | None = None,
 ) -> None:
     planner = session.runner._planner
     if not hasattr(planner, "_model"):
