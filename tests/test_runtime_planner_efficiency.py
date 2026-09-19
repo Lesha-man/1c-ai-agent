@@ -93,6 +93,9 @@ async def test_runtime_planner_efficiency_counts_deterministic_source_prefetch()
             "read_event_log": 0,
         },
         "documentation_follow_up_calls": 0,
+        "standards_calls": 0,
+        "standards_search_calls": 0,
+        "standards_read_calls": 0,
         "standards_prefetch_calls": 0,
     }
 
@@ -309,6 +312,15 @@ async def test_runtime_planner_efficiency_forwards_runtime_diagnostics() -> None
     assert by_capability["read_event_log"] == 1
 
 
+class _FailingEfficiencyStandards:
+    async def search(self, request: object) -> StandardsResult:
+        del request
+        raise RuntimeError("standards cache unavailable")
+
+    async def read(self, request: object) -> StandardsResult:
+        raise AssertionError(f"unexpected standards read: {request!r}")
+
+
 class _EfficiencyStandards:
     def __init__(self, result: StandardsResult) -> None:
         self.result = result
@@ -365,6 +377,34 @@ async def test_runtime_planner_efficiency_attributes_standards_prefetch_separate
     assert payload is not None
     assert payload["follow_up_calls"] == 2
     assert payload["source_follow_up_calls"] == 1
+    assert payload["standards_calls"] == 1
+    assert payload["standards_search_calls"] == 1
+    assert payload["standards_read_calls"] == 0
+    assert payload["standards_prefetch_calls"] == 1
+    assert payload["documentation_follow_up_calls"] == 0
+
+
+@pytest.mark.asyncio
+async def test_runtime_planner_efficiency_counts_failed_standards_prefetch_as_standards() -> None:
+    state = _state()
+    tools, raw = _tools()
+    model = ScriptedModel(
+        (ScriptedStep(response=_response(_plan(state, evidence=_PREFETCH_ID))),)
+    )
+    planner = instrument_runtime_planner_efficiency(
+        Planner(model, tools, standards=_FailingEfficiencyStandards())
+    )
+
+    result = await planner.plan(state, _bundle(state), now=NOW)
+    payload = planner_efficiency_report_payload(planner)
+
+    assert result.decision is PlanningDecision.PLAN
+    assert result.follow_up_calls == 2
+    assert raw.mutations == []
+    assert payload is not None
+    assert payload["standards_calls"] == 1
+    assert payload["standards_search_calls"] == 1
+    assert payload["standards_read_calls"] == 0
     assert payload["standards_prefetch_calls"] == 1
     assert payload["documentation_follow_up_calls"] == 0
 
