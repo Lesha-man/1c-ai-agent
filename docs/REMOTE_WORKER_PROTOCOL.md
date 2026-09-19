@@ -70,6 +70,7 @@ negotiated before a task is leased to a worker.
 Protocol v1 message kinds are:
 
 - `capability_advertisement`;
+- `worker_heartbeat`;
 - `operation_request`;
 - `operation_progress`;
 - `operation_result`;
@@ -132,6 +133,17 @@ cryptographic choices. Protocol v1 requires only these invariants:
 
 WebSocket, SSE, long polling, HTTP streaming, gRPC or another suitable transport may implement the
 connection. No transport-specific frame or method name is part of the agent-facing contract.
+
+### Lease heartbeat
+
+A `worker_heartbeat` is bound only to the authenticated `tenant_id`, `worker_id` and current
+`lease_id`, with a monotonic lease-local sequence/timestamp and bounded sanitized health/capacity
+facts if needed for routing. It does not carry source, credentials, native process output or task
+success.
+
+Missing heartbeats may expire the cloud lease and stop new dispatch, but expiry never proves an
+in-flight operation stopped. In particular it never releases an ambiguous mutation slot; reconnect
+must reconcile durable operation state first.
 
 ## Capability advertisement
 
@@ -243,6 +255,13 @@ Remote mutation state is conservative and deterministic:
 `retryability` is present only for non-success results and is copied from the repository failure
 contract. Remote status/failure/mutation fields must agree with `ONETOOLS_CONTRACT.md`; transport
 code cannot reinterpret a repository `UNKNOWN` as `FAILED` or `TIMEOUT`.
+
+`result_fingerprint` is SHA-256 over the same protocol-v1 canonical JSON convention applied to
+the stable semantic result identity: operation/idempotency/request/advertisement fingerprints,
+status, mutation state, typed value when allowed, normalized failure/retryability, bounded
+diagnostics/evidence metadata, backend provenance and duration. It excludes `lease_id`, delivery
+timestamp, transport headers and progress events, so the same durable terminal result can be
+re-presented after reconnect without changing identity.
 
 A successful process exit, delivered network response, uploaded file or progress event is not
 authoritative success unless the semantic capability's normal repository evidence contract is
