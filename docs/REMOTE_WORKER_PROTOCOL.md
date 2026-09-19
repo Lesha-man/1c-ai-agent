@@ -184,8 +184,20 @@ bindings:
 request_fingerprint
 ```
 
-The fingerprint is computed from the canonical semantic request and its authority/binding identities;
-transport headers, credentials, retry counters and connection timestamps are excluded. Reusing an
+Protocol v1 computes the fingerprint from the canonical semantic request fields:
+`protocol_version`, `message_kind`, tenant/worker/base/task/run/operation identities,
+`idempotency_key`, `advertisement_fingerprint`, capability, semantic request, scope, effective
+deadline and input/baseline/candidate bindings. The `request_fingerprint` field itself is omitted
+from its own input.
+
+`lease_id` is deliberately **not** part of the request fingerprint: reconnect creates a new lease
+generation, while redelivery of the same logical operation must retain the same idempotency key and
+request fingerprint. The current lease is validated independently on every delivered message.
+Transport headers, credentials, retry counters and connection timestamps are also excluded.
+
+Canonicalization must use one repository-owned deterministic JSON convention on both sides (UTF-8,
+normalized repository enum/path/hash values, sorted object keys and no insignificant whitespace).
+#205/#219 must share that helper rather than independently inventing fingerprint rules. Reusing an
 idempotency key with a different request fingerprint is a protocol error.
 
 The worker validates tenant/worker/base binding, lease, protocol version, capability advertisement,
@@ -209,7 +221,7 @@ advertisement_fingerprint
 
 status
 mutation_state            # NOT_MUTATED | MUTATED | UNKNOWN
-retryability
+retryability?              # non-success only, from OperationFailure
 typed semantic value?     # only when allowed by the capability contract
 bounded diagnostics
 bounded evidence metadata
@@ -219,9 +231,18 @@ failure?                   # normalized repository failure
 result_fingerprint
 ```
 
-Read-only capabilities always report `NOT_MUTATED`. Remote status/failure/mutation fields must
-agree with the invariants in `ONETOOLS_CONTRACT.md`; transport code cannot reinterpret a
-repository `UNKNOWN` as `FAILED` or `TIMEOUT`.
+Remote mutation state is conservative and deterministic:
+
+- read-only capabilities always report `NOT_MUTATED`;
+- a non-success result uses the existing repository `OperationFailure.mutation_state`;
+- `UNKNOWN` status therefore necessarily carries `UNKNOWN` mutation state and requires
+  reconciliation;
+- a successful capability whose intrinsic effect includes workspace or infobase mutation reports
+  `MUTATED` conservatively, even when a particular native operation may have been a no-op.
+
+`retryability` is present only for non-success results and is copied from the repository failure
+contract. Remote status/failure/mutation fields must agree with `ONETOOLS_CONTRACT.md`; transport
+code cannot reinterpret a repository `UNKNOWN` as `FAILED` or `TIMEOUT`.
 
 A successful process exit, delivered network response, uploaded file or progress event is not
 authoritative success unless the semantic capability's normal repository evidence contract is
@@ -259,6 +280,24 @@ For one tenant/worker/task/run:
 The worker keeps enough durable local operation intent/result information to distinguish
 never-started, known-not-mutated, known-mutated and ambiguous execution after process or network
 restart. #205 owns the storage implementation; #219 owns the durable cloud counterpart.
+
+## Lease and mutation serialization
+
+A lease is an authority/connectivity generation, not permission to create parallel mutations.
+Within one registered base/task execution, at most one operation whose intrinsic capability effect
+includes workspace or infobase mutation owns the mutation slot at a time. The safe default is also
+to serialize read-only operations against an active mutation unless a later repository-owned
+capability policy explicitly proves the concurrency safe.
+
+Lease expiry/disconnect does **not** release that mutation slot merely because the cloud stopped
+hearing heartbeats. A replacement lease must first use the durable operation journal/reconciliation
+path to prove the previous mutation terminal or `NOT_MUTATED`. This prevents reconnect from
+turning one ambiguous mutation into two concurrent native operations.
+
+A delayed response/progress frame from a stale lease cannot satisfy a different/newer
+operation/request/candidate. If the old operation has a durable terminal result, the worker
+re-presents that same result identity through the current lease/reconciliation path rather than
+treating the stale frame itself as authoritative.
 
 ## Disconnect, timeout, cancellation and reconciliation
 
@@ -303,6 +342,13 @@ Apply is not generic tool execution. An `apply_request` references the existing 
 - approval identity;
 - expected destination/baseline fingerprint;
 - exact source/candidate/evidence fingerprints required by the persisted delivery candidate.
+
+The Apply authority is not created by model/browser-supplied fields. The request is accepted only on
+the authenticated current worker channel under the tenant/user approval policy owned by #220. That
+security layer binds the approval to the authorized user/tenant/worker/base and enforces replay,
+expiry/one-use policy as applicable; the semantic payload then reuses #98's exact
+`DeliveryApproval` candidate/destination/baseline binding. Worker authentication does not replace
+user authorization, and user authorization does not replace local candidate/drift verification.
 
 The cloud never supplies a raw destination connection string, credential or arbitrary local source
 path. The worker resolves the opaque registered base locally, verifies that the approval matches the
