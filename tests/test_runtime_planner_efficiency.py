@@ -11,7 +11,10 @@ from agent._planner_context import build_planner_request
 from agent._planner_types import PlannerBudget, PlanningDecision
 from agent.planner import Planner
 from integrations.llm import ScriptedModel, ScriptedStep
-from integrations.local_runtime import _attach_planner_efficiency_report
+from integrations.local_runtime import (
+    _attach_knowledge_context_report,
+    _attach_planner_efficiency_report,
+)
 from integrations.runtime_planner_efficiency import (
     instrument_runtime_planner_efficiency,
     planner_efficiency_report_payload,
@@ -19,6 +22,15 @@ from integrations.runtime_planner_efficiency import (
 from tests.golden.instrumentation import SessionTelemetry, _instrument_planner
 from tests.test_planner import NOW, _bundle, _plan, _response, _state, _tools
 from tests.test_planner_documentation import FakeDocumentation, _documentation_request
+from agent.knowledge_context import (
+    KnowledgeBudget,
+    KnowledgeEvidence,
+    KnowledgeKind,
+    KnowledgeLookupMode,
+    KnowledgeStage,
+    content_sha256,
+    select_knowledge,
+)
 from tools.onec import (
     CapabilityManifest,
     CapabilityName,
@@ -357,3 +369,41 @@ async def test_runtime_planner_efficiency_attributes_standards_prefetch_separate
     assert payload["source_follow_up_calls"] == 1
     assert payload["standards_prefetch_calls"] == 1
     assert payload["documentation_follow_up_calls"] == 0
+
+
+def test_runtime_report_exposes_bounded_common_knowledge_telemetry() -> None:
+    planner = Planner(ScriptedModel(()), _tools()[0])
+    selection = select_knowledge(
+        (
+            KnowledgeEvidence(
+                evidence_id="v8std:telemetry",
+                kind=KnowledgeKind.OFFICIAL_STANDARD,
+                reason="runtime report fixture",
+                source="official:v8std",
+                title="Fixture",
+                section="Section",
+                content_sha256=content_sha256("bounded evidence"),
+                text="bounded evidence",
+                score=100,
+            ),
+        ),
+        stage=KnowledgeStage.PLANNING,
+        budget=KnowledgeBudget(),
+    )
+    planner._knowledge_telemetry.record_selection(
+        stage=KnowledgeStage.PLANNING,
+        lookup_mode=KnowledgeLookupMode.AUTOMATIC,
+        outcome="succeeded",
+        searched={KnowledgeKind.OFFICIAL_STANDARD: 1},
+        selection=selection,
+    )
+    session = SimpleNamespace(runner=SimpleNamespace(_planner=planner))
+    payload: dict[str, object] = {}
+
+    _attach_knowledge_context_report(payload, cast(Any, session))
+
+    report = payload["knowledge_context"]
+    assert isinstance(report, dict)
+    assert report["events"] == 1
+    assert report["kinds"]["official-1c-standard"]["selected"] == 1
+    assert "bounded evidence" not in repr(report)

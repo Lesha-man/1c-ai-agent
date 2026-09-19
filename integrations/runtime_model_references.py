@@ -19,8 +19,10 @@ from agent.knowledge_context import (
     KnowledgeBudget,
     KnowledgeEvidence,
     KnowledgeKind,
+    KnowledgeLookupMode,
     KnowledgeSelection,
     KnowledgeStage,
+    KnowledgeTelemetry,
     select_knowledge,
 )
 from agent.knowledge_standards import standards_knowledge_candidates
@@ -78,10 +80,12 @@ class ReferenceAwareModelGateway:
         inner: ModelGateway,
         references: AuthoringReferenceProvider,
         standards: OfficialStandardsProvider | None = None,
+        telemetry: KnowledgeTelemetry | None = None,
     ) -> None:
         self._inner = RepairPatchModelGateway(inner)
         self._references = references
         self._standards = standards
+        self._telemetry = telemetry
 
     async def invoke(
         self,
@@ -115,7 +119,7 @@ class ReferenceAwareModelGateway:
         except (RuntimeError, TypeError, ValueError):
             pass
 
-        standards = await self._standards_evidence(
+        standards, standards_outcome = await self._standards_evidence(
             stage=stage,
             goal=goal,
             targets=targets,
@@ -126,6 +130,21 @@ class ReferenceAwareModelGateway:
             *standards_knowledge_candidates(standards),
         )
         if not candidates:
+            if self._telemetry is not None:
+                self._telemetry.record_selection(
+                    stage=(
+                        KnowledgeStage.REPAIR
+                        if stage is AuthoringReferenceStage.REPAIR
+                        else KnowledgeStage.AUTHORING
+                    ),
+                    lookup_mode=KnowledgeLookupMode.AUTOMATIC,
+                    outcome=standards_outcome,
+                    searched={
+                        KnowledgeKind.PROJECT_REFERENCE: len(bundle.references),
+                        KnowledgeKind.OFFICIAL_STANDARD: len(standards),
+                    },
+                    selection=_empty_selection(),
+                )
             return request
 
         policy_id = (
@@ -153,7 +172,32 @@ class ReferenceAwareModelGateway:
                 policy_id=policy_id,
                 policy_text=policy_text,
             )
-            return request if prepared is None else prepared
+            if prepared is None:
+                if self._telemetry is not None:
+                    self._telemetry.record_selection(
+                        stage=knowledge_stage,
+                        lookup_mode=KnowledgeLookupMode.AUTOMATIC,
+                        outcome="budget-exhausted",
+                        searched={
+                            KnowledgeKind.PROJECT_REFERENCE: len(bundle.references),
+                            KnowledgeKind.OFFICIAL_STANDARD: len(standards),
+                        },
+                        selection=_empty_selection(),
+                    )
+                return request
+            prepared_request, selection = prepared
+            if self._telemetry is not None:
+                self._telemetry.record_selection(
+                    stage=knowledge_stage,
+                    lookup_mode=KnowledgeLookupMode.AUTOMATIC,
+                    outcome=standards_outcome,
+                    searched={
+                        KnowledgeKind.PROJECT_REFERENCE: len(bundle.references),
+                        KnowledgeKind.OFFICIAL_STANDARD: len(standards),
+                    },
+                    selection=selection,
+                )
+            return prepared_request
         except (ModelContractError, TypeError, ValueError):
             return request
 
@@ -164,9 +208,9 @@ class ReferenceAwareModelGateway:
         goal: str,
         targets: tuple[AuthoringReferenceTarget, ...],
         search_texts: tuple[str, ...],
-    ) -> tuple[StandardSnippet, ...]:
+    ) -> tuple[tuple[StandardSnippet, ...], str]:
         if self._standards is None:
-            return ()
+            return (), "not-configured"
         query = _standards_query(stage, goal, targets, search_texts)
         try:
             result = await self._standards.search(
@@ -181,10 +225,10 @@ class ReferenceAwareModelGateway:
         except asyncio.CancelledError:
             raise
         except (RuntimeError, TypeError, ValueError):
-            return ()
+            return (), "error"
         if result.status is not StandardsStatus.SUCCEEDED:
-            return ()
-        return result.snippets
+            return (), result.status.value
+        return result.snippets, result.status.value
 
 
 def _with_knowledge_evidence(
@@ -196,7 +240,7 @@ def _with_knowledge_evidence(
     max_chars: int,
     policy_id: str,
     policy_text: str,
-) -> ModelRequest | None:
+) -> tuple[ModelRequest, KnowledgeSelection] | None:
     base_segments = tuple(
         replace(item, content=f"{item.content}\n\n{policy_text}")
         if item.segment_id == policy_id
@@ -211,7 +255,7 @@ def _with_knowledge_evidence(
 
     high = min(max_chars, remaining)
     low = 1
-    best: ModelRequest | None = None
+    best: tuple[ModelRequest, KnowledgeSelection] | None = None
     while low <= high:
         middle = (low + high) // 2
         selection = select_knowledge(
@@ -244,7 +288,7 @@ def _with_knowledge_evidence(
         except ModelContractError:
             high = middle - 1
             continue
-        best = candidate
+        best = (candidate, selection)
         low = middle + 1
     return best
 
@@ -351,6 +395,10 @@ def _standards_query(
         *(" ".join(item.split()) for item in search_texts[:4]),
     ]
     return " | ".join(piece for piece in pieces if piece)[:512]
+
+
+def _empty_selection() -> KnowledgeSelection:
+    return KnowledgeSelection((), 0, 0, 0, 0, (), False)
 
 
 def _context_chars(segments: tuple[ContextSegment, ...]) -> int:

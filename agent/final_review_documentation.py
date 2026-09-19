@@ -39,7 +39,15 @@ from ._planner_documentation import (
 )
 from ._planner_tools import execute_follow_up
 from ._planner_types import PlannerValidationError
-from .knowledge_context import KnowledgeBudget, KnowledgeStage, select_knowledge
+from .knowledge_context import (
+    KnowledgeBudget,
+    KnowledgeKind,
+    KnowledgeLookupMode,
+    KnowledgeSelection,
+    KnowledgeStage,
+    KnowledgeTelemetry,
+    select_knowledge,
+)
 from .knowledge_standards import standards_knowledge_candidates
 from .final_review import (
     MAX_FINAL_REVIEW_CONTEXT_CHARS,
@@ -88,11 +96,13 @@ class DocumentationFinalReviewer(ReadOnlyFinalReviewer):
         *,
         documentation_supplier: DocumentationSupplier,
         standards_provider: OfficialStandardsProvider | None = None,
+        knowledge_telemetry: KnowledgeTelemetry | None = None,
         operation_controls_supplier: OperationControlsSupplier = _default_operation_controls,
     ) -> None:
         super().__init__(model, tools)
         self._documentation_supplier = documentation_supplier
         self._standards_provider = standards_provider
+        self._knowledge_telemetry = knowledge_telemetry
         self._operation_controls_supplier = operation_controls_supplier
 
     async def review(
@@ -106,6 +116,7 @@ class DocumentationFinalReviewer(ReadOnlyFinalReviewer):
             candidate = await _with_review_standards(
                 candidate,
                 self._standards_provider,
+                self._knowledge_telemetry,
             )
         except asyncio.CancelledError:
             raise
@@ -400,6 +411,16 @@ class DocumentationFinalReviewer(ReadOnlyFinalReviewer):
                     _blocked(current, f"invalid final review output: {str(exc)[:800]}"),
                     True,
                 )
+            if self._knowledge_telemetry is not None:
+                cited = tuple(
+                    dict.fromkeys(
+                        evidence_id
+                        for finding in parsed.findings
+                        for evidence_id in finding.evidence_ids
+                    )
+                )
+                if cited:
+                    self._knowledge_telemetry.record_citations(cited)
             return FinalReviewInvocation(parsed, model_turn_consumed)
 
 
@@ -407,6 +428,7 @@ class DocumentationFinalReviewer(ReadOnlyFinalReviewer):
 async def _with_review_standards(
     candidate: FinalReviewCandidate,
     provider: OfficialStandardsProvider | None,
+    telemetry: KnowledgeTelemetry | None,
 ) -> FinalReviewCandidate:
     if provider is None:
         return candidate
@@ -429,8 +451,24 @@ async def _with_review_standards(
     except asyncio.CancelledError:
         raise
     except (RuntimeError, TypeError, ValueError):
+        if telemetry is not None:
+            telemetry.record_selection(
+                stage=KnowledgeStage.REVIEW,
+                lookup_mode=KnowledgeLookupMode.AUTOMATIC,
+                outcome="error",
+                searched={KnowledgeKind.OFFICIAL_STANDARD: 0},
+                selection=_empty_review_selection(),
+            )
         return candidate
     if result.status is not StandardsStatus.SUCCEEDED or not result.snippets:
+        if telemetry is not None:
+            telemetry.record_selection(
+                stage=KnowledgeStage.REVIEW,
+                lookup_mode=KnowledgeLookupMode.AUTOMATIC,
+                outcome=result.status.value,
+                searched={KnowledgeKind.OFFICIAL_STANDARD: len(result.snippets)},
+                selection=_empty_review_selection(),
+            )
         return candidate
 
     selection = select_knowledge(
@@ -443,6 +481,14 @@ async def _with_review_standards(
             max_item_chars=min(_MAX_REVIEW_STANDARD_ITEM_CHARS, max_chars),
         ),
     )
+    if telemetry is not None:
+        telemetry.record_selection(
+            stage=KnowledgeStage.REVIEW,
+            lookup_mode=KnowledgeLookupMode.AUTOMATIC,
+            outcome=result.status.value,
+            searched={KnowledgeKind.OFFICIAL_STANDARD: len(result.snippets)},
+            selection=selection,
+        )
     evidence = tuple(
         FinalReviewEvidence(
             _review_standard_evidence_id(item.evidence_id, item.content_sha256),
@@ -482,6 +528,10 @@ def _review_standards_query(candidate: FinalReviewCandidate) -> str:
         diff[:256],
     )
     return " | ".join(" ".join(item.split()) for item in pieces if item)[:512]
+
+
+def _empty_review_selection() -> KnowledgeSelection:
+    return KnowledgeSelection((), 0, 0, 0, 0, (), False)
 
 
 def _review_standard_evidence_id(evidence_id: str, content_sha256: str) -> str:

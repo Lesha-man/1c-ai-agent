@@ -11,6 +11,7 @@ from agent._planner_documentation import DocumentationEvidenceError
 from agent.change_policy import ChangeMode, MutationTarget
 from agent.final_review_runtime import final_review_report_payload
 from agent.orchestrator import RepairOrchestrator
+from agent.knowledge_context import KnowledgeTelemetry
 from agent.planner import Planner
 from agent.report import FinalReport, ModelReportProvenance, persist_final_report
 from agent.retry import RetryController
@@ -77,6 +78,7 @@ class _DirectLocalRuntimeSession(_base.LocalRuntimeSession):
         payload = _direct_report_payload(payload, _finalized_base_paths(payload))
         _attach_model_profile_report(payload, self, result.state)
         _attach_planner_efficiency_report(payload, self)
+        _attach_knowledge_context_report(payload, self)
         _attach_documentation_report(payload, self, result)
         _attach_authoring_reference_report(payload, self)
         report = FinalReport(payload)
@@ -103,6 +105,7 @@ class _ExtensionLocalRuntimeSession(_extension.LocalRuntimeSession):
         payload = finalized.report.to_dict()
         _attach_model_profile_report(payload, self, result.state)
         _attach_planner_efficiency_report(payload, self)
+        _attach_knowledge_context_report(payload, self)
         _attach_documentation_report(payload, self, result)
         _attach_authoring_reference_report(payload, self)
         report = FinalReport(payload)
@@ -403,6 +406,7 @@ def _attach_runtime_model_profiles(
             session.workspace,
             pool.model(ModelStage.FINAL_REVIEW),
             standards_provider,
+            getattr(planner, "_knowledge_telemetry", None),
         )
     except RuntimeFinalReviewError as exc:
         raise LocalRuntimeError(f"cannot compose final-review stage: {exc}") from exc
@@ -448,16 +452,19 @@ def _attach_runtime_authoring_references(session: _base.LocalRuntimeSession) -> 
         raise LocalRuntimeError("configured authoring does not expose its model gateway")
     planner = session.runner._planner
     standards = getattr(planner, "_standards", None)
+    telemetry = getattr(planner, "_knowledge_telemetry", None)
     cast(Any, authoring_owner)._model = ReferenceAwareModelGateway(
         authoring_model,
         references,
         standards,
+        telemetry,
     )
     for controller in _retry_controllers(session.runner._orchestrator):
         controller._model = ReferenceAwareModelGateway(
             controller._model,
             references,
             standards,
+            telemetry,
         )
 
 
@@ -574,6 +581,21 @@ def _attach_planner_efficiency_report(
     planning = stages.get(ModelStage.PLANNING.value)
     if isinstance(planning, dict):
         planning["follow_up"] = dict(efficiency)
+
+
+def _attach_knowledge_context_report(
+    payload: dict[str, object],
+    session: _base.LocalRuntimeSession,
+) -> None:
+    planner: object = getattr(getattr(session, "runner", None), "_planner", None)
+    seen: set[int] = set()
+    while planner is not None and id(planner) not in seen:
+        seen.add(id(planner))
+        telemetry = getattr(planner, "_knowledge_telemetry", None)
+        if isinstance(telemetry, KnowledgeTelemetry):
+            payload["knowledge_context"] = telemetry.report_payload()
+            return
+        planner = getattr(planner, "_inner", None)
 
 
 def _empty_documentation_report(*, reporting_error: str | None = None) -> dict[str, object]:

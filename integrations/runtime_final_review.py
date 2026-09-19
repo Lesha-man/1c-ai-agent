@@ -7,6 +7,7 @@ from agent._planner_documentation import PlannerDocumentationPort
 from agent._repair_documentation import current_repair_operation_controls
 from agent.change_policy import MutationTarget
 from agent.final_review_documentation import DocumentationFinalReviewer
+from agent.knowledge_context import KnowledgeTelemetry
 from agent.final_review_runtime import FinalReviewAcceptanceVerifier, FinalReviewGate
 from agent.orchestrator import RepairOrchestrator
 from tools.model import ModelGateway
@@ -24,6 +25,7 @@ def attach_runtime_final_review(
     workspace: Workspace,
     model: ModelGateway,
     standards_provider: OfficialStandardsProvider | None = None,
+    knowledge_telemetry: KnowledgeTelemetry | None = None,
 ) -> None:
     """Install one review gate before executor load and deterministic completion."""
 
@@ -34,6 +36,7 @@ def attach_runtime_final_review(
             model,
             MutationTarget.BASE_CONFIGURATION.value,
             standards_provider,
+            knowledge_telemetry,
         )
         return
 
@@ -52,6 +55,7 @@ def attach_runtime_final_review(
         model,
         MutationTarget.BASE_CONFIGURATION.value,
         standards_provider,
+        knowledge_telemetry,
     )
     _attach(
         extension,
@@ -59,6 +63,7 @@ def attach_runtime_final_review(
         model,
         MutationTarget.EXTENSION.value,
         standards_provider,
+        knowledge_telemetry,
     )
 
 
@@ -68,6 +73,7 @@ def _attach(
     model: ModelGateway,
     mutation_target: str,
     standards_provider: OfficialStandardsProvider | None,
+    knowledge_telemetry: KnowledgeTelemetry | None,
 ) -> None:
     current = getattr(orchestrator, "_verifier", None)
     if isinstance(current, FinalReviewAcceptanceVerifier):
@@ -89,6 +95,7 @@ def _attach(
         cast(OneCTools, tools),
         documentation_supplier=_documentation_supplier(orchestrator),
         standards_provider=standards_provider,
+        knowledge_telemetry=knowledge_telemetry,
         operation_controls_supplier=lambda _controls: current_repair_operation_controls(),
     )
     gate = FinalReviewGate(
