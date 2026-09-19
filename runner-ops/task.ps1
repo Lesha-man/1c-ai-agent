@@ -22,6 +22,20 @@ try {
 
     $bridgePath = Join-Path $repo "integrations\onec_runtime_diagnostics.ps1"
     $content = [IO.File]::ReadAllText($bridgePath, [Text.Encoding]::UTF8)
+    $countPattern = 'function Get-Count\(\$Object\) \{\r?\n    return \[int\]\(Invoke-ComMethod \$Object @\("Count", "Количество"\) @\(\)\)\r?\n\}'
+    $countReplacement = @'
+function Get-Count($Object) {
+    try {
+        return [int](Invoke-ComMethod $Object @("Count", "Количество") @())
+    }
+    catch {
+        return [int](Get-ComProperty $Object @("Count", "Количество"))
+    }
+}
+'@
+    $updated = [regex]::Replace($content, $countPattern, $countReplacement)
+    if ($updated -eq $content) { throw "Get-Count diagnostic fix target missing" }
+    $content = $updated
     $content = $content.Replace(
         '$connector = $null',
         '$stage = "initialize"' + [Environment]::NewLine + '$connector = $null'
