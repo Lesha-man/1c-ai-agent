@@ -227,3 +227,52 @@ def test_same_summary_text_from_two_dependencies_keeps_both_dependency_identitie
     assert "upstream-work-unit:unit-a" in sources
     assert "upstream-work-unit:unit-b" in sources
     assert result.required_omitted == ()
+
+
+def test_work_unit_context_normalizes_dependency_identity_before_matching() -> None:
+    context = WorkUnitKnowledgeContext(
+        feature_id=" feature-normalized ",
+        feature_goal="  Keep dependency identity canonical.  ",
+        feature_plan_summary="  Reuse compact upstream state.  ",
+        work_unit_id=" unit-current ",
+        work_unit_goal="  Consume the dependency.  ",
+        dependencies=(" unit-a ",),
+        upstream_summaries=(
+            UpstreamKnowledgeSummary(
+                " unit-a ",
+                "  Completed prerequisite.  ",
+                (" evidence:a ",),
+            ),
+        ),
+    )
+
+    result = assemble_work_unit_knowledge(
+        (),
+        context=context,
+        stage=KnowledgeStage.AUTHORING,
+        budget=KnowledgeBudget(),
+    )
+
+    assert context.feature_id == "feature-normalized"
+    assert context.work_unit_id == "unit-current"
+    assert context.dependencies == ("unit-a",)
+    assert context.upstream_summaries[0].work_unit_id == "unit-a"
+    assert context.upstream_summaries[0].evidence_ids == ("evidence:a",)
+    assert context.upstream_summaries[0].summary == "Completed prerequisite."
+    assert any(item.source == "upstream-work-unit:unit-a" for item in result.evidence)
+
+
+def test_work_unit_context_rejects_dependencies_colliding_after_normalization() -> None:
+    try:
+        WorkUnitKnowledgeContext(
+            feature_id="feature-duplicate",
+            feature_goal="Reject ambiguous dependency identities.",
+            feature_plan_summary="Dependencies must remain deterministic.",
+            work_unit_id="unit-current",
+            work_unit_goal="Consume upstream facts.",
+            dependencies=("unit-a", " unit-a "),
+        )
+    except ValueError as exc:
+        assert "dependencies must be unique" in str(exc)
+    else:
+        raise AssertionError("expected normalized duplicate dependency rejection")

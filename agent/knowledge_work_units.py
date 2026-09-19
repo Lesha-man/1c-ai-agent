@@ -27,18 +27,22 @@ class UpstreamKnowledgeSummary:
     shared: bool = False
 
     def __post_init__(self) -> None:
-        _require_id(self.work_unit_id, "upstream work_unit_id")
-        _require_text(self.summary, "upstream summary", _MAX_SUMMARY_CHARS)
+        work_unit_id = _require_id(self.work_unit_id, "upstream work_unit_id")
+        summary = _require_text(self.summary, "upstream summary", _MAX_SUMMARY_CHARS)
         if not isinstance(self.evidence_ids, tuple) or any(
             not isinstance(item, str) or not item.strip() for item in self.evidence_ids
         ):
             raise TypeError("upstream evidence_ids must be a tuple of non-empty strings")
-        if len(self.evidence_ids) > _MAX_EVIDENCE_IDS:
+        evidence_ids = tuple(item.strip() for item in self.evidence_ids)
+        if len(evidence_ids) > _MAX_EVIDENCE_IDS:
             raise ValueError("upstream evidence_ids exceed the compact summary bound")
-        if len(self.evidence_ids) != len(set(self.evidence_ids)):
+        if len(evidence_ids) != len(set(evidence_ids)):
             raise ValueError("upstream evidence_ids must be unique")
         if not isinstance(self.shared, bool):
             raise TypeError("upstream shared flag must be boolean")
+        object.__setattr__(self, "work_unit_id", work_unit_id)
+        object.__setattr__(self, "summary", summary)
+        object.__setattr__(self, "evidence_ids", evidence_ids)
 
 
 @dataclass(frozen=True, slots=True)
@@ -52,22 +56,23 @@ class WorkUnitKnowledgeContext:
     upstream_summaries: tuple[UpstreamKnowledgeSummary, ...] = ()
 
     def __post_init__(self) -> None:
-        _require_id(self.feature_id, "feature_id")
-        _require_id(self.work_unit_id, "work_unit_id")
-        _require_text(self.feature_goal, "feature_goal", _MAX_GOAL_CHARS)
-        _require_text(
+        feature_id = _require_id(self.feature_id, "feature_id")
+        work_unit_id = _require_id(self.work_unit_id, "work_unit_id")
+        feature_goal = _require_text(self.feature_goal, "feature_goal", _MAX_GOAL_CHARS)
+        feature_plan_summary = _require_text(
             self.feature_plan_summary,
             "feature_plan_summary",
             _MAX_SUMMARY_CHARS,
         )
-        _require_text(self.work_unit_goal, "work_unit_goal", _MAX_GOAL_CHARS)
+        work_unit_goal = _require_text(self.work_unit_goal, "work_unit_goal", _MAX_GOAL_CHARS)
         if not isinstance(self.dependencies, tuple) or any(
             not isinstance(item, str) or not item.strip() for item in self.dependencies
         ):
             raise TypeError("work-unit dependencies must be a tuple of non-empty strings")
-        if len(self.dependencies) != len(set(self.dependencies)):
+        dependencies = tuple(_require_id(item, "work-unit dependency") for item in self.dependencies)
+        if len(dependencies) != len(set(dependencies)):
             raise ValueError("work-unit dependencies must be unique")
-        if self.work_unit_id in self.dependencies:
+        if work_unit_id in dependencies:
             raise ValueError("work unit cannot depend on itself")
         if not isinstance(self.upstream_summaries, tuple) or any(
             not isinstance(item, UpstreamKnowledgeSummary) for item in self.upstream_summaries
@@ -76,6 +81,12 @@ class WorkUnitKnowledgeContext:
         ids = tuple(item.work_unit_id for item in self.upstream_summaries)
         if len(ids) != len(set(ids)):
             raise ValueError("upstream summaries must have unique work_unit_id values")
+        object.__setattr__(self, "feature_id", feature_id)
+        object.__setattr__(self, "feature_goal", feature_goal)
+        object.__setattr__(self, "feature_plan_summary", feature_plan_summary)
+        object.__setattr__(self, "work_unit_id", work_unit_id)
+        object.__setattr__(self, "work_unit_goal", work_unit_goal)
+        object.__setattr__(self, "dependencies", dependencies)
 
     def relevant_upstream(self) -> tuple[UpstreamKnowledgeSummary, ...]:
         dependencies = set(self.dependencies)
