@@ -229,3 +229,62 @@ def test_weaker_distinct_area_is_kept_when_budget_allows() -> None:
     )
 
     assert tuple(item.evidence_id for item in result.evidence) == ("strong", "distinct")
+
+
+def test_same_text_from_different_authority_kinds_is_not_deduplicated() -> None:
+    text = "same wording with different authority"
+    standard = _evidence(
+        "std-authority",
+        text,
+        kind=KnowledgeKind.OFFICIAL_STANDARD,
+        source="https://its.1c.ru/db/v8std/content/996/hdoc",
+    )
+    documentation = _evidence(
+        "docs-authority",
+        text,
+        kind=KnowledgeKind.OFFICIAL_DOCUMENTATION,
+        source="https://1c-dn.com/library/example/",
+    )
+
+    result = select_knowledge(
+        (standard, documentation),
+        stage=KnowledgeStage.AUTHORING,
+        budget=KnowledgeBudget(),
+    )
+
+    assert {item.kind for item in result.evidence} == {
+        KnowledgeKind.OFFICIAL_STANDARD,
+        KnowledgeKind.OFFICIAL_DOCUMENTATION,
+    }
+    assert result.deduplicated_count == 0
+
+
+def test_distinct_required_identities_survive_same_content_deduplication() -> None:
+    text = "same compact dependency wording"
+    first = _evidence(
+        "required-a",
+        text,
+        kind=KnowledgeKind.UPSTREAM_SUMMARY,
+        required=True,
+        source="upstream-work-unit:unit-a",
+    )
+    second = _evidence(
+        "required-b",
+        text,
+        kind=KnowledgeKind.UPSTREAM_SUMMARY,
+        required=True,
+        source="upstream-work-unit:unit-b",
+    )
+
+    result = select_knowledge(
+        (first, second),
+        stage=KnowledgeStage.REPAIR,
+        budget=KnowledgeBudget(),
+    )
+
+    assert {item.evidence_id for item in result.evidence} == {
+        "required-a",
+        "required-b",
+    }
+    assert result.required_omitted == ()
+    assert result.deduplicated_count == 0

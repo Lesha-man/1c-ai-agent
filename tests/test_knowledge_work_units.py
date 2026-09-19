@@ -200,3 +200,30 @@ def test_already_visible_shared_summary_is_deduplicated_across_work_units() -> N
     )
 
     assert shared_id not in {item.evidence_id for item in second.evidence}
+
+
+def test_same_summary_text_from_two_dependencies_keeps_both_dependency_identities() -> None:
+    context = WorkUnitKnowledgeContext(
+        feature_id="feature-same-summary",
+        feature_goal="Implement dependent work units.",
+        feature_plan_summary="Two prerequisite units establish distinct facts.",
+        work_unit_id="unit-current",
+        work_unit_goal="Consume both prerequisite facts.",
+        dependencies=("unit-a", "unit-b"),
+        upstream_summaries=(
+            UpstreamKnowledgeSummary("unit-a", "Completed prerequisite.", ("evidence:a",)),
+            UpstreamKnowledgeSummary("unit-b", "Completed prerequisite.", ("evidence:b",)),
+        ),
+    )
+
+    result = assemble_work_unit_knowledge(
+        (),
+        context=context,
+        stage=KnowledgeStage.AUTHORING,
+        budget=KnowledgeBudget(),
+    )
+
+    sources = {item.source for item in result.evidence}
+    assert "upstream-work-unit:unit-a" in sources
+    assert "upstream-work-unit:unit-b" in sources
+    assert result.required_omitted == ()

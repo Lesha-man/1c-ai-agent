@@ -213,17 +213,28 @@ def select_knowledge(
         for evidence_id, item in unique_by_id.items()
         if evidence_id not in already_visible_evidence_ids
     )
-    by_hash: dict[str, KnowledgeEvidence] = {}
+    by_authority_and_hash: dict[
+        tuple[KnowledgeKind, str],
+        list[KnowledgeEvidence],
+    ] = {}
     deduplicated = len(candidates) - len(unique_by_id)
     for item in visible_filtered:
-        previous = by_hash.get(item.content_sha256)
-        if previous is None:
-            by_hash[item.content_sha256] = item
-            continue
-        by_hash[item.content_sha256] = _preferred(previous, item)
-        deduplicated += 1
+        by_authority_and_hash.setdefault(
+            (item.kind, item.content_sha256),
+            [],
+        ).append(item)
 
-    ordered = sorted(by_hash.values(), key=_selection_key)
+    deduplicated_evidence: list[KnowledgeEvidence] = []
+    for group in by_authority_and_hash.values():
+        required = tuple(item for item in group if item.required)
+        if required:
+            deduplicated_evidence.extend(required)
+            deduplicated += len(group) - len(required)
+            continue
+        deduplicated_evidence.append(min(group, key=_selection_key))
+        deduplicated += len(group) - 1
+
+    ordered = sorted(deduplicated_evidence, key=_selection_key)
     selected: list[KnowledgeEvidence] = []
     required_omitted: list[str] = []
     used_chars = 0
