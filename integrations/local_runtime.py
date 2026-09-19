@@ -468,6 +468,20 @@ def _attach_runtime_authoring_references(session: _base.LocalRuntimeSession) -> 
         )
 
 
+def _bind_reference_documentation(
+    session: _base.LocalRuntimeSession,
+    service: RuntimeDocumentationService,
+) -> None:
+    authoring_owner = _authoring_model_owner(session.runner._authoring)
+    authoring_model = getattr(authoring_owner, "_model", None)
+    if isinstance(authoring_model, ReferenceAwareModelGateway):
+        authoring_model.bind_documentation(service)
+    for controller in _retry_controllers(session.runner._orchestrator):
+        model = getattr(controller, "_model", None)
+        if isinstance(model, ReferenceAwareModelGateway):
+            model.bind_documentation(service)
+
+
 def _attach_runtime_documentation(
     session: _base.LocalRuntimeSession,
     *,
@@ -484,6 +498,7 @@ def _attach_runtime_documentation(
     if not hasattr(planner, "_documentation"):
         raise LocalRuntimeError("configured planner does not expose the documentation seam")
     cast(Planner, planner)._documentation = service
+    _bind_reference_documentation(session, service)
 
     repair_documentation = RuntimeRepairDocumentation(
         service,

@@ -28,6 +28,13 @@ from tools.model import (
     RawModelResponse,
 )
 from tools.onec import SourcePath
+from agent._planner_documentation import PlannerDocumentationRequest
+from tools.onec_docs import (
+    DocumentationResult,
+    DocumentationSnippet,
+    DocumentationSource,
+    DocumentationStatus,
+)
 from tools.onec_standards import (
     StandardSnippet,
     StandardsResult,
@@ -36,6 +43,42 @@ from tools.onec_standards import (
 )
 
 
+
+
+
+
+class _FakeDocumentation:
+    def __init__(self) -> None:
+        self.lookups: list[PlannerDocumentationRequest] = []
+
+    async def cached(self, controls: OperationControls) -> tuple[DocumentationSnippet, ...]:
+        del controls
+        return ()
+
+    async def lookup(
+        self,
+        request: PlannerDocumentationRequest,
+        controls: OperationControls,
+    ) -> DocumentationResult:
+        del controls
+        self.lookups.append(request)
+        text = "Managed form client code must call server context explicitly."
+        snippet = DocumentationSnippet(
+            title="Managed form client/server semantics",
+            section="Server calls",
+            text=text,
+            canonical_locator="https://1c-dn.com/library/managed-form-server-call/",
+            source=DocumentationSource.ONEC_DN,
+            requested_version="8.3.27",
+            resolved_version="8.3.27",
+            retrieved_at="2026-09-19T00:00:00Z",
+            content_sha256=hashlib.sha256(text.encode()).hexdigest(),
+        )
+        return DocumentationResult(
+            DocumentationStatus.SUCCEEDED,
+            "8.3.27",
+            (snippet,),
+        )
 
 
 class _FakeStandards:
@@ -437,3 +480,75 @@ async def test_unavailable_standards_degrades_to_project_references() -> None:
     ids = {item.segment_id for item in received.segments}
     assert "initial-edit-style-references" in ids
     assert "initial-edit-official-standards" not in ids
+
+
+@pytest.mark.asyncio
+async def test_initial_authoring_exact_version_docs_share_common_budget() -> None:
+    digest = hashlib.sha256(b"current").hexdigest()
+    request = _request(
+        "initial-edit-task-docs",
+        "initial-edit-state",
+        {
+            "rationale": "Managed form client must call a server method.",
+            "implementation_steps": [{"summary": "Add explicit server validation call"}],
+            "authorized_sources": [
+                {
+                    "path": "Catalogs/Order/Forms/ItemForm/Ext/Form/Module.bsl",
+                    "sha256": digest,
+                    "content": "current",
+                }
+            ],
+        },
+    )
+    inner = ScriptedModel((ScriptedStep(response=_response()),))
+    references = _FakeReferences()
+    standards = _FakeStandards()
+    documentation = _FakeDocumentation()
+
+    result = await ReferenceAwareModelGateway(
+        inner,
+        references,
+        standards,
+        documentation=documentation,
+    ).invoke(request)
+
+    assert result.succeeded
+    assert len(documentation.lookups) == 1
+    received = inner.received_requests[0]
+    ids = {item.segment_id for item in received.segments}
+    assert "initial-edit-style-references" in ids
+    assert "initial-edit-official-documentation" in ids
+    assert "initial-edit-official-standards" in ids
+    assert received.budget == request.budget
+    assert _context_chars(received) <= request.budget.max_total_chars
+
+
+@pytest.mark.asyncio
+async def test_initial_authoring_skips_docs_without_platform_semantic_signal() -> None:
+    digest = hashlib.sha256(b"current").hexdigest()
+    request = _request(
+        "initial-edit-task-no-docs",
+        "initial-edit-state",
+        {
+            "rationale": "Rename a local helper.",
+            "implementation_steps": [{"summary": "Rename helper"}],
+            "authorized_sources": [
+                {
+                    "path": "CommonModules/Target/Ext/Module.bsl",
+                    "sha256": digest,
+                    "content": "current",
+                }
+            ],
+        },
+    )
+    inner = ScriptedModel((ScriptedStep(response=_response()),))
+    documentation = _FakeDocumentation()
+
+    await ReferenceAwareModelGateway(
+        inner,
+        _FakeReferences(),
+        _FakeStandards(),
+        documentation=documentation,
+    ).invoke(request)
+
+    assert documentation.lookups == []

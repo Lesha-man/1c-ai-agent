@@ -6,6 +6,13 @@ import json
 from dataclasses import replace
 from typing import Any
 
+from agent._planner_documentation import (
+    DocumentationDependencyError,
+    DocumentationEvidenceError,
+    PlannerDocumentationOperation,
+    PlannerDocumentationPort,
+    PlannerDocumentationRequest,
+)
 from agent.authoring_references import (
     MAX_AUTHORING_REFERENCE_CHARS,
     AuthoringReferenceBundle,
@@ -25,6 +32,7 @@ from agent.knowledge_context import (
     KnowledgeTelemetry,
     select_knowledge,
 )
+from agent.knowledge_documentation import documentation_knowledge_candidates
 from agent.knowledge_standards import standards_knowledge_candidates
 from tools.model import (
     DEFAULT_MODEL_CONTROLS,
@@ -36,7 +44,8 @@ from tools.model import (
     ModelRequest,
     ModelTurnResult,
 )
-from tools.onec import SourcePath
+from tools.onec import OperationControls, SourcePath
+from tools.onec_docs import DocumentationSnippet, DocumentationStatus
 from tools.onec_standards import (
     OfficialStandardsProvider,
     StandardSnippet,
@@ -48,6 +57,7 @@ from tools.onec_standards import (
 from .runtime_repair_patches import RepairPatchModelGateway
 
 _REPAIR_KNOWLEDGE_CHARS = 6_000
+_DOCUMENTATION_SEARCH_CHARS = 4_096
 _STANDARDS_SEARCH_CHARS = 4_096
 _MAX_KNOWLEDGE_ITEMS = 8
 _MAX_ONE_KNOWLEDGE_ITEM_CHARS = 3_500
@@ -64,6 +74,28 @@ _REPAIR_STYLE_POLICY = (
     + " Injected project-reference/v8std knowledge IDs are not durable verification evidence and "
     "must not be returned in repair evidence_ids."
 )
+_DOCUMENTATION_MARKERS = (
+    "client",
+    "server",
+    "managed form",
+    "query",
+    "register",
+    "transaction",
+    "lock",
+    "file",
+    "external resource",
+    "security",
+    "клиент",
+    "сервер",
+    "управляем форм",
+    "запрос",
+    "регистр",
+    "транзак",
+    "блокиров",
+    "файл",
+    "безопас",
+)
+
 _ReferenceSpec = tuple[
     AuthoringReferenceStage,
     tuple[AuthoringReferenceTarget, ...],
@@ -81,21 +113,32 @@ class ReferenceAwareModelGateway:
         references: AuthoringReferenceProvider,
         standards: OfficialStandardsProvider | None = None,
         telemetry: KnowledgeTelemetry | None = None,
+        documentation: PlannerDocumentationPort | None = None,
     ) -> None:
         self._inner = RepairPatchModelGateway(inner)
         self._references = references
         self._standards = standards
         self._telemetry = telemetry
+        self._documentation = documentation
 
     async def invoke(
         self,
         request: ModelRequest,
         controls: ModelControls = DEFAULT_MODEL_CONTROLS,
     ) -> ModelTurnResult:
-        prepared = await self._prepare(request)
+        prepared = await self._prepare(request, controls)
         return await self._inner.invoke(prepared, controls)
 
-    async def _prepare(self, request: ModelRequest) -> ModelRequest:
+    def bind_documentation(self, documentation: PlannerDocumentationPort) -> None:
+        if not callable(getattr(documentation, "lookup", None)):
+            raise TypeError("authoring documentation must expose lookup()")
+        self._documentation = documentation
+
+    async def _prepare(
+        self,
+        request: ModelRequest,
+        controls: ModelControls,
+    ) -> ModelRequest:
         spec = _reference_spec(request)
         if spec is None:
             return request
@@ -125,8 +168,16 @@ class ReferenceAwareModelGateway:
             targets=targets,
             search_texts=search_texts,
         )
+        documentation, documentation_outcome = await self._documentation_evidence(
+            stage=stage,
+            goal=goal,
+            targets=targets,
+            search_texts=search_texts,
+            controls=controls,
+        )
         candidates = (
             *_reference_candidates(bundle),
+            *documentation_knowledge_candidates(documentation),
             *standards_knowledge_candidates(standards),
         )
         if not candidates:
@@ -138,9 +189,10 @@ class ReferenceAwareModelGateway:
                         else KnowledgeStage.AUTHORING
                     ),
                     lookup_mode=KnowledgeLookupMode.AUTOMATIC,
-                    outcome=standards_outcome,
+                    outcome=_combined_outcome(standards_outcome, documentation_outcome),
                     searched={
                         KnowledgeKind.PROJECT_REFERENCE: len(bundle.references),
+                        KnowledgeKind.OFFICIAL_DOCUMENTATION: len(documentation),
                         KnowledgeKind.OFFICIAL_STANDARD: len(standards),
                     },
                     selection=_empty_selection(),
@@ -180,7 +232,8 @@ class ReferenceAwareModelGateway:
                         outcome="budget-exhausted",
                         searched={
                             KnowledgeKind.PROJECT_REFERENCE: len(bundle.references),
-                            KnowledgeKind.OFFICIAL_STANDARD: len(standards),
+                            KnowledgeKind.OFFICIAL_DOCUMENTATION: len(documentation),
+                        KnowledgeKind.OFFICIAL_STANDARD: len(standards),
                         },
                         selection=_empty_selection(),
                     )
@@ -190,9 +243,10 @@ class ReferenceAwareModelGateway:
                 self._telemetry.record_selection(
                     stage=knowledge_stage,
                     lookup_mode=KnowledgeLookupMode.AUTOMATIC,
-                    outcome=standards_outcome,
+                    outcome=_combined_outcome(standards_outcome, documentation_outcome),
                     searched={
                         KnowledgeKind.PROJECT_REFERENCE: len(bundle.references),
+                        KnowledgeKind.OFFICIAL_DOCUMENTATION: len(documentation),
                         KnowledgeKind.OFFICIAL_STANDARD: len(standards),
                     },
                     selection=selection,
@@ -200,6 +254,45 @@ class ReferenceAwareModelGateway:
             return prepared_request
         except (ModelContractError, TypeError, ValueError):
             return request
+
+    async def _documentation_evidence(
+        self,
+        *,
+        stage: AuthoringReferenceStage,
+        goal: str,
+        targets: tuple[AuthoringReferenceTarget, ...],
+        search_texts: tuple[str, ...],
+        controls: ModelControls,
+    ) -> tuple[tuple[DocumentationSnippet, ...], str]:
+        if stage is not AuthoringReferenceStage.INITIAL:
+            return (), "repair-owned-separately"
+        if self._documentation is None:
+            return (), "not-configured"
+        query = _documentation_query(goal, targets, search_texts)
+        if query is None:
+            return (), "not-needed"
+        try:
+            result = await self._documentation.lookup(
+                PlannerDocumentationRequest(
+                    PlannerDocumentationOperation.SEARCH,
+                    "initial authoring has a deterministic platform-semantic concern",
+                    query=query,
+                ),
+                OperationControls(
+                    timeout_seconds=controls.timeout_seconds,
+                    deadline=controls.deadline,
+                ),
+            )
+        except asyncio.CancelledError:
+            raise
+        except (DocumentationDependencyError, DocumentationEvidenceError):
+            return (), "unavailable"
+        except (RuntimeError, TypeError, ValueError):
+            return (), "error"
+        if result.status is not DocumentationStatus.SUCCEEDED:
+            return (), result.status.value
+        return result.snippets, result.status.value
+
 
     async def _standards_evidence(
         self,
@@ -303,6 +396,9 @@ def _knowledge_segments(
     project = tuple(
         item for item in selected if item.kind is KnowledgeKind.PROJECT_REFERENCE
     )
+    documentation = tuple(
+        item for item in selected if item.kind is KnowledgeKind.OFFICIAL_DOCUMENTATION
+    )
     standards = tuple(
         item for item in selected if item.kind is KnowledgeKind.OFFICIAL_STANDARD
     )
@@ -323,6 +419,19 @@ def _knowledge_segments(
         )
         if project_segment is not None:
             result.append(project_segment)
+    if documentation:
+        result.append(
+            _knowledge_segment(
+                documentation,
+                segment_id=f"{prefix}-official-documentation",
+                kind="official-1c-documentation",
+                provenance=(
+                    "read-only exact-version official 1C documentation; "
+                    "never mutation authorization"
+                ),
+                selection=selection,
+            )
+        )
     if standards:
         result.append(
             _knowledge_segment(
@@ -379,6 +488,31 @@ def _reference_candidates(
         )
         for index, item in enumerate(bundle.references)
     )
+
+
+def _documentation_query(
+    goal: str,
+    targets: tuple[AuthoringReferenceTarget, ...],
+    search_texts: tuple[str, ...],
+) -> str | None:
+    folded = " ".join(
+        (
+            goal,
+            *(item.path.value for item in targets[:4]),
+            *search_texts[:4],
+        )
+    ).casefold()
+    labels = tuple(marker for marker in _DOCUMENTATION_MARKERS if marker in folded)
+    if not labels:
+        return None
+    return (
+        "1C 8.3 official platform/API semantics for initial authoring: "
+        + ", ".join(labels[:8])
+    )[:512]
+
+
+def _combined_outcome(standards: str, documentation: str) -> str:
+    return f"standards={standards};documentation={documentation}"[:128]
 
 
 def _standards_query(
