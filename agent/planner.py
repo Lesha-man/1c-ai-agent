@@ -226,9 +226,13 @@ class Planner:
             standards_outcome = "error"
             selection = _empty_knowledge_selection()
             try:
+                standards_query = planner_standards_query(
+                    planning_state.goal,
+                    discovery,
+                )
                 standards_result = await self._standards.search(
                     StandardsSearchRequest(
-                        planner_standards_query(planning_state.goal, discovery),
+                        standards_query,
                         StandardsBudget(
                             result_limit=_MAX_STANDARDS_PREFETCH_RESULTS,
                             max_context_bytes=_MAX_STANDARDS_PREFETCH_CHARS,
@@ -256,6 +260,7 @@ class Planner:
                     standards_result.snippets,
                     max_chars=_MAX_STANDARDS_PREFETCH_CHARS,
                     already_visible_evidence_ids=frozenset(seen_evidence_ids),
+                    relevance_terms=tuple(standards_query.replace("|", " ").split()[:24]),
                 )
                 standards_evidence = standards_follow_up_evidence(selection)
                 follow_up.extend(standards_evidence)

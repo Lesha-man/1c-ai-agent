@@ -117,12 +117,14 @@ def standards_knowledge_candidates(
     snippets: tuple[StandardSnippet, ...],
     *,
     base_score: int = 100_000,
+    relevance_terms: tuple[str, ...] = (),
 ) -> tuple[KnowledgeEvidence, ...]:
     return tuple(
         _standard_evidence(
             item,
             ordinal=index,
             base_score=base_score,
+            relevance_terms=relevance_terms,
         )
         for index, item in enumerate(snippets)
     )
@@ -134,10 +136,14 @@ def select_standards(
     stage: KnowledgeStage,
     max_chars: int,
     already_visible_evidence_ids: frozenset[str] = frozenset(),
+    relevance_terms: tuple[str, ...] = (),
 ) -> KnowledgeSelection:
     if max_chars <= 0:
         raise ValueError("standards max_chars must be positive")
-    candidates = standards_knowledge_candidates(snippets)
+    candidates = standards_knowledge_candidates(
+        snippets,
+        relevance_terms=relevance_terms,
+    )
     item_chars = min(_MAX_PREFETCH_ITEM_CHARS, max_chars)
     return select_knowledge(
         candidates,
@@ -149,6 +155,7 @@ def select_standards(
             max_item_chars=item_chars,
         ),
         already_visible_evidence_ids=already_visible_evidence_ids,
+        relevance_terms=relevance_terms,
     )
 
 
@@ -157,6 +164,7 @@ def select_planner_standards(
     *,
     max_chars: int,
     already_visible_evidence_ids: frozenset[str] = frozenset(),
+    relevance_terms: tuple[str, ...] = (),
 ) -> KnowledgeSelection:
     return select_standards(
         snippets,
@@ -215,6 +223,7 @@ def _standard_evidence(
     *,
     ordinal: int,
     base_score: int,
+    relevance_terms: tuple[str, ...],
 ) -> KnowledgeEvidence:
     return KnowledgeEvidence(
         evidence_id=item.evidence_id,
@@ -225,8 +234,33 @@ def _standard_evidence(
         section=item.section,
         content_sha256=item.content_sha256,
         text=item.text,
-        score=max(0, base_score - ordinal),
+        score=min(
+            1_000_000,
+            max(0, base_score - ordinal + _relevance_bonus(item, relevance_terms)),
+        ),
     )
+
+
+def _relevance_bonus(
+    item: StandardSnippet,
+    relevance_terms: tuple[str, ...],
+) -> int:
+    haystack = " ".join(
+        (
+            item.standard_id,
+            item.title,
+            item.section,
+            item.applicability,
+        )
+    ).casefold()
+    normalized = tuple(
+        dict.fromkeys(
+            term.strip().casefold()
+            for term in relevance_terms[:24]
+            if isinstance(term, str) and term.strip()
+        )
+    )
+    return min(100_000, sum(5_000 for term in normalized if term in haystack))
 
 
 def _provenance(item: KnowledgeEvidence) -> str:

@@ -467,8 +467,12 @@ async def _with_review_standards(
             )
         return candidate
 
+    review_query = _review_standards_query(candidate)
     selection = select_knowledge(
-        standards_knowledge_candidates(result.snippets),
+        standards_knowledge_candidates(
+            result.snippets,
+            relevance_terms=tuple(review_query.replace("|", " ").split()[:24]),
+        ),
         stage=KnowledgeStage.REVIEW,
         budget=KnowledgeBudget(
             max_chars=max_chars,

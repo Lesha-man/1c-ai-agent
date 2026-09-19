@@ -178,7 +178,14 @@ class ReferenceAwareModelGateway:
         candidates = (
             *_reference_candidates(bundle),
             *documentation_knowledge_candidates(documentation),
-            *standards_knowledge_candidates(standards),
+            *standards_knowledge_candidates(
+                standards,
+                relevance_terms=_knowledge_relevance_terms(
+                    goal,
+                    targets,
+                    search_texts,
+                ),
+            ),
         )
         if not candidates:
             if self._telemetry is not None:
@@ -486,6 +493,31 @@ def _reference_candidates(
     )
 
 
+def _knowledge_relevance_terms(
+    goal: str,
+    targets: tuple[AuthoringReferenceTarget, ...],
+    search_texts: tuple[str, ...],
+) -> tuple[str, ...]:
+    raw = (
+        goal,
+        *(item.path.value for item in targets[:4]),
+        *search_texts[:8],
+    )
+    terms: list[str] = []
+    seen: set[str] = set()
+    for value in raw:
+        normalized = value.replace("/", " ").replace(".", " ").replace("_", " ")
+        for term in normalized.split():
+            folded = term.strip().casefold()
+            if len(folded) < 3 or folded in seen:
+                continue
+            seen.add(folded)
+            terms.append(folded)
+            if len(terms) >= 24:
+                return tuple(terms)
+    return tuple(terms)
+
+
 def _documentation_query(
     goal: str,
     targets: tuple[AuthoringReferenceTarget, ...],
@@ -584,6 +616,9 @@ def _search_texts(
     stage: AuthoringReferenceStage,
 ) -> tuple[str, ...]:
     result: list[str] = []
+    change_class = payload.get("change_class")
+    if isinstance(change_class, str):
+        result.append(change_class)
     if stage is AuthoringReferenceStage.INITIAL:
         rationale = payload.get("rationale")
         if isinstance(rationale, str):
