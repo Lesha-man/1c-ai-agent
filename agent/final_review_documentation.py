@@ -127,11 +127,16 @@ class DocumentationFinalReviewer(ReadOnlyFinalReviewer):
                 False,
             )
         if documentation is None:
-            return await super().review(
+            invocation = await super().review(
                 candidate,
                 round_number=round_number,
                 controls=controls,
             )
+            _record_review_citations(
+                self._knowledge_telemetry,
+                invocation.result,
+            )
+            return invocation
         if not callable(getattr(documentation, "cached", None)) or not callable(
             getattr(documentation, "lookup", None)
         ):
@@ -407,17 +412,25 @@ class DocumentationFinalReviewer(ReadOnlyFinalReviewer):
                     _blocked(current, f"invalid final review output: {str(exc)[:800]}"),
                     True,
                 )
-            if self._knowledge_telemetry is not None:
-                cited = tuple(
-                    dict.fromkeys(
-                        evidence_id
-                        for finding in parsed.findings
-                        for evidence_id in finding.evidence_ids
-                    )
-                )
-                if cited:
-                    self._knowledge_telemetry.record_citations(cited)
+            _record_review_citations(self._knowledge_telemetry, parsed)
             return FinalReviewInvocation(parsed, model_turn_consumed)
+
+
+def _record_review_citations(
+    telemetry: KnowledgeTelemetry | None,
+    result: FinalReviewResult,
+) -> None:
+    if telemetry is None:
+        return
+    cited = tuple(
+        dict.fromkeys(
+            evidence_id
+            for finding in result.findings
+            for evidence_id in finding.evidence_ids
+        )
+    )
+    if cited:
+        telemetry.record_citations(cited)
 
 
 async def _with_review_standards(
