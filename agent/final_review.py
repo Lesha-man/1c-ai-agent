@@ -23,6 +23,7 @@ MAX_FINAL_REVIEW_EVIDENCE_IDS = 12
 MAX_FINAL_REVIEW_TEXT_CHARS = 2048
 MAX_FINAL_REVIEW_GOAL_CHARS = 8192
 MAX_FINAL_REVIEW_EVIDENCE_CHARS = 8192
+MAX_FINAL_REVIEW_EVIDENCE_ID_CHARS = 512
 MAX_FINAL_REVIEW_CONTEXT_CHARS = 48 * 1024
 _MAX_FINGERPRINT_CHARS = 64
 
@@ -61,7 +62,7 @@ class FinalReviewEvidence:
     provenance: str
 
     def __post_init__(self) -> None:
-        _require_id(self.evidence_id, "final-review evidence_id")
+        _require_evidence_id(self.evidence_id, "final-review evidence_id")
         if not isinstance(self.kind, FinalReviewEvidenceKind):
             raise FinalReviewError("final-review evidence kind must be repository-owned")
         _require_text(
@@ -209,7 +210,7 @@ class FinalReviewFinding:
         if len(self.evidence_ids) != len(set(self.evidence_ids)):
             raise FinalReviewError("final-review finding evidence IDs must be unique")
         for evidence_id in self.evidence_ids:
-            _require_id(evidence_id, "final-review finding evidence_id")
+            _require_evidence_id(evidence_id, "final-review finding evidence_id")
         _require_text(
             self.suggested_verification,
             "final-review suggested verification",
@@ -269,6 +270,11 @@ _REVIEW_TEXT = JsonSchema(
     min_length=1,
 )
 _REVIEW_ID = JsonSchema(JsonType.STRING, max_length=128, min_length=1)
+_REVIEW_EVIDENCE_ID = JsonSchema(
+    JsonType.STRING,
+    max_length=MAX_FINAL_REVIEW_EVIDENCE_ID_CHARS,
+    min_length=1,
+)
 _REVIEW_RESOURCE = JsonSchema(JsonType.STRING, max_length=1024, min_length=1)
 _REVIEW_FINDING = JsonSchema(
     JsonType.OBJECT,
@@ -296,7 +302,7 @@ _REVIEW_FINDING = JsonSchema(
             "evidence_ids",
             JsonSchema(
                 JsonType.ARRAY,
-                items=_REVIEW_ID,
+                items=_REVIEW_EVIDENCE_ID,
                 max_items=MAX_FINAL_REVIEW_EVIDENCE_IDS,
             ),
         ),
@@ -478,6 +484,12 @@ def _string_tuple(value: dict[str, object], name: str) -> tuple[str, ...]:
 
 def _require_id(value: str, label: str) -> None:
     _require_text(value, label, 128)
+    if any(char.isspace() for char in value):
+        raise FinalReviewError(f"{label} must not contain whitespace")
+
+
+def _require_evidence_id(value: str, label: str) -> None:
+    _require_text(value, label, MAX_FINAL_REVIEW_EVIDENCE_ID_CHARS)
     if any(char.isspace() for char in value):
         raise FinalReviewError(f"{label} must not contain whitespace")
 

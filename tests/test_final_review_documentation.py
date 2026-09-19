@@ -491,3 +491,44 @@ async def test_final_review_citations_keep_selected_v8std_identity_in_telemetry(
     assert isinstance(cited_ids, list)
     assert "v8std:std995:0" in selected_ids
     assert cited_ids == ["v8std:std995:0"]
+
+
+@pytest.mark.asyncio
+async def test_final_review_telemetry_does_not_claim_standards_rejected_by_candidate_budget() -> None:
+    base = _candidate()
+    oversized = tuple(
+        FinalReviewEvidence(
+            f"extra-{index}",
+            FinalReviewEvidenceKind.ATTEMPT,
+            "x" * 2_000,
+            f"fixture:{index}",
+        )
+        for index in range(17)
+    )
+    candidate = FinalReviewCandidate(
+        task_id=base.task_id,
+        goal=base.goal,
+        changed_resources=base.changed_resources,
+        mutation_target=base.mutation_target,
+        evidence=(*base.evidence, *oversized),
+    )
+    telemetry = KnowledgeTelemetry()
+    reviewer = DocumentationFinalReviewer(
+        StandardsVisiblePassModel(),
+        cast(OneCTools, FakeTools(FakeWorkspace())),
+        documentation_supplier=lambda: None,
+        standards_provider=FakeStandardsProvider(),
+        knowledge_telemetry=telemetry,
+    )
+
+    invocation = await reviewer.review(
+        candidate,
+        round_number=1,
+        controls=DEFAULT_MODEL_CONTROLS,
+    )
+    payload = telemetry.report_payload()
+
+    assert invocation.result.decision is FinalReviewDecision.BLOCKED
+    selected_ids = payload["selected_evidence_ids"]
+    assert isinstance(selected_ids, list)
+    assert "v8std:std995:0" not in selected_ids

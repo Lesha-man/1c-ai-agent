@@ -481,14 +481,6 @@ async def _with_review_standards(
         ),
         already_visible_evidence_ids=frozenset(item.evidence_id for item in candidate.evidence),
     )
-    if telemetry is not None:
-        telemetry.record_selection(
-            stage=KnowledgeStage.REVIEW,
-            lookup_mode=KnowledgeLookupMode.AUTOMATIC,
-            outcome=result.status.value,
-            searched={KnowledgeKind.OFFICIAL_STANDARD: len(result.snippets)},
-            selection=selection,
-        )
     evidence = tuple(
         FinalReviewEvidence(
             item.evidence_id,
@@ -499,13 +491,45 @@ async def _with_review_standards(
         for item in selection.evidence
     )
     if not evidence:
+        if telemetry is not None:
+            telemetry.record_selection(
+                stage=KnowledgeStage.REVIEW,
+                lookup_mode=KnowledgeLookupMode.AUTOMATIC,
+                outcome=result.status.value,
+                searched={KnowledgeKind.OFFICIAL_STANDARD: len(result.snippets)},
+                selection=selection,
+            )
         return candidate
     try:
         augmented = replace(candidate, evidence=(*candidate.evidence, *evidence))
     except (FinalReviewError, ValueError):
+        if telemetry is not None:
+            telemetry.record_selection(
+                stage=KnowledgeStage.REVIEW,
+                lookup_mode=KnowledgeLookupMode.AUTOMATIC,
+                outcome="candidate-budget-rejected",
+                searched={KnowledgeKind.OFFICIAL_STANDARD: len(result.snippets)},
+                selection=_empty_review_selection(),
+            )
         return candidate
     if context_chars(augmented) > MAX_FINAL_REVIEW_CONTEXT_CHARS:
+        if telemetry is not None:
+            telemetry.record_selection(
+                stage=KnowledgeStage.REVIEW,
+                lookup_mode=KnowledgeLookupMode.AUTOMATIC,
+                outcome="candidate-budget-rejected",
+                searched={KnowledgeKind.OFFICIAL_STANDARD: len(result.snippets)},
+                selection=_empty_review_selection(),
+            )
         return candidate
+    if telemetry is not None:
+        telemetry.record_selection(
+            stage=KnowledgeStage.REVIEW,
+            lookup_mode=KnowledgeLookupMode.AUTOMATIC,
+            outcome=result.status.value,
+            searched={KnowledgeKind.OFFICIAL_STANDARD: len(result.snippets)},
+            selection=selection,
+        )
     return augmented
 
 

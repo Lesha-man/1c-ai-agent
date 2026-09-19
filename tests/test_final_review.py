@@ -251,3 +251,42 @@ def test_blocked_review_cannot_smuggle_actionable_findings() -> None:
             _payload(candidate, decision="blocked", findings=[finding]),
             candidate,
         )
+
+
+def test_final_review_accepts_long_external_evidence_identity_without_widening_finding_id() -> None:
+    long_evidence_id = "v8std:" + "a" * 240
+    base = _candidate()
+    candidate = FinalReviewCandidate(
+        task_id=base.task_id,
+        goal=base.goal,
+        changed_resources=base.changed_resources,
+        mutation_target=base.mutation_target,
+        evidence=(
+            *base.evidence,
+            _evidence(
+                long_evidence_id,
+                FinalReviewEvidenceKind.STANDARDS,
+                "bounded standard evidence",
+            ),
+        ),
+    )
+    finding = {
+        "finding_id": "long-evidence-citation",
+        "severity": "p2",
+        "resources": ["CommonModules/Calc/Ext/Module.bsl"],
+        "invariant": "The changed path must preserve the cited standard.",
+        "failure_scenario": "The current implementation can violate that standard.",
+        "evidence_ids": [long_evidence_id],
+        "suggested_verification": "Exercise the cited boundary.",
+    }
+
+    result = parse_final_review_output(
+        _payload(
+            candidate,
+            decision="findings",
+            findings=[finding],
+        ),
+        candidate,
+    )
+
+    assert result.findings[0].evidence_ids == (long_evidence_id,)
