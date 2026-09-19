@@ -271,6 +271,10 @@ def select_knowledge(
             if item.required:
                 required_omitted.append(item.evidence_id)
             continue
+        if item.required and bounded.truncated:
+            omitted += 1
+            required_omitted.append(item.evidence_id)
+            continue
         if bounded.estimated_tokens > remaining_tokens:
             omitted += 1
             if item.required:

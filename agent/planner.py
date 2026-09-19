@@ -905,6 +905,11 @@ class Planner:
                         + documentation_calls
                         + standards_calls,
                     )
+                relevance_source = (
+                    standards_request.query
+                    if standards_request.operation is PlannerStandardsOperation.SEARCH
+                    else standards_request.evidence_id
+                )
                 selection = select_planner_standards(
                     standards_result.snippets,
                     max_chars=remaining,
@@ -912,6 +917,9 @@ class Planner:
                         frozenset()
                         if standards_request.operation is PlannerStandardsOperation.READ
                         else frozenset(standards_evidence_ids)
+                    ),
+                    relevance_terms=tuple(
+                        (relevance_source or "").replace("|", " ").split()[:24]
                     ),
                 )
                 self._knowledge_telemetry.record_selection(

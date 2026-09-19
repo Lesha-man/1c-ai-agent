@@ -311,3 +311,30 @@ def test_same_evidence_id_cannot_change_authority_with_same_content() -> None:
             stage=KnowledgeStage.REVIEW,
             budget=KnowledgeBudget(),
         )
+
+
+def test_required_evidence_is_never_partially_truncated() -> None:
+    text = "mandatory dependency fact " * 200
+    required = _evidence(
+        "required-full-fact",
+        text,
+        kind=KnowledgeKind.UPSTREAM_SUMMARY,
+        required=True,
+        source="upstream-work-unit:required",
+    )
+    budget = KnowledgeBudget(
+        max_chars=700,
+        max_estimated_tokens=175,
+        max_items=2,
+        max_item_chars=700,
+    )
+
+    result = select_knowledge(
+        (required,),
+        stage=KnowledgeStage.AUTHORING,
+        budget=budget,
+    )
+
+    assert result.evidence == ()
+    assert result.required_omitted == ("required-full-fact",)
+    assert result.truncated
