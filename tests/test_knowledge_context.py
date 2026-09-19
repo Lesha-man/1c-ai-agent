@@ -288,3 +288,26 @@ def test_distinct_required_identities_survive_same_content_deduplication() -> No
     }
     assert result.required_omitted == ()
     assert result.deduplicated_count == 0
+
+
+def test_same_evidence_id_cannot_change_authority_with_same_content() -> None:
+    text = "same text"
+    standard = _evidence(
+        "shared-id",
+        text,
+        kind=KnowledgeKind.OFFICIAL_STANDARD,
+        source="https://its.1c.ru/db/v8std/content/997/hdoc",
+    )
+    documentation = _evidence(
+        "shared-id",
+        text,
+        kind=KnowledgeKind.OFFICIAL_DOCUMENTATION,
+        source="https://1c-dn.com/library/example/",
+    )
+
+    with pytest.raises(ValueError, match="different authority/provenance"):
+        select_knowledge(
+            (standard, documentation),
+            stage=KnowledgeStage.REVIEW,
+            budget=KnowledgeBudget(),
+        )

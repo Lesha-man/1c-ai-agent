@@ -401,20 +401,13 @@ def _attach_runtime_model_profiles(
     for controller in controllers:
         controller._model = repair_model
     try:
-        if standards_provider is None:
-            attach_runtime_final_review(
-                session.runner._orchestrator,
-                session.workspace,
-                pool.model(ModelStage.FINAL_REVIEW),
-            )
-        else:
-            attach_runtime_final_review(
-                session.runner._orchestrator,
-                session.workspace,
-                pool.model(ModelStage.FINAL_REVIEW),
-                standards_provider,
-                getattr(planner, "_knowledge_telemetry", None),
-            )
+        attach_runtime_final_review(
+            session.runner._orchestrator,
+            session.workspace,
+            pool.model(ModelStage.FINAL_REVIEW),
+            standards_provider,
+            getattr(planner, "_knowledge_telemetry", None),
+        )
     except RuntimeFinalReviewError as exc:
         raise LocalRuntimeError(f"cannot compose final-review stage: {exc}") from exc
     session.model = planning_model
