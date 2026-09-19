@@ -10,8 +10,16 @@ $tail = @()
 try {
     New-Item -ItemType Directory -Force -Path $root | Out-Null
     $ErrorActionPreference = "Continue"
-    & git -C $workspace fetch --no-tags --depth=1 origin $target 2>&1 | ForEach-Object { [string]$_ | Write-Host }
-    $fetchExit = $LASTEXITCODE
+    & git -C $workspace cat-file -e "$target^{commit}" 2>$null
+    $objectExit = $LASTEXITCODE
+    if ($objectExit -ne 0) {
+        & git -C $workspace fetch --no-tags --depth=1 origin $target 2>&1 | ForEach-Object { [string]$_ | Write-Host }
+        $fetchExit = $LASTEXITCODE
+    }
+    else {
+        $fetchExit = 0
+        "target object already available locally" | Write-Host
+    }
     if ($fetchExit -eq 0) {
         & git -C $workspace worktree add --detach $repo $target 2>&1 | ForEach-Object { [string]$_ | Write-Host }
         $worktreeExit = $LASTEXITCODE
