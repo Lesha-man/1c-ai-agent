@@ -115,28 +115,55 @@ def planner_standards_query(goal: str, discovery: DiscoveryBundle) -> str:
     return " | ".join(pieces)[:_MAX_QUERY_CHARS]
 
 
-def select_planner_standards(
+def standards_knowledge_candidates(
     snippets: tuple[StandardSnippet, ...],
     *,
+    base_score: int = 100_000,
+) -> tuple[KnowledgeEvidence, ...]:
+    return tuple(
+        _standard_evidence(
+            item,
+            ordinal=index,
+            base_score=base_score,
+        )
+        for index, item in enumerate(snippets)
+    )
+
+
+def select_standards(
+    snippets: tuple[StandardSnippet, ...],
+    *,
+    stage: KnowledgeStage,
     max_chars: int,
     already_visible_evidence_ids: frozenset[str] = frozenset(),
 ) -> KnowledgeSelection:
     if max_chars <= 0:
-        raise ValueError("planner standards max_chars must be positive")
-    candidates = tuple(
-        _standard_evidence(item, ordinal=index)
-        for index, item in enumerate(snippets)
-    )
+        raise ValueError("standards max_chars must be positive")
+    candidates = standards_knowledge_candidates(snippets)
     item_chars = min(_MAX_PREFETCH_ITEM_CHARS, max_chars)
     return select_knowledge(
         candidates,
-        stage=KnowledgeStage.PLANNING,
+        stage=stage,
         budget=KnowledgeBudget(
             max_chars=max_chars,
             max_estimated_tokens=max(1, max_chars // 4),
             max_items=_MAX_PREFETCH_ITEMS,
             max_item_chars=item_chars,
         ),
+        already_visible_evidence_ids=already_visible_evidence_ids,
+    )
+
+
+def select_planner_standards(
+    snippets: tuple[StandardSnippet, ...],
+    *,
+    max_chars: int,
+    already_visible_evidence_ids: frozenset[str] = frozenset(),
+) -> KnowledgeSelection:
+    return select_standards(
+        snippets,
+        stage=KnowledgeStage.PLANNING,
+        max_chars=max_chars,
         already_visible_evidence_ids=already_visible_evidence_ids,
     )
 
@@ -185,7 +212,12 @@ def standards_state_evidence(
     )
 
 
-def _standard_evidence(item: StandardSnippet, *, ordinal: int) -> KnowledgeEvidence:
+def _standard_evidence(
+    item: StandardSnippet,
+    *,
+    ordinal: int,
+    base_score: int,
+) -> KnowledgeEvidence:
     return KnowledgeEvidence(
         evidence_id=item.evidence_id,
         kind=KnowledgeKind.OFFICIAL_STANDARD,
@@ -195,7 +227,7 @@ def _standard_evidence(item: StandardSnippet, *, ordinal: int) -> KnowledgeEvide
         section=item.section,
         content_sha256=item.content_sha256,
         text=item.text,
-        score=max(0, 100_000 - ordinal),
+        score=max(0, base_score - ordinal),
     )
 
 
@@ -213,6 +245,8 @@ __all__ = [
     "planner_standards_query",
     "standards_request_signature",
     "select_planner_standards",
+    "select_standards",
+    "standards_knowledge_candidates",
     "standards_follow_up_evidence",
     "standards_state_evidence",
 ]

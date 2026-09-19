@@ -287,13 +287,13 @@ def create_new_local_session(
         session.config = config
         if model_profiles_enabled:
             _attach_runtime_model_profiles(session)
+        _attach_runtime_standards(session, standards_provider)
         _attach_runtime_authoring_references(session)
         _attach_runtime_documentation(
             session,
             provider=documentation_provider,
             version_resolver=documentation_version_resolver,
         )
-        _attach_runtime_standards(session, standards_provider)
         _attach_runtime_planner_efficiency(session)
     return session
 
@@ -322,13 +322,13 @@ def resume_local_session(
         session.config = config
         if model_profiles_enabled:
             _attach_runtime_model_profiles(session)
+        _attach_runtime_standards(session, standards_provider)
         _attach_runtime_authoring_references(session)
         _attach_runtime_documentation(
             session,
             provider=documentation_provider,
             version_resolver=documentation_version_resolver,
         )
-        _attach_runtime_standards(session, standards_provider)
         _attach_runtime_planner_efficiency(session)
     return session
 
@@ -437,9 +437,19 @@ def _attach_runtime_authoring_references(session: _base.LocalRuntimeSession) -> 
     authoring_model = getattr(authoring_owner, "_model", None)
     if authoring_model is None:
         raise LocalRuntimeError("configured authoring does not expose its model gateway")
-    cast(Any, authoring_owner)._model = ReferenceAwareModelGateway(authoring_model, references)
+    planner = session.runner._planner
+    standards = getattr(planner, "_standards", None)
+    cast(Any, authoring_owner)._model = ReferenceAwareModelGateway(
+        authoring_model,
+        references,
+        standards,
+    )
     for controller in _retry_controllers(session.runner._orchestrator):
-        controller._model = ReferenceAwareModelGateway(controller._model, references)
+        controller._model = ReferenceAwareModelGateway(
+            controller._model,
+            references,
+            standards,
+        )
 
 
 def _attach_runtime_documentation(

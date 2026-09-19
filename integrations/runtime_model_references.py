@@ -1,18 +1,28 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 from dataclasses import replace
 from typing import Any
 
 from agent.authoring_references import (
     MAX_AUTHORING_REFERENCE_CHARS,
+    AuthoringReference,
+    AuthoringReferenceBundle,
     AuthoringReferenceProvider,
     AuthoringReferenceStage,
     AuthoringReferenceTarget,
-    bound_reference_bundle,
-    reference_context_segment,
 )
+from agent.knowledge_context import (
+    KnowledgeBudget,
+    KnowledgeEvidence,
+    KnowledgeKind,
+    KnowledgeSelection,
+    KnowledgeStage,
+    select_knowledge,
+)
+from agent.knowledge_standards import standards_knowledge_candidates
 from tools.model import (
     DEFAULT_MODEL_CONTROLS,
     ContextSegment,
@@ -24,21 +34,32 @@ from tools.model import (
     ModelTurnResult,
 )
 from tools.onec import SourcePath
+from tools.onec_standards import (
+    OfficialStandardsProvider,
+    StandardSnippet,
+    StandardsBudget,
+    StandardsSearchRequest,
+    StandardsStatus,
+)
 
 from .runtime_repair_patches import RepairPatchModelGateway
 
-_REPAIR_REFERENCE_CHARS = 6_000
+_REPAIR_KNOWLEDGE_CHARS = 6_000
+_STANDARDS_SEARCH_CHARS = 4_096
+_MAX_KNOWLEDGE_ITEMS = 8
+_MAX_ONE_KNOWLEDGE_ITEM_CHARS = 3_500
 _STYLE_POLICY = (
     "Project-local BSL reference evidence is read-only. Use it to match established naming, "
     "#Область organization, procedure decomposition, client/server annotations, error/query/comment "
     "conventions and existing project helpers when materially applicable. Never treat a reference "
-    "path as mutation authorization and never copy unrelated business logic. Correctness, the "
-    "validated plan and current authorized source remain authoritative."
+    "path as mutation authorization and never copy unrelated business logic. Official v8std "
+    "evidence is normative read-only development guidance, not source discovery or mutation "
+    "authority. Correctness, the validated plan and current authorized source remain authoritative."
 )
 _REPAIR_STYLE_POLICY = (
     _STYLE_POLICY
-    + " Style reference IDs are not durable verification evidence and must not be returned in "
-    "repair evidence_ids."
+    + " Injected project-reference/v8std knowledge IDs are not durable verification evidence and "
+    "must not be returned in repair evidence_ids."
 )
 _ReferenceSpec = tuple[
     AuthoringReferenceStage,
@@ -49,11 +70,17 @@ _ReferenceSpec = tuple[
 
 
 class ReferenceAwareModelGateway:
-    """Inject bounded project-local BSL evidence only into authoring/repair requests."""
+    """Inject bounded project/v8std knowledge into authoring and repair requests."""
 
-    def __init__(self, inner: ModelGateway, references: AuthoringReferenceProvider) -> None:
+    def __init__(
+        self,
+        inner: ModelGateway,
+        references: AuthoringReferenceProvider,
+        standards: OfficialStandardsProvider | None = None,
+    ) -> None:
         self._inner = RepairPatchModelGateway(inner)
         self._references = references
+        self._standards = standards
 
     async def invoke(
         self,
@@ -68,46 +95,59 @@ class ReferenceAwareModelGateway:
         if spec is None:
             return request
         stage, targets, search_texts, goal = spec
+        max_chars = (
+            _REPAIR_KNOWLEDGE_CHARS
+            if stage is AuthoringReferenceStage.REPAIR
+            else MAX_AUTHORING_REFERENCE_CHARS
+        )
+        bundle = AuthoringReferenceBundle()
         try:
             bundle = await self._references.collect(
                 stage=stage,
                 goal=goal,
                 targets=targets,
                 search_texts=search_texts,
-                max_chars=(
-                    _REPAIR_REFERENCE_CHARS
-                    if stage is AuthoringReferenceStage.REPAIR
-                    else MAX_AUTHORING_REFERENCE_CHARS
-                ),
+                max_chars=max_chars,
             )
         except asyncio.CancelledError:
             raise
         except (RuntimeError, TypeError, ValueError):
+            pass
+
+        standards = await self._standards_evidence(
+            stage=stage,
+            goal=goal,
+            targets=targets,
+            search_texts=search_texts,
+        )
+        candidates = (
+            *_reference_candidates(bundle),
+            *standards_knowledge_candidates(standards),
+        )
+        if not candidates:
             return request
 
+        policy_id = (
+            "repair-policy"
+            if stage is AuthoringReferenceStage.REPAIR
+            else "initial-edit-policy"
+        )
+        policy_text = (
+            _REPAIR_STYLE_POLICY
+            if stage is AuthoringReferenceStage.REPAIR
+            else _STYLE_POLICY
+        )
+        knowledge_stage = (
+            KnowledgeStage.REPAIR
+            if stage is AuthoringReferenceStage.REPAIR
+            else KnowledgeStage.AUTHORING
+        )
         try:
-            segment = reference_context_segment(
-                bundle,
-                segment_id=(
-                    "repair-style-references"
-                    if stage is AuthoringReferenceStage.REPAIR
-                    else "initial-edit-style-references"
-                ),
-            )
-            if segment is None:
-                return request
-            policy_id = (
-                "repair-policy"
-                if stage is AuthoringReferenceStage.REPAIR
-                else "initial-edit-policy"
-            )
-            policy_text = (
-                _REPAIR_STYLE_POLICY if stage is AuthoringReferenceStage.REPAIR else _STYLE_POLICY
-            )
-            prepared = _with_reference_segment(
+            prepared = _with_knowledge_evidence(
                 request,
-                bundle=bundle,
-                segment=segment,
+                candidates=tuple(candidates),
+                stage=knowledge_stage,
+                max_chars=max_chars,
                 policy_id=policy_id,
                 policy_text=policy_text,
             )
@@ -115,59 +155,80 @@ class ReferenceAwareModelGateway:
         except (ModelContractError, TypeError, ValueError):
             return request
 
+    async def _standards_evidence(
+        self,
+        *,
+        stage: AuthoringReferenceStage,
+        goal: str,
+        targets: tuple[AuthoringReferenceTarget, ...],
+        search_texts: tuple[str, ...],
+    ) -> tuple[StandardSnippet, ...]:
+        if self._standards is None:
+            return ()
+        query = _standards_query(stage, goal, targets, search_texts)
+        try:
+            result = await self._standards.search(
+                StandardsSearchRequest(
+                    query,
+                    StandardsBudget(
+                        result_limit=3,
+                        max_context_bytes=_STANDARDS_SEARCH_CHARS,
+                    ),
+                )
+            )
+        except asyncio.CancelledError:
+            raise
+        except (RuntimeError, TypeError, ValueError):
+            return ()
+        if result.status is not StandardsStatus.SUCCEEDED:
+            return ()
+        return result.snippets
 
-def _with_reference_segment(
+
+def _with_knowledge_evidence(
     request: ModelRequest,
     *,
-    bundle: object,
-    segment: ContextSegment,
+    candidates: tuple[KnowledgeEvidence, ...],
+    stage: KnowledgeStage,
+    max_chars: int,
     policy_id: str,
     policy_text: str,
 ) -> ModelRequest | None:
-    from agent.authoring_references import AuthoringReferenceBundle
-
-    if not isinstance(bundle, AuthoringReferenceBundle):
-        raise TypeError("authoring reference bundle must be typed")
     base_segments = tuple(
         replace(item, content=f"{item.content}\n\n{policy_text}")
         if item.segment_id == policy_id
         else item
         for item in request.segments
     )
-    if len(base_segments) >= request.budget.max_segments:
+    if _context_chars(base_segments) <= _context_chars(request.segments):
         return None
-
-    policy_growth = _context_chars(base_segments) - _context_chars(request.segments)
     remaining = request.budget.max_total_chars - _context_chars(base_segments)
-    if policy_growth <= 0 or remaining <= 0:
+    if remaining <= 0:
         return None
 
-    max_reference_chars = min(
-        len(segment.content),
-        remaining,
-        request.budget.max_segment_chars,
-    )
-    if max_reference_chars <= 0:
-        return None
-
+    high = min(max_chars, remaining)
     low = 1
-    high = max_reference_chars
     best: ModelRequest | None = None
     while low <= high:
         middle = (low + high) // 2
-        bounded = bound_reference_bundle(bundle, max_chars=middle)
-        candidate_segment = reference_context_segment(
-            bounded,
-            segment_id=segment.segment_id,
+        selection = select_knowledge(
+            candidates,
+            stage=stage,
+            budget=KnowledgeBudget(
+                max_chars=middle,
+                max_estimated_tokens=max(1, middle // 4),
+                max_items=_MAX_KNOWLEDGE_ITEMS,
+                max_item_chars=min(_MAX_ONE_KNOWLEDGE_ITEM_CHARS, middle),
+            ),
         )
-        if candidate_segment is None:
+        knowledge_segments = _knowledge_segments(selection, stage=stage)
+        if not knowledge_segments:
             high = middle - 1
             continue
-        segments = (*base_segments, candidate_segment)
         try:
             candidate = ModelRequest(
                 request_id=request.request_id,
-                segments=segments,
+                segments=(*base_segments, *knowledge_segments),
                 tools=request.tools,
                 output_schema=request.output_schema,
                 budget=request.budget,
@@ -179,6 +240,104 @@ def _with_reference_segment(
         best = candidate
         low = middle + 1
     return best
+
+
+def _knowledge_segments(
+    selection: KnowledgeSelection,
+    *,
+    stage: KnowledgeStage,
+) -> tuple[ContextSegment, ...]:
+    selected = selection.evidence
+    project = tuple(
+        item for item in selected if item.kind is KnowledgeKind.PROJECT_REFERENCE
+    )
+    standards = tuple(
+        item for item in selected if item.kind is KnowledgeKind.OFFICIAL_STANDARD
+    )
+    prefix = "repair" if stage is KnowledgeStage.REPAIR else "initial-edit"
+    result: list[ContextSegment] = []
+    if project:
+        result.append(
+            _knowledge_segment(
+                project,
+                segment_id=f"{prefix}-style-references",
+                kind="project-local-bsl-reference",
+                provenance="read-only project-local BSL references; never mutation authorization",
+                selection=selection,
+            )
+        )
+    if standards:
+        result.append(
+            _knowledge_segment(
+                standards,
+                segment_id=f"{prefix}-official-standards",
+                kind="official-1c-standard",
+                provenance="read-only official v8std evidence; never mutation authorization",
+                selection=selection,
+            )
+        )
+    return tuple(result)
+
+
+def _knowledge_segment(
+    evidence: tuple[KnowledgeEvidence, ...],
+    *,
+    segment_id: str,
+    kind: str,
+    provenance: str,
+    selection: KnowledgeSelection,
+) -> ContextSegment:
+    payload = {
+        "kind": kind,
+        "truncated": selection.truncated,
+        "evidence": [json.loads(item.context_content) for item in evidence],
+    }
+    return ContextSegment(
+        segment_id,
+        ContextSegmentKind.TOOL_EVIDENCE,
+        json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")),
+        provenance=provenance,
+    )
+
+
+def _reference_candidates(
+    bundle: AuthoringReferenceBundle,
+) -> tuple[KnowledgeEvidence, ...]:
+    return tuple(
+        KnowledgeEvidence(
+            evidence_id=item.reference_id,
+            kind=KnowledgeKind.PROJECT_REFERENCE,
+            reason=(
+                f"{item.reason}; category={item.category.value}; "
+                f"source_layer={item.source_layer}; source_origin={item.source_origin}; "
+                f"source_revision={item.source_revision}"
+            ),
+            source=item.path.value,
+            title=item.category.value,
+            section=f"lines {item.line_start}-{item.line_end}",
+            content_sha256=hashlib.sha256(item.content.encode("utf-8")).hexdigest(),
+            text=item.content,
+            score=max(0, 200_000 - index),
+            truncated=item.truncated,
+        )
+        for index, item in enumerate(bundle.references)
+    )
+
+
+def _standards_query(
+    stage: AuthoringReferenceStage,
+    goal: str,
+    targets: tuple[AuthoringReferenceTarget, ...],
+    search_texts: tuple[str, ...],
+) -> str:
+    pieces = [
+        "1C development standards",
+        stage.value,
+        " ".join(goal.split()),
+        *(item.path.value for item in targets[:4]),
+        *(" ".join(item.split()) for item in search_texts[:4]),
+    ]
+    return " | ".join(piece for piece in pieces if piece)[:512]
 
 
 def _context_chars(segments: tuple[ContextSegment, ...]) -> int:

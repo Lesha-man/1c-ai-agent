@@ -28,6 +28,49 @@ from tools.model import (
     RawModelResponse,
 )
 from tools.onec import SourcePath
+from tools.onec_standards import (
+    StandardSnippet,
+    StandardsResult,
+    StandardsSource,
+    StandardsStatus,
+)
+
+
+
+
+class _FakeStandards:
+    def __init__(self, *, fail: bool = False) -> None:
+        self.fail = fail
+        self.searches: list[object] = []
+
+    async def search(self, request: object) -> StandardsResult:
+        self.searches.append(request)
+        if self.fail:
+            raise RuntimeError("standards cache unavailable")
+        text = "Keep client/server calls bounded and explicit."
+        snippet = StandardSnippet(
+            evidence_id="v8std:std996:0",
+            standard_id="std996",
+            title="Client/server calls",
+            section="Boundaries",
+            applicability="Managed application",
+            text=text,
+            canonical_locator="https://its.1c.ru/db/v8std/content/996/hdoc",
+            source=StandardsSource.ITS,
+            synced_at="2026-09-19T00:00:00Z",
+            content_sha256=hashlib.sha256(text.encode()).hexdigest(),
+            corpus_revision="e" * 64,
+            chunk_index=0,
+        )
+        return StandardsResult(
+            StandardsStatus.SUCCEEDED,
+            (snippet,),
+            corpus_revision=snippet.corpus_revision,
+            corpus_complete=True,
+        )
+
+    async def read(self, request: object) -> StandardsResult:
+        raise AssertionError(f"unexpected standards read: {request!r}")
 
 
 class _FakeReferences:
@@ -314,3 +357,75 @@ async def test_reference_gateway_never_expands_hard_request_budget() -> None:
     received = inner.received_requests[0]
     assert received.budget == request.budget
     assert _context_chars(received) <= request.budget.max_total_chars
+
+
+@pytest.mark.asyncio
+async def test_reference_gateway_shares_one_hard_budget_between_project_and_v8std() -> None:
+    digest = hashlib.sha256(b"current").hexdigest()
+    request = _request(
+        "initial-edit-task-common-knowledge",
+        "initial-edit-state",
+        {
+            "rationale": "Использовать серверную проверку",
+            "implementation_steps": [{"summary": "Проверить заказ перед записью"}],
+            "authorized_sources": [
+                {
+                    "path": "Catalogs/Order/Ext/ObjectModule.bsl",
+                    "sha256": digest,
+                    "content": "current",
+                }
+            ],
+        },
+    )
+    inner = ScriptedModel((ScriptedStep(response=_response()),))
+    references = _FakeReferences()
+    standards = _FakeStandards()
+
+    result = await ReferenceAwareModelGateway(
+        inner,
+        references,
+        standards,
+    ).invoke(request)
+
+    assert result.succeeded
+    assert len(standards.searches) == 1
+    received = inner.received_requests[0]
+    ids = {item.segment_id for item in received.segments}
+    assert "initial-edit-style-references" in ids
+    assert "initial-edit-official-standards" in ids
+    assert received.budget == request.budget
+    assert _context_chars(received) <= request.budget.max_total_chars
+    standards_segment = next(
+        item
+        for item in received.segments
+        if item.segment_id == "initial-edit-official-standards"
+    )
+    assert "official-1c-standard" in standards_segment.content
+
+
+@pytest.mark.asyncio
+async def test_unavailable_standards_degrades_to_project_references() -> None:
+    digest = hashlib.sha256(b"current").hexdigest()
+    request = _request(
+        "initial-edit-task-standards-unavailable",
+        "initial-edit-state",
+        {
+            "authorized_sources": [
+                {
+                    "path": "CommonModules/Target/Ext/Module.bsl",
+                    "sha256": digest,
+                    "content": "current",
+                }
+            ]
+        },
+    )
+    inner = ScriptedModel((ScriptedStep(response=_response()),))
+    references = _FakeReferences()
+    standards = _FakeStandards(fail=True)
+
+    await ReferenceAwareModelGateway(inner, references, standards).invoke(request)
+
+    received = inner.received_requests[0]
+    ids = {item.segment_id for item in received.segments}
+    assert "initial-edit-style-references" in ids
+    assert "initial-edit-official-standards" not in ids
