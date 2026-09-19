@@ -25,12 +25,12 @@ try {
     $countPattern = 'function Get-Count\(\$Object\) \{\r?\n    return \[int\]\(Invoke-ComMethod \$Object @\("Count", "Количество"\) @\(\)\)\r?\n\}'
     $countReplacement = @'
 function Get-Count($Object) {
-    try {
-        return [int](Invoke-ComMethod $Object @("Count", "Количество") @())
-    }
-    catch {
-        return [int](Get-ComProperty $Object @("Count", "Количество"))
-    }
+    $errors = @()
+    try { return [int]$Object.Count() } catch { $errors += "Count(): $($_.Exception.Message)" }
+    try { return [int]$Object.Count } catch { $errors += "Count property: $($_.Exception.Message)" }
+    try { return [int]$Object.Количество() } catch { $errors += "Количество(): $($_.Exception.Message)" }
+    try { return [int]$Object.Количество } catch { $errors += "Количество property: $($_.Exception.Message)" }
+    throw ("COM count unavailable; type=" + $Object.GetType().FullName + "; com=" + [Runtime.InteropServices.Marshal]::IsComObject($Object) + "; " + ($errors -join " | "))
 }
 '@
     $updated = [regex]::Replace($content, $countPattern, $countReplacement)
