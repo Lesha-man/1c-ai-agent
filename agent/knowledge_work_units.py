@@ -70,8 +70,7 @@ class WorkUnitKnowledgeContext:
         if self.work_unit_id in self.dependencies:
             raise ValueError("work unit cannot depend on itself")
         if not isinstance(self.upstream_summaries, tuple) or any(
-            not isinstance(item, UpstreamKnowledgeSummary)
-            for item in self.upstream_summaries
+            not isinstance(item, UpstreamKnowledgeSummary) for item in self.upstream_summaries
         ):
             raise TypeError("upstream_summaries must be typed summaries")
         ids = tuple(item.work_unit_id for item in self.upstream_summaries)
@@ -164,9 +163,7 @@ def _upstream_candidates(
         digest = content_sha256(payload)
         result.append(
             KnowledgeEvidence(
-                evidence_id=(
-                    f"upstream-summary:{item.work_unit_id}:{digest[:24]}"
-                ),
+                evidence_id=(f"upstream-summary:{item.work_unit_id}:{digest[:24]}"),
                 kind=KnowledgeKind.UPSTREAM_SUMMARY,
                 reason=(
                     "mandatory dependency summary"

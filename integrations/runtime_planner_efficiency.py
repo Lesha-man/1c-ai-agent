@@ -13,12 +13,6 @@ from tools.metadata_inspection import (
     MetadataInspectionTools,
 )
 from tools.model import DEFAULT_MODEL_CONTROLS, ModelControls
-from tools.onec_standards import (
-    OfficialStandardsProvider,
-    StandardsReadRequest,
-    StandardsResult,
-    StandardsSearchRequest,
-)
 from tools.onec import (
     DEFAULT_CONTROLS,
     CapabilityManifest,
@@ -29,6 +23,12 @@ from tools.onec import (
     SearchMatch,
     SourcePath,
     TextSnapshot,
+)
+from tools.onec_standards import (
+    OfficialStandardsProvider,
+    StandardsReadRequest,
+    StandardsResult,
+    StandardsSearchRequest,
 )
 from tools.runtime_diagnostics import (
     EventLogRequest,
@@ -82,10 +82,7 @@ class PlannerEfficiencyTelemetry:
         remaining_reported = result.follow_up_calls - reported_source_calls
         reported_standards_calls = min(standards_delta, remaining_reported)
         unreported_calls = (
-            source_delta
-            - reported_source_calls
-            + standards_delta
-            - reported_standards_calls
+            source_delta - reported_source_calls + standards_delta - reported_standards_calls
         )
         self.model_turns += result.model_turns
         self.follow_up_calls += result.follow_up_calls + unreported_calls

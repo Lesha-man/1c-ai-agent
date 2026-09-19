@@ -230,10 +230,7 @@ def _standard_evidence(
 
 
 def _provenance(item: KnowledgeEvidence) -> str:
-    return (
-        f"official-v8std:{item.source}#{item.section};"
-        f"sha256={item.content_sha256}"
-    )
+    return f"official-v8std:{item.source}#{item.section};sha256={item.content_sha256}"
 
 
 __all__ = [
