@@ -47,12 +47,6 @@ from ._planner_state import (
     enter_planning,
 )
 from ._planner_tools import execute_follow_up
-from .knowledge_standards import (
-    planner_standards_query,
-    select_planner_standards,
-    standards_follow_up_evidence,
-    standards_state_evidence,
-)
 from ._planner_types import (
     PLAN_SCHEMA_VERSION,
     ExpectedMutationClass,
@@ -72,6 +66,12 @@ from ._planner_types import (
     VerificationStep,
 )
 from .discovery import DISCOVERY_SCHEMA_VERSION, DiscoveryBundle
+from .knowledge_standards import (
+    planner_standards_query,
+    select_planner_standards,
+    standards_follow_up_evidence,
+    standards_state_evidence,
+)
 from .resource_limits import graceful_resource_limits_enabled
 from .state import Blocker, BlockerKind, TaskState, TaskStateError, TaskStatus
 
@@ -221,7 +221,7 @@ class Planner:
                     "official standards prefetch was cancelled",
                     now=now,
                     model_turns=0,
-                    follow_up_calls=documentation_calls + standards_calls + standards_calls,
+                    follow_up_calls=documentation_calls + standards_calls,
                 )
             except (RuntimeError, TypeError, ValueError):
                 standards_result = None
