@@ -33,6 +33,12 @@ from tools.onec_docs import (
     DocumentationSource,
     DocumentationStatus,
 )
+from tools.onec_standards import (
+    StandardSnippet,
+    StandardsResult,
+    StandardsSource,
+    StandardsStatus,
+)
 from tools.runtime_diagnostics import (
     EventLogFilter,
     EventLogRequest,
@@ -75,6 +81,7 @@ async def test_runtime_planner_efficiency_counts_deterministic_source_prefetch()
             "read_event_log": 0,
         },
         "documentation_follow_up_calls": 0,
+        "standards_prefetch_calls": 0,
     }
 
 
@@ -288,3 +295,65 @@ async def test_runtime_planner_efficiency_forwards_runtime_diagnostics() -> None
     assert isinstance(by_capability, dict)
     assert by_capability["read_only_query"] == 1
     assert by_capability["read_event_log"] == 1
+
+
+class _EfficiencyStandards:
+    def __init__(self, result: StandardsResult) -> None:
+        self.result = result
+
+    async def search(self, request: object) -> StandardsResult:
+        del request
+        return self.result
+
+    async def read(self, request: object) -> StandardsResult:
+        raise AssertionError(f"unexpected standards read: {request!r}")
+
+
+@pytest.mark.asyncio
+async def test_runtime_planner_efficiency_attributes_standards_prefetch_separately() -> None:
+    state = _state()
+    tools, raw = _tools()
+    text = "Use bounded server calls."
+    snippet = StandardSnippet(
+        evidence_id="v8std:std998:0",
+        standard_id="std998",
+        title="Server calls",
+        section="Bounds",
+        applicability="Managed application",
+        text=text,
+        canonical_locator="https://its.1c.ru/db/v8std/content/998/hdoc",
+        source=StandardsSource.ITS,
+        synced_at="2026-09-19T00:00:00Z",
+        content_sha256=hashlib.sha256(text.encode()).hexdigest(),
+        corpus_revision="c" * 64,
+        chunk_index=0,
+    )
+    standards = _EfficiencyStandards(
+        StandardsResult(
+            StandardsStatus.SUCCEEDED,
+            (snippet,),
+            corpus_revision=snippet.corpus_revision,
+            corpus_complete=True,
+        )
+    )
+    final = _plan(state, evidence=_PREFETCH_ID)
+    plan = final["plan"]
+    assert isinstance(plan, dict)
+    provenance = plan["provenance_ids"]
+    assert isinstance(provenance, list)
+    provenance.append(snippet.evidence_id)
+    model = ScriptedModel((ScriptedStep(response=_response(final)),))
+    planner = instrument_runtime_planner_efficiency(
+        Planner(model, tools, standards=standards)
+    )
+
+    result = await planner.plan(state, _bundle(state), now=NOW)
+    payload = planner_efficiency_report_payload(planner)
+
+    assert result.model_turns == 1
+    assert raw.mutations == []
+    assert payload is not None
+    assert payload["follow_up_calls"] == 2
+    assert payload["source_follow_up_calls"] == 1
+    assert payload["standards_prefetch_calls"] == 1
+    assert payload["documentation_follow_up_calls"] == 0

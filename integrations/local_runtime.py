@@ -18,6 +18,7 @@ from agent.runtime import RuntimeRunResult
 from agent.state import TaskState
 from tools.model import ModelStage
 from tools.onec_docs import OfficialDocumentationProvider
+from tools.onec_standards import OfficialStandardsProvider
 
 # Keep the previously shipped direct runtime implementation byte-for-byte in
 # local_runtime_base.py. This facade dispatches legacy/direct tasks to that path and
@@ -258,6 +259,7 @@ def create_new_local_session(
     now: str,
     documentation_provider: OfficialDocumentationProvider | None = None,
     documentation_version_resolver: Callable[[Path], str] | None = None,
+    standards_provider: OfficialStandardsProvider | None = None,
 ) -> _base.LocalRuntimeSession:
     model_profiles_enabled = _uses_model_profiles(config)
     composition_config = _model_composition_config(config)
@@ -291,6 +293,7 @@ def create_new_local_session(
             provider=documentation_provider,
             version_resolver=documentation_version_resolver,
         )
+        _attach_runtime_standards(session, standards_provider)
         _attach_runtime_planner_efficiency(session)
     return session
 
@@ -301,6 +304,7 @@ def resume_local_session(
     *,
     documentation_provider: OfficialDocumentationProvider | None = None,
     documentation_version_resolver: Callable[[Path], str] | None = None,
+    standards_provider: OfficialStandardsProvider | None = None,
 ) -> _base.LocalRuntimeSession:
     model_profiles_enabled = _uses_model_profiles(config)
     composition_config = _model_composition_config(config)
@@ -324,6 +328,7 @@ def resume_local_session(
             provider=documentation_provider,
             version_resolver=documentation_version_resolver,
         )
+        _attach_runtime_standards(session, standards_provider)
         _attach_runtime_planner_efficiency(session)
     return session
 
@@ -463,6 +468,18 @@ def _attach_runtime_documentation(
         controller.bind_documentation(repair_documentation)
     if not isinstance(orchestrator, RuntimeDocumentationOrchestrator):
         session.runner._orchestrator = RuntimeDocumentationOrchestrator(orchestrator)
+
+
+def _attach_runtime_standards(
+    session: _base.LocalRuntimeSession,
+    provider: OfficialStandardsProvider | None,
+) -> None:
+    if provider is None:
+        return
+    planner = session.runner._planner
+    if not isinstance(planner, Planner):
+        raise LocalRuntimeError("configured planner does not expose the standards seam")
+    planner._standards = provider
 
 
 def _attach_runtime_planner_efficiency(session: _base.LocalRuntimeSession) -> None:
