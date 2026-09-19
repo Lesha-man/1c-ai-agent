@@ -232,15 +232,18 @@ idempotency_key
 request_fingerprint
 advertisement_fingerprint
 
+operation                 # repository CapabilityName; must match the request capability
 status
+scope                     # worker-reported repository OperationScope
 mutation_state            # NOT_MUTATED | MUTATED | UNKNOWN
-retryability?              # non-success only, from OperationFailure
+retryability?             # non-success only, from OperationFailure
 typed semantic value?     # only when allowed by the capability contract
+affected_resources        # exact worker-reported tuple[ResourceRef, ...]
 bounded diagnostics
 bounded evidence metadata
 backend provenance
 duration
-failure?                   # normalized repository failure
+failure?                  # normalized repository failure
 result_fingerprint
 ```
 
@@ -257,10 +260,19 @@ Remote mutation state is conservative and deterministic:
 contract. Remote status/failure/mutation fields must agree with `ONETOOLS_CONTRACT.md`; transport
 code cannot reinterpret a repository `UNKNOWN` as `FAILED` or `TIMEOUT`.
 
+`operation`, `scope` and `affected_resources` are worker-reported semantic result fields, not
+values reconstructed from the request. The cloud adapter verifies `operation` against the requested
+capability and applies the same repository scope-safety checks used locally. For a successful
+mutation (and for a failure that proves mutation occurred), the worker must report the exact affected
+semantic resources required by the existing capability/executor contract; missing or extra resources
+block the result. The cloud must never fill an empty `affected_resources` tuple from requested scope,
+because that would hide an out-of-scope or incompletely attested mutation.
+
 `result_fingerprint` is SHA-256 over the same protocol-v1 canonical JSON convention applied to
 the stable semantic result identity: operation/idempotency/request/advertisement fingerprints,
-status, mutation state, typed value when allowed, normalized failure/retryability, bounded
-diagnostics/evidence metadata, backend provenance and duration. It excludes `lease_id`, delivery
+repository operation/scope, status, mutation state, typed value when allowed, affected resources,
+normalized failure/retryability, bounded diagnostics/evidence metadata, backend provenance and
+duration. It excludes `lease_id`, delivery
 timestamp, transport headers and progress events, so the same durable terminal result can be
 re-presented after reconnect without changing identity.
 
