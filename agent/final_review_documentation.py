@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import asyncio
-import hashlib
 from dataclasses import replace
 
 from tools.model import ModelControls, ModelGateway
@@ -480,6 +479,9 @@ async def _with_review_standards(
             max_items=min(_MAX_REVIEW_STANDARDS_ITEMS, remaining_items),
             max_item_chars=min(_MAX_REVIEW_STANDARD_ITEM_CHARS, max_chars),
         ),
+        already_visible_evidence_ids=frozenset(
+            item.evidence_id for item in candidate.evidence
+        ),
     )
     if telemetry is not None:
         telemetry.record_selection(
@@ -491,7 +493,7 @@ async def _with_review_standards(
         )
     evidence = tuple(
         FinalReviewEvidence(
-            _review_standard_evidence_id(item.evidence_id, item.content_sha256),
+            item.evidence_id,
             FinalReviewEvidenceKind.STANDARDS,
             item.context_content,
             (f"official-v8std:{item.source}#{item.section};sha256={item.content_sha256}"),
@@ -525,11 +527,6 @@ def _review_standards_query(candidate: FinalReviewCandidate) -> str:
 
 def _empty_review_selection() -> KnowledgeSelection:
     return KnowledgeSelection((), 0, 0, 0, 0, (), False)
-
-
-def _review_standard_evidence_id(evidence_id: str, content_sha256: str) -> str:
-    digest = hashlib.sha256(f"{evidence_id}\n{content_sha256}".encode()).hexdigest()
-    return f"final-review-standard-{digest[:24]}"
 
 
 __all__ = ["DocumentationFinalReviewer"]

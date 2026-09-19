@@ -22,6 +22,7 @@ from agent.final_review import (
     FinalReviewEvidenceKind,
 )
 from agent.final_review_documentation import DocumentationFinalReviewer
+from agent.knowledge_context import KnowledgeTelemetry
 from agent.final_review_runtime import FinalReviewAcceptanceVerifier
 from agent.orchestrator import RepairOrchestrator
 from agent.retry import RetryController
@@ -133,6 +134,43 @@ class StandardsVisiblePassModel:
                         "candidate_fingerprint": fingerprint,
                         "reason": "Current candidate satisfies visible evidence.",
                         "findings": [],
+                    }
+                ),
+            ),
+            duration_seconds=0.0,
+        )
+
+
+
+class StandardsCitingFindingModel:
+    async def invoke(
+        self,
+        request: ModelRequest,
+        controls: ModelControls = DEFAULT_MODEL_CONTROLS,
+    ) -> ModelTurnResult:
+        del controls
+        state = next(item for item in request.segments if item.segment_id == "final-review-state")
+        fingerprint = json.loads(state.content)["candidate_fingerprint"]
+        visible = "\n".join(item.content for item in request.segments)
+        assert "v8std:std995:0" in visible
+        return normalize_response(
+            request,
+            RawModelResponse(
+                ModelFinishReason.STOP,
+                structured_output_json=json.dumps(
+                    {
+                        "decision": "findings",
+                        "candidate_fingerprint": fingerprint,
+                        "reason": "Official standard materially exposes one issue.",
+                        "findings": [
+                            {
+                                "finding_id": "std-finding",
+                                "severity": "p2",
+                                "summary": "Server-call boundary conflicts with the cited standard.",
+                                "resource": PATH.value,
+                                "evidence_ids": ["v8std:std995:0"],
+                            }
+                        ],
                     }
                 ),
             ),
@@ -415,3 +453,28 @@ async def test_unavailable_final_review_standards_do_not_invent_evidence() -> No
 
     assert invocation.result.decision is FinalReviewDecision.PASS
     assert len(standards.searches) == 1
+
+
+@pytest.mark.asyncio
+async def test_final_review_citations_keep_selected_v8std_identity_in_telemetry() -> None:
+    workspace = FakeWorkspace()
+    tools = FakeTools(workspace)
+    telemetry = KnowledgeTelemetry()
+    reviewer = DocumentationFinalReviewer(
+        StandardsCitingFindingModel(),
+        cast(OneCTools, tools),
+        documentation_supplier=lambda: None,
+        standards_provider=FakeStandardsProvider(),
+        knowledge_telemetry=telemetry,
+    )
+
+    invocation = await reviewer.review(
+        _candidate(),
+        round_number=1,
+        controls=DEFAULT_MODEL_CONTROLS,
+    )
+    payload = telemetry.report_payload()
+
+    assert invocation.result.decision is FinalReviewDecision.FINDINGS
+    assert "v8std:std995:0" in payload["selected_evidence_ids"]
+    assert payload["cited_evidence_ids"] == ["v8std:std995:0"]
