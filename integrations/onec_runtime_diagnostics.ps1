@@ -11,7 +11,7 @@ function Invoke-ComMethod($Object, [string[]]$Names, [object[]]$Arguments) {
     $last = $null
     foreach ($name in $Names) {
         try {
-            return $Object.GetType().InvokeMember(
+            return ,$Object.GetType().InvokeMember(
                 $name,
                 [Reflection.BindingFlags]::InvokeMethod,
                 $null,
@@ -28,7 +28,7 @@ function Get-ComProperty($Object, [string[]]$Names) {
     $last = $null
     foreach ($name in $Names) {
         try {
-            return $Object.GetType().InvokeMember(
+            return ,$Object.GetType().InvokeMember(
                 $name,
                 [Reflection.BindingFlags]::GetProperty,
                 $null,

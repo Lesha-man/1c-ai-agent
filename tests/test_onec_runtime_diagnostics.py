@@ -63,6 +63,13 @@ def test_windows_powershell_bridge_is_utf8_bom_encoded() -> None:
     assert content.decode("utf-8-sig").startswith("param(")
 
 
+def test_windows_powershell_bridge_preserves_com_collections_from_pipeline_enumeration() -> None:
+    bridge = Path(__file__).parents[1] / "integrations" / "onec_runtime_diagnostics.ps1"
+    content = bridge.read_text(encoding="utf-8-sig")
+
+    assert content.count("return ,$Object.GetType().InvokeMember(") == 2
+
+
 def _settings(tmp_path: Path) -> OneCRuntimeDiagnosticsSettings:
     run_root = tmp_path / "owned-run"
     infobase = run_root / "infobase"
