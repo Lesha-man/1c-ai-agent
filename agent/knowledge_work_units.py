@@ -69,7 +69,9 @@ class WorkUnitKnowledgeContext:
             not isinstance(item, str) or not item.strip() for item in self.dependencies
         ):
             raise TypeError("work-unit dependencies must be a tuple of non-empty strings")
-        dependencies = tuple(_require_id(item, "work-unit dependency") for item in self.dependencies)
+        dependencies = tuple(
+            _require_id(item, "work-unit dependency") for item in self.dependencies
+        )
         if len(dependencies) != len(set(dependencies)):
             raise ValueError("work-unit dependencies must be unique")
         if work_unit_id in dependencies:
