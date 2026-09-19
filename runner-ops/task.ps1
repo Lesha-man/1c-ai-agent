@@ -40,7 +40,9 @@ function Get-Count($Object) {
     }
 }
 '@
-    $escapedCountReplacement = $countReplacement.Replace('    if ($updated -eq $content) { throw "Get-Count diagnostic fix target missing" }
+    $escapedCountReplacement = $countReplacement.Replace('$', '$$')
+    $updated = [regex]::Replace($content, $countPattern, $escapedCountReplacement)
+    if ($updated -eq $content) { throw "Get-Count diagnostic fix target missing" }
     $content = $updated
     $content = $content.Replace(
         '$connector = $null',
