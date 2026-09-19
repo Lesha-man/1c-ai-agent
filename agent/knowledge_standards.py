@@ -155,7 +155,6 @@ def select_standards(
             max_item_chars=item_chars,
         ),
         already_visible_evidence_ids=already_visible_evidence_ids,
-        relevance_terms=relevance_terms,
     )
 
 
@@ -171,6 +170,7 @@ def select_planner_standards(
         stage=KnowledgeStage.PLANNING,
         max_chars=max_chars,
         already_visible_evidence_ids=already_visible_evidence_ids,
+        relevance_terms=relevance_terms,
     )
 
 
@@ -245,13 +245,8 @@ def _relevance_bonus(
     item: StandardSnippet,
     relevance_terms: tuple[str, ...],
 ) -> int:
-    haystack = " ".join(
-        (
-            item.standard_id,
-            item.title,
-            item.section,
-            item.applicability,
-        )
+    haystack = (
+        f"{item.standard_id or ''} {item.title} {item.section} {item.applicability}"
     ).casefold()
     normalized = tuple(
         dict.fromkeys(

@@ -354,9 +354,7 @@ class Planner:
                     "planner deterministic prefetch was cancelled",
                     now=now,
                     model_turns=0,
-                    follow_up_calls=source_follow_up_calls
-                    + documentation_calls
-                    + standards_calls,
+                    follow_up_calls=source_follow_up_calls + documentation_calls + standards_calls,
                 )
 
         graceful = graceful_resource_limits_enabled()
@@ -562,9 +560,7 @@ class Planner:
                     "planner model returned neither plan nor follow-up calls",
                     now=now,
                     model_turns=turn,
-                    follow_up_calls=source_follow_up_calls
-                    + documentation_calls
-                    + standards_calls,
+                    follow_up_calls=source_follow_up_calls + documentation_calls + standards_calls,
                 )
 
             try:
@@ -575,9 +571,7 @@ class Planner:
                     f"planner documentation request validation failed: {exc}",
                     now=now,
                     model_turns=turn,
-                    follow_up_calls=source_follow_up_calls
-                    + documentation_calls
-                    + standards_calls,
+                    follow_up_calls=source_follow_up_calls + documentation_calls + standards_calls,
                 )
             if documentation_request is not None:
                 if semantic_validation_feedback is not None:
@@ -755,9 +749,7 @@ class Planner:
                     f"planner standards request validation failed: {exc}",
                     now=now,
                     model_turns=turn,
-                    follow_up_calls=source_follow_up_calls
-                    + documentation_calls
-                    + standards_calls,
+                    follow_up_calls=source_follow_up_calls + documentation_calls + standards_calls,
                 )
             if standards_request is not None:
                 if semantic_validation_feedback is not None:
@@ -1017,9 +1009,7 @@ class Planner:
                     str(exc),
                     now=now,
                     model_turns=turn,
-                    follow_up_calls=source_follow_up_calls
-                    + documentation_calls
-                    + standards_calls,
+                    follow_up_calls=source_follow_up_calls + documentation_calls + standards_calls,
                 )
             except PlannerAmbiguityError as exc:
                 return self._non_plan_result(
@@ -1028,9 +1018,7 @@ class Planner:
                     str(exc),
                     now=now,
                     model_turns=turn,
-                    follow_up_calls=source_follow_up_calls
-                    + documentation_calls
-                    + standards_calls,
+                    follow_up_calls=source_follow_up_calls + documentation_calls + standards_calls,
                 )
             except PlannerValidationError as exc:
                 if (
@@ -1072,9 +1060,7 @@ class Planner:
                     f"planner semantic validation failed: {exc}",
                     now=now,
                     model_turns=turn,
-                    follow_up_calls=source_follow_up_calls
-                    + documentation_calls
-                    + standards_calls,
+                    follow_up_calls=source_follow_up_calls + documentation_calls + standards_calls,
                 )
             except (TypeError, ValueError) as exc:
                 return self._blocked_result(
@@ -1082,9 +1068,7 @@ class Planner:
                     f"planner semantic validation failed: {exc}",
                     now=now,
                     model_turns=turn,
-                    follow_up_calls=source_follow_up_calls
-                    + documentation_calls
-                    + standards_calls,
+                    follow_up_calls=source_follow_up_calls + documentation_calls + standards_calls,
                 )
 
             if decision is not PlanningDecision.PLAN:
@@ -1094,9 +1078,7 @@ class Planner:
                     reason,
                     now=now,
                     model_turns=turn,
-                    follow_up_calls=source_follow_up_calls
-                    + documentation_calls
-                    + standards_calls,
+                    follow_up_calls=source_follow_up_calls + documentation_calls + standards_calls,
                 )
             assert plan is not None
             try:
@@ -1107,9 +1089,7 @@ class Planner:
                     f"planner state validation failed: {exc}",
                     now=now,
                     model_turns=turn,
-                    follow_up_calls=source_follow_up_calls
-                    + documentation_calls
-                    + standards_calls,
+                    follow_up_calls=source_follow_up_calls + documentation_calls + standards_calls,
                 )
             self._knowledge_telemetry.record_citations(plan.provenance_ids)
             return PlanningResult(
@@ -1128,18 +1108,14 @@ class Planner:
                 reason,
                 now=now,
                 model_turns=self._budget.max_model_turns,
-                follow_up_calls=source_follow_up_calls
-                + documentation_calls
-                + standards_calls,
+                follow_up_calls=source_follow_up_calls + documentation_calls + standards_calls,
             )
         return self._blocked_result(
             planning_state,
             reason,
             now=now,
             model_turns=self._budget.max_model_turns,
-            follow_up_calls=source_follow_up_calls
-            + documentation_calls
-            + standards_calls,
+            follow_up_calls=source_follow_up_calls + documentation_calls + standards_calls,
         )
 
     def _model_failure_result(

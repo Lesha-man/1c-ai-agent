@@ -30,10 +30,10 @@ def _snippet(
 
 
 def test_title_section_and_standard_id_matches_raise_deterministic_relevance() -> None:
-    generic = _snippet("v8std:generic:0", "generic", "General coding", "Modules")
+    generic = _snippet("v8std:std994:0", "std994", "General coding", "Modules")
     matched = _snippet(
-        "v8std:client-server:0",
-        "client-server",
+        "v8std:std995:0",
+        "std995",
         "Client server interaction",
         "Server calls",
     )
@@ -44,4 +44,4 @@ def test_title_section_and_standard_id_matches_raise_deterministic_relevance() -
     )
     scores = {item.evidence_id: item.score for item in candidates}
 
-    assert scores["v8std:client-server:0"] > scores["v8std:generic:0"]
+    assert scores["v8std:std995:0"] > scores["v8std:std994:0"]

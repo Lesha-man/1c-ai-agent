@@ -496,8 +496,7 @@ def _has_marginal_value(
         return True
     candidate_area = (candidate.title.casefold(), candidate.section.casefold())
     return all(
-        (item.title.casefold(), item.section.casefold()) != candidate_area
-        for item in same_kind
+        (item.title.casefold(), item.section.casefold()) != candidate_area for item in same_kind
     )
 
 

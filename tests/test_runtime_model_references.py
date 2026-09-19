@@ -606,4 +606,3 @@ async def test_repair_retrieval_terms_use_current_failure_diagnostic() -> None:
     assert len(standards.searches) == 1
     query = getattr(standards.searches[0], "query", "")
     assert "Managed form server call violates client context." in query
-
