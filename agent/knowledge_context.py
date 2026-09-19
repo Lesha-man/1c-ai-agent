@@ -2,7 +2,8 @@ from __future__ import annotations
 
 import hashlib
 import json
-from dataclasses import dataclass, replace
+from collections.abc import Mapping
+from dataclasses import dataclass, field, replace
 from enum import StrEnum
 
 
@@ -11,6 +12,11 @@ class KnowledgeStage(StrEnum):
     AUTHORING = "authoring"
     REPAIR = "repair"
     REVIEW = "review"
+
+
+class KnowledgeLookupMode(StrEnum):
+    AUTOMATIC = "automatic"
+    MODEL_REQUESTED = "model-requested"
 
 
 class KnowledgeKind(StrEnum):
@@ -285,6 +291,188 @@ def select_knowledge(
     )
 
 
+@dataclass(frozen=True, slots=True)
+class KnowledgeTelemetryEvent:
+    stage: KnowledgeStage
+    lookup_mode: KnowledgeLookupMode
+    outcome: str
+    searched: tuple[tuple[KnowledgeKind, int], ...]
+    selected: tuple[tuple[KnowledgeKind, int], ...]
+    selected_chars: tuple[tuple[KnowledgeKind, int], ...]
+    selected_tokens: tuple[tuple[KnowledgeKind, int], ...]
+    selected_evidence_ids: tuple[str, ...]
+    required_omitted: tuple[str, ...]
+    truncated: bool
+    cache_hit: bool = False
+    work_unit_id: str | None = None
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.stage, KnowledgeStage):
+            raise TypeError("knowledge telemetry stage must be repository-owned")
+        if not isinstance(self.lookup_mode, KnowledgeLookupMode):
+            raise TypeError("knowledge telemetry lookup_mode must be repository-owned")
+        if not isinstance(self.outcome, str) or not self.outcome.strip():
+            raise ValueError("knowledge telemetry outcome must be non-empty")
+        if len(self.outcome) > 128:
+            raise ValueError("knowledge telemetry outcome exceeds the bound")
+        for name, values in (
+            ("searched", self.searched),
+            ("selected", self.selected),
+            ("selected_chars", self.selected_chars),
+            ("selected_tokens", self.selected_tokens),
+        ):
+            if any(
+                not isinstance(kind, KnowledgeKind)
+                or isinstance(value, bool)
+                or not isinstance(value, int)
+                or value < 0
+                for kind, value in values
+            ):
+                raise ValueError(f"knowledge telemetry {name} is invalid")
+            if tuple(kind.value for kind, _ in values) != tuple(
+                sorted(kind.value for kind, _ in values)
+            ):
+                raise ValueError(f"knowledge telemetry {name} must be deterministically sorted")
+        if not isinstance(self.truncated, bool) or not isinstance(self.cache_hit, bool):
+            raise TypeError("knowledge telemetry flags must be booleans")
+        if self.work_unit_id is not None and (
+            not isinstance(self.work_unit_id, str) or not self.work_unit_id.strip()
+        ):
+            raise ValueError("knowledge telemetry work_unit_id must be non-empty when present")
+
+
+@dataclass(slots=True)
+class KnowledgeTelemetry:
+    events: list[KnowledgeTelemetryEvent] = field(default_factory=list)
+    cited_evidence_ids: set[str] = field(default_factory=set)
+
+    def record_selection(
+        self,
+        *,
+        stage: KnowledgeStage,
+        lookup_mode: KnowledgeLookupMode,
+        outcome: str,
+        searched: Mapping[KnowledgeKind, int],
+        selection: KnowledgeSelection,
+        cache_hit: bool = False,
+        work_unit_id: str | None = None,
+    ) -> None:
+        if not isinstance(selection, KnowledgeSelection):
+            raise TypeError("knowledge telemetry requires a KnowledgeSelection")
+        counts: dict[KnowledgeKind, int] = {}
+        chars: dict[KnowledgeKind, int] = {}
+        tokens: dict[KnowledgeKind, int] = {}
+        for item in selection.evidence:
+            counts[item.kind] = counts.get(item.kind, 0) + 1
+            chars[item.kind] = chars.get(item.kind, 0) + item.context_chars
+            tokens[item.kind] = tokens.get(item.kind, 0) + item.estimated_tokens
+        self.events.append(
+            KnowledgeTelemetryEvent(
+                stage,
+                lookup_mode,
+                outcome.strip(),
+                _sorted_kind_counts(searched),
+                _sorted_kind_counts(counts),
+                _sorted_kind_counts(chars),
+                _sorted_kind_counts(tokens),
+                tuple(item.evidence_id for item in selection.evidence),
+                selection.required_omitted,
+                selection.truncated,
+                cache_hit,
+                work_unit_id,
+            )
+        )
+
+    def record_citations(self, evidence_ids: tuple[str, ...]) -> None:
+        if not isinstance(evidence_ids, tuple) or any(
+            not isinstance(item, str) or not item.strip() for item in evidence_ids
+        ):
+            raise TypeError("cited evidence IDs must be a tuple of non-empty strings")
+        self.cited_evidence_ids.update(evidence_ids)
+
+    def report_payload(self) -> dict[str, object]:
+        stages: dict[str, dict[str, object]] = {}
+        kinds: dict[str, dict[str, int]] = {}
+        selected_ids: list[str] = []
+        seen_ids: set[str] = set()
+        work_units: set[str] = set()
+        for event in self.events:
+            stage = stages.setdefault(
+                event.stage.value,
+                {
+                    "events": 0,
+                    "automatic_lookups": 0,
+                    "model_requested_lookups": 0,
+                    "truncation_events": 0,
+                    "required_omission_events": 0,
+                    "cache_hits": 0,
+                },
+            )
+            stage["events"] = int(stage["events"]) + 1
+            lookup_key = (
+                "automatic_lookups"
+                if event.lookup_mode is KnowledgeLookupMode.AUTOMATIC
+                else "model_requested_lookups"
+            )
+            stage[lookup_key] = int(stage[lookup_key]) + 1
+            if event.truncated:
+                stage["truncation_events"] = int(stage["truncation_events"]) + 1
+            if event.required_omitted:
+                stage["required_omission_events"] = (
+                    int(stage["required_omission_events"]) + 1
+                )
+            if event.cache_hit:
+                stage["cache_hits"] = int(stage["cache_hits"]) + 1
+            if event.work_unit_id is not None:
+                work_units.add(event.work_unit_id)
+            for metric_name, values in (
+                ("searched", event.searched),
+                ("selected", event.selected),
+                ("selected_chars", event.selected_chars),
+                ("selected_tokens", event.selected_tokens),
+            ):
+                for kind, value in values:
+                    bucket = kinds.setdefault(
+                        kind.value,
+                        {
+                            "searched": 0,
+                            "selected": 0,
+                            "selected_chars": 0,
+                            "selected_tokens": 0,
+                        },
+                    )
+                    bucket[metric_name] += value
+            for evidence_id in event.selected_evidence_ids:
+                if evidence_id in seen_ids or len(selected_ids) >= 64:
+                    continue
+                seen_ids.add(evidence_id)
+                selected_ids.append(evidence_id)
+        return {
+            "schema_version": 1,
+            "events": len(self.events),
+            "stages": stages,
+            "kinds": kinds,
+            "work_units": len(work_units),
+            "selected_evidence_ids": selected_ids,
+            "selected_evidence_ids_truncated": len(seen_ids) > len(selected_ids),
+            "cited_evidence_ids": sorted(self.cited_evidence_ids)[:64],
+            "cited_evidence_ids_truncated": len(self.cited_evidence_ids) > 64,
+        }
+
+
+def _sorted_kind_counts(
+    values: Mapping[KnowledgeKind, int],
+) -> tuple[tuple[KnowledgeKind, int], ...]:
+    result: list[tuple[KnowledgeKind, int]] = []
+    for kind, value in values.items():
+        if not isinstance(kind, KnowledgeKind):
+            raise TypeError("knowledge telemetry kind must be repository-owned")
+        if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+            raise ValueError("knowledge telemetry count must be non-negative")
+        result.append((kind, value))
+    return tuple(sorted(result, key=lambda item: item[0].value))
+
+
 def content_sha256(text: str) -> str:
     if not isinstance(text, str):
         raise TypeError("knowledge content must be text")
@@ -311,8 +499,11 @@ __all__ = [
     "KnowledgeBudget",
     "KnowledgeEvidence",
     "KnowledgeKind",
+    "KnowledgeLookupMode",
     "KnowledgeSelection",
     "KnowledgeStage",
+    "KnowledgeTelemetry",
+    "KnowledgeTelemetryEvent",
     "content_sha256",
     "select_knowledge",
 ]
