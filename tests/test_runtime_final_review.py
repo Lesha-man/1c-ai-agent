@@ -119,10 +119,18 @@ def test_schema_v3_composition_binds_final_review_stage_gateway(
     orchestrator = _orchestrator(workspace)
     captured: dict[str, object] = {}
 
-    def capture(orchestrator_arg: object, workspace_arg: Workspace, model: object) -> None:
+    def capture(
+        orchestrator_arg: object,
+        workspace_arg: Workspace,
+        model: object,
+        standards_provider: object = None,
+        knowledge_telemetry: object = None,
+    ) -> None:
         captured["orchestrator"] = orchestrator_arg
         captured["workspace"] = workspace_arg
         captured["stage"] = getattr(model, "stage", None)
+        captured["standards_provider"] = standards_provider
+        captured["knowledge_telemetry"] = knowledge_telemetry
 
     monkeypatch.setattr(local_runtime, "attach_runtime_final_review", capture)
     session = SimpleNamespace(
@@ -142,6 +150,8 @@ def test_schema_v3_composition_binds_final_review_stage_gateway(
     assert captured["orchestrator"] is orchestrator
     assert captured["workspace"] is workspace
     assert captured["stage"] is ModelStage.FINAL_REVIEW
+    assert captured["standards_provider"] is None
+    assert captured["knowledge_telemetry"] is None
     assert session.models is not None
 
 

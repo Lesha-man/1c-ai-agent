@@ -207,9 +207,7 @@ def select_knowledge(
         if previous.content_sha256 != item.content_sha256:
             raise ValueError("same knowledge evidence_id refers to different content")
         if previous.kind is not item.kind or previous.source != item.source:
-            raise ValueError(
-                "same knowledge evidence_id refers to different authority/provenance"
-            )
+            raise ValueError("same knowledge evidence_id refers to different authority/provenance")
         unique_by_id[item.evidence_id] = _preferred(previous, item)
 
     visible_filtered = tuple(
