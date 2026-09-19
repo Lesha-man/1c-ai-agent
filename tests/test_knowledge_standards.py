@@ -1,8 +1,14 @@
 from __future__ import annotations
 
 import hashlib
+import json
 
-from agent.knowledge_standards import standards_knowledge_candidates
+from agent.knowledge_context import KnowledgeStage
+from agent.knowledge_standards import (
+    select_standards,
+    standards_follow_up_evidence,
+    standards_knowledge_candidates,
+)
 from tools.onec_standards import StandardSnippet, StandardsSource
 
 
@@ -45,3 +51,26 @@ def test_title_section_and_standard_id_matches_raise_deterministic_relevance() -
     scores = {item.evidence_id: item.score for item in candidates}
 
     assert scores["v8std:std995:0"] > scores["v8std:std994:0"]
+
+
+def test_official_standard_evidence_never_grants_resource_authority() -> None:
+    snippet = _snippet(
+        "v8std:std996:0",
+        "std996",
+        "Managed form standards",
+        "Client server calls",
+    )
+    selection = select_standards(
+        (snippet,),
+        stage=KnowledgeStage.PLANNING,
+        max_chars=4096,
+        relevance_terms=("managed", "form", "client", "server"),
+    )
+
+    evidence = standards_follow_up_evidence(selection)
+
+    assert len(evidence) == 1
+    assert evidence[0].resource_refs == ()
+    payload = json.loads(evidence[0].content)
+    assert payload["kind"] == "official-1c-standard"
+    assert payload["source"] == snippet.canonical_locator

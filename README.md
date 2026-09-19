@@ -65,9 +65,11 @@ The cloud agent still reasons only in repository-owned semantic capabilities. Th
 exposes a generic shell, arbitrary filesystem API, raw SQL, or native-command proxy. Local CLI
 composition bypasses the network boundary but reuses the same agent/task/tool contracts.
 
-See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for ownership boundaries and
+See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for ownership boundaries,
 [`docs/REMOTE_WORKER_PROTOCOL.md`](docs/REMOTE_WORKER_PROTOCOL.md) for the versioned
-transport-independent remote semantic protocol.
+transport-independent remote semantic protocol, and
+[`docs/KNOWLEDGE_CONTEXT.md`](docs/KNOWLEDGE_CONTEXT.md) for bounded model-agnostic 1C
+knowledge assembly.
 
 ## Current development environment
 
