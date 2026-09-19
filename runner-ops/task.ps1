@@ -30,20 +30,11 @@ try {
 
     $bridgePath = Join-Path $repo "integrations\onec_runtime_diagnostics.ps1"
     $content = [IO.File]::ReadAllText($bridgePath, [Text.Encoding]::UTF8)
-    $countPattern = 'function Get-Count\(\$Object\) \{\r?\n    return \[int\]\(Invoke-ComMethod \$Object @\("Count", "Количество"\) @\(\)\)\r?\n\}'
-    $countReplacement = @'
-function Get-Count($Object) {
-    $methodError = $null
-    try { return [int]$Object.Count() } catch { $methodError = $_.Exception.Message }
-    try { return [int]$Object.Count } catch {
-        throw ("COM count unavailable; type=" + $Object.GetType().FullName + "; com=" + [Runtime.InteropServices.Marshal]::IsComObject($Object) + "; method=" + $methodError + "; property=" + $_.Exception.Message)
-    }
-}
-'@
-    $escapedCountReplacement = $countReplacement.Replace('$', '$$')
-    $updated = [regex]::Replace($content, $countPattern, $escapedCountReplacement)
-    if ($updated -eq $content) { throw "Get-Count diagnostic fix target missing" }
-    $content = $updated
+    $returnNeedle = '            return $Object.GetType().InvokeMember('
+    $returnReplacement = '            return ,$Object.GetType().InvokeMember('
+    $returnMatches = ([regex]::Matches($content, [regex]::Escape($returnNeedle))).Count
+    if ($returnMatches -ne 2) { throw "expected exactly two COM return helpers, found $returnMatches" }
+    $content = $content.Replace($returnNeedle, $returnReplacement)
     $content = $content.Replace(
         '$connector = $null',
         '$stage = "initialize"' + [Environment]::NewLine + '$connector = $null'
