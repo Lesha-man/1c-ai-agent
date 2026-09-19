@@ -104,7 +104,7 @@ class KnowledgeEvidence:
         if self.context_chars <= max_context_chars:
             return self
 
-        low = 0
+        low = 1
         high = len(self.text)
         best: KnowledgeEvidence | None = None
         while low <= high:

@@ -49,7 +49,12 @@ def test_selection_is_deterministic_and_provider_agnostic() -> None:
         ),
         _evidence("std-high", "normative", score=90),
     )
-    budget = KnowledgeBudget(max_chars=4096, max_estimated_tokens=1024, max_items=3)
+    budget = KnowledgeBudget(
+        max_chars=4096,
+        max_estimated_tokens=1024,
+        max_items=3,
+        max_item_chars=4096,
+    )
 
     forward = select_knowledge(
         candidates,
