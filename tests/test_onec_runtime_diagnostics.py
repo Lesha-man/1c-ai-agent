@@ -18,6 +18,7 @@ from tools.onec import (
     FailureKind,
     OperationControls,
     OperationStatus,
+    Retryability,
 )
 from tools.runtime_diagnostics import (
     EventLogFilter,
@@ -79,6 +80,9 @@ def _settings(tmp_path: Path) -> OneCRuntimeDiagnosticsSettings:
         encoding="utf-8",
     )
     (infobase / "1Cv8.1CD").write_bytes(b"fixture")
+    platform_bin = tmp_path / "onec-bin"
+    platform_bin.mkdir()
+    (platform_bin / "comcntr.dll").write_bytes(b"fake")
     powershell = tmp_path / "powershell.exe"
     powershell.write_bytes(b"fake")
     return OneCRuntimeDiagnosticsSettings(
@@ -86,8 +90,42 @@ def _settings(tmp_path: Path) -> OneCRuntimeDiagnosticsSettings:
         tmp_path / "evidence",
         "8.3.27.1644",
         True,
+        platform_bin,
         powershell,
     )
+
+
+def _adapter(
+    settings: OneCRuntimeDiagnosticsSettings,
+    *,
+    runner: ProcessRunner,
+) -> PowerShellComRuntimeDiagnostics:
+    expected = settings.platform_bin / "comcntr.dll"
+    return PowerShellComRuntimeDiagnostics(
+        settings,
+        runner=runner,
+        com_registration_resolver=lambda: (expected,),
+    )
+
+
+def test_capabilities_fail_closed_when_com_registration_mismatches_platform(
+    tmp_path: Path,
+) -> None:
+    settings = _settings(tmp_path)
+    other = tmp_path / "other-onec" / "comcntr.dll"
+    other.parent.mkdir()
+    other.write_bytes(b"fake")
+    adapter = PowerShellComRuntimeDiagnostics(
+        settings,
+        runner=_Runner({}),
+        com_registration_resolver=lambda: (other,),
+    )
+
+    capability = adapter.capabilities().get(CapabilityName.READ_ONLY_QUERY)
+
+    assert capability is not None and not capability.available
+    assert capability.unavailable_reason is not None
+    assert "registration" in capability.unavailable_reason
 
 
 @pytest.mark.asyncio
@@ -97,7 +135,7 @@ async def test_runtime_diagnostics_rejects_unattested_infobase_before_bridge(
     settings = _settings(tmp_path)
     (settings.infobase_path.parent / ".onec-ai-disposable-test").unlink()
     runner = _Runner({"ok": True, "kind": "query", "columns": ["Probe"], "rows": []})
-    adapter = PowerShellComRuntimeDiagnostics(settings, runner=runner)
+    adapter = _adapter(settings, runner=runner)
 
     result = await adapter.read_only_query(ReadOnlyQueryRequest("SELECT 1 AS Probe"))
 
@@ -122,7 +160,7 @@ async def test_missing_result_reports_bounded_bridge_process_failure(tmp_path: P
         ),
         write_result=False,
     )
-    adapter = PowerShellComRuntimeDiagnostics(_settings(tmp_path), runner=runner)
+    adapter = _adapter(_settings(tmp_path), runner=runner)
 
     result = await adapter.read_only_query(ReadOnlyQueryRequest("SELECT 1 AS Probe"))
 
@@ -158,7 +196,7 @@ async def test_query_uses_fixed_bridge_and_returns_bounded_authoritative_result(
             "truncation_reasons": ["cell_text_limit"],
         }
     )
-    adapter = PowerShellComRuntimeDiagnostics(_settings(tmp_path), runner=runner)
+    adapter = _adapter(_settings(tmp_path), runner=runner)
     result = await adapter.read_only_query(
         ReadOnlyQueryRequest(
             "SELECT &Value AS ProbeValue",
@@ -206,13 +244,21 @@ async def test_event_log_semantics_are_data_not_native_dispatch(tmp_path: Path) 
                     "comment": "",
                     "data": "Products.Ref:abc",
                     "text_truncated": False,
+                    "filter_identity": {
+                        "metadata_sha256": hashlib.sha256(
+                            "catalog.products".encode()
+                        ).hexdigest(),
+                        "data_sha256": hashlib.sha256(
+                            "products.ref:abc".encode()
+                        ).hexdigest(),
+                    },
                 }
             ],
             "truncated": False,
             "truncation_reasons": [],
         }
     )
-    adapter = PowerShellComRuntimeDiagnostics(_settings(tmp_path), runner=runner)
+    adapter = _adapter(_settings(tmp_path), runner=runner)
     result = await adapter.read_event_log(
         EventLogRequest(
             EventLogFilter(
@@ -241,6 +287,55 @@ async def test_event_log_semantics_are_data_not_native_dispatch(tmp_path: Path) 
 
 
 @pytest.mark.asyncio
+async def test_event_log_validates_filtered_identity_before_display_truncation(
+    tmp_path: Path,
+) -> None:
+    runner = _Runner(
+        {
+            "ok": True,
+            "kind": "event_log",
+            "records": [
+                {
+                    "moment": "2026-09-18T10:30:00+00:00",
+                    "level": "error",
+                    "event_name": "_$Session$_.Start",
+                    "application_name": "1C",
+                    "user": "",
+                    "session": "",
+                    "transaction_status": None,
+                    "metadata": "",
+                    "comment": "",
+                    "data": "",
+                    "text_truncated": True,
+                    "filter_identity": {
+                        "application_name_sha256": hashlib.sha256(
+                            "1cv8c".encode()
+                        ).hexdigest(),
+                    },
+                }
+            ],
+            "truncated": True,
+            "truncation_reasons": ["text_limit"],
+        }
+    )
+    adapter = _adapter(_settings(tmp_path), runner=runner)
+
+    result = await adapter.read_event_log(
+        EventLogRequest(
+            EventLogFilter(
+                datetime(2026, 9, 18, 10, 0, tzinfo=UTC),
+                application_names=("1CV8C",),
+            ),
+            EventLogLimits(max_records=1, max_text_chars=2, max_total_text_chars=2),
+        )
+    )
+
+    assert result.succeeded
+    assert result.value is not None
+    assert result.value.records[0].application_name == "1C"
+
+
+@pytest.mark.asyncio
 async def test_event_log_rejects_records_outside_the_semantic_request(tmp_path: Path) -> None:
     runner = _Runner(
         {
@@ -265,7 +360,7 @@ async def test_event_log_rejects_records_outside_the_semantic_request(tmp_path: 
             "truncation_reasons": [],
         }
     )
-    adapter = PowerShellComRuntimeDiagnostics(_settings(tmp_path), runner=runner)
+    adapter = _adapter(_settings(tmp_path), runner=runner)
 
     result = await adapter.read_event_log(
         EventLogRequest(
@@ -283,7 +378,7 @@ async def test_event_log_rejects_records_outside_the_semantic_request(tmp_path: 
 
 @pytest.mark.asyncio
 async def test_timeout_and_cancellation_are_truthful_read_only_failures(tmp_path: Path) -> None:
-    timeout = PowerShellComRuntimeDiagnostics(
+    timeout = _adapter(
         _settings(tmp_path),
         runner=_Runner({}, ProcessOutcome(True, None, 1.0, timed_out=True)),
     )
@@ -295,7 +390,29 @@ async def test_timeout_and_cancellation_are_truthful_read_only_failures(tmp_path
     assert timed.failure is not None
     assert timed.failure.kind is FailureKind.TIMEOUT
 
-    cancelled = PowerShellComRuntimeDiagnostics(
+    unconfirmed = _adapter(
+        _settings(tmp_path),
+        runner=_Runner(
+            {},
+            ProcessOutcome(
+                True,
+                None,
+                1.0,
+                timed_out=True,
+                termination_confirmed=False,
+            ),
+        ),
+    )
+    unsafe_retry = await unconfirmed.read_only_query(
+        ReadOnlyQueryRequest("SELECT 1 AS Probe"),
+        OperationControls(timeout_seconds=1),
+    )
+    assert unsafe_retry.status is OperationStatus.FAILED
+    assert unsafe_retry.failure is not None
+    assert unsafe_retry.failure.kind is FailureKind.INTERNAL
+    assert unsafe_retry.failure.retryability is Retryability.AFTER_RECONCILIATION
+
+    cancelled = _adapter(
         _settings(tmp_path),
         runner=_Runner({}, ProcessOutcome(True, None, 0.1, cancelled=True)),
     )
@@ -316,9 +433,10 @@ def test_capabilities_fail_closed_without_disposable_test_or_powershell(tmp_path
         tmp_path / "evidence",
         "8.3.27.1644",
         False,
+        tmp_path / "missing-onec-bin",
         tmp_path / "missing-powershell.exe",
     )
-    adapter = PowerShellComRuntimeDiagnostics(settings, runner=_Runner({}))
+    adapter = _adapter(settings, runner=_Runner({}))
     query = adapter.capabilities().get(CapabilityName.READ_ONLY_QUERY)
     event_log = adapter.capabilities().get(CapabilityName.READ_EVENT_LOG)
     assert query is not None and not query.available
@@ -335,7 +453,7 @@ async def test_structured_bridge_failure_is_not_lost_to_process_status(tmp_path:
         },
         ProcessOutcome(True, 1, 0.02),
     )
-    adapter = PowerShellComRuntimeDiagnostics(_settings(tmp_path), runner=runner)
+    adapter = _adapter(_settings(tmp_path), runner=runner)
 
     result = await adapter.read_only_query(
         ReadOnlyQueryRequest("SELECT 1 AS Probe"),
@@ -346,6 +464,75 @@ async def test_structured_bridge_failure_is_not_lost_to_process_status(tmp_path:
     assert result.failure is not None
     assert result.failure.kind is FailureKind.PLATFORM_STARTUP
     assert "COM connection failed" in result.failure.message
+
+
+@pytest.mark.asyncio
+async def test_invalid_native_query_failure_is_non_retryable_and_preserves_diagnostics(
+    tmp_path: Path,
+) -> None:
+    runner = _Runner(
+        {
+            "ok": False,
+            "failure_kind": "invalid_input",
+            "message": "1C query rejected: Syntax error near FROM",
+        }
+    )
+    adapter = _adapter(_settings(tmp_path), runner=runner)
+
+    result = await adapter.read_only_query(
+        ReadOnlyQueryRequest("SELECT FROM"),
+        OperationControls(timeout_seconds=5),
+    )
+
+    assert result.status is OperationStatus.FAILED
+    assert result.failure is not None
+    assert result.failure.kind is FailureKind.INVALID_INPUT
+    assert result.failure.retryability is Retryability.NEVER
+    assert "Syntax error near FROM" in result.failure.message
+
+
+@pytest.mark.asyncio
+async def test_large_valid_json_artifact_is_sized_from_request_bounds(tmp_path: Path) -> None:
+    cell_text = "Ж" * 16_384
+    columns = [f"C{index}" for index in range(64)]
+    runner = _Runner(
+        {
+            "ok": True,
+            "kind": "query",
+            "columns": columns,
+            "rows": [
+                [
+                    {
+                        "kind": "string",
+                        "text": cell_text,
+                        "truncated": False,
+                        "full_sha256": None,
+                    }
+                    for _ in columns
+                ]
+            ],
+            "truncated": False,
+            "truncation_reasons": [],
+        }
+    )
+    adapter = _adapter(_settings(tmp_path), runner=runner)
+
+    result = await adapter.read_only_query(
+        ReadOnlyQueryRequest(
+            "SELECT 1 AS Probe",
+            limits=QueryLimits(
+                max_rows=1,
+                max_columns=64,
+                max_cell_chars=16_384,
+                max_result_text_chars=64 * 16_384,
+            ),
+        ),
+        OperationControls(timeout_seconds=5),
+    )
+
+    assert result.succeeded
+    assert result.value is not None
+    assert len(result.value.rows[0].cells) == 64
 
 
 @pytest.mark.asyncio
@@ -360,7 +547,7 @@ async def test_native_json_cannot_exceed_request_specific_query_bounds(tmp_path:
             "truncation_reasons": [],
         }
     )
-    adapter = PowerShellComRuntimeDiagnostics(_settings(tmp_path), runner=runner)
+    adapter = _adapter(_settings(tmp_path), runner=runner)
     result = await adapter.read_only_query(
         ReadOnlyQueryRequest(
             "SELECT 1 AS A",
@@ -398,7 +585,7 @@ async def test_native_json_requires_real_booleans_and_event_text_bounds(tmp_path
             "truncation_reasons": [],
         }
     )
-    adapter = PowerShellComRuntimeDiagnostics(_settings(tmp_path), runner=runner)
+    adapter = _adapter(_settings(tmp_path), runner=runner)
     result = await adapter.read_event_log(
         EventLogRequest(
             EventLogFilter(datetime(2026, 9, 18, tzinfo=UTC)),

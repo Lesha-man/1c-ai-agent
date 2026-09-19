@@ -11,7 +11,13 @@ from integrations.onec_runtime_diagnostics import (
     PowerShellComRuntimeDiagnostics,
 )
 from tests.integration.onec_baseline import OneCTestBaseline
-from tools.onec import EvidenceKind, OperationControls, OperationStatus
+from tools.onec import (
+    EvidenceKind,
+    FailureKind,
+    OperationControls,
+    OperationStatus,
+    Retryability,
+)
 from tools.runtime_diagnostics import (
     EventLogFilter,
     EventLogLimits,
@@ -43,6 +49,7 @@ async def test_runtime_diagnostics_query_rejection_and_event_log_on_disposable_t
             evidence,
             baseline.executable.parent.parent.name or "configured-platform",
             True,
+            baseline.executable.parent,
         )
     )
     controls = OperationControls(timeout_seconds=90)
@@ -93,6 +100,16 @@ async def test_runtime_diagnostics_query_rejection_and_event_log_on_disposable_t
 
         with pytest.raises(ValueError):
             ReadOnlyQueryRequest("SELECT 1; DELETE FROM Catalog.Products")
+
+        invalid_query = await adapter.read_only_query(
+            ReadOnlyQueryRequest("SELECT FROM"),
+            controls,
+        )
+        assert invalid_query.status is OperationStatus.FAILED
+        assert invalid_query.failure is not None
+        assert invalid_query.failure.kind is FailureKind.INVALID_INPUT
+        assert invalid_query.failure.retryability is Retryability.NEVER
+        assert invalid_query.failure.message.startswith("1C query rejected: ")
 
         now = datetime.now(UTC)
         event_log = await adapter.read_event_log(

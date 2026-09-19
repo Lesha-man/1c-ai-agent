@@ -1,5 +1,6 @@
 ﻿param(
     [Parameter(Mandatory=$true)][string]$InfobasePath,
+    [Parameter(Mandatory=$true)][string]$ExpectedComDll,
     [Parameter(Mandatory=$true)][string]$RequestPath,
     [Parameter(Mandatory=$true)][string]$ResultPath
 )
@@ -193,6 +194,33 @@ function Bound-Text($Value, [int]$PerValue, [ref]$Remaining, [ref]$Truncated) {
     return $text
 }
 
+function Get-TextSha256($Value, [bool]$IgnoreCase) {
+    $text = if ($null -eq $Value) { "" } else { [string]$Value }
+    if ($IgnoreCase) { $text = $text.ToLowerInvariant() }
+    $sha = [Security.Cryptography.SHA256]::Create()
+    try {
+        $bytes = [Text.Encoding]::UTF8.GetBytes($text)
+        return ([BitConverter]::ToString($sha.ComputeHash($bytes))).Replace("-", "").ToLowerInvariant()
+    }
+    finally { $sha.Dispose() }
+}
+
+function Bound-FailureMessage($ErrorRecord) {
+    $message = [string]$ErrorRecord.Exception.Message
+    if ([string]::IsNullOrWhiteSpace($message)) {
+        $message = $ErrorRecord.Exception.GetType().Name
+    }
+    $message = (($message -replace "\s+", " ").Trim())
+    if ($message.Length -gt 2048) { $message = $message.Substring(0, 2048) }
+    return $message
+}
+
+function Test-QueryValidationFailure([string]$Message) {
+    return $Message -match "(?i)(syntax|синтакс|ожидается|expected|parameter.+not.+set|параметр.+не.+установ)"
+}
+
+$request = $null
+$phase = "startup"
 $connector = $null
 $connection = $null
 $query = $null
@@ -212,9 +240,27 @@ try {
         throw "disposable TEST 1Cv8.1CD is unavailable"
     }
 
+    $expectedComDllPath = [IO.Path]::GetFullPath($ExpectedComDll)
+    if (-not (Test-Path -LiteralPath $expectedComDllPath -PathType Leaf)) {
+        throw "configured 1C COM connector library is unavailable"
+    }
+    $phase = "platform_startup"
     $connector = New-Object -ComObject "V83.COMConnector"
+    $loadedComModule = @(
+        ([Diagnostics.Process]::GetCurrentProcess()).Modules |
+            Where-Object { $_.ModuleName -ieq "comcntr.dll" } |
+            Select-Object -First 1
+    )
+    if ($loadedComModule.Count -ne 1) {
+        throw "configured 1C COM connector module could not be attested"
+    }
+    $loadedComPath = [IO.Path]::GetFullPath([string]$loadedComModule[0].FileName)
+    if (-not [StringComparer]::OrdinalIgnoreCase.Equals($loadedComPath, $expectedComDllPath)) {
+        throw "configured 1C COM connector registration mismatch"
+    }
     $escaped = $InfobasePath.Replace('"', '""')
     $connection = $connector.Connect("File=`"$escaped`";")
+    $phase = "connected"
 
     if ($request.kind -eq "query") {
         $query = New-OneCObject $connection @("Query", "Запрос")
@@ -225,7 +271,9 @@ try {
                 $parameter.value
             ))
         }
+        $phase = "query_execute"
         $queryResult = Invoke-ComMethod $query @("Execute", "Выполнить") @()
+        $phase = "query_result"
         $columns = Get-ComProperty $queryResult @("Columns", "Колонки")
         $columnCount = Get-Count $columns
         $takeColumns = [Math]::Min($columnCount, [int]$request.limits.max_columns)
@@ -411,6 +459,12 @@ try {
                     comment=$comment
                     data=$data
                     text_truncated=$textTruncated
+                    filter_identity=[ordered]@{
+                        application_name_sha256=(Get-TextSha256 $application $true)
+                        session_sha256=(Get-TextSha256 $session $false)
+                        metadata_sha256=(Get-TextSha256 $metadataValue $true)
+                        data_sha256=(Get-TextSha256 $dataValue $true)
+                    }
                 }
             }
             finally { Release-Com $row }
@@ -435,14 +489,20 @@ try {
     [IO.File]::WriteAllText($ResultPath, $json, [Text.UTF8Encoding]::new($false))
 }
 catch {
+    $nativeMessage = Bound-FailureMessage $_
     $failureKind = "internal"
-    if ($null -eq $connector -or $null -eq $connection) {
+    $failureMessage = "runtime diagnostics bridge failed: " + $nativeMessage
+    if ($phase -eq "query_execute" -and (Test-QueryValidationFailure $nativeMessage)) {
+        $failureKind = "invalid_input"
+        $failureMessage = "1C query rejected: " + $nativeMessage
+    }
+    elseif ($null -eq $connector -or $null -eq $connection -or $phase -eq "platform_startup") {
         $failureKind = "platform_startup"
     }
     $failure = [ordered]@{
         ok=$false
         failure_kind=$failureKind
-        message=("runtime diagnostics bridge failed: " + $_.Exception.GetType().Name)
+        message=$failureMessage
     } | ConvertTo-Json -Compress
     try { [IO.File]::WriteAllText($ResultPath, $failure, [Text.UTF8Encoding]::new($false)) } catch {}
     exit 0

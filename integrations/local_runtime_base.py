@@ -630,6 +630,7 @@ def _build_effective_session(
             paths.evidence_root / "runtime-diagnostics",
             _platform_backend_revision(executable),
             True,
+            executable.parent,
         )
     )
     tools = (

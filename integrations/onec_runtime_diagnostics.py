@@ -5,6 +5,7 @@ import json
 import os
 import shutil
 import stat
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -52,7 +53,11 @@ from .onec_cli.process import (
     ProcessStartupError,
 )
 
-_RESULT_LIMIT_BYTES = 4 * 1024 * 1024
+_JSON_WORST_CASE_BYTES_PER_CHAR = 6
+_RESULT_BASE_OVERHEAD_BYTES = 64 * 1024
+_QUERY_CELL_JSON_OVERHEAD_BYTES = 256
+_QUERY_COLUMN_MAX_CHARS = 256
+_EVENT_RECORD_JSON_OVERHEAD_BYTES = 4096
 _SCRIPT = Path(__file__).with_name("onec_runtime_diagnostics.ps1")
 _DISPOSABLE_TEST_MARKER = ".onec-ai-disposable-test"
 _DISPOSABLE_TEST_MARKER_VALUE = "onec-ai-disposable-test-v1"
@@ -65,6 +70,7 @@ class OneCRuntimeDiagnosticsSettings:
     evidence_root: Path
     platform_revision: str
     disposable_test_infobase: bool
+    platform_bin: Path
     powershell_executable: Path | None = None
 
     def __post_init__(self) -> None:
@@ -74,6 +80,7 @@ class OneCRuntimeDiagnosticsSettings:
             raise ValueError("runtime diagnostics platform_revision must be non-empty")
         if not isinstance(self.disposable_test_infobase, bool):
             raise TypeError("disposable_test_infobase must be boolean")
+        platform_bin = Path(os.path.abspath(self.platform_bin))
         run_root = infobase.parent
         if run_root == Path(run_root.anchor):
             raise ValueError("runtime diagnostics disposable run root cannot be a filesystem root")
@@ -87,6 +94,7 @@ class OneCRuntimeDiagnosticsSettings:
         object.__setattr__(self, "infobase_path", infobase)
         object.__setattr__(self, "evidence_root", evidence)
         object.__setattr__(self, "platform_revision", self.platform_revision.strip())
+        object.__setattr__(self, "platform_bin", platform_bin)
         object.__setattr__(self, "powershell_executable", powershell)
 
 
@@ -99,9 +107,13 @@ class PowerShellComRuntimeDiagnostics:
         *,
         runner: ProcessRunner | None = None,
         environ: dict[str, str] | None = None,
+        com_registration_resolver: Callable[[], tuple[Path, ...]] | None = None,
     ) -> None:
         self._settings = settings
         self._runner = runner or AsyncOwnedProcessRunner(capture_limit_chars=8192)
+        self._com_registration_resolver = (
+            com_registration_resolver or _registered_com_connector_paths
+        )
         env = os.environ if environ is None else environ
         configured = settings.powershell_executable
         if configured is not None:
@@ -124,6 +136,12 @@ class PowerShellComRuntimeDiagnostics:
             return _unavailable_manifest("Windows PowerShell is unavailable")
         if not _SCRIPT.is_file():
             return _unavailable_manifest("repository runtime diagnostics bridge is unavailable")
+        registration_problem = _com_registration_problem(
+            self._settings,
+            self._com_registration_resolver,
+        )
+        if registration_problem is not None:
+            return _unavailable_manifest(registration_problem)
         return runtime_diagnostic_capabilities()
 
     async def read_only_query(
@@ -285,6 +303,8 @@ class PowerShellComRuntimeDiagnostics:
                 str(_SCRIPT),
                 "-InfobasePath",
                 str(self._settings.infobase_path),
+                "-ExpectedComDll",
+                str(self._settings.platform_bin / "comcntr.dll"),
                 "-RequestPath",
                 str(request_path),
                 "-ResultPath",
@@ -305,6 +325,15 @@ class PowerShellComRuntimeDiagnostics:
         finally:
             request_path.unlink(missing_ok=True)
 
+        if not outcome.termination_confirmed:
+            return _failure(
+                operation,
+                outcome.duration_seconds,
+                FailureKind.INTERNAL,
+                "runtime diagnostics process termination could not be confirmed; "
+                "retry requires owned-process reconciliation",
+                Retryability.AFTER_RECONCILIATION,
+            )
         if outcome.cancelled:
             return _failure(
                 operation,
@@ -322,15 +351,16 @@ class PowerShellComRuntimeDiagnostics:
                 "runtime diagnostics operation timed out",
                 Retryability.SAFE,
             )
-        if not outcome.termination_confirmed:
-            return _failure(
-                operation,
-                outcome.duration_seconds,
-                FailureKind.INTERNAL,
-                "runtime diagnostics process termination could not be confirmed",
-                Retryability.SAFE,
-            )
+        result_limit_bytes = _result_limit_bytes(operation_name, payload)
         try:
+            if result_path.stat().st_size > result_limit_bytes:
+                return _failure(
+                    operation,
+                    outcome.duration_seconds,
+                    FailureKind.INTERNAL,
+                    "runtime diagnostics result exceeded repository bound",
+                    Retryability.SAFE,
+                )
             raw = result_path.read_bytes()
         except OSError:
             return _failure(
@@ -340,7 +370,7 @@ class PowerShellComRuntimeDiagnostics:
                 _missing_result_message(outcome),
                 Retryability.SAFE,
             )
-        if len(raw) > _RESULT_LIMIT_BYTES:
+        if len(raw) > result_limit_bytes:
             return _failure(
                 operation,
                 outcome.duration_seconds,
@@ -496,6 +526,13 @@ class PowerShellComRuntimeDiagnostics:
             total_text += sum(len(value) for value in text_fields.values())
             if total_text > request.limits.max_total_text_chars:
                 raise ValueError("event-log result exceeded requested total text bound")
+            identity_raw = raw.get("filter_identity")
+            if identity_raw is None:
+                identity: dict[str, Any] = {}
+            elif isinstance(identity_raw, dict):
+                identity = identity_raw
+            else:
+                raise TypeError("event-log filter_identity must be an object")
             record = EventLogRecord(
                 moment=moment,
                 level=None if level_raw is None else EventLogLevel(_string(level_raw, "level")),
@@ -516,7 +553,7 @@ class PowerShellComRuntimeDiagnostics:
                     "event-log text_truncated",
                 ),
             )
-            if not _event_record_matches_request(record, request):
+            if not _event_record_matches_request(record, request, identity):
                 raise ValueError("event-log result did not satisfy the semantic request")
             records.append(record)
         reasons = _reasons(payload.get("truncation_reasons"))
@@ -571,6 +608,80 @@ class PowerShellComRuntimeDiagnostics:
                 MutationState.NOT_MUTATED,
             ),
         )
+
+
+def _result_limit_bytes(operation_name: str, payload: dict[str, object]) -> int:
+    limits = cast(dict[str, int], payload["limits"])
+    if operation_name == "read_only_query":
+        max_rows = limits["max_rows"]
+        max_columns = limits["max_columns"]
+        text_bytes = limits["max_result_text_chars"] * _JSON_WORST_CASE_BYTES_PER_CHAR
+        cell_overhead = max_rows * max_columns * _QUERY_CELL_JSON_OVERHEAD_BYTES
+        column_overhead = max_columns * (
+            (_QUERY_COLUMN_MAX_CHARS * _JSON_WORST_CASE_BYTES_PER_CHAR) + 16
+        )
+        return _RESULT_BASE_OVERHEAD_BYTES + text_bytes + cell_overhead + column_overhead
+    text_bytes = limits["max_total_text_chars"] * _JSON_WORST_CASE_BYTES_PER_CHAR
+    record_overhead = limits["max_records"] * _EVENT_RECORD_JSON_OVERHEAD_BYTES
+    return _RESULT_BASE_OVERHEAD_BYTES + text_bytes + record_overhead
+
+
+def _registered_com_connector_paths() -> tuple[Path, ...]:
+    if os.name != "nt":
+        return ()
+    import winreg
+
+    views = [0]
+    for name in ("KEY_WOW64_64KEY", "KEY_WOW64_32KEY"):
+        value = getattr(winreg, name, 0)
+        if value and value not in views:
+            views.append(value)
+    found: list[Path] = []
+    for view in views:
+        access = winreg.KEY_READ | view
+
+        def read_default(subkey: str) -> str | None:
+            try:
+                with winreg.OpenKey(winreg.HKEY_CLASSES_ROOT, subkey, 0, access) as key:
+                    value, _ = winreg.QueryValueEx(key, "")
+            except OSError:
+                return None
+            return value if isinstance(value, str) and value.strip() else None
+
+        clsid = read_default(r"V83.COMConnector\CLSID")
+        if clsid is None:
+            cur_ver = read_default(r"V83.COMConnector\CurVer")
+            if cur_ver is not None:
+                clsid = read_default(cur_ver + r"\CLSID")
+        if clsid is None:
+            continue
+        server = read_default(r"CLSID\" + clsid + r"\InprocServer32")
+        if server is None:
+            continue
+        path = Path(os.path.expandvars(server.strip().strip('"')))
+        if not any(_same_path(path, existing) for existing in found):
+            found.append(path)
+    return tuple(found)
+
+
+def _same_path(left: Path, right: Path) -> bool:
+    return os.path.normcase(os.path.abspath(left)) == os.path.normcase(os.path.abspath(right))
+
+
+def _com_registration_problem(
+    settings: OneCRuntimeDiagnosticsSettings,
+    resolver: Callable[[], tuple[Path, ...]],
+) -> str | None:
+    expected = settings.platform_bin / "comcntr.dll"
+    if not expected.is_file():
+        return "configured 1C COM connector library is unavailable"
+    try:
+        registered = resolver()
+    except OSError:
+        registered = ()
+    if not any(_same_path(expected, candidate) for candidate in registered):
+        return "V83.COMConnector registration does not match the configured 1C platform"
+    return None
 
 
 def _disposable_test_attestation_problem(
@@ -632,6 +743,7 @@ def _path_has_link_or_reparse_component(path: Path) -> bool:
 def _event_record_matches_request(
     record: EventLogRecord,
     request: EventLogRequest,
+    identity: dict[str, Any],
 ) -> bool:
     filter_ = request.filter
     if record.moment < filter_.start or (filter_.end is not None and record.moment > filter_.end):
@@ -647,19 +759,50 @@ def _event_record_matches_request(
         item.casefold() for item in filter_.event_names
     }:
         return False
-    if filter_.application_names and record.application_name.casefold() not in {
-        item.casefold() for item in filter_.application_names
-    }:
+    if filter_.application_names and not _identity_matches_any(
+        identity,
+        "application_name_sha256",
+        filter_.application_names,
+        ignore_case=True,
+    ):
         return False
-    if filter_.session is not None and record.session != filter_.session:
+    if filter_.session is not None and not _identity_matches_any(
+        identity,
+        "session_sha256",
+        (filter_.session,),
+        ignore_case=False,
+    ):
         return False
-    if filter_.metadata_names and record.metadata.casefold() not in {
-        item.casefold() for item in filter_.metadata_names
-    }:
+    if filter_.metadata_names and not _identity_matches_any(
+        identity,
+        "metadata_sha256",
+        filter_.metadata_names,
+        ignore_case=True,
+    ):
         return False
-    return not filter_.data_references or record.data.casefold() in {
-        item.casefold() for item in filter_.data_references
-    }
+    return not filter_.data_references or _identity_matches_any(
+        identity,
+        "data_sha256",
+        filter_.data_references,
+        ignore_case=True,
+    )
+
+
+def _identity_matches_any(
+    identity: dict[str, Any],
+    field: str,
+    candidates: tuple[str, ...],
+    *,
+    ignore_case: bool,
+) -> bool:
+    digest = _string(identity.get(field), field)
+    if len(digest) != 64 or any(char not in "0123456789abcdef" for char in digest):
+        raise ValueError(f"{field} must be one lowercase SHA-256 digest")
+    for candidate in candidates:
+        normalized = candidate.lower() if ignore_case else candidate
+        if hashlib.sha256(normalized.encode("utf-8")).hexdigest() == digest:
+            return True
+    return False
 
 
 def _missing_result_message(outcome: ProcessOutcome) -> str:
