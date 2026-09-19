@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+from dataclasses import replace
 import json
 
 import pytest
@@ -198,9 +199,8 @@ async def test_reference_gateway_injects_initial_authoring_style_evidence() -> N
     assert "Never treat a reference path as mutation authorization" in policy.content
     assert received.output_schema == request.output_schema
     assert received.tools == request.tools
-    assert received.budget.max_total_chars - request.budget.max_total_chars == (
-        _context_chars(received) - _context_chars(request)
-    )
+    assert received.budget == request.budget
+    assert _context_chars(received) <= request.budget.max_total_chars
 
 
 @pytest.mark.asyncio
@@ -280,3 +280,37 @@ async def test_reference_retrieval_failure_degrades_to_original_authoring_reques
 
     assert len(references.calls) == 1
     assert inner.received_requests == (request,)
+
+
+@pytest.mark.asyncio
+async def test_reference_gateway_never_expands_hard_request_budget() -> None:
+    digest = hashlib.sha256(b"current").hexdigest()
+    request = _request(
+        "initial-edit-task-tight-budget",
+        "initial-edit-state",
+        {
+            "authorized_sources": [
+                {
+                    "path": "CommonModules/Target/Ext/Module.bsl",
+                    "sha256": digest,
+                    "content": "current",
+                }
+            ]
+        },
+    )
+    request = replace(
+        request,
+        budget=replace(
+            request.budget,
+            max_total_chars=_context_chars(request) + 9000,
+        ),
+    )
+    inner = ScriptedModel((ScriptedStep(response=_response()),))
+    references = _FakeReferences()
+
+    result = await ReferenceAwareModelGateway(inner, references).invoke(request)
+
+    assert result.succeeded
+    received = inner.received_requests[0]
+    assert received.budget == request.budget
+    assert _context_chars(received) <= request.budget.max_total_chars

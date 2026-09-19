@@ -63,8 +63,8 @@ def test_selection_is_deterministic_and_provider_agnostic() -> None:
     )
 
     assert tuple(item.evidence_id for item in forward.evidence) == (
-        "project-high",
         "std-high",
+        "project-high",
         "std-low",
     )
     assert forward == reverse

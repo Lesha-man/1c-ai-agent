@@ -10,6 +10,7 @@ from agent.authoring_references import (
     AuthoringReferenceProvider,
     AuthoringReferenceStage,
     AuthoringReferenceTarget,
+    bound_reference_bundle,
     reference_context_segment,
 )
 from tools.model import (
@@ -103,34 +104,81 @@ class ReferenceAwareModelGateway:
             policy_text = (
                 _REPAIR_STYLE_POLICY if stage is AuthoringReferenceStage.REPAIR else _STYLE_POLICY
             )
-            segments = tuple(
-                replace(item, content=f"{item.content}\n\n{policy_text}")
-                if item.segment_id == policy_id
-                else item
-                for item in request.segments
-            ) + (segment,)
-            original_context_chars = _context_chars(request.segments)
-            prepared_context_chars = _context_chars(segments)
-            added_context_chars = prepared_context_chars - original_context_chars
-            if added_context_chars <= 0:
-                return request
-            largest = max(len(item.content) + len(item.provenance or "") for item in segments)
-            budget = replace(
-                request.budget,
-                max_total_chars=request.budget.max_total_chars + added_context_chars,
-                max_segment_chars=max(request.budget.max_segment_chars, largest),
-                max_segments=max(request.budget.max_segments, len(segments)),
+            prepared = _with_reference_segment(
+                request,
+                bundle=bundle,
+                segment=segment,
+                policy_id=policy_id,
+                policy_text=policy_text,
             )
-            return ModelRequest(
+            return request if prepared is None else prepared
+        except (ModelContractError, TypeError, ValueError):
+            return request
+
+
+def _with_reference_segment(
+    request: ModelRequest,
+    *,
+    bundle: object,
+    segment: ContextSegment,
+    policy_id: str,
+    policy_text: str,
+) -> ModelRequest | None:
+    from agent.authoring_references import AuthoringReferenceBundle
+
+    if not isinstance(bundle, AuthoringReferenceBundle):
+        raise TypeError("authoring reference bundle must be typed")
+    base_segments = tuple(
+        replace(item, content=f"{item.content}\n\n{policy_text}")
+        if item.segment_id == policy_id
+        else item
+        for item in request.segments
+    )
+    if len(base_segments) >= request.budget.max_segments:
+        return None
+
+    policy_growth = _context_chars(base_segments) - _context_chars(request.segments)
+    remaining = request.budget.max_total_chars - _context_chars(base_segments)
+    if policy_growth <= 0 or remaining <= 0:
+        return None
+
+    max_reference_chars = min(
+        len(segment.content),
+        remaining,
+        request.budget.max_segment_chars,
+    )
+    if max_reference_chars <= 0:
+        return None
+
+    low = 1
+    high = max_reference_chars
+    best: ModelRequest | None = None
+    while low <= high:
+        middle = (low + high) // 2
+        bounded = bound_reference_bundle(bundle, max_chars=middle)
+        candidate_segment = reference_context_segment(
+            bounded,
+            segment_id=segment.segment_id,
+        )
+        if candidate_segment is None:
+            high = middle - 1
+            continue
+        segments = (*base_segments, candidate_segment)
+        try:
+            candidate = ModelRequest(
                 request_id=request.request_id,
                 segments=segments,
                 tools=request.tools,
                 output_schema=request.output_schema,
-                budget=budget,
+                budget=request.budget,
                 schema_version=request.schema_version,
             )
-        except (ModelContractError, TypeError, ValueError):
-            return request
+        except ModelContractError:
+            high = middle - 1
+            continue
+        best = candidate
+        low = middle + 1
+    return best
 
 
 def _context_chars(segments: tuple[ContextSegment, ...]) -> int:
