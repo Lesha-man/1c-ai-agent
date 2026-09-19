@@ -81,7 +81,7 @@ def _settings(tmp_path: Path) -> OneCRuntimeDiagnosticsSettings:
     )
     (infobase / "1Cv8.1CD").write_bytes(b"fixture")
     platform_bin = tmp_path / "onec-bin"
-    platform_bin.mkdir()
+    platform_bin.mkdir(exist_ok=True)
     (platform_bin / "comcntr.dll").write_bytes(b"fake")
     powershell = tmp_path / "powershell.exe"
     powershell.write_bytes(b"fake")
@@ -245,12 +245,8 @@ async def test_event_log_semantics_are_data_not_native_dispatch(tmp_path: Path) 
                     "data": "Products.Ref:abc",
                     "text_truncated": False,
                     "filter_identity": {
-                        "metadata_sha256": hashlib.sha256(
-                            "catalog.products".encode()
-                        ).hexdigest(),
-                        "data_sha256": hashlib.sha256(
-                            "products.ref:abc".encode()
-                        ).hexdigest(),
+                        "metadata_sha256": hashlib.sha256(b"catalog.products").hexdigest(),
+                        "data_sha256": hashlib.sha256(b"products.ref:abc").hexdigest(),
                     },
                 }
             ],
@@ -308,9 +304,7 @@ async def test_event_log_validates_filtered_identity_before_display_truncation(
                     "data": "",
                     "text_truncated": True,
                     "filter_identity": {
-                        "application_name_sha256": hashlib.sha256(
-                            "1cv8c".encode()
-                        ).hexdigest(),
+                        "application_name_sha256": hashlib.sha256(b"1cv8c").hexdigest(),
                     },
                 }
             ],

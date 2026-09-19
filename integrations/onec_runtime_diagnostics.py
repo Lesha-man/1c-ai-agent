@@ -637,25 +637,25 @@ def _registered_com_connector_paths() -> tuple[Path, ...]:
         if value and value not in views:
             views.append(value)
     found: list[Path] = []
+
+    def read_default(subkey: str, access: int) -> str | None:
+        try:
+            with winreg.OpenKey(winreg.HKEY_CLASSES_ROOT, subkey, 0, access) as key:
+                value, _ = winreg.QueryValueEx(key, "")
+        except OSError:
+            return None
+        return value if isinstance(value, str) and value.strip() else None
+
     for view in views:
         access = winreg.KEY_READ | view
-
-        def read_default(subkey: str) -> str | None:
-            try:
-                with winreg.OpenKey(winreg.HKEY_CLASSES_ROOT, subkey, 0, access) as key:
-                    value, _ = winreg.QueryValueEx(key, "")
-            except OSError:
-                return None
-            return value if isinstance(value, str) and value.strip() else None
-
-        clsid = read_default(r"V83.COMConnector\CLSID")
+        clsid = read_default(r"V83.COMConnector\CLSID", access)
         if clsid is None:
-            cur_ver = read_default(r"V83.COMConnector\CurVer")
+            cur_ver = read_default(r"V83.COMConnector\CurVer", access)
             if cur_ver is not None:
-                clsid = read_default(cur_ver + r"\CLSID")
+                clsid = read_default(cur_ver + r"\CLSID", access)
         if clsid is None:
             continue
-        server = read_default("CLSID\\" + clsid + "\\InprocServer32")
+        server = read_default("CLSID\\" + clsid + "\\InprocServer32", access)
         if server is None:
             continue
         path = Path(os.path.expandvars(server.strip().strip('"')))
