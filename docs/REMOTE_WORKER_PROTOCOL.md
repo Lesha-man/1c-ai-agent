@@ -192,6 +192,7 @@ bindings:
     input_fingerprint?    # exact source/input identity where applicable
     baseline_fingerprint? # selected-base/workspace baseline where applicable
     candidate_fingerprint?# exact candidate where applicable
+    evidence_fingerprint? # exact prior review/verification/evidence set where applicable
 
 request_fingerprint
 ```
@@ -199,7 +200,7 @@ request_fingerprint
 Protocol v1 computes the fingerprint from the canonical semantic request fields:
 `protocol_version`, `message_kind`, tenant/worker/base/task/run/operation identities,
 `idempotency_key`, `advertisement_fingerprint`, capability, semantic request, scope, effective
-deadline and input/baseline/candidate bindings. The `request_fingerprint` field itself is omitted
+deadline and input/baseline/candidate/evidence bindings. The `request_fingerprint` field itself is omitted
 from its own input.
 
 `lease_id` is deliberately **not** part of the request fingerprint: reconnect creates a new lease
@@ -303,10 +304,16 @@ restart. #205 owns the storage implementation; #219 owns the durable cloud count
 ## Lease and mutation serialization
 
 A lease is an authority/connectivity generation, not permission to create parallel mutations.
-Within one registered base/task execution, at most one operation whose intrinsic capability effect
-includes workspace or infobase mutation owns the mutation slot at a time. The safe default is also
-to serialize read-only operations against an active mutation unless a later repository-owned
-capability policy explicitly proves the concurrency safe.
+Protocol v1 uses a conservative **single mutating-operation slot per worker**: one task/run owns that
+slot while an operation whose intrinsic capability effect includes workspace or infobase mutation
+is active or ambiguous. This prevents two tasks from racing shared 1C processes, registrations,
+workspaces or the same registered base. The safe default is also to serialize read-only operations
+against an active mutation unless a repository-owned capability policy explicitly proves the
+concurrency safe.
+
+A later protocol/policy revision may narrow the slot to proven-disjoint run/base resources only
+after containment and process ownership make that safe; neither #205 nor #219 may infer such
+parallelism independently.
 
 Lease expiry/disconnect does **not** release that mutation slot merely because the cloud stopped
 hearing heartbeats. A replacement lease must first use the durable operation journal/reconciliation
