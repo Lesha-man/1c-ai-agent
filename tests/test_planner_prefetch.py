@@ -50,6 +50,43 @@ from tools.onec import (
     TextSnapshot,
 )
 from tools.onec_docs import DocumentationResult, DocumentationStatus
+from tools.onec_standards import (
+    StandardSnippet,
+    StandardsResult,
+    StandardsSource,
+    StandardsStatus,
+)
+
+
+class _Standards:
+    def __init__(self, result: StandardsResult) -> None:
+        self.result = result
+        self.requests: list[object] = []
+
+    async def search(self, request: object) -> StandardsResult:
+        self.requests.append(request)
+        return self.result
+
+    async def read(self, request: object) -> StandardsResult:
+        raise AssertionError(f"unexpected standards read: {request!r}")
+
+
+def _standard() -> StandardSnippet:
+    text = "Use explicit client/server separation and bounded server calls."
+    return StandardSnippet(
+        evidence_id="v8std:std999:0",
+        standard_id="std999",
+        title="Client/server interaction",
+        section="Server calls",
+        applicability="Managed application code",
+        text=text,
+        canonical_locator="https://its.1c.ru/db/v8std/content/999/hdoc",
+        source=StandardsSource.ITS,
+        synced_at="2026-09-19T00:00:00Z",
+        content_sha256=hashlib.sha256(text.encode()).hexdigest(),
+        corpus_revision="b" * 64,
+        chunk_index=0,
+    )
 
 _SOURCE_PREFETCH_ID = "followup-prefetch-source-1"
 _METADATA_PREFETCH_ID = "followup-prefetch-metadata-1"
@@ -476,4 +513,71 @@ async def test_prefetch_does_not_unlock_semantic_repair_for_uncited_evidence() -
     assert result.follow_up_calls == 1
     assert len(model.received_requests) == 1
     assert "unknown evidence" in result.reason
+    assert raw.mutations == []
+
+
+@pytest.mark.asyncio
+async def test_official_standards_are_prefetched_before_first_paid_turn() -> None:
+    state = _state()
+    tools, raw = _tools()
+    standard = _standard()
+    standards = _Standards(
+        StandardsResult(
+            StandardsStatus.SUCCEEDED,
+            (standard,),
+            corpus_revision=standard.corpus_revision,
+            corpus_complete=True,
+        )
+    )
+    final = _plan(state, evidence=_SOURCE_PREFETCH_ID)
+    plan = final["plan"]
+    assert isinstance(plan, dict)
+    provenance_ids = plan["provenance_ids"]
+    assert isinstance(provenance_ids, list)
+    provenance_ids.append(standard.evidence_id)
+    model = ScriptedModel((ScriptedStep(response=_response(final)),))
+
+    result = await Planner(model, tools, standards=standards).plan(
+        state,
+        _bundle(state),
+        now=NOW,
+    )
+
+    assert result.decision is PlanningDecision.PLAN
+    assert result.model_turns == 1
+    assert result.follow_up_calls == 2
+    assert len(standards.requests) == 1
+    assert standard.evidence_id in _segment_ids(model)
+    evidence = next(
+        item for item in result.state.evidence if item.evidence_id == standard.evidence_id
+    )
+    assert evidence.source == "official-standards:its.1c.ru"
+    assert raw.mutations == []
+
+
+@pytest.mark.asyncio
+async def test_missing_standards_cache_does_not_fabricate_or_block_planning() -> None:
+    state = _state()
+    tools, raw = _tools()
+    standards = _Standards(
+        StandardsResult(
+            StandardsStatus.CACHE_MISSING,
+            message="standards cache is not configured",
+        )
+    )
+    model = ScriptedModel(
+        (ScriptedStep(response=_response(_plan(state, evidence=_SOURCE_PREFETCH_ID))),)
+    )
+
+    result = await Planner(model, tools, standards=standards).plan(
+        state,
+        _bundle(state),
+        now=NOW,
+    )
+
+    assert result.decision is PlanningDecision.PLAN
+    assert result.model_turns == 1
+    assert result.follow_up_calls == 2
+    assert len(standards.requests) == 1
+    assert "v8std:std999:0" not in _segment_ids(model)
     assert raw.mutations == []
