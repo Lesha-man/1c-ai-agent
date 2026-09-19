@@ -93,10 +93,7 @@ def test_work_unit_context_uses_dependencies_not_all_completed_full_history() ->
     assert "upstream-work-unit:unit-shared" in sources
     assert "upstream-work-unit:unit-unrelated-1" not in sources
     assert "upstream-work-unit:unit-unrelated-2" not in sources
-    assert all(
-        "full source" not in item.text.casefold()
-        for item in result.evidence
-    )
+    assert all("full source" not in item.text.casefold() for item in result.evidence)
 
 
 def test_mandatory_dependency_omission_is_explicit_under_tiny_budget() -> None:

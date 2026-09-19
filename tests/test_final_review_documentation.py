@@ -72,8 +72,6 @@ def _documentation_evidence_id() -> str:
     return documentation_follow_up_evidence((_snippet(),))[0].segment_id
 
 
-
-
 class FakeStandardsProvider:
     def __init__(self, *, status: StandardsStatus = StandardsStatus.SUCCEEDED) -> None:
         self.status = status

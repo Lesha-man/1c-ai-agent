@@ -88,6 +88,7 @@ def _standard() -> StandardSnippet:
         chunk_index=0,
     )
 
+
 _SOURCE_PREFETCH_ID = "followup-prefetch-source-1"
 _METADATA_PREFETCH_ID = "followup-prefetch-metadata-1"
 _METADATA_TARGET = ConfigurationTarget("Catalog", "GoldenItem")

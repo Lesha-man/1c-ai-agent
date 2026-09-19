@@ -9,6 +9,15 @@ import pytest
 
 from agent._planner_context import build_planner_request
 from agent._planner_types import PlannerBudget, PlanningDecision
+from agent.knowledge_context import (
+    KnowledgeBudget,
+    KnowledgeEvidence,
+    KnowledgeKind,
+    KnowledgeLookupMode,
+    KnowledgeStage,
+    content_sha256,
+    select_knowledge,
+)
 from agent.planner import Planner
 from integrations.llm import ScriptedModel, ScriptedStep
 from integrations.local_runtime import (
@@ -22,15 +31,6 @@ from integrations.runtime_planner_efficiency import (
 from tests.golden.instrumentation import SessionTelemetry, _instrument_planner
 from tests.test_planner import NOW, _bundle, _plan, _response, _state, _tools
 from tests.test_planner_documentation import FakeDocumentation, _documentation_request
-from agent.knowledge_context import (
-    KnowledgeBudget,
-    KnowledgeEvidence,
-    KnowledgeKind,
-    KnowledgeLookupMode,
-    KnowledgeStage,
-    content_sha256,
-    select_knowledge,
-)
 from tools.onec import (
     CapabilityManifest,
     CapabilityName,
@@ -355,9 +355,7 @@ async def test_runtime_planner_efficiency_attributes_standards_prefetch_separate
     assert isinstance(provenance, list)
     provenance.append(snippet.evidence_id)
     model = ScriptedModel((ScriptedStep(response=_response(final)),))
-    planner = instrument_runtime_planner_efficiency(
-        Planner(model, tools, standards=standards)
-    )
+    planner = instrument_runtime_planner_efficiency(Planner(model, tools, standards=standards))
 
     result = await planner.plan(state, _bundle(state), now=NOW)
     payload = planner_efficiency_report_payload(planner)
