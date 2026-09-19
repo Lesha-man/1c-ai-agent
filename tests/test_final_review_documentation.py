@@ -22,8 +22,8 @@ from agent.final_review import (
     FinalReviewEvidenceKind,
 )
 from agent.final_review_documentation import DocumentationFinalReviewer
-from agent.knowledge_context import KnowledgeTelemetry
 from agent.final_review_runtime import FinalReviewAcceptanceVerifier
+from agent.knowledge_context import KnowledgeTelemetry
 from agent.orchestrator import RepairOrchestrator
 from agent.retry import RetryController
 from integrations.runtime_final_review import attach_runtime_final_review
@@ -166,9 +166,18 @@ class StandardsCitingFindingModel:
                             {
                                 "finding_id": "std-finding",
                                 "severity": "p2",
-                                "summary": "Server-call boundary conflicts with the cited standard.",
-                                "resource": PATH.value,
+                                "resources": [PATH.value],
+                                "invariant": (
+                                    "Server-call boundary must preserve the cited official standard."
+                                ),
+                                "failure_scenario": (
+                                    "The changed path can violate the bounded client/server call "
+                                    "contract described by the cited standard."
+                                ),
                                 "evidence_ids": ["v8std:std995:0"],
+                                "suggested_verification": (
+                                    "Exercise the affected client/server path under the current candidate."
+                                ),
                             }
                         ],
                     }
@@ -476,5 +485,9 @@ async def test_final_review_citations_keep_selected_v8std_identity_in_telemetry(
     payload = telemetry.report_payload()
 
     assert invocation.result.decision is FinalReviewDecision.FINDINGS
-    assert "v8std:std995:0" in payload["selected_evidence_ids"]
-    assert payload["cited_evidence_ids"] == ["v8std:std995:0"]
+    selected_ids = payload["selected_evidence_ids"]
+    cited_ids = payload["cited_evidence_ids"]
+    assert isinstance(selected_ids, list)
+    assert isinstance(cited_ids, list)
+    assert "v8std:std995:0" in selected_ids
+    assert cited_ids == ["v8std:std995:0"]

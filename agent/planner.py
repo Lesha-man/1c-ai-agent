@@ -918,9 +918,7 @@ class Planner:
                         if standards_request.operation is PlannerStandardsOperation.READ
                         else frozenset(standards_evidence_ids)
                     ),
-                    relevance_terms=tuple(
-                        (relevance_source or "").replace("|", " ").split()[:24]
-                    ),
+                    relevance_terms=tuple((relevance_source or "").replace("|", " ").split()[:24]),
                 )
                 self._knowledge_telemetry.record_selection(
                     stage=KnowledgeStage.PLANNING,

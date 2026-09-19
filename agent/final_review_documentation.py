@@ -479,9 +479,7 @@ async def _with_review_standards(
             max_items=min(_MAX_REVIEW_STANDARDS_ITEMS, remaining_items),
             max_item_chars=min(_MAX_REVIEW_STANDARD_ITEM_CHARS, max_chars),
         ),
-        already_visible_evidence_ids=frozenset(
-            item.evidence_id for item in candidate.evidence
-        ),
+        already_visible_evidence_ids=frozenset(item.evidence_id for item in candidate.evidence),
     )
     if telemetry is not None:
         telemetry.record_selection(
