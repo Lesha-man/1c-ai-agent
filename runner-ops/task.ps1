@@ -9,10 +9,16 @@ $tail = @()
 
 try {
     New-Item -ItemType Directory -Force -Path $root | Out-Null
-    & git -C $workspace fetch --no-tags --depth=1 origin $target
-    if ($LASTEXITCODE -ne 0) { throw "git fetch of target failed" }
-    & git -C $workspace worktree add --detach $repo $target
-    if ($LASTEXITCODE -ne 0) { throw "temporary worktree creation failed" }
+    $ErrorActionPreference = "Continue"
+    & git -C $workspace fetch --no-tags --depth=1 origin $target 2>&1 | ForEach-Object { [string]$_ | Write-Host }
+    $fetchExit = $LASTEXITCODE
+    if ($fetchExit -eq 0) {
+        & git -C $workspace worktree add --detach $repo $target 2>&1 | ForEach-Object { [string]$_ | Write-Host }
+        $worktreeExit = $LASTEXITCODE
+    }
+    $ErrorActionPreference = "Stop"
+    if ($fetchExit -ne 0) { throw "git fetch of target failed: $fetchExit" }
+    if ($worktreeExit -ne 0) { throw "temporary worktree creation failed: $worktreeExit" }
 
     $bridgePath = Join-Path $repo "integrations\onec_runtime_diagnostics.ps1"
     $content = [IO.File]::ReadAllText($bridgePath, [Text.Encoding]::UTF8)
@@ -78,7 +84,10 @@ catch {
 }
 finally {
     if (Test-Path -LiteralPath $repo) {
-        & git -C $workspace worktree remove --force $repo 2>$null
+        $savedPreference = $ErrorActionPreference
+        $ErrorActionPreference = "SilentlyContinue"
+        & git -C $workspace worktree remove --force $repo 2>$null | Out-Null
+        $ErrorActionPreference = $savedPreference
     }
     if (Test-Path -LiteralPath $root) {
         Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue
