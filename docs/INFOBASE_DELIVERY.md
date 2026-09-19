@@ -2,7 +2,10 @@
 
 The delivery backend in `integrations.infobase_delivery` implements one destination:
 the same explicitly selected DEV/TEST infobase captured at task start. Production and
-arbitrary alternate destinations are unsupported. Dashboard wiring belongs to #205.
+arbitrary alternate destinations are unsupported. In the SaaS composition the browser/cloud
+approval path belongs to #219/#221, while #205 executes the local #98 delivery invariant through
+the #218 remote semantic boundary; the cloud never receives destination credentials or bypasses
+the worker's local drift check.
 
 A candidate requires a completed task, current plan, current review binding,
 authoritative verification provenance and passing required acceptance evidence.

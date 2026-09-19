@@ -1,6 +1,11 @@
-# Product Alpha backlog
+# Product Alpha and SaaS roadmap
 
-This document is a navigation aid. GitHub Issue bodies are authoritative for scope, dependencies, allowed/forbidden paths, acceptance criteria and validation.
+This document is a navigation aid. GitHub Issue bodies are authoritative for scope, dependencies,
+allowed/forbidden paths, acceptance criteria and validation.
+
+The Product Alpha technical release gate (#33) and realistic-configuration gate (#34) are complete.
+The historical graph below explains the foundation; current commercial work follows the SaaS graph
+at the end of this document.
 
 ## Milestones
 
@@ -92,6 +97,41 @@ The benchmark must use:
 - no manual source or TEST-base repair during a scored task;
 - at least one demonstrated failure -> corrective change -> retest -> PASS path.
 
-## Post-Alpha
+## Post-Alpha SaaS commercialization
 
-#34 intentionally stays outside the deterministic Product Alpha release gate. Its job is to expose generalization and scale problems on a realistic configuration copy without weakening the Golden regression suite.
+The technical-core gate is complete. SaaS is now the target commercial composition, with privileged
+1C execution remaining on the customer's machine.
+
+```text
+                         #218 SaaS/worker architecture
+                          /          |          \
+                         v           v           v
+                    #205 Worker   #219 Cloud   #220 Security
+                         |           |           |
+                         |           +-----+-----+
+                         |                 |
+                         +---------------> #221 SaaS UI
+                         |
+                         +---- #220 -----> #222 Worker distribution
+
+                    #219 + #220 ---------> #223 Billing
+                    #219 + #220 ---------> #225 Operations
+
+              #205 + #219 + #220 + #221 -> #224 SaaS Alpha gate
+```
+
+Execution order:
+
+1. **#218 first** freezes authority, data handling and the versioned transport-independent remote
+   semantic capability protocol.
+2. **#205, #219 and #220** may then proceed in parallel against that contract.
+3. **#221** consumes the cloud API/security model and worker/base identities; the browser never
+   connects directly to the worker.
+4. **#222** packages the already-functional worker and is required before external customer beta.
+5. **#225** adds hosted deployment/migrations/observability/recovery and is also required before
+   external customer beta.
+6. **#223** adds metering/plans/subscriptions and is required before paid beta.
+7. **#224** proves the first real browser -> cloud agent -> customer worker -> 1C end-to-end flow.
+
+The local Product Alpha runtime remains a developer/integration harness over the same agent/task/tool
+contracts. It is not the commercial UI and must not become a second autonomous architecture.

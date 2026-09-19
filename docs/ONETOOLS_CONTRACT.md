@@ -12,6 +12,21 @@ Selection happens before execution. When more than one implementation advertises
 
 Enterprise acceptance is the first multi-provider plug point: the existing web implementation remains valid while another implementation can be selected for the same `RUN_TEST` semantics. Project-owned test frameworks can add their semantic capability below this seam without introducing framework-native commands into planner or orchestrator code. Regardless of backend, workspace containment, disposable-TEST mutation policy, normalized results and repository-owned verification remain authoritative.
 
+## Remote SaaS composition
+
+The SaaS composition does not replace this contract with a transport API. The cloud-side remote
+adapter presents the same semantic `OneCTools` surface to the agent core and serializes only the
+repository-owned intent needed by the enrolled customer worker. The worker advertises a bounded
+semantic capability surface and executes it through its admitted local integrations.
+
+[`REMOTE_WORKER_PROTOCOL.md`](REMOTE_WORKER_PROTOCOL.md) defines the versioned remote envelope.
+It must preserve `CapabilityManifest`/backend provenance, `OperationControls`, typed
+`OperationResult`, evidence fingerprints, retryability and mutation ambiguity. A network timeout
+after a mutating operation may have started is therefore **not** automatically a safely retryable
+`TIMEOUT`; absent authoritative terminal evidence it becomes `UNKNOWN` and requires
+reconciliation. The remote layer never exposes `call_tool(name, json)`, shell commands, native
+method names, local filesystem paths or provider SDK payloads to the model/planner.
+
 ## Operation model
 
 Every operation returns a typed `OperationResult[T]` with:

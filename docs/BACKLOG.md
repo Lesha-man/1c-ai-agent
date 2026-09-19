@@ -4,9 +4,13 @@ This document is the contract for generating GitHub Issues for coding agents.
 
 ## Current backlog status
 
-Issues created before this repository bootstrap was stabilized are planning drafts, not an authoritative agent queue. Before multi-agent development starts, regenerate/rewrite the product backlog from the architecture and test contracts in this repository and close/supersede stale drafts.
+The Product Alpha technical-core and realistic-configuration gates are complete. GitHub Issue bodies
+remain authoritative for current work; this document now describes queue policy plus the post-Alpha
+commercialization direction.
 
-Infrastructure work that validates the fixture and Windows 1C CI may remain as active bootstrap work.
+The next product architecture boundary is #218. Once its SaaS/control-plane ↔ customer-worker
+contract is merged, #205 (worker), #219 (cloud runtime) and #220 (tenant/security) may progress in
+parallel where their touched paths and contracts remain independent.
 
 ## Issue shape
 
@@ -28,7 +32,9 @@ Do not create tiny file-level Issues merely to maximize agent count. Parallelism
 
 ## Dependency policy
 
-An Issue is **ready** when all hard `Depends on` Issues are merged/closed and no active PR owns the same capability boundary.
+An Issue is **ready** when every hard dependency's required implementation/contract is present in
+`main` and no active PR owns the same capability boundary. A merely closed/duplicate Issue is not
+evidence that its contract was merged; follow the replacement dependency explicitly.
 
 Coding agents may work in parallel on siblings with a common merged dependency.
 
@@ -102,6 +108,24 @@ When multiple agents are used:
 - when an agent is waiting on real 1C CI/review, it may work on another independent ready Issue;
 - never invent an API from an unmerged dependency just to stay busy.
 
-## Productization gate
+## SaaS commercialization gate
 
-Do not generate GUI, installer, billing, SaaS, customer deployment, production-base automation, or broad enterprise features until a benchmark demonstrates the autonomous technical core on real 1C tasks.
+The old "defer SaaS until the technical core works" gate has been satisfied and is retired. The
+commercial target is now:
+
+```text
+#218 architecture/protocol
+   |\
+   | +--> #219 cloud runtime ----+
+   +----> #205 customer worker   +--> #221 web UI
+   +----> #220 security ---------+
+```
+
+Downstream productization must preserve #218 rather than inventing transport-shaped tool APIs:
+the cloud owns the agent/model/task lifecycle; the worker owns privileged 1C/native execution;
+connectivity is outbound by default; local credentials stay local; ambiguous mutation is reconciled
+instead of blindly replayed.
+
+#222 distribution and #225 operations are required before external customer beta. #223 billing is
+required before paid beta. #224 is the first true SaaS technical release gate. Production-base
+automation, direct DBMS manipulation and generic remote administration remain separate non-goals.
