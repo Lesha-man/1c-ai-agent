@@ -655,7 +655,7 @@ def _registered_com_connector_paths() -> tuple[Path, ...]:
                 clsid = read_default(cur_ver + r"\CLSID")
         if clsid is None:
             continue
-        server = read_default(r"CLSID\" + clsid + r"\InprocServer32")
+        server = read_default("CLSID\\" + clsid + "\\InprocServer32")
         if server is None:
             continue
         path = Path(os.path.expandvars(server.strip().strip('"')))
