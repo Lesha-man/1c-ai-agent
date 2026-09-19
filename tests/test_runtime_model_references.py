@@ -7,7 +7,6 @@ from dataclasses import replace
 import pytest
 
 from agent._planner_documentation import PlannerDocumentationRequest
-from agent.knowledge_context import KnowledgeTelemetry
 from agent.authoring_references import (
     AuthoringReference,
     AuthoringReferenceBundle,
@@ -15,6 +14,7 @@ from agent.authoring_references import (
     AuthoringReferenceStage,
     AuthoringReferenceTarget,
 )
+from agent.knowledge_context import KnowledgeTelemetry
 from agent.retry import _corrective_schema
 from integrations.llm.scripted import ScriptedModel, ScriptedStep
 from integrations.runtime_model_references import ReferenceAwareModelGateway
