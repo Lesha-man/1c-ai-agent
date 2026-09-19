@@ -26,6 +26,8 @@ class CapabilityName(str, Enum):
     CHECK_CONFIGURATION = "check_configuration"
     UPDATE_DATABASE = "update_database"
     RUN_TEST = "run_test"
+    READ_ONLY_QUERY = "read_only_query"
+    READ_EVENT_LOG = "read_event_log"
 
 
 _VALUE_REQUIRED_CAPABILITIES = frozenset(
@@ -35,6 +37,8 @@ _VALUE_REQUIRED_CAPABILITIES = frozenset(
         CapabilityName.INSPECT_METADATA,
         CapabilityName.DUMP_OBJECTS,
         CapabilityName.RUN_TEST,
+        CapabilityName.READ_ONLY_QUERY,
+        CapabilityName.READ_EVENT_LOG,
     }
 )
 _WINDOWS_RESERVED_BASENAMES = frozenset(
@@ -172,6 +176,8 @@ _INTRINSIC_CAPABILITY_EFFECT = {
     CapabilityName.CHECK_CONFIGURATION: MutationEffect.READ_ONLY,
     CapabilityName.UPDATE_DATABASE: MutationEffect.INFOBASE,
     CapabilityName.RUN_TEST: MutationEffect.INFOBASE,
+    CapabilityName.READ_ONLY_QUERY: MutationEffect.READ_ONLY,
+    CapabilityName.READ_EVENT_LOG: MutationEffect.READ_ONLY,
 }
 _READ_ONLY_CAPABILITIES = frozenset(
     name

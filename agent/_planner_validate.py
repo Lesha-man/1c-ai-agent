@@ -69,6 +69,12 @@ _STATIC_VERIFICATION_CAPABILITIES = frozenset(
         CapabilityName.CHECK_CONFIGURATION,
     }
 )
+_PLANNING_FOLLOW_UP_ONLY_CAPABILITIES = frozenset(
+    {
+        CapabilityName.READ_ONLY_QUERY,
+        CapabilityName.READ_EVENT_LOG,
+    }
+)
 _RESOURCE_CAPABILITY_KINDS: dict[CapabilityName, frozenset[PlannedResourceKind]] = {
     CapabilityName.READ_TEXT: frozenset({PlannedResourceKind.SOURCE_PATH}),
     CapabilityName.WRITE_TEXT: frozenset({PlannedResourceKind.SOURCE_PATH}),
@@ -90,6 +96,7 @@ def validate_plan_semantics(
 ) -> None:
     _validate_scope(plan)
     _validate_step_effects(plan, capability_effects)
+    _validate_planning_follow_up_only_capabilities(plan)
     _validate_resource_capability_kinds(plan)
     _validate_verification(
         plan,
@@ -164,6 +171,21 @@ def _validate_step_effects(
         if step.mutates is not expected_mutates:
             raise PlannerValidationError(
                 f"step {step.step_id!r} mutates flag contradicts semantic capability effects"
+            )
+
+
+def _validate_planning_follow_up_only_capabilities(plan: Plan) -> None:
+    for step in plan.implementation_steps:
+        planning_only = tuple(
+            capability
+            for capability in step.capabilities
+            if capability in _PLANNING_FOLLOW_UP_ONLY_CAPABILITIES
+        )
+        if planning_only:
+            values = ", ".join(item.value for item in planning_only)
+            raise PlannerValidationError(
+                "runtime diagnostics are planning follow-up evidence only and cannot appear "
+                f"in executable implementation steps: {values}"
             )
 
 

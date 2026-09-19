@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
+from datetime import UTC, datetime
 from typing import cast
 
 import pytest
@@ -14,6 +15,7 @@ from tools.backends import (
     ToolBackendIdentity,
 )
 from tools.onec import (
+    DEFAULT_CONTROLS,
     Capability,
     CapabilityManifest,
     CapabilityName,
@@ -34,6 +36,19 @@ from tools.onec import (
     TestObservation,
     TestScenarioId,
     TextSnapshot,
+)
+from tools.runtime_diagnostics import (
+    EventLogFilter,
+    EventLogRequest,
+    EventLogResult,
+    QueryCell,
+    QueryColumn,
+    QueryRow,
+    QueryValueKind,
+    ReadOnlyQueryRequest,
+    ReadOnlyQueryResult,
+    repository_runtime_diagnostics_identity,
+    runtime_diagnostic_capabilities,
 )
 from tools.workspace import Workspace, WorkspacePath
 
@@ -321,3 +336,77 @@ def test_product_tools_reject_ambiguous_enterprise_backends_without_fallback() -
             workspace=cast(Workspace, FakeWorkspace()),
             enterprise_backends=(backend("first"), backend("second")),
         )
+
+
+class _Diagnostics:
+    def __init__(self) -> None:
+        self.calls: list[str] = []
+        self._identity = repository_runtime_diagnostics_identity("8.3.27.1644")
+
+    @property
+    def backend_identity(self) -> ToolBackendIdentity:
+        return self._identity
+
+    def capabilities(self) -> CapabilityManifest:
+        return runtime_diagnostic_capabilities()
+
+    async def read_only_query(
+        self,
+        request: ReadOnlyQueryRequest,
+        controls: OperationControls = DEFAULT_CONTROLS,
+    ) -> OperationResult[ReadOnlyQueryResult]:
+        del request, controls
+        self.calls.append("query")
+        return OperationResult(
+            CapabilityName.READ_ONLY_QUERY,
+            OperationStatus.SUCCEEDED,
+            0.01,
+            OperationScope.full(),
+            value=ReadOnlyQueryResult(
+                self._identity,
+                (QueryColumn("Probe"),),
+                (QueryRow((QueryCell(QueryValueKind.INTEGER, "1"),)),),
+            ),
+        )
+
+    async def read_event_log(
+        self,
+        request: EventLogRequest,
+        controls: OperationControls = DEFAULT_CONTROLS,
+    ) -> OperationResult[EventLogResult]:
+        del request, controls
+        self.calls.append("event_log")
+        return OperationResult(
+            CapabilityName.READ_EVENT_LOG,
+            OperationStatus.SUCCEEDED,
+            0.01,
+            OperationScope.full(),
+            value=EventLogResult(self._identity, ()),
+        )
+
+
+@pytest.mark.asyncio
+async def test_product_tools_route_runtime_diagnostics_and_bind_backend_provenance() -> None:
+    delegate = _Delegate("delegate")
+    diagnostics = _Diagnostics()
+    tools = ProductOneCTools(
+        mcp=cast(OneCTools, delegate),
+        cli=cast(OneCTools, delegate),
+        workspace=cast(Workspace, FakeWorkspace()),
+        runtime_diagnostics=diagnostics,
+    )
+
+    manifest = tools.capabilities()
+    assert manifest.require(CapabilityName.READ_ONLY_QUERY).available
+    assert manifest.require(CapabilityName.READ_EVENT_LOG).available
+    selected = tools.backend_selection()
+    assert selected.get(CapabilityName.READ_ONLY_QUERY) is not None
+    assert selected.get(CapabilityName.READ_EVENT_LOG) is not None
+
+    query = await tools.read_only_query(ReadOnlyQueryRequest("SELECT 1 AS Probe"))
+    events = await tools.read_event_log(
+        EventLogRequest(EventLogFilter(datetime(2026, 9, 18, tzinfo=UTC)))
+    )
+    assert query.succeeded
+    assert events.succeeded
+    assert diagnostics.calls == ["query", "event_log"]

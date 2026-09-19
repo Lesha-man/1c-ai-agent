@@ -34,7 +34,7 @@ A successful `check_configuration` result must include repository-owned `NATIVE_
 
 A successful `update_database` result must likewise include repository-owned `NATIVE_RESULT` evidence for the authoritative database-update observation. A zero `/UpdateDBCfg` process exit without that result cannot be labelled `SUCCEEDED`.
 
-A successful value-returning operation (`search_code`, `read_text`, `dump_objects`, `run_test`) must contain its typed value; an empty collection is a valid value, while `None` means the adapter failed to provide the requested result and cannot be labelled successful.
+A successful value-returning operation (`search_code`, `read_text`, `dump_objects`, `run_test`, `read_only_query`, or `read_event_log`) must contain its typed value; an empty collection is a valid value, while `None` means the adapter failed to provide the requested result and cannot be labelled successful.
 
 For `run_test`, transport/execution success is still not acceptance success: `OperationStatus.SUCCEEDED` requires a `TestObservation` whose `passed` field is true. A completed scenario whose assertion failed must be represented as an `ACCEPTANCE_TEST` failure, not as a successful operation carrying `passed=False`.
 
@@ -46,7 +46,7 @@ For `run_test`, transport/execution success is still not acceptance success: `Op
 
 Dedicated statuses are also semantic, not decoration: `UNAVAILABLE` pairs only with `CAPABILITY_UNAVAILABLE`, `CANCELLED` only with `CANCELLED`, and `UNKNOWN` only with `UNKNOWN_STATE`. Those special failure kinds must not be hidden under generic `FAILED`.
 
-Semantic read-only operations (`search_code`, `read_text`, `check_configuration`) cannot report `MUTATED` or `UNKNOWN` mutation state on failure. A contradictory result is rejected at the contract boundary instead of forcing later recovery code to reconcile a mutation that the operation cannot perform.
+Semantic read-only operations (`search_code`, `read_text`, `inspect_metadata`, `check_configuration`, `read_only_query`, and `read_event_log`) cannot report `MUTATED` or `UNKNOWN` mutation state on failure. A contradictory result is rejected at the contract boundary instead of forcing later recovery code to reconcile a mutation that the operation cannot perform.
 
 ## Failure mapping
 
@@ -103,7 +103,7 @@ Use `ConfigurationTarget`, `SourcePath`, `TestScenarioId`, and `ResourceRef` ins
 - cancellation support;
 - limitations and an explicit reason when unavailable.
 
-`_INTRINSIC_CAPABILITY_EFFECT` is the single repository-owned source of truth for semantic mutation effects; read-only result invariants are derived from that mapping instead of maintaining a second independent list. Intrinsic semantic effects cannot be downgraded by an adapter manifest: `search_code`, `read_text`, and `check_configuration` are `READ_ONLY`; `write_text` and `dump_objects` mutate the workspace; `load_changes`, `update_database`, and `run_test` mutate the infobase. `run_test` is conservatively classified as infobase-mutating because the current protocol has no scenario-level effect declaration and acceptance scenarios may create or update fixture data. The manifest may still report operation-specific partial support, baseline requirements, cancellation support, and limitations, but it cannot label a mutating semantic operation as read-only.
+`_INTRINSIC_CAPABILITY_EFFECT` is the single repository-owned source of truth for semantic mutation effects; read-only result invariants are derived from that mapping instead of maintaining a second independent list. Intrinsic semantic effects cannot be downgraded by an adapter manifest: `search_code`, `read_text`, `inspect_metadata`, `check_configuration`, `read_only_query`, and `read_event_log` are `READ_ONLY`; `write_text` and `dump_objects` mutate the workspace; `load_changes`, `update_database`, and `run_test` mutate the infobase. `run_test` is conservatively classified as infobase-mutating because the current protocol has no scenario-level effect declaration and acceptance scenarios may create or update fixture data. The manifest may still report operation-specific partial support, baseline requirements, cancellation support, and limitations, but it cannot label a mutating semantic operation as read-only.
 
 Installed-but-unusable integrations must report `available=False`; they must not simulate success or silently fall back to a broader/destructive operation.
 

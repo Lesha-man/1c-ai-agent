@@ -1,11 +1,13 @@
 from __future__ import annotations
 
 import hashlib
+from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any, cast
 
 import pytest
 
+from agent._planner_context import build_planner_request
 from agent._planner_types import PlannerBudget, PlanningDecision
 from agent.planner import Planner
 from integrations.llm import ScriptedModel, ScriptedStep
@@ -17,12 +19,33 @@ from integrations.runtime_planner_efficiency import (
 from tests.golden.instrumentation import SessionTelemetry, _instrument_planner
 from tests.test_planner import NOW, _bundle, _plan, _response, _state, _tools
 from tests.test_planner_documentation import FakeDocumentation, _documentation_request
-from tools.onec import CapabilityName
+from tools.onec import (
+    CapabilityManifest,
+    CapabilityName,
+    OperationControls,
+    OperationResult,
+    OperationScope,
+    OperationStatus,
+)
 from tools.onec_docs import (
     DocumentationResult,
     DocumentationSnippet,
     DocumentationSource,
     DocumentationStatus,
+)
+from tools.runtime_diagnostics import (
+    EventLogFilter,
+    EventLogRequest,
+    EventLogResult,
+    OneCRuntimeDiagnostics,
+    QueryCell,
+    QueryColumn,
+    QueryRow,
+    QueryValueKind,
+    ReadOnlyQueryRequest,
+    ReadOnlyQueryResult,
+    repository_runtime_diagnostics_identity,
+    runtime_diagnostic_capabilities,
 )
 
 _PREFETCH_ID = "followup-prefetch-source-1"
@@ -48,6 +71,8 @@ async def test_runtime_planner_efficiency_counts_deterministic_source_prefetch()
             "search_code": 0,
             "read_text": 1,
             "inspect_metadata": 0,
+            "read_only_query": 0,
+            "read_event_log": 0,
         },
         "documentation_follow_up_calls": 0,
     }
@@ -167,9 +192,99 @@ def test_runtime_report_exposes_planner_efficiency_at_task_and_planning_stage() 
         "search_code": 0,
         "read_text": 1,
         "inspect_metadata": 0,
+        "read_only_query": 0,
+        "read_event_log": 0,
     }
     stages = payload["model_stages"]
     assert isinstance(stages, dict)
     planning = stages["planning"]
     assert isinstance(planning, dict)
     assert planning["follow_up"] == efficiency
+
+
+class _RuntimeDiagnosticTools:
+    def __init__(self) -> None:
+        self.identity = repository_runtime_diagnostics_identity("8.3.27.1644")
+        self.calls: list[str] = []
+
+    def capabilities(self) -> CapabilityManifest:
+        return runtime_diagnostic_capabilities()
+
+    async def read_only_query(
+        self,
+        request: ReadOnlyQueryRequest,
+        controls: OperationControls,
+    ) -> OperationResult[ReadOnlyQueryResult]:
+        del request, controls
+        self.calls.append("query")
+        return OperationResult(
+            CapabilityName.READ_ONLY_QUERY,
+            OperationStatus.SUCCEEDED,
+            0.01,
+            OperationScope.full(),
+            value=ReadOnlyQueryResult(
+                self.identity,
+                (QueryColumn("Probe"),),
+                (QueryRow((QueryCell(QueryValueKind.INTEGER, "1"),)),),
+            ),
+        )
+
+    async def read_event_log(
+        self,
+        request: EventLogRequest,
+        controls: OperationControls,
+    ) -> OperationResult[EventLogResult]:
+        del request, controls
+        self.calls.append("event_log")
+        return OperationResult(
+            CapabilityName.READ_EVENT_LOG,
+            OperationStatus.SUCCEEDED,
+            0.01,
+            OperationScope.full(),
+            value=EventLogResult(self.identity, ()),
+        )
+
+
+def test_planner_context_exposes_runtime_diagnostics_only_as_follow_up_tools() -> None:
+    state = _state()
+    raw = _RuntimeDiagnosticTools()
+    request = build_planner_request(
+        state=state,
+        discovery=_bundle(state),
+        tools=cast(Any, raw),
+        follow_up=(),
+        turn=1,
+        budget=PlannerBudget(),
+    )
+
+    assert {item.name for item in request.tools} == {
+        CapabilityName.READ_ONLY_QUERY,
+        CapabilityName.READ_EVENT_LOG,
+    }
+
+
+@pytest.mark.asyncio
+async def test_runtime_planner_efficiency_forwards_runtime_diagnostics() -> None:
+    raw = _RuntimeDiagnosticTools()
+    planner = instrument_runtime_planner_efficiency(Planner(ScriptedModel(()), cast(Any, raw)))
+    wrapped = cast(OneCRuntimeDiagnostics, planner._inner._tools)
+
+    query = await wrapped.read_only_query(
+        ReadOnlyQueryRequest("SELECT 1 AS Probe"),
+        OperationControls(timeout_seconds=1),
+    )
+    events = await wrapped.read_event_log(
+        EventLogRequest(EventLogFilter(datetime(2026, 9, 18, tzinfo=UTC))),
+        OperationControls(timeout_seconds=1),
+    )
+
+    assert query.succeeded
+    assert events.succeeded
+    assert raw.calls == ["query", "event_log"]
+    payload = planner_efficiency_report_payload(planner)
+    assert payload is not None
+    assert payload["source_follow_up_calls"] == 2
+    by_capability = payload["source_follow_up_by_capability"]
+    assert isinstance(by_capability, dict)
+    assert by_capability["read_only_query"] == 1
+    assert by_capability["read_event_log"] == 1

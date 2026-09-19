@@ -83,6 +83,10 @@ from .onec_cli.process import AsyncOwnedProcessRunner
 from .onec_mcp import UPSTREAM_REPOSITORY as MCP_REPOSITORY
 from .onec_mcp import UPSTREAM_REVISION as MCP_REVISION
 from .onec_mcp import OneCMcpSettings, OneCMcpTools
+from .onec_runtime_diagnostics import (
+    OneCRuntimeDiagnosticsSettings,
+    PowerShellComRuntimeDiagnostics,
+)
 from .resumable_workspace import ResumableFilesystemWorkspace
 from .runtime_tools import ProductOneCTools
 
@@ -620,6 +624,15 @@ def _build_effective_session(
         "integrations.enterprise.LocalCc1cWebTestBackend",
         BackendTrust.EXTERNAL,
     )
+    runtime_diagnostics = PowerShellComRuntimeDiagnostics(
+        OneCRuntimeDiagnosticsSettings(
+            environment.infobase_path,
+            paths.evidence_root / "runtime-diagnostics",
+            _platform_backend_revision(executable),
+            True,
+            executable.parent,
+        )
+    )
     tools = (
         CopyOnWriteProductOneCTools(
             mcp=bindings.mcp,
@@ -630,6 +643,7 @@ def _build_effective_session(
             platform_backend_identity=platform_backend,
             workspace_backend_identity=workspace_backend,
             enterprise_backend_identity=enterprise_backend,
+            runtime_diagnostics=runtime_diagnostics,
         )
         if isinstance(workspace, CopyOnWriteFilesystemWorkspace)
         else ProductOneCTools(
@@ -641,6 +655,7 @@ def _build_effective_session(
             platform_backend_identity=platform_backend,
             workspace_backend_identity=workspace_backend,
             enterprise_backend_identity=enterprise_backend,
+            runtime_diagnostics=runtime_diagnostics,
         )
     )
     model = create_runtime_model(

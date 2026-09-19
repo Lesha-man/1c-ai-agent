@@ -357,6 +357,38 @@ def test_static_verification_rejects_mutating_capabilities(
         validate_plan_semantics(modified, _effects())
 
 
+@pytest.mark.parametrize(
+    "capability",
+    [
+        CapabilityName.READ_ONLY_QUERY,
+        CapabilityName.READ_EVENT_LOG,
+    ],
+)
+def test_runtime_diagnostics_are_planning_follow_up_only(
+    capability: CapabilityName,
+) -> None:
+    plan = _source_plan()
+    diagnostic_step = PlanStep(
+        "runtime-diagnostic",
+        PlanStepKind.IMPLEMENTATION,
+        "Inspect bounded runtime evidence.",
+        (),
+        (capability,),
+        ("load",),
+        False,
+    )
+    modified = replace(
+        plan,
+        implementation_steps=(*plan.implementation_steps, diagnostic_step),
+        required_capabilities=(*plan.required_capabilities, capability),
+    )
+    effects = _effects()
+    effects[capability] = MutationEffect.READ_ONLY
+
+    with pytest.raises(PlannerValidationError, match="planning follow-up evidence only"):
+        validate_plan_semantics(modified, effects)
+
+
 def test_planner_context_discloses_omitted_discovery_evidence() -> None:
     first = _snippet("evidence-1", "CommonModules/A/Ext/Module.bsl")
     second = _snippet("evidence-2", "CommonModules/B/Ext/Module.bsl")

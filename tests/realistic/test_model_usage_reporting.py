@@ -101,6 +101,8 @@ def test_realistic_task_model_usage_preserves_planner_follow_up_telemetry() -> N
             "search_code": 0,
             "read_text": 1,
             "inspect_metadata": 0,
+            "read_only_query": 0,
+            "read_event_log": 0,
         },
         "documentation_follow_up_calls": 0,
     }
