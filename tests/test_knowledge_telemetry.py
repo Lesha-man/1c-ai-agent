@@ -50,7 +50,7 @@ def test_knowledge_telemetry_is_bounded_and_contains_no_raw_snippets() -> None:
         cache_hit=True,
         work_unit_id="unit-1",
     )
-    telemetry.record_citations(("std-1",))
+    telemetry.record_citations(("std-1", "discovery-source-1"))
     payload = telemetry.report_payload()
 
     assert payload["schema_version"] == 1

@@ -479,6 +479,7 @@ class KnowledgeTelemetry:
                     selected_ids_truncated = True
                     continue
                 selected_ids.append(evidence_id)
+        selected_citations = sorted(self.cited_evidence_ids.intersection(seen_ids))
         return {
             "schema_version": 1,
             "events": len(self.events),
@@ -487,8 +488,8 @@ class KnowledgeTelemetry:
             "work_units": len(work_units),
             "selected_evidence_ids": selected_ids,
             "selected_evidence_ids_truncated": selected_ids_truncated,
-            "cited_evidence_ids": sorted(self.cited_evidence_ids)[:64],
-            "cited_evidence_ids_truncated": len(self.cited_evidence_ids) > 64,
+            "cited_evidence_ids": selected_citations[:64],
+            "cited_evidence_ids_truncated": len(selected_citations) > 64,
         }
 
 
