@@ -746,35 +746,59 @@ class Planner:
                         model_turns=turn,
                         follow_up_calls=source_follow_up_calls + documentation_calls + standards_calls,
                     )
-                if standards_request.operation is PlannerStandardsOperation.SEARCH:
-                    assert standards_request.query is not None
-                    standards_result = await self._standards.search(
-                        StandardsSearchRequest(
-                            standards_request.query,
-                            StandardsBudget(
-                                result_limit=5,
-                                max_context_bytes=remaining,
-                            ),
+                try:
+                    if standards_request.operation is PlannerStandardsOperation.SEARCH:
+                        assert standards_request.query is not None
+                        standards_result = await self._standards.search(
+                            StandardsSearchRequest(
+                                standards_request.query,
+                                StandardsBudget(
+                                    result_limit=5,
+                                    max_context_bytes=remaining,
+                                ),
+                            )
                         )
+                    else:
+                        assert standards_request.evidence_id is not None
+                        if standards_request.evidence_id not in standards_evidence_ids:
+                            return self._blocked_result(
+                                planning_state,
+                                "standards read requires a previously accepted evidence_id",
+                                now=now,
+                                model_turns=turn,
+                                follow_up_calls=source_follow_up_calls
+                                + documentation_calls
+                                + standards_calls,
+                            )
+                        standards_result = await self._standards.read(
+                            StandardsReadRequest(
+                                standards_request.evidence_id,
+                                StandardsBudget(
+                                    result_limit=1,
+                                    max_context_bytes=remaining,
+                                ),
+                            )
+                        )
+                except asyncio.CancelledError:
+                    return self._non_plan_result(
+                        planning_state,
+                        PlanningDecision.CANCELLED,
+                        "official standards retrieval was cancelled",
+                        now=now,
+                        model_turns=turn,
+                        follow_up_calls=source_follow_up_calls
+                        + documentation_calls
+                        + standards_calls,
                     )
-                else:
-                    assert standards_request.evidence_id is not None
-                    if standards_request.evidence_id not in standards_evidence_ids:
-                        return self._blocked_result(
-                            planning_state,
-                            "standards read requires a previously accepted evidence_id",
-                            now=now,
-                            model_turns=turn,
-                            follow_up_calls=source_follow_up_calls + documentation_calls + standards_calls,
-                        )
-                    standards_result = await self._standards.read(
-                        StandardsReadRequest(
-                            standards_request.evidence_id,
-                            StandardsBudget(
-                                result_limit=1,
-                                max_context_bytes=remaining,
-                            ),
-                        )
+                except (RuntimeError, TypeError, ValueError) as exc:
+                    return self._standards_blocked_result(
+                        planning_state,
+                        f"required official v8std standards lookup failed: {str(exc)[:800]}",
+                        now=now,
+                        model_turns=turn,
+                        follow_up_calls=source_follow_up_calls
+                        + documentation_calls
+                        + standards_calls,
                     )
                 standards_calls += 1
                 standards_follow_up_calls += 1
