@@ -548,3 +548,62 @@ async def test_initial_authoring_skips_docs_without_platform_semantic_signal() -
     ).invoke(request)
 
     assert documentation.lookups == []
+
+
+@pytest.mark.asyncio
+async def test_change_class_contributes_to_initial_standards_retrieval_terms() -> None:
+    digest = hashlib.sha256(b"current").hexdigest()
+    request = _request(
+        "initial-edit-task-change-class",
+        "initial-edit-state",
+        {
+            "change_class": "metadata",
+            "authorized_sources": [
+                {
+                    "path": "Catalogs/Order/Ext/ObjectModule.bsl",
+                    "sha256": digest,
+                    "content": "current",
+                }
+            ],
+        },
+    )
+    inner = ScriptedModel((ScriptedStep(response=_response()),))
+    standards = _FakeStandards()
+
+    await ReferenceAwareModelGateway(inner, _FakeReferences(), standards).invoke(request)
+
+    assert len(standards.searches) == 1
+    query = getattr(standards.searches[0], "query", "")
+    assert "metadata" in query
+
+
+@pytest.mark.asyncio
+async def test_repair_retrieval_terms_use_current_failure_diagnostic() -> None:
+    digest = hashlib.sha256(b"current").hexdigest()
+    request = _request(
+        "repair-task-diagnostic",
+        "repair-state",
+        {
+            "failed_criteria": [
+                {
+                    "diagnostic": "Managed form server call violates client context.",
+                }
+            ],
+            "source_context": [
+                {
+                    "path": "Catalogs/Order/Forms/ItemForm/Ext/Form/Module.bsl",
+                    "sha256": digest,
+                    "content": "current",
+                }
+            ],
+        },
+    )
+    inner = ScriptedModel((ScriptedStep(response=_response()),))
+    standards = _FakeStandards()
+
+    await ReferenceAwareModelGateway(inner, _FakeReferences(), standards).invoke(request)
+
+    assert len(standards.searches) == 1
+    query = getattr(standards.searches[0], "query", "")
+    assert "Managed form server call violates client context." in query
+
