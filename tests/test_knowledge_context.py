@@ -338,3 +338,34 @@ def test_required_evidence_is_never_partially_truncated() -> None:
     assert result.evidence == ()
     assert result.required_omitted == ("required-full-fact",)
     assert result.truncated
+
+
+def test_optional_nontruncatable_evidence_is_omitted_instead_of_changing_identity() -> None:
+    text = "content-addressed reference " * 200
+    item = KnowledgeEvidence(
+        evidence_id="style-ref:stable",
+        kind=KnowledgeKind.PROJECT_REFERENCE,
+        reason="content-addressed project reference",
+        source="CommonModules/Checks/Ext/Module.bsl",
+        title="project-usage",
+        section="lines 10-30",
+        content_sha256=content_sha256(text),
+        text=text,
+        score=100,
+        allow_truncation=False,
+    )
+
+    result = select_knowledge(
+        (item,),
+        stage=KnowledgeStage.AUTHORING,
+        budget=KnowledgeBudget(
+            max_chars=700,
+            max_estimated_tokens=175,
+            max_items=2,
+            max_item_chars=700,
+        ),
+    )
+
+    assert result.evidence == ()
+    assert result.omitted_count == 1
+    assert result.truncated

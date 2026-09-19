@@ -7,6 +7,7 @@ from dataclasses import replace
 import pytest
 
 from agent._planner_documentation import PlannerDocumentationRequest
+from agent.knowledge_context import KnowledgeTelemetry
 from agent.authoring_references import (
     AuthoringReference,
     AuthoringReferenceBundle,
@@ -606,3 +607,57 @@ async def test_repair_retrieval_terms_use_current_failure_diagnostic() -> None:
     assert len(standards.searches) == 1
     query = getattr(standards.searches[0], "query", "")
     assert "Managed form server call violates client context." in query
+
+
+@pytest.mark.asyncio
+async def test_tight_budget_never_rewrites_selected_project_reference_identity() -> None:
+    digest = hashlib.sha256(b"current").hexdigest()
+    request = _request(
+        "initial-edit-task-reference-identity",
+        "initial-edit-state",
+        {
+            "authorized_sources": [
+                {
+                    "path": "CommonModules/Target/Ext/Module.bsl",
+                    "sha256": digest,
+                    "content": "current",
+                }
+            ]
+        },
+    )
+    request = replace(
+        request,
+        budget=replace(
+            request.budget,
+            max_total_chars=_context_chars(request) + 5_500,
+        ),
+    )
+    inner = ScriptedModel((ScriptedStep(response=_response()),))
+    references = _FakeReferences()
+    telemetry = KnowledgeTelemetry()
+
+    result = await ReferenceAwareModelGateway(
+        inner,
+        references,
+        telemetry=telemetry,
+    ).invoke(request)
+
+    assert result.succeeded
+    received = inner.received_requests[0]
+    project = next(
+        (
+            item
+            for item in received.segments
+            if item.segment_id == "initial-edit-style-references"
+        ),
+        None,
+    )
+    report = telemetry.report_payload()
+    selected_ids = report["selected_evidence_ids"]
+    assert isinstance(selected_ids, list)
+    if project is None:
+        assert not any(item.startswith("style-ref:") for item in selected_ids)
+    else:
+        visible = json.loads(project.content)
+        visible_ids = {item["reference_id"] for item in visible["references"]}
+        assert visible_ids.issubset(set(selected_ids))

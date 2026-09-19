@@ -40,6 +40,7 @@ class KnowledgeEvidence:
     score: int
     required: bool = False
     truncated: bool = False
+    allow_truncation: bool = True
     work_unit_id: str | None = None
 
     def __post_init__(self) -> None:
@@ -65,7 +66,11 @@ class KnowledgeEvidence:
             raise TypeError("knowledge evidence score must be an integer")
         if not 0 <= self.score <= 1_000_000:
             raise ValueError("knowledge evidence score is outside the supported range")
-        if not isinstance(self.required, bool) or not isinstance(self.truncated, bool):
+        if (
+            not isinstance(self.required, bool)
+            or not isinstance(self.truncated, bool)
+            or not isinstance(self.allow_truncation, bool)
+        ):
             raise TypeError("knowledge evidence flags must be booleans")
         if self.work_unit_id is not None:
             if not isinstance(self.work_unit_id, str) or not self.work_unit_id.strip():
@@ -109,6 +114,8 @@ class KnowledgeEvidence:
             return None
         if self.context_chars <= max_context_chars:
             return self
+        if not self.allow_truncation:
+            return None
 
         low = 1
         high = len(self.text)
@@ -208,7 +215,10 @@ def select_knowledge(
             raise ValueError("same knowledge evidence_id refers to different content")
         if previous.kind is not item.kind or previous.source != item.source:
             raise ValueError("same knowledge evidence_id refers to different authority/provenance")
-        unique_by_id[item.evidence_id] = _preferred(previous, item)
+        preferred = _preferred(previous, item)
+        if not previous.allow_truncation or not item.allow_truncation:
+            preferred = replace(preferred, allow_truncation=False)
+        unique_by_id[item.evidence_id] = preferred
 
     visible_filtered = tuple(
         item

@@ -488,6 +488,7 @@ def _reference_candidates(
             text=item.content,
             score=max(0, 200_000 - index),
             truncated=item.truncated,
+            allow_truncation=False,
         )
         for index, item in enumerate(bundle.references)
     )
