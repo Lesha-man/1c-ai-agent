@@ -388,9 +388,7 @@ async def test_runtime_planner_efficiency_attributes_standards_prefetch_separate
 async def test_runtime_planner_efficiency_counts_failed_standards_prefetch_as_standards() -> None:
     state = _state()
     tools, raw = _tools()
-    model = ScriptedModel(
-        (ScriptedStep(response=_response(_plan(state, evidence=_PREFETCH_ID))),)
-    )
+    model = ScriptedModel((ScriptedStep(response=_response(_plan(state, evidence=_PREFETCH_ID))),))
     planner = instrument_runtime_planner_efficiency(
         Planner(model, tools, standards=_FailingEfficiencyStandards())
     )

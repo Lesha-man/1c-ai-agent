@@ -141,7 +141,6 @@ class StandardsVisiblePassModel:
         )
 
 
-
 class StandardsCitingFindingModel:
     async def invoke(
         self,
@@ -494,7 +493,9 @@ async def test_final_review_citations_keep_selected_v8std_identity_in_telemetry(
 
 
 @pytest.mark.asyncio
-async def test_final_review_telemetry_does_not_claim_standards_rejected_by_candidate_budget() -> None:
+async def test_final_review_telemetry_does_not_claim_standards_rejected_by_candidate_budget() -> (
+    None
+):
     base = _candidate()
     oversized = tuple(
         FinalReviewEvidence(

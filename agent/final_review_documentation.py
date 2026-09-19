@@ -45,6 +45,7 @@ from .final_review import (
     FinalReviewError,
     FinalReviewEvidence,
     FinalReviewEvidenceKind,
+    FinalReviewResult,
     build_final_review_request,
     parse_final_review_output,
 )
@@ -424,9 +425,7 @@ def _record_review_citations(
         return
     cited = tuple(
         dict.fromkeys(
-            evidence_id
-            for finding in result.findings
-            for evidence_id in finding.evidence_ids
+            evidence_id for finding in result.findings for evidence_id in finding.evidence_ids
         )
     )
     if cited:

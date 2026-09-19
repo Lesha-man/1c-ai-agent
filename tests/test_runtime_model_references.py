@@ -645,11 +645,7 @@ async def test_tight_budget_never_rewrites_selected_project_reference_identity()
     assert result.succeeded
     received = inner.received_requests[0]
     project = next(
-        (
-            item
-            for item in received.segments
-            if item.segment_id == "initial-edit-style-references"
-        ),
+        (item for item in received.segments if item.segment_id == "initial-edit-style-references"),
         None,
     )
     report = telemetry.report_payload()
