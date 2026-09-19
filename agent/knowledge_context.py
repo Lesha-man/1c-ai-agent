@@ -231,6 +231,9 @@ def select_knowledge(
     omitted = len(unique_by_id) - len(visible_filtered)
 
     for item in ordered:
+        if not item.required and not _has_marginal_value(item, tuple(selected)):
+            omitted += 1
+            continue
         if len(selected) >= budget.max_items:
             omitted += 1
             if item.required:
@@ -479,6 +482,23 @@ def content_sha256(text: str) -> str:
     if not isinstance(text, str):
         raise TypeError("knowledge content must be text")
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def _has_marginal_value(
+    candidate: KnowledgeEvidence,
+    selected: tuple[KnowledgeEvidence, ...],
+) -> bool:
+    same_kind = tuple(item for item in selected if item.kind is candidate.kind)
+    if not same_kind:
+        return True
+    best_score = max(item.score for item in same_kind)
+    if candidate.score + 10_000 >= best_score:
+        return True
+    candidate_area = (candidate.title.casefold(), candidate.section.casefold())
+    return all(
+        (item.title.casefold(), item.section.casefold()) != candidate_area
+        for item in same_kind
+    )
 
 
 def _preferred(left: KnowledgeEvidence, right: KnowledgeEvidence) -> KnowledgeEvidence:

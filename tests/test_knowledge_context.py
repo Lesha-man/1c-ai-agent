@@ -181,3 +181,51 @@ def test_same_evidence_id_cannot_silently_change_content() -> None:
             stage=KnowledgeStage.REPAIR,
             budget=KnowledgeBudget(),
         )
+
+
+def test_weak_same_area_evidence_can_be_omitted_when_stronger_hit_exists() -> None:
+    strong = _evidence("strong", "strong guidance", score=100_000)
+    weak = KnowledgeEvidence(
+        evidence_id="weak",
+        kind=strong.kind,
+        reason=strong.reason,
+        source="https://its.1c.ru/db/v8std/content/2",
+        title=strong.title,
+        section=strong.section,
+        content_sha256=content_sha256("weak guidance"),
+        text="weak guidance",
+        score=80_000,
+    )
+
+    result = select_knowledge(
+        (weak, strong),
+        stage=KnowledgeStage.PLANNING,
+        budget=KnowledgeBudget(),
+    )
+
+    assert tuple(item.evidence_id for item in result.evidence) == ("strong",)
+    assert result.omitted_count == 1
+    assert result.truncated
+
+
+def test_weaker_distinct_area_is_kept_when_budget_allows() -> None:
+    strong = _evidence("strong", "strong guidance", score=100_000)
+    distinct = KnowledgeEvidence(
+        evidence_id="distinct",
+        kind=strong.kind,
+        reason=strong.reason,
+        source="https://its.1c.ru/db/v8std/content/3",
+        title="Different standard",
+        section="Different concern",
+        content_sha256=content_sha256("distinct guidance"),
+        text="distinct guidance",
+        score=70_000,
+    )
+
+    result = select_knowledge(
+        (strong, distinct),
+        stage=KnowledgeStage.PLANNING,
+        budget=KnowledgeBudget(),
+    )
+
+    assert tuple(item.evidence_id for item in result.evidence) == ("strong", "distinct")
