@@ -19,6 +19,7 @@ from tools.onec_docs import DocumentationSnippet, DocumentationStatus
 from tools.onec_standards import (
     OfficialStandardsProvider,
     StandardsBudget,
+    StandardsReadRequest,
     StandardsSearchRequest,
     StandardsStatus,
 )
@@ -67,9 +68,12 @@ from ._planner_types import (
 )
 from .discovery import DISCOVERY_SCHEMA_VERSION, DiscoveryBundle
 from .knowledge_standards import (
+    PlannerStandardsOperation,
+    parse_standards_request,
     planner_standards_query,
     select_planner_standards,
     standards_follow_up_evidence,
+    standards_request_signature,
     standards_state_evidence,
 )
 from .resource_limits import graceful_resource_limits_enabled
@@ -79,8 +83,10 @@ _DEFAULT_PLANNER_BUDGET = PlannerBudget()
 _MAX_DOCUMENTATION_CALLS = 2
 _MAX_DOCUMENTATION_EVIDENCE_CHARS = 32_768
 _MAX_DOCUMENTATION_SNIPPETS = 8
-_MAX_STANDARDS_PREFETCH_CHARS = 8 * 1024
-_MAX_STANDARDS_PREFETCH_RESULTS = 5
+_MAX_STANDARDS_EVIDENCE_CHARS = 8 * 1024
+_MAX_STANDARDS_PREFETCH_CHARS = 4 * 1024
+_MAX_STANDARDS_PREFETCH_RESULTS = 3
+_MAX_STANDARDS_FOLLOW_UP_CALLS = 2
 _MAX_SEMANTIC_CORRECTIONS = 1
 
 
@@ -131,10 +137,14 @@ class Planner:
         documentation_chars = 0
         documentation_calls = 0
         standards_calls = 0
+        standards_follow_up_calls = 0
+        standards_chars = 0
+        standards_evidence_ids: set[str] = set()
         documentation_evidence_ids: set[str] = set()
         seen_calls: set[tuple[object, ...]] = set()
         seen_call_ids: set[str] = set()
         seen_documentation_requests: set[tuple[object, ...]] = set()
+        seen_standards_requests: set[tuple[str, str, str | None]] = set()
         seen_evidence_ids: set[str] = set()
         semantic_repair_follow_up_ids: set[str] = set()
         known_documentation_locators: set[str] = set()
@@ -236,6 +246,11 @@ class Planner:
                 follow_up.extend(standards_evidence)
                 new_ids = {item.segment_id for item in standards_evidence}
                 seen_evidence_ids.update(new_ids)
+                standards_evidence_ids.update(new_ids)
+                standards_chars = sum(
+                    len(item.content) + len(item.provenance)
+                    for item in standards_evidence
+                )
                 existing_state_ids = {item.evidence_id for item in planning_state.evidence}
                 for evidence in standards_state_evidence(selection, recorded_at=now):
                     if evidence.evidence_id in existing_state_ids:
@@ -660,6 +675,189 @@ class Planner:
                 )
                 continue
 
+            try:
+                standards_request = parse_standards_request(payload)
+            except (PlannerValidationError, TypeError, ValueError) as exc:
+                return self._blocked_result(
+                    planning_state,
+                    f"planner standards request validation failed: {exc}",
+                    now=now,
+                    model_turns=turn,
+                    follow_up_calls=source_follow_up_calls + documentation_calls + standards_calls,
+                )
+            if standards_request is not None:
+                if semantic_validation_feedback is not None:
+                    return self._blocked_result(
+                        planning_state,
+                        "planner semantic correction requested additional standards evidence",
+                        now=now,
+                        model_turns=turn,
+                        follow_up_calls=source_follow_up_calls + documentation_calls + standards_calls,
+                    )
+                if finalize_only:
+                    reason = turn_limit_reason or "planner official standards lookup budget exhausted"
+                    if graceful:
+                        return self._resource_limit_result(
+                            planning_state,
+                            reason,
+                            now=now,
+                            model_turns=turn,
+                            follow_up_calls=source_follow_up_calls + documentation_calls + standards_calls,
+                        )
+                    return self._blocked_result(
+                        planning_state,
+                        reason,
+                        now=now,
+                        model_turns=turn,
+                        follow_up_calls=source_follow_up_calls + documentation_calls + standards_calls,
+                    )
+                if self._standards is None:
+                    return self._standards_blocked_result(
+                        planning_state,
+                        "required official v8std standards provider is unavailable",
+                        now=now,
+                        model_turns=turn,
+                        follow_up_calls=source_follow_up_calls + documentation_calls + standards_calls,
+                    )
+                if standards_follow_up_calls >= _MAX_STANDARDS_FOLLOW_UP_CALLS:
+                    return self._blocked_result(
+                        planning_state,
+                        "planner official standards follow-up call budget exhausted",
+                        now=now,
+                        model_turns=turn,
+                        follow_up_calls=source_follow_up_calls + documentation_calls + standards_calls,
+                    )
+                signature = standards_request_signature(standards_request)
+                if signature in seen_standards_requests:
+                    return self._blocked_result(
+                        planning_state,
+                        "planner repeated the same official standards follow-up",
+                        now=now,
+                        model_turns=turn,
+                        follow_up_calls=source_follow_up_calls + documentation_calls + standards_calls,
+                    )
+                seen_standards_requests.add(signature)
+                remaining = _MAX_STANDARDS_EVIDENCE_CHARS - standards_chars
+                if remaining < 512:
+                    return self._blocked_result(
+                        planning_state,
+                        "planner official standards evidence budget exhausted",
+                        now=now,
+                        model_turns=turn,
+                        follow_up_calls=source_follow_up_calls + documentation_calls + standards_calls,
+                    )
+                if standards_request.operation is PlannerStandardsOperation.SEARCH:
+                    assert standards_request.query is not None
+                    standards_result = await self._standards.search(
+                        StandardsSearchRequest(
+                            standards_request.query,
+                            StandardsBudget(
+                                result_limit=5,
+                                max_context_bytes=remaining,
+                            ),
+                        )
+                    )
+                else:
+                    assert standards_request.evidence_id is not None
+                    if standards_request.evidence_id not in standards_evidence_ids:
+                        return self._blocked_result(
+                            planning_state,
+                            "standards read requires a previously accepted evidence_id",
+                            now=now,
+                            model_turns=turn,
+                            follow_up_calls=source_follow_up_calls + documentation_calls + standards_calls,
+                        )
+                    standards_result = await self._standards.read(
+                        StandardsReadRequest(
+                            standards_request.evidence_id,
+                            StandardsBudget(
+                                result_limit=1,
+                                max_context_bytes=remaining,
+                            ),
+                        )
+                    )
+                standards_calls += 1
+                standards_follow_up_calls += 1
+                if standards_result.status is not StandardsStatus.SUCCEEDED:
+                    detail = standards_result.message or standards_result.status.value
+                    return self._standards_blocked_result(
+                        planning_state,
+                        (
+                            "required official v8std standards evidence is unavailable: "
+                            f"{standards_result.status.value}: {detail}"
+                        ),
+                        now=now,
+                        model_turns=turn,
+                        follow_up_calls=source_follow_up_calls + documentation_calls + standards_calls,
+                    )
+                selection = select_planner_standards(
+                    standards_result.snippets,
+                    max_chars=remaining,
+                    already_visible_evidence_ids=(
+                        frozenset()
+                        if standards_request.operation is PlannerStandardsOperation.READ
+                        else frozenset(standards_evidence_ids)
+                    ),
+                )
+                new_evidence = standards_follow_up_evidence(selection)
+                if not new_evidence:
+                    return self._blocked_result(
+                        planning_state,
+                        "official standards lookup produced no new bounded evidence",
+                        now=now,
+                        model_turns=turn,
+                        follow_up_calls=source_follow_up_calls + documentation_calls + standards_calls,
+                    )
+                changed = False
+                for item in new_evidence:
+                    existing_index = next(
+                        (
+                            index
+                            for index, current in enumerate(follow_up)
+                            if current.segment_id == item.segment_id
+                        ),
+                        None,
+                    )
+                    if existing_index is None:
+                        follow_up.append(item)
+                        standards_evidence_ids.add(item.segment_id)
+                        seen_evidence_ids.add(item.segment_id)
+                        changed = True
+                        continue
+                    current = follow_up[existing_index]
+                    if len(item.content) <= len(current.content):
+                        continue
+                    follow_up[existing_index] = item
+                    changed = True
+                if not changed:
+                    return self._blocked_result(
+                        planning_state,
+                        "official standards read produced no expanded bounded evidence",
+                        now=now,
+                        model_turns=turn,
+                        follow_up_calls=source_follow_up_calls + documentation_calls + standards_calls,
+                    )
+                standards_chars = sum(
+                    len(item.content) + len(item.provenance)
+                    for item in follow_up
+                    if item.segment_id in standards_evidence_ids
+                )
+                if standards_chars > _MAX_STANDARDS_EVIDENCE_CHARS:
+                    return self._blocked_result(
+                        planning_state,
+                        "official standards evidence exceeds the planner budget",
+                        now=now,
+                        model_turns=turn,
+                        follow_up_calls=source_follow_up_calls + documentation_calls + standards_calls,
+                    )
+                existing_state_ids = {item.evidence_id for item in planning_state.evidence}
+                for evidence in standards_state_evidence(selection, recorded_at=now):
+                    if evidence.evidence_id in existing_state_ids:
+                        continue
+                    planning_state = planning_state.add_evidence(evidence, updated_at=now)
+                    existing_state_ids.add(evidence.evidence_id)
+                continue
+
             follow_up_evidence: EvidenceRefs = {
                 item.segment_id: frozenset(item.resource_refs) for item in follow_up
             }
@@ -853,6 +1051,30 @@ class Planner:
             now=now,
             model_turns=model_turns,
             follow_up_calls=follow_up_calls,
+        )
+
+    def _standards_blocked_result(
+        self,
+        state: TaskState,
+        reason: str,
+        *,
+        now: str,
+        model_turns: int,
+        follow_up_calls: int,
+    ) -> PlanningResult:
+        bounded = bound_reason(reason)
+        next_state = state.transition(
+            TaskStatus.BLOCKED,
+            updated_at=now,
+            blocker=Blocker(BlockerKind.EXTERNAL_DEPENDENCY, bounded),
+        )
+        return PlanningResult(
+            PlanningDecision.BLOCKED,
+            next_state,
+            None,
+            model_turns,
+            follow_up_calls,
+            bounded,
         )
 
     def _documentation_blocked_result(
