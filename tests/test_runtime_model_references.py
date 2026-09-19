@@ -393,6 +393,14 @@ async def test_reference_gateway_shares_one_hard_budget_between_project_and_v8st
     ids = {item.segment_id for item in received.segments}
     assert "initial-edit-style-references" in ids
     assert "initial-edit-official-standards" in ids
+    project_segment = next(
+        item
+        for item in received.segments
+        if item.segment_id == "initial-edit-style-references"
+    )
+    project_payload = json.loads(project_segment.content)
+    assert project_payload["kind"] == "project-local-bsl-reference"
+    assert project_payload["references"]
     assert received.budget == request.budget
     assert _context_chars(received) <= request.budget.max_total_chars
     standards_segment = next(

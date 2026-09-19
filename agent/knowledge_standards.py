@@ -48,9 +48,7 @@ class PlannerStandardsRequest:
         if self.operation is PlannerStandardsOperation.SEARCH:
             query = (self.query or "").strip()
             if not query or len(query) > _MAX_QUERY_CHARS:
-                raise PlannerValidationError(
-                    "standards search requires one concrete bounded query"
-                )
+                raise PlannerValidationError("standards search requires one concrete bounded query")
             if self.evidence_id is not None:
                 raise PlannerValidationError("standards search cannot include evidence_id")
             object.__setattr__(self, "query", query)
@@ -243,10 +241,10 @@ __all__ = [
     "PlannerStandardsRequest",
     "parse_standards_request",
     "planner_standards_query",
-    "standards_request_signature",
     "select_planner_standards",
     "select_standards",
-    "standards_knowledge_candidates",
     "standards_follow_up_evidence",
+    "standards_knowledge_candidates",
+    "standards_request_signature",
     "standards_state_evidence",
 ]

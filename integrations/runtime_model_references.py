@@ -8,11 +8,12 @@ from typing import Any
 
 from agent.authoring_references import (
     MAX_AUTHORING_REFERENCE_CHARS,
-    AuthoringReference,
     AuthoringReferenceBundle,
     AuthoringReferenceProvider,
     AuthoringReferenceStage,
     AuthoringReferenceTarget,
+    bound_reference_bundle,
+    reference_context_segment,
 )
 from agent.knowledge_context import (
     KnowledgeBudget,
@@ -146,6 +147,7 @@ class ReferenceAwareModelGateway:
             prepared = _with_knowledge_evidence(
                 request,
                 candidates=tuple(candidates),
+                reference_bundle=bundle,
                 stage=knowledge_stage,
                 max_chars=max_chars,
                 policy_id=policy_id,
@@ -189,6 +191,7 @@ def _with_knowledge_evidence(
     request: ModelRequest,
     *,
     candidates: tuple[KnowledgeEvidence, ...],
+    reference_bundle: AuthoringReferenceBundle,
     stage: KnowledgeStage,
     max_chars: int,
     policy_id: str,
@@ -221,7 +224,11 @@ def _with_knowledge_evidence(
                 max_item_chars=min(_MAX_ONE_KNOWLEDGE_ITEM_CHARS, middle),
             ),
         )
-        knowledge_segments = _knowledge_segments(selection, stage=stage)
+        knowledge_segments = _knowledge_segments(
+            selection,
+            stage=stage,
+            reference_bundle=reference_bundle,
+        )
         if not knowledge_segments:
             high = middle - 1
             continue
@@ -246,6 +253,7 @@ def _knowledge_segments(
     selection: KnowledgeSelection,
     *,
     stage: KnowledgeStage,
+    reference_bundle: AuthoringReferenceBundle,
 ) -> tuple[ContextSegment, ...]:
     selected = selection.evidence
     project = tuple(
@@ -257,15 +265,20 @@ def _knowledge_segments(
     prefix = "repair" if stage is KnowledgeStage.REPAIR else "initial-edit"
     result: list[ContextSegment] = []
     if project:
-        result.append(
-            _knowledge_segment(
-                project,
-                segment_id=f"{prefix}-style-references",
-                kind="project-local-bsl-reference",
-                provenance="read-only project-local BSL references; never mutation authorization",
-                selection=selection,
-            )
+        selected_ids = {item.evidence_id for item in project}
+        ordered = tuple(
+            item for item in reference_bundle.references if item.reference_id in selected_ids
         )
+        bounded = bound_reference_bundle(
+            AuthoringReferenceBundle(ordered, reference_bundle.truncated),
+            max_chars=sum(len(item.text) for item in project),
+        )
+        project_segment = reference_context_segment(
+            bounded,
+            segment_id=f"{prefix}-style-references",
+        )
+        if project_segment is not None:
+            result.append(project_segment)
     if standards:
         result.append(
             _knowledge_segment(
