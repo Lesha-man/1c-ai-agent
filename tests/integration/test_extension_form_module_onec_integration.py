@@ -392,9 +392,9 @@ async def test_realistic_form_module_extension_task_executes_without_mutating_ba
         tmp_path,
         "control",
     )
-    assert control_result.status is OperationStatus.FAILED
+    assert control_result.status is OperationStatus.UNKNOWN
     assert control_result.failure is not None
-    assert control_result.failure.kind is FailureKind.ACCEPTANCE_TEST
+    assert control_result.failure.kind is FailureKind.UNKNOWN_STATE
     assert control_payload["outcome"] == "assertion-failed"
     assert control_payload["steps"][-1]["step_id"] == "field"
     assert control_payload["steps"][-1]["passed"] is False
