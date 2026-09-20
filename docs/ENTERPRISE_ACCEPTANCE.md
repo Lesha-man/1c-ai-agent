@@ -10,7 +10,9 @@ supported Catalog/Document create-form check, `open-object-create-form` accepts 
 configuration-object identity and the Enterprise adapter owns the fixed create-command interaction.
 The generic `click-element` primitive remains available only to repository-authored compatibility
 scenarios and is not accepted from model-planned scenarios. A grounded `open-command` step is
-model-facing but conservatively derives `MAY_COMMIT` for the whole scenario. Successful execution
+model-facing only after `open-object-create-form` establishes an exact supported object-form
+context and `assert-command-present` attests the same command target. It conservatively derives
+`MAY_COMMIT` for the whole scenario. Successful execution
 is treated as a known mutating verification, while ambiguous post-start outcomes must be reconciled
 on a fresh disposable TEST before retry. Model-planned scenario identity is derived by the repository
 from the verification ID, plan revision, and complete semantic scenario content, so replanning or a
@@ -38,7 +40,9 @@ The real integration test performs this sequence on the Windows 1C runner:
 8. close Chromium gracefully, stop only the exact run-owned Apache process, and
    remove the disposable run tree.
 
-The backend is read-only for the MVP. It reports assertion failures separately from
+Read-only semantic scenarios remain the default, while repository-bounded semantic commands may
+run as `MAY_COMMIT` only inside the owned disposable TEST and use UNKNOWN/reconciliation rules on
+ambiguous post-start outcomes. The backend reports assertion failures separately from
 publication/browser/runtime/protocol failures. Native child stdout/stderr is retained
 as bounded repository-owned diagnostics on startup, timeout, cancellation and browser
 process failures. Evidence filenames include the original scenario digest plus a
