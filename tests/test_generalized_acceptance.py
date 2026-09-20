@@ -209,6 +209,55 @@ async def test_model_planned_object_create_form_rejects_non_browser_object_type(
 
 
 @pytest.mark.asyncio
+async def test_model_planned_object_create_form_ignores_unobserved_plan_resource_target() -> None:
+    state = _state(
+        "Open the Catalog.GoldenItem create form and verify the Наименование field is usable."
+    )
+    payload = _plan(state)
+    raw_plan = cast(dict[str, object], payload["plan"])
+    resources = cast(list[dict[str, object]], raw_plan["resources"])
+    resources.append(
+        {
+            "resource_id": "browser-target",
+            "kind": "configuration-target",
+            "reference": "Catalog.GoldenItem",
+            "mutating": False,
+            "justification": "Model-declared target must not create discovery authority.",
+            "evidence_ids": ["evidence-1"],
+        }
+    )
+    verification = cast(list[dict[str, object]], raw_plan["verification_steps"])[0]
+    verification["acceptance"] = {
+        "name": "Reject self-authorized browser target",
+        "preconditions": ["Disposable TEST contains Catalog.GoldenItem."],
+        "steps": [
+            {"step_id": "ready", "kind": "web-client-ready"},
+            {
+                "step_id": "open",
+                "kind": "open-object-create-form",
+                "target": "Catalog.GoldenItem",
+            },
+            {
+                "step_id": "field",
+                "kind": "assert-field-usable",
+                "target": "Наименование",
+            },
+        ],
+        "screenshot_on_failure": True,
+    }
+    tools, _ = _tools()
+
+    result = await Planner(
+        ScriptedModel((ScriptedStep(response=_response(payload)),)),
+        tools,
+    ).plan(state, _bundle(state), now="2026-08-14T00:00:00Z")
+
+    assert result.state.status is TaskStatus.BLOCKED
+    assert result.plan is None
+    assert "not resolved by cited repository discovery/metadata evidence" in result.reason
+
+
+@pytest.mark.asyncio
 async def test_model_planned_enterprise_acceptance_without_independent_assertion_fails_closed() -> (
     None
 ):
