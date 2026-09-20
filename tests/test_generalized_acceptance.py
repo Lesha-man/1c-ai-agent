@@ -605,6 +605,61 @@ async def test_model_planned_open_command_requires_explicit_object_form_context(
 
 
 @pytest.mark.asyncio
+async def test_model_planned_navigation_invalidates_object_form_command_context() -> None:
+    state = _state(
+        "Open Catalog.GoldenItem, then navigate to Продажи; do not run Пересчитать on stale context."
+    )
+    payload = _plan(state)
+    raw_plan = cast(dict[str, object], payload["plan"])
+    verification = cast(list[dict[str, object]], raw_plan["verification_steps"])[0]
+    verification["acceptance"] = {
+        "name": "Reject stale object form command context",
+        "preconditions": ["Disposable TEST contains Catalog.GoldenItem."],
+        "steps": [
+            {"step_id": "ready", "kind": "web-client-ready"},
+            {
+                "step_id": "open",
+                "kind": "open-object-create-form",
+                "target": "Catalog.GoldenItem",
+            },
+            {
+                "step_id": "command-present",
+                "kind": "assert-command-present",
+                "target": "Пересчитать",
+            },
+            {"step_id": "away", "kind": "navigate-section", "target": "Продажи"},
+            {"step_id": "run", "kind": "open-command", "target": "Пересчитать"},
+            {
+                "step_id": "section",
+                "kind": "assert-section-present",
+                "target": "Продажи",
+            },
+        ],
+        "screenshot_on_failure": True,
+    }
+    bundle = _bundle(state)
+    raw_plan["provenance_ids"] = ["evidence-1", "object-evidence"]
+    object_evidence = replace(
+        bundle.snippets[0],
+        snippet_id="object-evidence",
+        text="Repository discovery resolved Catalog.GoldenItem.",
+        source_path=None,
+        target=ConfigurationTarget("Catalog", "GoldenItem"),
+    )
+    bundle = replace(bundle, snippets=(*bundle.snippets, object_evidence))
+    tools, _ = _tools()
+
+    result = await Planner(
+        ScriptedModel((ScriptedStep(response=_response(payload)),)),
+        tools,
+    ).plan(state, bundle, now="2026-08-14T00:00:00Z")
+
+    assert result.state.status is TaskStatus.BLOCKED
+    assert result.plan is None
+    assert "open-object-create-form semantic context" in result.reason
+
+
+@pytest.mark.asyncio
 async def test_model_planned_acceptance_rejects_unbounded_action_escape_hatch() -> None:
     state = _state()
     payload = _plan(state)

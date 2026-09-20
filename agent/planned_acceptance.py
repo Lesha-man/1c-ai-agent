@@ -142,6 +142,14 @@ class PlannedEnterpriseVerification(VerificationStep):
         for step in scenario.steps:
             if step.kind is AcceptanceStepKind.OPEN_OBJECT_CREATE_FORM:
                 command_context_established = True
+                confirmed_commands.clear()
+                continue
+            if step.kind in {
+                AcceptanceStepKind.NAVIGATE_SECTION,
+                AcceptanceStepKind.NAVIGATE_LINK,
+            }:
+                command_context_established = False
+                confirmed_commands.clear()
                 continue
             if step.kind is AcceptanceStepKind.SET_FIELD_VALUE:
                 if not command_context_established:
@@ -152,7 +160,8 @@ class PlannedEnterpriseVerification(VerificationStep):
                 continue
             if step.kind is AcceptanceStepKind.ASSERT_COMMAND_PRESENT:
                 assert step.target is not None
-                confirmed_commands.add(step.target)
+                if command_context_established:
+                    confirmed_commands.add(step.target)
                 continue
             if step.kind is AcceptanceStepKind.OPEN_COMMAND:
                 assert step.target is not None

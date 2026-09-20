@@ -287,6 +287,25 @@ def _validate_form_acceptance_binding(
         raise PlannerValidationError(
             "managed-form acceptance object target must match the validated form intent"
         )
+    in_expected_form = False
+    for step in scenario.steps:
+        if step.kind is AcceptanceStepKind.OPEN_OBJECT_CREATE_FORM:
+            in_expected_form = step.target == expected_object
+            continue
+        if step.kind in {
+            AcceptanceStepKind.NAVIGATE_SECTION,
+            AcceptanceStepKind.NAVIGATE_LINK,
+        }:
+            in_expected_form = False
+            continue
+        if step.kind in {
+            AcceptanceStepKind.SET_FIELD_VALUE,
+            AcceptanceStepKind.ASSERT_FIELD_USABLE,
+            AcceptanceStepKind.ASSERT_FIELD_VALUE_EQUALS,
+        } and not in_expected_form:
+            raise PlannerValidationError(
+                "managed-form field interaction requires the current validated target form context"
+            )
     expected_control = form_intent.request.control_name
     if any(
         step.kind is AcceptanceStepKind.SET_FIELD_VALUE and step.target != expected_control

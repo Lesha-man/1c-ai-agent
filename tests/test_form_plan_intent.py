@@ -311,6 +311,36 @@ def test_model_field_input_requires_managed_form_intent() -> None:
         _validate_form_acceptance_binding(None, scenario)
 
 
+def test_managed_form_navigation_invalidates_field_interaction_context() -> None:
+    intent = parse_form_resource(_resource(_valid_reference()))
+    scenario = AcceptanceScenario(
+        TestScenarioId("enterprise-stale-form"),
+        "Reject field assertion after navigating away",
+        (
+            AcceptanceStep("ready", AcceptanceStepKind.WEB_CLIENT_READY),
+            AcceptanceStep(
+                "open",
+                AcceptanceStepKind.OPEN_OBJECT_CREATE_FORM,
+                "Catalog.GoldenItem",
+            ),
+            AcceptanceStep(
+                "away",
+                AcceptanceStepKind.NAVIGATE_SECTION,
+                "Продажи",
+            ),
+            AcceptanceStep(
+                "field",
+                AcceptanceStepKind.ASSERT_FIELD_USABLE,
+                "GoldenCode",
+            ),
+        ),
+        preconditions=("Disposable TEST contains the validated managed form.",),
+    )
+
+    with pytest.raises(PlannerValidationError, match="current validated target form context"):
+        _validate_form_acceptance_binding(intent, scenario)
+
+
 def test_planner_policy_exposes_semantic_form_encoding_and_safety_rules() -> None:
     reference_syntax = "<type>.<object>.Form.<form>.InputField.<control>.Attribute.<attribute>"
 
