@@ -55,6 +55,7 @@ def process_terminal(
     process: TreeProcessOutcome,
     *,
     execution_started: bool = False,
+    mutation_state: MutationState = MutationState.NOT_MUTATED,
 ) -> EnterpriseBackendResult:
     if process.started and not process.termination_confirmed:
         summary = f"{summary}; owned process termination could not be confirmed"
@@ -66,7 +67,7 @@ def process_terminal(
         duration_seconds=max(0.0, perf_counter() - started),
         summary=summary,
         diagnostics=diagnostics,
-        mutation_state=MutationState.NOT_MUTATED,
+        mutation_state=mutation_state,
         execution_started=execution_started,
         cleanup_confirmed=process.termination_confirmed,
     )

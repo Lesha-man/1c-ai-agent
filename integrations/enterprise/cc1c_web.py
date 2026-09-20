@@ -26,7 +26,7 @@ from ._cc1c_runtime_restore import restore_pinned_runtime_state
 from ._cc1c_source import Cc1cWebTestSettings, _port_available
 from ._cc1c_terminal import process_terminal
 from ._types import EnterpriseBackendResult, EnterpriseOutcome
-from .scenario import AcceptanceEvidence, AcceptanceMutationMode, AcceptanceScenario
+from .scenario import AcceptanceEvidence, AcceptanceScenario
 
 _SCREENSHOT_OUTCOMES = frozenset(
     {EnterpriseOutcome.ASSERTION_FAILED, EnterpriseOutcome.APPLICATION_ERROR}
@@ -106,12 +106,6 @@ class Cc1cWebTestBackend:
         if unavailable is not None:
             return EnterpriseBackendResult(EnterpriseOutcome.UNAVAILABLE, 0.0, unavailable)
         self._used = True
-        if scenario.mutation_mode is not AcceptanceMutationMode.READ_ONLY:
-            return EnterpriseBackendResult(
-                EnterpriseOutcome.UNAVAILABLE,
-                0.0,
-                "MVP cc-1c web backend currently supports read-only acceptance scenarios only",
-            )
         if controls.cancellation is not None and controls.cancellation.is_cancelled:
             return EnterpriseBackendResult(
                 EnterpriseOutcome.CANCELLED,

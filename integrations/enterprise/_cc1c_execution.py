@@ -1,12 +1,14 @@
 from __future__ import annotations
 
+from tools.onec import MutationState
+
 from ._cc1c_evidence import result_with_evidence
 from ._cc1c_process import TreeProcessOutcome
 from ._cc1c_protocol import _parse_web_test_output
 from ._cc1c_source import Cc1cWebTestSettings
 from ._cc1c_terminal import _print_process_diagnostics, process_diagnostics, process_terminal
 from ._types import EnterpriseBackendResult, EnterpriseOutcome
-from .scenario import AcceptanceScenario
+from .scenario import AcceptanceMutationMode, AcceptanceScenario
 
 _MAX_RUNTIME_ERROR_CHARS = 512
 
@@ -17,7 +19,7 @@ def normalize_web_execution(
     started: float,
     execution: TreeProcessOutcome,
 ) -> EnterpriseBackendResult:
-    terminal = _process_failure(started, execution)
+    terminal = _process_failure(started, execution, scenario)
     if terminal is not None:
         return terminal
     protocol_stdout = _complete_protocol_stdout(execution)
@@ -66,6 +68,15 @@ def normalize_web_execution(
     )
 
 
+def _interrupted_mutation_state(
+    scenario: AcceptanceScenario,
+    execution: TreeProcessOutcome,
+) -> MutationState:
+    if execution.started and scenario.mutation_mode is AcceptanceMutationMode.MAY_COMMIT:
+        return MutationState.UNKNOWN
+    return MutationState.NOT_MUTATED
+
+
 def _with_outer_error(summary: str, outer_error: str) -> str:
     detail = " ".join(outer_error.split())
     if not detail or detail.startswith("ONEC_AI_ASSERTION:"):
@@ -86,6 +97,7 @@ def _complete_protocol_stdout(execution: TreeProcessOutcome) -> str | None:
 def _process_failure(
     started: float,
     execution: TreeProcessOutcome,
+    scenario: AcceptanceScenario,
 ) -> EnterpriseBackendResult | None:
     if execution.cancelled:
         return process_terminal(
@@ -94,6 +106,7 @@ def _process_failure(
             "Enterprise web-test cancelled",
             execution,
             execution_started=execution.started,
+            mutation_state=_interrupted_mutation_state(scenario, execution),
         )
     if execution.timed_out:
         return process_terminal(
@@ -102,6 +115,7 @@ def _process_failure(
             "Enterprise web-test timed out",
             execution,
             execution_started=execution.started,
+            mutation_state=_interrupted_mutation_state(scenario, execution),
         )
     if not execution.started:
         return process_terminal(

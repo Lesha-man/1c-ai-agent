@@ -13,7 +13,11 @@ from tools.onec import Diagnostic, EvidenceKind, EvidenceRef, MutationState
 
 from ._cc1c_source import Cc1cWebTestSettings
 from ._types import EnterpriseBackendResult, EnterpriseOutcome, EnterpriseStepResult
-from .scenario import AcceptanceScenario
+from .scenario import (
+    ACCEPTANCE_MUTATING_KINDS,
+    AcceptanceMutationMode,
+    AcceptanceScenario,
+)
 
 _MAX_EVIDENCE_BYTES = 1024 * 1024
 _MAX_SCREENSHOT_BYTES = 8 * 1024 * 1024
@@ -39,9 +43,34 @@ def result_with_evidence(
         steps=steps,
         evidence=(evidence,),
         diagnostics=diagnostics,
-        mutation_state=MutationState.NOT_MUTATED,
+        mutation_state=_result_mutation_state(
+            scenario,
+            outcome,
+            steps,
+            execution_started=execution_started,
+        ),
         execution_started=execution_started,
     )
+
+
+def _result_mutation_state(
+    scenario: AcceptanceScenario,
+    outcome: EnterpriseOutcome,
+    steps: tuple[EnterpriseStepResult, ...],
+    *,
+    execution_started: bool,
+) -> MutationState:
+    if not execution_started or scenario.mutation_mode is AcceptanceMutationMode.READ_ONLY:
+        return MutationState.NOT_MUTATED
+    if outcome is EnterpriseOutcome.PASSED:
+        return MutationState.MUTATED
+    if outcome in {EnterpriseOutcome.ASSERTION_FAILED, EnterpriseOutcome.APPLICATION_ERROR}:
+        mutating_ids = {
+            step.step_id for step in scenario.steps if step.kind in ACCEPTANCE_MUTATING_KINDS
+        }
+        if all(step.step_id not in mutating_ids for step in steps):
+            return MutationState.NOT_MUTATED
+    return MutationState.UNKNOWN
 
 
 def write_evidence(

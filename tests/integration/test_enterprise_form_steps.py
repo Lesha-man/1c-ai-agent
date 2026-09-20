@@ -5,15 +5,24 @@ import json
 import pytest
 
 from integrations.enterprise._cc1c_protocol import _compile_scenario
-from integrations.enterprise.scenario import AcceptanceScenario, AcceptanceStep, AcceptanceStepKind
+from integrations.enterprise.scenario import (
+    AcceptanceMutationMode,
+    AcceptanceScenario,
+    AcceptanceStep,
+    AcceptanceStepKind,
+)
 from tools.onec import TestScenarioId as ScenarioId
 
 
-def _scenario(*steps: AcceptanceStep) -> AcceptanceScenario:
+def _scenario(
+    *steps: AcceptanceStep,
+    mutation_mode: AcceptanceMutationMode = AcceptanceMutationMode.READ_ONLY,
+) -> AcceptanceScenario:
     return AcceptanceScenario(
         scenario_id=ScenarioId("fixture.form-field"),
         name="Open a form and verify one usable field",
         steps=steps,
+        mutation_mode=mutation_mode,
     )
 
 
@@ -22,6 +31,7 @@ def test_form_acceptance_steps_require_targets() -> None:
         AcceptanceStepKind.NAVIGATE_LINK,
         AcceptanceStepKind.OPEN_OBJECT_CREATE_FORM,
         AcceptanceStepKind.CLICK_ELEMENT,
+        AcceptanceStepKind.OPEN_COMMAND,
         AcceptanceStepKind.ASSERT_FIELD_USABLE,
         AcceptanceStepKind.ASSERT_FIELD_VALUE_EQUALS,
     ):
@@ -68,6 +78,19 @@ def test_compiler_owns_create_command_for_semantic_object_create_form_action() -
     assert 'navigateLink("Catalog.GoldenItem")' in code
     assert 'clickElement("Создать")' in code
     assert "object create form opening completed" in code
+    assert "arbitrary-selector" not in code
+
+
+def test_compiler_uses_semantic_command_helper_for_may_commit_action() -> None:
+    scenario = _scenario(
+        AcceptanceStep("run", AcceptanceStepKind.OPEN_COMMAND, "Пересчитать"),
+        mutation_mode=AcceptanceMutationMode.MAY_COMMIT,
+    )
+
+    code = _compile_scenario(scenario)
+
+    assert 'openCommand("Пересчитать")' in code
+    assert "command opened" in code
     assert "arbitrary-selector" not in code
 
 

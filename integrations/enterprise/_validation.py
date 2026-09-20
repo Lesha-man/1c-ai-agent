@@ -8,7 +8,12 @@ from pathlib import Path
 from tools.onec import EvidenceKind, EvidenceRef, MutationState
 
 from ._types import EnterpriseBackendResult, EnterpriseOutcome
-from .scenario import AcceptanceEvidence, AcceptanceMutationMode, AcceptanceScenario
+from .scenario import (
+    ACCEPTANCE_MUTATING_KINDS,
+    AcceptanceEvidence,
+    AcceptanceMutationMode,
+    AcceptanceScenario,
+)
 
 _MAX_TEST_RESULT_BYTES = 1024 * 1024
 _MAX_SCREENSHOT_BYTES = 8 * 1024 * 1024
@@ -55,6 +60,23 @@ def validate_backend_result(
         result.mutation_state is not MutationState.NOT_MUTATED
     ):
         return "read-only scenario cannot report mutated or unknown state"
+    if (
+        scenario.mutation_mode is AcceptanceMutationMode.MAY_COMMIT
+        and result.outcome is EnterpriseOutcome.PASSED
+        and result.mutation_state is not MutationState.MUTATED
+    ):
+        return "passed may-commit scenario must report known mutation"
+    if (
+        scenario.mutation_mode is AcceptanceMutationMode.MAY_COMMIT
+        and result.outcome
+        in {EnterpriseOutcome.ASSERTION_FAILED, EnterpriseOutcome.APPLICATION_ERROR}
+    ):
+        mutating_ids = {
+            step.step_id for step in scenario.steps if step.kind in ACCEPTANCE_MUTATING_KINDS
+        }
+        reached_mutating_step = any(step.step_id in mutating_ids for step in result.steps)
+        if reached_mutating_step and result.mutation_state is MutationState.NOT_MUTATED:
+            return "failed may-commit scenario cannot erase a reached mutating step"
     return None
 
 
