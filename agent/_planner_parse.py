@@ -298,11 +298,15 @@ def _validate_form_acceptance_binding(
         }:
             in_expected_form = False
             continue
-        if step.kind in {
-            AcceptanceStepKind.SET_FIELD_VALUE,
-            AcceptanceStepKind.ASSERT_FIELD_USABLE,
-            AcceptanceStepKind.ASSERT_FIELD_VALUE_EQUALS,
-        } and not in_expected_form:
+        if (
+            step.kind
+            in {
+                AcceptanceStepKind.SET_FIELD_VALUE,
+                AcceptanceStepKind.ASSERT_FIELD_USABLE,
+                AcceptanceStepKind.ASSERT_FIELD_VALUE_EQUALS,
+            }
+            and not in_expected_form
+        ):
             raise PlannerValidationError(
                 "managed-form field interaction requires the current validated target form context"
             )

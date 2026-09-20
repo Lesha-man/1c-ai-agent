@@ -181,7 +181,6 @@ def _browser_form_scenario(
             ),
         ),
         preconditions=("Disposable TEST contains the validated managed form.",),
-        mutation_mode=AcceptanceMutationMode.MAY_COMMIT,
     )
 
 
@@ -216,7 +215,6 @@ def test_form_browser_acceptance_requires_explicit_semantic_form_open() -> None:
             ),
         ),
         preconditions=("Disposable TEST is available.",),
-        mutation_mode=AcceptanceMutationMode.MAY_COMMIT,
     )
 
     with pytest.raises(PlannerValidationError, match="must open the validated target object form"):
@@ -276,6 +274,7 @@ def test_form_browser_field_input_binds_exact_validated_control() -> None:
             ),
         ),
         preconditions=("Disposable TEST contains the validated managed form.",),
+        mutation_mode=AcceptanceMutationMode.MAY_COMMIT,
     )
     with pytest.raises(PlannerValidationError, match="field input target must match"):
         _validate_form_acceptance_binding(intent, wrong)
@@ -305,6 +304,7 @@ def test_model_field_input_requires_managed_form_intent() -> None:
             ),
         ),
         preconditions=("Disposable TEST is available.",),
+        mutation_mode=AcceptanceMutationMode.MAY_COMMIT,
     )
 
     with pytest.raises(PlannerValidationError, match="requires validated managed-form intent"):

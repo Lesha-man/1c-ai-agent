@@ -47,6 +47,7 @@ from tools.onec import (
     Diagnostic,
     FailureKind,
     OneCTools,
+    OperationControls,
     OperationFailure,
     OperationResult,
     OperationScope,

@@ -75,7 +75,7 @@ def _compile_scenario(scenario: AcceptanceScenario) -> str:
                 "const id=await p.evaluate(({form,name})=>{"
                 "if(!Number.isInteger(form)) return null;"
                 "const prefix='form'+form+'_';"
-                "const selector='input.editInput[id^="'+prefix+'"],textarea[id^="'+prefix+'"]';"
+                "const selector='input.editInput[id^=\"'+prefix+'\"],textarea[id^=\"'+prefix+'\"]';"
                 "const el=[...document.querySelectorAll(selector)].find(v=>"
                 "v.offsetWidth>0&&v.id.slice(prefix.length).replace(/_i\\d+$/,'')===name);"
                 "return el?el.id:null;},{form:f.form,name:t});"
