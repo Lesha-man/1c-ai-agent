@@ -61,6 +61,7 @@ def test_semantic_command_requires_explicit_may_commit_mode() -> None:
 
     assert scenario.mutation_mode is AcceptanceMutationMode.MAY_COMMIT
     assert AcceptanceStepKind.OPEN_COMMAND in ACCEPTANCE_MUTATING_KINDS
+    assert AcceptanceStepKind.SET_FIELD_VALUE in ACCEPTANCE_MUTATING_KINDS
 
     conservative = AcceptanceScenario(
         scenario_id=TestScenarioId("task.conservative-mutation"),

@@ -120,7 +120,8 @@ def test_field_input_uses_exact_resolved_control_and_verifies_applied_value() ->
                 AcceptanceStepKind.SET_FIELD_VALUE,
                 "GoldenCode",
                 "93",
-            )
+            ),
+            mutation_mode=AcceptanceMutationMode.MAY_COMMIT,
         )
     )
 

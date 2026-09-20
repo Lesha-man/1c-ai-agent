@@ -59,7 +59,12 @@ ACCEPTANCE_ASSERTION_KINDS = frozenset(
         AcceptanceStepKind.ASSERT_FIELD_VALUE_EQUALS,
     }
 )
-ACCEPTANCE_MUTATING_KINDS = frozenset({AcceptanceStepKind.OPEN_COMMAND})
+ACCEPTANCE_MUTATING_KINDS = frozenset(
+    {
+        AcceptanceStepKind.OPEN_COMMAND,
+        AcceptanceStepKind.SET_FIELD_VALUE,
+    }
+)
 
 
 @dataclass(frozen=True, slots=True)

@@ -17,6 +17,7 @@ from agent.verifier import AcceptanceVerifier
 from integrations.cc_1c_skills.bootstrap import materialize as materialize_cc_1c_skills
 from integrations.cc_1c_skills.forms import PinnedFormEditor
 from integrations.enterprise import (
+    AcceptanceMutationMode,
     AcceptanceScenario,
     AcceptanceStep,
     AcceptanceStepKind,
@@ -206,6 +207,7 @@ def _scenario() -> AcceptanceScenario:
             ),
         ),
         timeout_seconds=120.0,
+        mutation_mode=AcceptanceMutationMode.MAY_COMMIT,
     )
 
 
