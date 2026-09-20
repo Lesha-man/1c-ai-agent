@@ -41,6 +41,13 @@ def _compile_scenario(scenario: AcceptanceScenario) -> str:
             )
         elif step.kind is AcceptanceStepKind.NAVIGATE_LINK:
             body = f"await navigateLink({target}); emit({sid},true,'navigation link opened');"
+        elif step.kind is AcceptanceStepKind.OPEN_OBJECT_CREATE_FORM:
+            create_command = json.dumps("Создать", ensure_ascii=False)
+            body = (
+                f"await navigateLink({target}); "
+                f"await clickElement({create_command}); "
+                f"emit({sid},true,'object create form opening completed');"
+            )
         elif step.kind is AcceptanceStepKind.ASSERT_COMMAND_PRESENT:
             body = (
                 f"{{const c=await getCommands();const t={target};"

@@ -20,6 +20,7 @@ def _scenario(*steps: AcceptanceStep) -> AcceptanceScenario:
 def test_form_acceptance_steps_require_targets() -> None:
     for kind in (
         AcceptanceStepKind.NAVIGATE_LINK,
+        AcceptanceStepKind.OPEN_OBJECT_CREATE_FORM,
         AcceptanceStepKind.CLICK_ELEMENT,
         AcceptanceStepKind.ASSERT_FIELD_USABLE,
         AcceptanceStepKind.ASSERT_FIELD_VALUE_EQUALS,
@@ -51,6 +52,23 @@ def test_compiler_uses_semantic_web_test_helpers_for_form_field() -> None:
     assert json.dumps('Field "quoted"\\name', ensure_ascii=False) in code
     assert "eval(" not in code
     assert "require(" not in code
+
+
+def test_compiler_owns_create_command_for_semantic_object_create_form_action() -> None:
+    scenario = _scenario(
+        AcceptanceStep(
+            "open",
+            AcceptanceStepKind.OPEN_OBJECT_CREATE_FORM,
+            "Catalog.GoldenItem",
+        )
+    )
+
+    code = _compile_scenario(scenario)
+
+    assert 'navigateLink("Catalog.GoldenItem")' in code
+    assert 'clickElement("Создать")' in code
+    assert "object create form opening completed" in code
+    assert "arbitrary-selector" not in code
 
 
 def test_field_assertion_reports_bounded_state_when_field_is_absent() -> None:

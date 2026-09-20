@@ -42,6 +42,7 @@ class AcceptanceStepKind(StrEnum):
     ASSERT_SECTION_PRESENT = "assert-section-present"
     NAVIGATE_SECTION = "navigate-section"
     NAVIGATE_LINK = "navigate-link"
+    OPEN_OBJECT_CREATE_FORM = "open-object-create-form"
     ASSERT_COMMAND_PRESENT = "assert-command-present"
     OPEN_COMMAND = "open-command"
     CLICK_ELEMENT = "click-element"

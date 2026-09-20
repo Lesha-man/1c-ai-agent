@@ -73,6 +73,55 @@ async def test_planner_accepts_materially_different_structured_acceptance_famili
 
 
 @pytest.mark.asyncio
+async def test_model_planned_acceptance_can_open_grounded_object_create_form_without_generic_click() -> (
+    None
+):
+    state = _state(
+        "Open the Catalog.GoldenItem create form and verify the Наименование field is usable."
+    )
+    payload = _plan(state)
+    raw_plan = cast(dict[str, object], payload["plan"])
+    criteria = cast(list[dict[str, object]], raw_plan["acceptance_criteria"])
+    criteria[0]["requirement"] = (
+        "The Catalog.GoldenItem create form exposes a usable Наименование field."
+    )
+    verification = cast(list[dict[str, object]], raw_plan["verification_steps"])[0]
+    verification["acceptance"] = {
+        "name": "Verify the object create form",
+        "preconditions": ["Disposable TEST contains Catalog.GoldenItem."],
+        "steps": [
+            {"step_id": "ready", "kind": "web-client-ready"},
+            {
+                "step_id": "open",
+                "kind": "open-object-create-form",
+                "target": "Catalog.GoldenItem",
+            },
+            {
+                "step_id": "field",
+                "kind": "assert-field-usable",
+                "target": "Наименование",
+            },
+        ],
+        "screenshot_on_failure": True,
+    }
+    tools, raw = _tools()
+
+    result = await Planner(
+        ScriptedModel((ScriptedStep(response=_response(payload)),)),
+        tools,
+    ).plan(state, _bundle(state), now="2026-08-14T00:00:00Z")
+
+    assert result.state.status is TaskStatus.EXECUTING
+    assert result.plan is not None
+    planned = result.plan.verification_steps[0]
+    assert isinstance(planned, PlannedEnterpriseVerification)
+    assert planned.acceptance is not None
+    assert planned.acceptance.steps[1].kind is AcceptanceStepKind.OPEN_OBJECT_CREATE_FORM
+    assert planned.acceptance.steps[1].target == "Catalog.GoldenItem"
+    assert raw.mutations == []
+
+
+@pytest.mark.asyncio
 async def test_model_planned_enterprise_acceptance_without_independent_assertion_fails_closed() -> (
     None
 ):

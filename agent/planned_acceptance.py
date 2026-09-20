@@ -27,6 +27,7 @@ _MODEL_STEP_KINDS = (
     AcceptanceStepKind.ASSERT_SECTION_PRESENT,
     AcceptanceStepKind.NAVIGATE_SECTION,
     AcceptanceStepKind.NAVIGATE_LINK,
+    AcceptanceStepKind.OPEN_OBJECT_CREATE_FORM,
     AcceptanceStepKind.ASSERT_COMMAND_PRESENT,
     AcceptanceStepKind.ASSERT_FIELD_USABLE,
     AcceptanceStepKind.ASSERT_FIELD_VALUE_EQUALS,

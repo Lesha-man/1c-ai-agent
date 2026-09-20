@@ -5,6 +5,12 @@ Issue #21 adds a development/test-only 1C:Enterprise acceptance path behind
 Playwright scripts; no upstream command names are exposed through the stable tool
 contract.
 
+The model-facing acceptance contract exposes only repository-owned semantic actions. For a
+supported Catalog/Document create-form check, `open-object-create-form` accepts the grounded
+configuration-object identity and the Enterprise adapter owns the fixed create-command interaction.
+The generic `click-element` primitive remains available only to repository-authored compatibility
+scenarios and is not accepted from model-planned scenarios.
+
 ## Disposable real-1C loop
 
 The real integration test performs this sequence on the Windows 1C runner:
