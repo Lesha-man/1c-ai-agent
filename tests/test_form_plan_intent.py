@@ -7,6 +7,7 @@ from typing import Any
 import pytest
 
 from agent._planner_context import _SYSTEM_POLICY
+from agent._planner_parse import _validate_form_acceptance_binding
 from agent._planner_decode import _validate_provenance
 from agent._planner_types import (
     ExpectedMutationClass,
@@ -31,8 +32,9 @@ from agent.form_intent import (
     validate_form_plan,
 )
 from agent.planner import _form_repair_has_initial_resource_evidence
+from tools.acceptance import AcceptanceScenario, AcceptanceStep, AcceptanceStepKind
 from tools.forms import AddBoundInputFieldRequest
-from tools.onec import CapabilityName, ConfigurationTarget, SourcePath
+from tools.onec import CapabilityName, ConfigurationTarget, SourcePath, TestScenarioId
 
 
 def _resource(
@@ -150,6 +152,68 @@ def _form_correction_payload(*, evidence_id: str = "form-evidence") -> str:
             },
         }
     )
+
+
+def _browser_form_scenario(
+    *,
+    object_target: str = "Catalog.GoldenItem",
+    field_target: str = "GoldenCode",
+) -> AcceptanceScenario:
+    return AcceptanceScenario(
+        TestScenarioId("enterprise"),
+        "Verify exact changed form control",
+        (
+            AcceptanceStep("ready", AcceptanceStepKind.WEB_CLIENT_READY),
+            AcceptanceStep(
+                "open",
+                AcceptanceStepKind.OPEN_OBJECT_CREATE_FORM,
+                object_target,
+            ),
+            AcceptanceStep(
+                "field",
+                AcceptanceStepKind.ASSERT_FIELD_USABLE,
+                field_target,
+            ),
+        ),
+        preconditions=("Disposable TEST contains the validated managed form.",),
+    )
+
+
+def test_form_browser_acceptance_binds_exact_object_and_control_identity() -> None:
+    intent = parse_form_resource(_resource(_valid_reference()))
+
+    _validate_form_acceptance_binding(intent, _browser_form_scenario())
+
+    with pytest.raises(PlannerValidationError, match="object target must match"):
+        _validate_form_acceptance_binding(
+            intent,
+            _browser_form_scenario(object_target="Catalog.Other"),
+        )
+    with pytest.raises(PlannerValidationError, match="changed control identity"):
+        _validate_form_acceptance_binding(
+            intent,
+            _browser_form_scenario(field_target="OtherField"),
+        )
+
+
+def test_form_browser_acceptance_requires_explicit_semantic_form_open() -> None:
+    intent = parse_form_resource(_resource(_valid_reference()))
+    scenario = AcceptanceScenario(
+        TestScenarioId("enterprise"),
+        "Unsafe implicit current form",
+        (
+            AcceptanceStep("ready", AcceptanceStepKind.WEB_CLIENT_READY),
+            AcceptanceStep(
+                "field",
+                AcceptanceStepKind.ASSERT_FIELD_USABLE,
+                "GoldenCode",
+            ),
+        ),
+        preconditions=("Disposable TEST is available.",),
+    )
+
+    with pytest.raises(PlannerValidationError, match="must open the validated target object form"):
+        _validate_form_acceptance_binding(intent, scenario)
 
 
 def test_planner_policy_exposes_semantic_form_encoding_and_safety_rules() -> None:

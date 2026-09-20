@@ -5,7 +5,7 @@ import re
 from collections.abc import Mapping
 from typing import Any, cast
 
-from tools.acceptance import AcceptanceStepKind
+from tools.acceptance import AcceptanceScenario, AcceptanceStepKind
 from tools.metadata import MetadataCapabilityManifest
 from tools.onec import CapabilityName, ConfigurationTarget, MutationEffect, SourcePath
 
@@ -21,7 +21,7 @@ from ._planner_types import (
 )
 from ._planner_validate import validate_plan_semantics
 from .discovery import DiscoveryBundle, resolve_source_resource
-from .form_intent import validate_form_plan
+from .form_intent import FormPlanIntent, validate_form_plan
 from .planned_acceptance import PlannedEnterpriseVerification
 from .state import TaskState, VerificationKind
 
@@ -99,6 +99,7 @@ def parse_planning_output(
         capability_effects,
         allow_required_source_static=False,
     )
+    form_intent = validate_form_plan(plan)
     _validate_model_acceptance_contract(
         plan,
         state=state,
@@ -106,9 +107,9 @@ def parse_planning_output(
         initial_evidence_ids=initial_evidence_ids,
         follow_up_evidence=follow_up_evidence,
         follow_up_content=follow_up_content,
+        form_intent=form_intent,
     )
     _validate_executor_compatibility(plan)
-    validate_form_plan(plan)
 
     if ambiguous:
         _validate_ambiguity_resolution(plan, discovery, follow_up_evidence)
@@ -123,6 +124,7 @@ def _validate_model_acceptance_contract(
     initial_evidence_ids: frozenset[str] | None,
     follow_up_evidence: EvidenceRefs,
     follow_up_content: Mapping[str, str] | None = None,
+    form_intent: FormPlanIntent | None = None,
 ) -> None:
     content = {} if follow_up_content is None else follow_up_content
     enterprise_verifications = tuple(
@@ -183,6 +185,7 @@ def _validate_model_acceptance_contract(
             )
         scenario = verification.acceptance
         assert scenario is not None
+        _validate_form_acceptance_binding(form_intent, scenario)
         for step in scenario.steps:
             if (
                 step.kind is AcceptanceStepKind.OPEN_OBJECT_CREATE_FORM
@@ -202,6 +205,44 @@ def _validate_model_acceptance_contract(
                     f"acceptance expected value {step.expected!r} is not grounded in the user goal "
                     "or independent cited visible evidence"
                 )
+
+
+_FORM_FIELD_ASSERTION_KINDS = frozenset(
+    {
+        AcceptanceStepKind.ASSERT_FIELD_USABLE,
+        AcceptanceStepKind.ASSERT_FIELD_VALUE_EQUALS,
+    }
+)
+
+
+def _validate_form_acceptance_binding(
+    form_intent: FormPlanIntent | None,
+    scenario: AcceptanceScenario,
+) -> None:
+    if form_intent is None:
+        return
+    expected_object = form_intent.request.target.reference
+    open_steps = tuple(
+        step
+        for step in scenario.steps
+        if step.kind is AcceptanceStepKind.OPEN_OBJECT_CREATE_FORM
+    )
+    if not open_steps:
+        raise PlannerValidationError(
+            "managed-form acceptance must open the validated target object form"
+        )
+    if any(step.target != expected_object for step in open_steps):
+        raise PlannerValidationError(
+            "managed-form acceptance object target must match the validated form intent"
+        )
+    expected_control = form_intent.request.control_name
+    if not any(
+        step.kind in _FORM_FIELD_ASSERTION_KINDS and step.target == expected_control
+        for step in scenario.steps
+    ):
+        raise PlannerValidationError(
+            "managed-form acceptance must assert the validated changed control identity"
+        )
 
 
 def _acceptance_resolved_object_targets(
