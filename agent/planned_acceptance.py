@@ -33,6 +33,7 @@ _MODEL_STEP_KINDS = (
     AcceptanceStepKind.OPEN_OBJECT_CREATE_FORM,
     AcceptanceStepKind.ASSERT_COMMAND_PRESENT,
     AcceptanceStepKind.OPEN_COMMAND,
+    AcceptanceStepKind.SET_FIELD_VALUE,
     AcceptanceStepKind.ASSERT_FIELD_USABLE,
     AcceptanceStepKind.ASSERT_FIELD_VALUE_EQUALS,
 )
@@ -141,6 +142,13 @@ class PlannedEnterpriseVerification(VerificationStep):
         for step in scenario.steps:
             if step.kind is AcceptanceStepKind.OPEN_OBJECT_CREATE_FORM:
                 command_context_established = True
+                continue
+            if step.kind is AcceptanceStepKind.SET_FIELD_VALUE:
+                if not command_context_established:
+                    raise PlannerValidationError(
+                        "model-planned set-field-value requires an earlier "
+                        "open-object-create-form semantic context"
+                    )
                 continue
             if step.kind is AcceptanceStepKind.ASSERT_COMMAND_PRESENT:
                 assert step.target is not None

@@ -64,6 +64,33 @@ def _compile_scenario(scenario: AcceptanceScenario) -> str:
             body = f"await openCommand({target}); emit({sid},true,'command opened');"
         elif step.kind is AcceptanceStepKind.CLICK_ELEMENT:
             body = f"await clickElement({target}); emit({sid},true,'element clicked');"
+        elif step.kind is AcceptanceStepKind.SET_FIELD_VALUE:
+            expected = json.dumps(step.expected, ensure_ascii=False)
+            body = (
+                f"{{const f=await getFormState();const t={target};const value={expected};"
+                "const fields=f&&Array.isArray(f.fields)?f.fields:[];"
+                "const field=fields.find(v=>v.name===t);"
+                f"if(!field) assertion({sid},'required field not present');"
+                "const p=getPage();"
+                "const id=await p.evaluate(({form,name})=>{"
+                "if(!Number.isInteger(form)) return null;"
+                "const prefix='form'+form+'_';"
+                "const selector='input.editInput[id^="'+prefix+'"],textarea[id^="'+prefix+'"]';"
+                "const el=[...document.querySelectorAll(selector)].find(v=>"
+                "v.offsetWidth>0&&v.id.slice(prefix.length).replace(/_i\\d+$/,'')===name);"
+                "return el?el.id:null;},{form:f.form,name:t});"
+                f"if(!id) assertion({sid},'required field input could not be resolved from DOM');"
+                "const input=p.locator('#'+id);"
+                "await input.fill(value);await input.press('Tab');"
+                "const after=await getFormState();"
+                "const updated=after&&Array.isArray(after.fields)"
+                "?after.fields.find(v=>v.name===t):null;"
+                f"if(!updated) assertion({sid},'updated field state is unavailable');"
+                "const actual=String(updated.value??'');"
+                f"const observed=actual.slice(0,{_MAX_EMITTED_OBSERVED_VALUE_CHARS});"
+                f"if(actual!==value) assertion({sid},'field value was not applied',observed);"
+                f"emit({sid},true,'field value set',observed);}}"
+            )
         elif step.kind is AcceptanceStepKind.ASSERT_FIELD_USABLE:
             body = (
                 f"{{const f=await getFormState();const t={target};"

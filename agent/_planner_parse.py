@@ -284,6 +284,13 @@ def _validate_form_acceptance_binding(
             "managed-form acceptance object target must match the validated form intent"
         )
     expected_control = form_intent.request.control_name
+    if any(
+        step.kind is AcceptanceStepKind.SET_FIELD_VALUE and step.target != expected_control
+        for step in scenario.steps
+    ):
+        raise PlannerValidationError(
+            "managed-form field input target must match the validated changed control identity"
+        )
     if not any(
         step.kind in _FORM_FIELD_ASSERTION_KINDS and step.target == expected_control
         for step in scenario.steps

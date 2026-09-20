@@ -32,6 +32,7 @@ def test_form_acceptance_steps_require_targets() -> None:
         AcceptanceStepKind.OPEN_OBJECT_CREATE_FORM,
         AcceptanceStepKind.CLICK_ELEMENT,
         AcceptanceStepKind.OPEN_COMMAND,
+        AcceptanceStepKind.SET_FIELD_VALUE,
         AcceptanceStepKind.ASSERT_FIELD_USABLE,
         AcceptanceStepKind.ASSERT_FIELD_VALUE_EQUALS,
     ):
@@ -109,6 +110,34 @@ def test_compiler_bounds_each_semantic_step_with_repository_timeout() -> None:
     assert "ONEC_AI_STEP_TIMEOUT:" in code
     assert "semantic step timed out" in code
     assert "clearTimeout(timer)" in code
+
+
+def test_field_input_uses_exact_resolved_control_and_verifies_applied_value() -> None:
+    code = _compile_scenario(
+        _scenario(
+            AcceptanceStep(
+                "set",
+                AcceptanceStepKind.SET_FIELD_VALUE,
+                "GoldenCode",
+                "93",
+            )
+        )
+    )
+
+    assert "const f=await getFormState()" in code
+    assert "fields.find(v=>v.name===t)" in code
+    assert "const input=p.locator('#'+id)" in code
+    assert "await input.fill(value)" in code
+    assert "await input.press('Tab')" in code
+    assert "const after=await getFormState()" in code
+    assert "field value was not applied" in code
+    assert "field value set" in code
+    assert json.dumps("93", ensure_ascii=False) in code
+    assert "eval(" not in code
+    assert "require(" not in code
+
+    with pytest.raises(ValueError, match="requires expected"):
+        AcceptanceStep("set", AcceptanceStepKind.SET_FIELD_VALUE, "GoldenCode")
 
 
 def test_field_assertion_reports_bounded_state_when_field_is_absent() -> None:

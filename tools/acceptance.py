@@ -46,6 +46,7 @@ class AcceptanceStepKind(StrEnum):
     ASSERT_COMMAND_PRESENT = "assert-command-present"
     OPEN_COMMAND = "open-command"
     CLICK_ELEMENT = "click-element"
+    SET_FIELD_VALUE = "set-field-value"
     ASSERT_FIELD_USABLE = "assert-field-usable"
     ASSERT_FIELD_VALUE_EQUALS = "assert-field-value-equals"
 
@@ -79,7 +80,10 @@ class AcceptanceStep:
         if needs_target != (target is not None):
             state = "requires" if needs_target else "does not accept"
             raise ValueError(f"{self.kind.value} {state} target")
-        needs_expected = self.kind is AcceptanceStepKind.ASSERT_FIELD_VALUE_EQUALS
+        needs_expected = self.kind in {
+            AcceptanceStepKind.SET_FIELD_VALUE,
+            AcceptanceStepKind.ASSERT_FIELD_VALUE_EQUALS,
+        }
         if needs_expected:
             if self.expected is None:
                 raise ValueError(f"{self.kind.value} requires expected")

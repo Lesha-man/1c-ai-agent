@@ -64,6 +64,7 @@ _RUN_ID = "enterprise-real"
 _SCENARIO_ID = OneCTestScenarioId("enterprise")
 _VALUE_SCENARIO_ID = OneCTestScenarioId("enterprise-field-value")
 _IMPOSSIBLE_CODE_VALUE = "ONEC_AI_IMPOSSIBLE_EXPECTED_VALUE"
+_SET_CODE_VALUE = "93"
 
 
 class _FormExecutorTools:
@@ -191,6 +192,18 @@ def _scenario() -> AcceptanceScenario:
                 "Catalog.GoldenItem",
             ),
             AcceptanceStep("field", AcceptanceStepKind.ASSERT_FIELD_USABLE, REQUEST.control_name),
+            AcceptanceStep(
+                "set",
+                AcceptanceStepKind.SET_FIELD_VALUE,
+                REQUEST.control_name,
+                _SET_CODE_VALUE,
+            ),
+            AcceptanceStep(
+                "value",
+                AcceptanceStepKind.ASSERT_FIELD_VALUE_EQUALS,
+                REQUEST.control_name,
+                _SET_CODE_VALUE,
+            ),
         ),
         timeout_seconds=120.0,
     )
@@ -461,6 +474,7 @@ async def test_real_onec_managed_form_semantic_edit_and_enterprise_attestation(
                     "database_update_called": tools.update_database_calls,
                     "fresh_redump_attested": True,
                     "enterprise_field_attested": True,
+                    "enterprise_field_value_set": _SET_CODE_VALUE,
                     "enterprise_field_value_observed": True,
                 },
                 ensure_ascii=False,
