@@ -61,6 +61,7 @@ ACCEPTANCE_ASSERTION_KINDS = frozenset(
 )
 ACCEPTANCE_MUTATING_KINDS = frozenset(
     {
+        AcceptanceStepKind.OPEN_OBJECT_CREATE_FORM,
         AcceptanceStepKind.OPEN_COMMAND,
         AcceptanceStepKind.SET_FIELD_VALUE,
     }

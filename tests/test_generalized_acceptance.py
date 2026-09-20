@@ -242,6 +242,7 @@ async def test_model_planned_acceptance_can_open_grounded_object_create_form_wit
     assert planned.acceptance is not None
     assert planned.acceptance.steps[1].kind is AcceptanceStepKind.OPEN_OBJECT_CREATE_FORM
     assert planned.acceptance.steps[1].target == "Catalog.GoldenItem"
+    assert planned.acceptance.mutation_mode is AcceptanceMutationMode.MAY_COMMIT
     assert raw.mutations == []
 
 
@@ -417,16 +418,36 @@ async def test_model_planned_enterprise_acceptance_requires_explicit_preconditio
 
 
 @pytest.mark.asyncio
-async def test_browser_only_plan_cannot_claim_persisted_business_state() -> None:
-    state = _state(
-        "Run Пересчитать; Итог must equal 42 and remain stored in the database after reopening."
-    )
+@pytest.mark.parametrize(
+    ("goal", "requirement"),
+    [
+        (
+            "Run Пересчитать; Итог must equal 42 and remain stored in the database after reopening.",
+            "After reopening, the persisted business state keeps Итог equal to 42.",
+        ),
+        (
+            "Save the new catalog item.",
+            "Save the new catalog item before completing the task.",
+        ),
+        (
+            "The item still exists when the client is opened again.",
+            "The item still exists when the client is opened again.",
+        ),
+        (
+            "Записать документ.",
+            "Записать документ перед завершением задачи.",
+        ),
+    ],
+)
+async def test_browser_only_plan_cannot_claim_persisted_business_state(
+    goal: str,
+    requirement: str,
+) -> None:
+    state = _state(goal)
     payload = _plan(state)
     raw_plan = cast(dict[str, object], payload["plan"])
     criteria = cast(list[dict[str, object]], raw_plan["acceptance_criteria"])
-    criteria[0]["requirement"] = (
-        "After reopening, the persisted business state keeps Итог equal to 42."
-    )
+    criteria[0]["requirement"] = requirement
     verification = cast(list[dict[str, object]], raw_plan["verification_steps"])[0]
     verification["acceptance"] = {
         "name": "UI-only observation is insufficient for persisted state",

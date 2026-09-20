@@ -49,6 +49,10 @@ _PERSISTED_STATE_MARKERS = (
     "after reload",
     "after restarting",
     "after restart",
+    "opened again",
+    "open again",
+    "still exists",
+    "continues to exist",
     "сохранено в базе",
     "сохраняется в базе",
     "записано в базе",
@@ -56,6 +60,23 @@ _PERSISTED_STATE_MARKERS = (
     "при повторном открытии",
     "после перезагрузки",
     "после перезапуска",
+    "существует после",
+    "остаётся после",
+    "остается после",
+)
+_PERSISTED_STATE_PATTERNS = (
+    re.compile(
+        r"\b(?:save|persist|store|write)\b[^.!?;\n]{0,64}"
+        r"\b(?:catalog item|item|document|record|business object|transaction)\b"
+    ),
+    re.compile(
+        r"\b(?:catalog item|item|document|record|business object|transaction)\b"
+        r"[^.!?;\n]{0,64}\b(?:save|persist|store|write)\b"
+    ),
+    re.compile(
+        r"\b(?:записать|записывать|сохранить|сохранять)\b[^.!?;\n]{0,64}"
+        r"\b(?:документ\w*|элемент\w*|объект\w*|запис\w*|справочник\w*)\b"
+    ),
 )
 
 
@@ -254,7 +275,9 @@ def _validate_independent_business_state_requirement(
 
 def _requires_independent_business_state_proof(value: str) -> bool:
     normalized = _normalized_grounding_text(value)
-    return any(marker in normalized for marker in _PERSISTED_STATE_MARKERS)
+    return any(marker in normalized for marker in _PERSISTED_STATE_MARKERS) or any(
+        pattern.search(normalized) is not None for pattern in _PERSISTED_STATE_PATTERNS
+    )
 
 
 _FORM_FIELD_ASSERTION_KINDS = frozenset(

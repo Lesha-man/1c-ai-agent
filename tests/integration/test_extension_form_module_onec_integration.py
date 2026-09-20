@@ -410,9 +410,12 @@ async def test_realistic_form_module_extension_task_executes_without_mutating_ba
     assert effective_result.status is OperationStatus.SUCCEEDED
     assert effective_result.value is not None and effective_result.value.passed
     assert effective_payload["outcome"] == "passed"
-    assert effective_payload["steps"][-1]["step_id"] == "value"
+    assert effective_payload["steps"][-1]["step_id"] == "save"
     assert effective_payload["steps"][-1]["passed"] is True
-    assert effective_payload["steps"][-1]["observed_value"] == "93"
+    value_step = next(
+        step for step in effective_payload["steps"] if step["step_id"] == "value"
+    )
+    assert value_step["observed_value"] == "93"
 
     assert hashlib.sha256(form_xml.read_bytes()).hexdigest() == immutable_form_sha
     assert _tree_digest(base_source) == base_before

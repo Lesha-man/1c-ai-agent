@@ -205,6 +205,12 @@ def _scenario() -> AcceptanceScenario:
                 REQUEST.control_name,
                 _SET_CODE_VALUE,
             ),
+            AcceptanceStep(
+                "save-present",
+                AcceptanceStepKind.ASSERT_COMMAND_PRESENT,
+                "Записать",
+            ),
+            AcceptanceStep("save", AcceptanceStepKind.OPEN_COMMAND, "Записать"),
         ),
         timeout_seconds=120.0,
         mutation_mode=AcceptanceMutationMode.MAY_COMMIT,
@@ -232,6 +238,7 @@ def _value_observation_scenario() -> AcceptanceScenario:
             ),
         ),
         timeout_seconds=120.0,
+        mutation_mode=AcceptanceMutationMode.MAY_COMMIT,
     )
 
 
@@ -409,9 +416,9 @@ async def test_real_onec_managed_form_semantic_edit_and_enterprise_attestation(
             evidence_root=enterprise_evidence,
         )
         value_result = await value_enterprise.run_test(value_scenario.scenario_id, controls)
-        assert value_result.status is OperationStatus.FAILED
+        assert value_result.status is OperationStatus.UNKNOWN
         assert value_result.failure is not None
-        assert value_result.failure.kind is FailureKind.ACCEPTANCE_TEST
+        assert value_result.failure.kind is FailureKind.UNKNOWN_STATE
         assert value_result.value is not None and not value_result.value.passed
         assert tuple(item.step_id for item in value_result.value.steps) == (
             "ready",
@@ -478,6 +485,8 @@ async def test_real_onec_managed_form_semantic_edit_and_enterprise_attestation(
                     "enterprise_field_attested": True,
                     "enterprise_field_value_set": _SET_CODE_VALUE,
                     "enterprise_field_value_observed": True,
+                    "enterprise_save_command_attested": True,
+                    "enterprise_save_command_invoked": True,
                 },
                 ensure_ascii=False,
                 indent=2,

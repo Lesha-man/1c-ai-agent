@@ -51,6 +51,18 @@ def test_semantic_command_requires_explicit_may_commit_mode() -> None:
             name="Unsafe read-only command",
             steps=(command,),
         )
+    with pytest.raises(ValueError, match="require may-commit"):
+        AcceptanceScenario(
+            scenario_id=TestScenarioId("task.create-form.read-only"),
+            name="Unsafe read-only create form",
+            steps=(
+                AcceptanceStep(
+                    "open",
+                    AcceptanceStepKind.OPEN_OBJECT_CREATE_FORM,
+                    "Catalog.GoldenItem",
+                ),
+            ),
+        )
 
     scenario = AcceptanceScenario(
         scenario_id=TestScenarioId("task.command"),
@@ -60,6 +72,7 @@ def test_semantic_command_requires_explicit_may_commit_mode() -> None:
     )
 
     assert scenario.mutation_mode is AcceptanceMutationMode.MAY_COMMIT
+    assert AcceptanceStepKind.OPEN_OBJECT_CREATE_FORM in ACCEPTANCE_MUTATING_KINDS
     assert AcceptanceStepKind.OPEN_COMMAND in ACCEPTANCE_MUTATING_KINDS
     assert AcceptanceStepKind.SET_FIELD_VALUE in ACCEPTANCE_MUTATING_KINDS
 

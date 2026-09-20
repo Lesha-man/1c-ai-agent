@@ -174,3 +174,45 @@ async def test_backend_diagnostics_reach_operation_result(tmp_path: Path) -> Non
 
     assert result.failure is not None and result.failure.kind is FailureKind.TOOL_STARTUP
     assert any(item.raw_excerpt == "stderr detail" for item in result.diagnostics)
+
+
+def test_post_execution_normalization_failure_preserves_mutation_ambiguity() -> None:
+    mutating = AcceptanceScenario(
+        scenario_id=ScenarioId("fixture.normalization-mutation"),
+        name="Create form may mutate before evidence normalization",
+        steps=(
+            AcceptanceStep(
+                "open",
+                AcceptanceStepKind.OPEN_OBJECT_CREATE_FORM,
+                "Catalog.GoldenItem",
+            ),
+        ),
+        mutation_mode=AcceptanceMutationMode.MAY_COMMIT,
+    )
+
+    result = web_module._normalization_error_result(
+        mutating,
+        0.0,
+        execution_started=True,
+    )
+
+    assert result.outcome is EnterpriseOutcome.PROTOCOL_ERROR
+    assert result.execution_started
+    assert result.mutation_state is MutationState.UNKNOWN
+
+
+def test_pre_execution_normalization_failure_remains_known_non_mutating() -> None:
+    read_only = AcceptanceScenario(
+        scenario_id=ScenarioId("fixture.normalization-prestart"),
+        name="Compilation failed before browser execution",
+        steps=(AcceptanceStep("ready", AcceptanceStepKind.WEB_CLIENT_READY),),
+    )
+
+    result = web_module._normalization_error_result(
+        read_only,
+        0.0,
+        execution_started=False,
+    )
+
+    assert not result.execution_started
+    assert result.mutation_state is MutationState.NOT_MUTATED

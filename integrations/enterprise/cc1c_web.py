@@ -26,7 +26,7 @@ from ._cc1c_runtime_restore import restore_pinned_runtime_state
 from ._cc1c_source import Cc1cWebTestSettings, _port_available
 from ._cc1c_terminal import process_terminal
 from ._types import EnterpriseBackendResult, EnterpriseOutcome
-from .scenario import AcceptanceEvidence, AcceptanceScenario
+from .scenario import AcceptanceEvidence, AcceptanceMutationMode, AcceptanceScenario
 
 _SCREENSHOT_OUTCOMES = frozenset(
     {EnterpriseOutcome.ASSERTION_FAILED, EnterpriseOutcome.APPLICATION_ERROR}
@@ -171,6 +171,7 @@ class Cc1cWebTestBackend:
 
         web_url = f"http://127.0.0.1:{self._settings.port}/{self._settings.publication_name}"
         try:
+            compiled_scenario = _compile_scenario(scenario).encode("utf-8")
             self._web_test_attempted = True
             execution = await self._runner.run(
                 self._node,
@@ -183,7 +184,7 @@ class Cc1cWebTestBackend:
                 ),
                 remaining_controls(controls, deadline),
                 cwd=self._web_test_dir,
-                stdin=_compile_scenario(scenario).encode("utf-8"),
+                stdin=compiled_scenario,
                 env=self._child_env,
             )
             result = normalize_web_execution(self._settings, scenario, started, execution)
@@ -195,12 +196,10 @@ class Cc1cWebTestBackend:
                 if screenshot is not None:
                     result = replace(result, evidence=(*result.evidence, screenshot))
         except (OSError, ValueError):
-            result = EnterpriseBackendResult(
-                outcome=EnterpriseOutcome.PROTOCOL_ERROR,
-                duration_seconds=max(0.0, perf_counter() - started),
-                summary="Enterprise backend could not persist/normalize evidence",
-                mutation_state=MutationState.NOT_MUTATED,
-                execution_started=True,
+            result = _normalization_error_result(
+                scenario,
+                started,
+                execution_started=self._web_test_attempted,
             )
         return await self._finish(result)
 
@@ -242,3 +241,23 @@ class Cc1cWebTestBackend:
             runtime_clean = True
 
         return apache_clean and browser_clean and artifact_clean and runtime_clean
+
+
+def _normalization_error_result(
+    scenario: AcceptanceScenario,
+    started: float,
+    *,
+    execution_started: bool,
+) -> EnterpriseBackendResult:
+    mutation_state = (
+        MutationState.UNKNOWN
+        if execution_started and scenario.mutation_mode is AcceptanceMutationMode.MAY_COMMIT
+        else MutationState.NOT_MUTATED
+    )
+    return EnterpriseBackendResult(
+        outcome=EnterpriseOutcome.PROTOCOL_ERROR,
+        duration_seconds=max(0.0, perf_counter() - started),
+        summary="Enterprise backend could not persist/normalize evidence",
+        mutation_state=mutation_state,
+        execution_started=execution_started,
+    )

@@ -181,6 +181,7 @@ def _browser_form_scenario(
             ),
         ),
         preconditions=("Disposable TEST contains the validated managed form.",),
+        mutation_mode=AcceptanceMutationMode.MAY_COMMIT,
     )
 
 
@@ -335,6 +336,7 @@ def test_managed_form_navigation_invalidates_field_interaction_context() -> None
             ),
         ),
         preconditions=("Disposable TEST contains the validated managed form.",),
+        mutation_mode=AcceptanceMutationMode.MAY_COMMIT,
     )
 
     with pytest.raises(PlannerValidationError, match="current validated target form context"):

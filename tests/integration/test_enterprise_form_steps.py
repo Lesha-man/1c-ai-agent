@@ -71,7 +71,8 @@ def test_compiler_owns_create_command_for_semantic_object_create_form_action() -
             "open",
             AcceptanceStepKind.OPEN_OBJECT_CREATE_FORM,
             "Catalog.GoldenItem",
-        )
+        ),
+        mutation_mode=AcceptanceMutationMode.MAY_COMMIT,
     )
 
     code = _compile_scenario(scenario)
