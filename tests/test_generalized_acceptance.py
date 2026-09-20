@@ -501,12 +501,22 @@ async def test_model_planned_semantic_command_derives_may_commit_without_generic
         ],
         "screenshot_on_failure": True,
     }
+    bundle = _bundle(state)
+    raw_plan["provenance_ids"] = ["evidence-1", "object-evidence"]
+    object_evidence = replace(
+        bundle.snippets[0],
+        snippet_id="object-evidence",
+        text="Repository discovery resolved Catalog.GoldenItem.",
+        source_path=None,
+        target=ConfigurationTarget("Catalog", "GoldenItem"),
+    )
+    bundle = replace(bundle, snippets=(*bundle.snippets, object_evidence))
     tools, raw = _tools()
 
     result = await Planner(
         ScriptedModel((ScriptedStep(response=_response(payload)),)),
         tools,
-    ).plan(state, _bundle(state), now="2026-08-14T00:00:00Z")
+    ).plan(state, bundle, now="2026-08-14T00:00:00Z")
 
     assert result.state.status is TaskStatus.EXECUTING
     assert result.plan is not None
