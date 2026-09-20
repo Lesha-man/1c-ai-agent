@@ -62,13 +62,13 @@ def test_semantic_command_requires_explicit_may_commit_mode() -> None:
     assert scenario.mutation_mode is AcceptanceMutationMode.MAY_COMMIT
     assert AcceptanceStepKind.OPEN_COMMAND in ACCEPTANCE_MUTATING_KINDS
 
-    with pytest.raises(ValueError, match="requires at least one mutating step"):
-        AcceptanceScenario(
-            scenario_id=TestScenarioId("task.false-mutation"),
-            name="Cannot overstate mutation authority",
-            steps=(AcceptanceStep("ready", AcceptanceStepKind.WEB_CLIENT_READY),),
-            mutation_mode=AcceptanceMutationMode.MAY_COMMIT,
-        )
+    conservative = AcceptanceScenario(
+        scenario_id=TestScenarioId("task.conservative-mutation"),
+        name="Repository-authored scenario may conservatively declare mutation",
+        steps=(AcceptanceStep("ready", AcceptanceStepKind.WEB_CLIENT_READY),),
+        mutation_mode=AcceptanceMutationMode.MAY_COMMIT,
+    )
+    assert conservative.mutation_mode is AcceptanceMutationMode.MAY_COMMIT
 
 
 def test_field_value_assertion_requires_bounded_expected_value() -> None:
