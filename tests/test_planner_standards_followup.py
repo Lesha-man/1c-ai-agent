@@ -1,12 +1,14 @@
 from __future__ import annotations
 
 import hashlib
+import json
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 
 import pytest
 
-from agent._planner_types import PlanningDecision
+from agent._planner_types import PlannerValidationError, PlanningDecision
+from agent.knowledge_standards import parse_standards_request
 from agent.planner import Planner
 from agent.state import BlockerKind, TaskStatus
 from integrations.llm import ScriptedModel, ScriptedStep
@@ -184,10 +186,6 @@ async def test_required_standards_without_provider_is_external_dependency() -> N
 
 
 def test_non_standards_decision_rejects_leftover_standards_request() -> None:
-    from agent.knowledge_standards import parse_standards_request
-    from agent._planner_types import PlannerValidationError
-    import json
-
     payload = {
         "decision": "needs-human",
         "reason": "No safe plan.",

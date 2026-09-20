@@ -18,11 +18,11 @@ from tools.onec import DEFAULT_CONTROLS, OneCTools, OperationControls
 from tools.onec_docs import DocumentationSnippet, DocumentationStatus
 from tools.onec_standards import (
     OfficialStandardsProvider,
-    StandardSnippet,
     StandardsBudget,
     StandardsReadRequest,
     StandardsSearchRequest,
     StandardsStatus,
+    StandardSnippet,
 )
 
 from ._planner_context import (

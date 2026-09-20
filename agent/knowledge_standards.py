@@ -71,9 +71,7 @@ def parse_standards_request(payload: str) -> PlannerStandardsRequest | None:
     root = cast(dict[str, Any], json.loads(canonical))
     if root["decision"] != _STANDARDS_DECISION:
         if root.get("standards_request") is not None:
-            raise PlannerValidationError(
-                "non-standards decision cannot include standards_request"
-            )
+            raise PlannerValidationError("non-standards decision cannot include standards_request")
         return None
     if root.get("plan") is not None or root.get("documentation_request") is not None:
         raise PlannerValidationError("standards decision cannot include plan/documentation_request")
