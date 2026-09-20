@@ -238,11 +238,7 @@ def _validate_independent_business_state_requirement(
     state: TaskState,
     verification: PlannedEnterpriseVerification,
 ) -> None:
-    criteria = {
-        item.criterion_id: item
-        for item in plan.acceptance_criteria
-        if item.required
-    }
+    criteria = {item.criterion_id: item for item in plan.acceptance_criteria if item.required}
     texts = [state.goal]
     texts.extend(
         criteria[criterion_id].requirement
@@ -277,9 +273,7 @@ def _validate_form_acceptance_binding(
         return
     expected_object = form_intent.request.target.reference
     open_steps = tuple(
-        step
-        for step in scenario.steps
-        if step.kind is AcceptanceStepKind.OPEN_OBJECT_CREATE_FORM
+        step for step in scenario.steps if step.kind is AcceptanceStepKind.OPEN_OBJECT_CREATE_FORM
     )
     if not open_steps:
         raise PlannerValidationError(

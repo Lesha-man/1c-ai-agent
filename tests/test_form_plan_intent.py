@@ -7,8 +7,8 @@ from typing import Any
 import pytest
 
 from agent._planner_context import _SYSTEM_POLICY
-from agent._planner_parse import _validate_form_acceptance_binding
 from agent._planner_decode import _validate_provenance
+from agent._planner_parse import _validate_form_acceptance_binding
 from agent._planner_types import (
     ExpectedMutationClass,
     PlanChangeClass,

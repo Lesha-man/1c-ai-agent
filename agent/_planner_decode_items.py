@@ -57,9 +57,7 @@ def decode_verifications(
     for item in values:
         kind = VerificationKind(item["kind"])
         if "acceptance" in item:
-            result.append(
-                decode_planned_enterprise_verification(item, plan_revision=plan_revision)
-            )
+            result.append(decode_planned_enterprise_verification(item, plan_revision=plan_revision))
             continue
         raw_capability = item.get("capability")
         result.append(

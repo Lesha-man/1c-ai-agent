@@ -408,12 +408,10 @@ async def test_explicit_source_only_task_does_not_require_browser_verification()
     assert result.state.status is TaskStatus.EXECUTING
     assert result.plan is not None
     assert all(
-        item.capability is not CapabilityName.RUN_TEST
-        for item in result.plan.verification_steps
+        item.capability is not CapabilityName.RUN_TEST for item in result.plan.verification_steps
     )
     assert CapabilityName.RUN_TEST not in result.plan.required_capabilities
     assert raw.mutations == []
-
 
 
 @pytest.mark.asyncio

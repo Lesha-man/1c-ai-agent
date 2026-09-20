@@ -73,7 +73,6 @@ def test_model_acceptance_scenario_identity_binds_plan_revision_and_semantics() 
     assert first.scenario_id.value.startswith("enterprise-check:r1:")
 
 
-
 def test_stale_bound_browser_pass_is_rejected_after_replan() -> None:
     acceptance = {
         "name": "Verify exact value",
@@ -117,7 +116,6 @@ def test_stale_bound_browser_pass_is_rejected_after_replan() -> None:
 
     assert mismatch is not None
     assert "different scenario" in mismatch
-
 
 
 @pytest.mark.asyncio
@@ -465,7 +463,6 @@ async def test_browser_only_plan_cannot_claim_persisted_business_state() -> None
     assert result.state.status is TaskStatus.BLOCKED
     assert result.plan is None
     assert "independent authoritative state assertion" in result.reason
-
 
 
 @pytest.mark.asyncio
