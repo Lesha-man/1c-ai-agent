@@ -12,7 +12,15 @@ The generic `click-element` primitive remains available only to repository-autho
 scenarios and is not accepted from model-planned scenarios. A grounded `open-command` step is
 model-facing but conservatively derives `MAY_COMMIT` for the whole scenario. Successful execution
 is treated as a known mutating verification, while ambiguous post-start outcomes must be reconciled
-on a fresh disposable TEST before retry.
+on a fresh disposable TEST before retry. Model-planned scenario identity is derived by the repository
+from the verification ID, plan revision, and complete semantic scenario content, so replanning or a
+semantic target/expectation change cannot reuse a stale browser PASS. Candidate mutations are
+separately guarded by the current-attempt/final-state evidence bindings.
+
+The browser contract proves semantic UI observations only. When acceptance explicitly requires
+persisted business state after save/reopen/restart, the current runtime has no independent executable
+business-state assertion and therefore fails closed instead of treating a UI-only observation as
+authoritative persistence proof.
 
 ## Disposable real-1C loop
 

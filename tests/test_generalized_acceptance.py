@@ -409,6 +409,51 @@ async def test_model_planned_enterprise_acceptance_requires_explicit_preconditio
 
 
 @pytest.mark.asyncio
+async def test_browser_only_plan_cannot_claim_persisted_business_state() -> None:
+    state = _state(
+        "Run Пересчитать; Итог must equal 42 and remain stored in the database after reopening."
+    )
+    payload = _plan(state)
+    raw_plan = cast(dict[str, object], payload["plan"])
+    criteria = cast(list[dict[str, object]], raw_plan["acceptance_criteria"])
+    criteria[0]["requirement"] = (
+        "After reopening, the persisted business state keeps Итог equal to 42."
+    )
+    verification = cast(list[dict[str, object]], raw_plan["verification_steps"])[0]
+    verification["acceptance"] = {
+        "name": "UI-only observation is insufficient for persisted state",
+        "preconditions": ["The fixture document is open in disposable TEST."],
+        "steps": [
+            {"step_id": "ready", "kind": "web-client-ready"},
+            {
+                "step_id": "command-present",
+                "kind": "assert-command-present",
+                "target": "Пересчитать",
+            },
+            {"step_id": "run", "kind": "open-command", "target": "Пересчитать"},
+            {
+                "step_id": "value",
+                "kind": "assert-field-value-equals",
+                "target": "Итог",
+                "expected": "42",
+            },
+        ],
+        "screenshot_on_failure": True,
+    }
+    tools, _ = _tools()
+
+    result = await Planner(
+        ScriptedModel((ScriptedStep(response=_response(payload)),)),
+        tools,
+    ).plan(state, _bundle(state), now="2026-08-14T00:00:00Z")
+
+    assert result.state.status is TaskStatus.BLOCKED
+    assert result.plan is None
+    assert "independent authoritative state assertion" in result.reason
+
+
+
+@pytest.mark.asyncio
 async def test_model_planned_semantic_command_derives_may_commit_without_generic_click() -> None:
     state = _state(
         "Run the Пересчитать command and verify the field Итог equals 42 in disposable TEST."

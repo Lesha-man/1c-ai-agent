@@ -37,6 +37,26 @@ _CODE_ONLY_EXECUTOR_IMPLEMENTATION_CAPABILITIES = frozenset(
     {CapabilityName.WRITE_TEXT, CapabilityName.LOAD_CHANGES}
 )
 _BROWSER_OBJECT_TYPES = frozenset({"Catalog", "Document"})
+_PERSISTED_STATE_MARKERS = (
+    "persisted in the database",
+    "stored in the database",
+    "saved in the database",
+    "persisted business state",
+    "after reopening",
+    "after re-opening",
+    "when reopened",
+    "when re-opened",
+    "after reload",
+    "after restarting",
+    "after restart",
+    "сохранено в базе",
+    "сохраняется в базе",
+    "записано в базе",
+    "после повторного открытия",
+    "при повторном открытии",
+    "после перезагрузки",
+    "после перезапуска",
+)
 
 
 def parse_planning_output(
@@ -185,6 +205,11 @@ def _validate_model_acceptance_contract(
             )
         scenario = verification.acceptance
         assert scenario is not None
+        _validate_independent_business_state_requirement(
+            plan,
+            state=state,
+            verification=verification,
+        )
         _validate_form_acceptance_binding(form_intent, scenario)
         for step in scenario.steps:
             if (
@@ -205,6 +230,35 @@ def _validate_model_acceptance_contract(
                     f"acceptance expected value {step.expected!r} is not grounded in the user goal "
                     "or independent cited visible evidence"
                 )
+
+
+def _validate_independent_business_state_requirement(
+    plan: Plan,
+    *,
+    state: TaskState,
+    verification: PlannedEnterpriseVerification,
+) -> None:
+    criteria = {
+        item.criterion_id: item
+        for item in plan.acceptance_criteria
+        if item.required
+    }
+    texts = [state.goal]
+    texts.extend(
+        criteria[criterion_id].requirement
+        for criterion_id in verification.criterion_ids
+        if criterion_id in criteria
+    )
+    if any(_requires_independent_business_state_proof(text) for text in texts):
+        raise PlannerValidationError(
+            "persisted business-state acceptance requires an independent authoritative "
+            "state assertion that the current browser contract does not provide"
+        )
+
+
+def _requires_independent_business_state_proof(value: str) -> bool:
+    normalized = _normalized_grounding_text(value)
+    return any(marker in normalized for marker in _PERSISTED_STATE_MARKERS)
 
 
 _FORM_FIELD_ASSERTION_KINDS = frozenset(
