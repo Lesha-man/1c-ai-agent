@@ -12,7 +12,7 @@ from agent.state import TaskStatus
 from integrations.llm import ScriptedModel, ScriptedStep
 from tests.test_planner import _bundle, _plan, _response, _state, _tools
 from tools.acceptance import AcceptanceMutationMode, AcceptanceStepKind
-from tools.onec import SourcePath
+from tools.onec import ConfigurationTarget, SourcePath
 
 
 @pytest.mark.asyncio
@@ -104,12 +104,25 @@ async def test_model_planned_acceptance_can_open_grounded_object_create_form_wit
         ],
         "screenshot_on_failure": True,
     }
+    bundle = _bundle(state)
+    resolved = ConfigurationTarget("Catalog", "GoldenItem")
+    bundle = replace(
+        bundle,
+        snippets=(
+            replace(
+                bundle.snippets[0],
+                text="Repository discovery resolved Catalog.GoldenItem.",
+                source_path=None,
+                target=resolved,
+            ),
+        ),
+    )
     tools, raw = _tools()
 
     result = await Planner(
         ScriptedModel((ScriptedStep(response=_response(payload)),)),
         tools,
-    ).plan(state, _bundle(state), now="2026-08-14T00:00:00Z")
+    ).plan(state, bundle, now="2026-08-14T00:00:00Z")
 
     assert result.state.status is TaskStatus.EXECUTING
     assert result.plan is not None
@@ -119,6 +132,44 @@ async def test_model_planned_acceptance_can_open_grounded_object_create_form_wit
     assert planned.acceptance.steps[1].kind is AcceptanceStepKind.OPEN_OBJECT_CREATE_FORM
     assert planned.acceptance.steps[1].target == "Catalog.GoldenItem"
     assert raw.mutations == []
+
+
+@pytest.mark.asyncio
+async def test_model_planned_object_create_form_rejects_goal_only_unresolved_target() -> None:
+    state = _state(
+        "Open the Catalog.GoldenItem create form and verify the Наименование field is usable."
+    )
+    payload = _plan(state)
+    raw_plan = cast(dict[str, object], payload["plan"])
+    verification = cast(list[dict[str, object]], raw_plan["verification_steps"])[0]
+    verification["acceptance"] = {
+        "name": "Verify the object create form",
+        "preconditions": ["Disposable TEST contains Catalog.GoldenItem."],
+        "steps": [
+            {"step_id": "ready", "kind": "web-client-ready"},
+            {
+                "step_id": "open",
+                "kind": "open-object-create-form",
+                "target": "Catalog.GoldenItem",
+            },
+            {
+                "step_id": "field",
+                "kind": "assert-field-usable",
+                "target": "Наименование",
+            },
+        ],
+        "screenshot_on_failure": True,
+    }
+    tools, _ = _tools()
+
+    result = await Planner(
+        ScriptedModel((ScriptedStep(response=_response(payload)),)),
+        tools,
+    ).plan(state, _bundle(state), now="2026-08-14T00:00:00Z")
+
+    assert result.state.status is TaskStatus.BLOCKED
+    assert result.plan is None
+    assert "not resolved by cited repository discovery/metadata evidence" in result.reason
 
 
 @pytest.mark.asyncio

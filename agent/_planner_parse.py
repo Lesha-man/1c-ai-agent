@@ -5,8 +5,9 @@ import re
 from collections.abc import Mapping
 from typing import Any, cast
 
+from tools.acceptance import AcceptanceStepKind
 from tools.metadata import MetadataCapabilityManifest
-from tools.onec import CapabilityName, MutationEffect, SourcePath
+from tools.onec import CapabilityName, ConfigurationTarget, MutationEffect, SourcePath
 
 from ._planner_decode import EvidenceRefs, decode_plan
 from ._planner_schema import planner_parse_schema
@@ -35,6 +36,7 @@ _AMBIGUITY_MARKERS = (
 _CODE_ONLY_EXECUTOR_IMPLEMENTATION_CAPABILITIES = frozenset(
     {CapabilityName.WRITE_TEXT, CapabilityName.LOAD_CHANGES}
 )
+_BROWSER_OBJECT_TYPES = frozenset({"Catalog", "Document"})
 
 
 def parse_planning_output(
@@ -168,6 +170,12 @@ def _validate_model_acceptance_contract(
         excluded_source_paths=mutating_source_paths,
         excluded_targets=mutating_targets,
     )
+    resolved_object_targets = _acceptance_resolved_object_targets(
+        plan,
+        discovery=discovery,
+        initial_evidence_ids=initial_evidence_ids,
+        follow_up_evidence=follow_up_evidence,
+    )
     for verification in enterprise_verifications:
         if not isinstance(verification, PlannedEnterpriseVerification):
             raise PlannerValidationError(
@@ -176,6 +184,14 @@ def _validate_model_acceptance_contract(
         scenario = verification.acceptance
         assert scenario is not None
         for step in scenario.steps:
+            if (
+                step.kind is AcceptanceStepKind.OPEN_OBJECT_CREATE_FORM
+                and step.target not in resolved_object_targets
+            ):
+                raise PlannerValidationError(
+                    f"acceptance object target {step.target!r} is not resolved by cited "
+                    "repository discovery/metadata evidence"
+                )
             if step.target is not None and not _grounded_in(step.target, target_material):
                 raise PlannerValidationError(
                     f"acceptance target {step.target!r} is not grounded in the user goal "
@@ -186,6 +202,68 @@ def _validate_model_acceptance_contract(
                     f"acceptance expected value {step.expected!r} is not grounded in the user goal "
                     "or independent cited visible evidence"
                 )
+
+
+def _acceptance_resolved_object_targets(
+    plan: Plan,
+    *,
+    discovery: DiscoveryBundle,
+    initial_evidence_ids: frozenset[str] | None,
+    follow_up_evidence: EvidenceRefs,
+) -> frozenset[str]:
+    cited = set(plan.provenance_ids)
+    cited.update(
+        evidence_id for resource in plan.resources for evidence_id in resource.evidence_ids
+    )
+    visible = (
+        frozenset(item.snippet_id for item in discovery.snippets)
+        if initial_evidence_ids is None
+        else initial_evidence_ids
+    )
+    references: set[str] = set()
+    for snippet in discovery.snippets:
+        if snippet.snippet_id not in cited or snippet.snippet_id not in visible:
+            continue
+        target = snippet.target
+        if target is None and snippet.source_path is not None:
+            _, target = resolve_source_resource(snippet.source_path)
+        if target is not None:
+            references.add(
+                ConfigurationTarget(target.object_type, target.name).reference
+            )
+    for resource in plan.resources:
+        if (
+            resource.kind is PlannedResourceKind.CONFIGURATION_TARGET
+            and resource.evidence_ids
+        ):
+            root = _configuration_root_reference(resource.reference)
+            if root is not None:
+                references.add(root)
+    for evidence_id in cited.intersection(follow_up_evidence):
+        for reference in follow_up_evidence[evidence_id]:
+            root = _configuration_root_reference(reference)
+            if root is not None:
+                references.add(root)
+            try:
+                source = SourcePath(reference)
+            except (TypeError, ValueError):
+                continue
+            _, target = resolve_source_resource(source)
+            if target is not None:
+                references.add(
+                    ConfigurationTarget(target.object_type, target.name).reference
+                )
+    return frozenset(references)
+
+
+def _configuration_root_reference(value: str) -> str | None:
+    parts = value.split(".")
+    if len(parts) < 2 or parts[0] not in _BROWSER_OBJECT_TYPES:
+        return None
+    try:
+        return ConfigurationTarget(parts[0], parts[1]).reference
+    except ValueError:
+        return None
 
 
 def _acceptance_grounding_material(
