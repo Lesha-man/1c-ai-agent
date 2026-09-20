@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import hashlib
+import json
 from dataclasses import dataclass
 from typing import Any
 
@@ -115,9 +117,12 @@ class PlannedEnterpriseVerification(VerificationStep):
             raise PlannerValidationError(
                 "planned Enterprise verification requires structured acceptance"
             )
-        if scenario.scenario_id.value != self.verification_id:
+        scenario_id = scenario.scenario_id.value
+        if scenario_id != self.verification_id and not scenario_id.startswith(
+            f"{self.verification_id}:r"
+        ):
             raise PlannerValidationError(
-                "planned acceptance scenario ID must match verification_id"
+                "planned acceptance scenario ID must be legacy verification_id or a bound identity"
             )
         if not scenario.preconditions:
             raise PlannerValidationError(
@@ -152,6 +157,8 @@ def planned_acceptance_schema() -> JsonSchema:
 
 def decode_planned_enterprise_verification(
     item: dict[str, Any],
+    *,
+    plan_revision: int = 1,
 ) -> PlannedEnterpriseVerification:
     if VerificationKind(item["kind"]) is not VerificationKind.ENTERPRISE:
         raise PlannerValidationError(
@@ -162,6 +169,7 @@ def decode_planned_enterprise_verification(
     scenario = decode_acceptance_scenario(
         item["verification_id"],
         item.get("acceptance"),
+        plan_revision=plan_revision,
     )
     return PlannedEnterpriseVerification(
         verification_id=item["verification_id"],
@@ -177,7 +185,11 @@ def decode_planned_enterprise_verification(
 def decode_acceptance_scenario(
     verification_id: str,
     value: object,
+    *,
+    plan_revision: int = 1,
 ) -> AcceptanceScenario:
+    if isinstance(plan_revision, bool) or not isinstance(plan_revision, int) or plan_revision < 1:
+        raise PlannerValidationError("acceptance plan_revision must be a positive integer")
     if not isinstance(value, dict) or any(not isinstance(key, str) for key in value):
         raise PlannerValidationError(
             "model-planned Enterprise verification requires structured acceptance"
@@ -234,8 +246,18 @@ def decode_acceptance_scenario(
             if any(step.kind in ACCEPTANCE_MUTATING_KINDS for step in steps)
             else AcceptanceMutationMode.READ_ONLY
         )
+        normalized_preconditions = tuple(item.strip() for item in preconditions)
+        scenario_id = _bound_scenario_id(
+            verification_id,
+            plan_revision=plan_revision,
+            name=name.strip(),
+            preconditions=normalized_preconditions,
+            steps=tuple(steps),
+            screenshot_on_failure=screenshot,
+            mutation_mode=mutation_mode,
+        )
         return AcceptanceScenario(
-            scenario_id=TestScenarioId(verification_id),
+            scenario_id=scenario_id,
             name=name,
             steps=tuple(steps),
             preconditions=tuple(preconditions),
@@ -246,6 +268,43 @@ def decode_acceptance_scenario(
         raise
     except (TypeError, ValueError) as exc:
         raise PlannerValidationError(f"invalid structured acceptance: {exc}") from exc
+
+
+def _bound_scenario_id(
+    verification_id: str,
+    *,
+    plan_revision: int,
+    name: str,
+    preconditions: tuple[str, ...],
+    steps: tuple[AcceptanceStep, ...],
+    screenshot_on_failure: bool,
+    mutation_mode: AcceptanceMutationMode,
+) -> TestScenarioId:
+    payload = {
+        "verification_id": verification_id,
+        "plan_revision": plan_revision,
+        "name": name,
+        "preconditions": list(preconditions),
+        "steps": [
+            {
+                "step_id": step.step_id,
+                "kind": step.kind.value,
+                "target": step.target,
+                "expected": step.expected,
+            }
+            for step in steps
+        ],
+        "screenshot_on_failure": screenshot_on_failure,
+        "mutation_mode": mutation_mode.value,
+    }
+    encoded = json.dumps(
+        payload,
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+    ).encode("utf-8")
+    digest = hashlib.sha256(encoded).hexdigest()[:16]
+    return TestScenarioId(f"{verification_id}:r{plan_revision}:{digest}")
 
 
 def acceptance_to_dict(scenario: AcceptanceScenario) -> dict[str, object]:

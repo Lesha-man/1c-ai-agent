@@ -68,7 +68,10 @@ def decode_plan(
     resources = decode_resources(value["resources"])
     _validate_resource_references(resources)
     implementation_steps = decode_steps(value["implementation_steps"])
-    verification_steps = decode_verifications(value["verification_steps"])
+    verification_steps = decode_verifications(
+        value["verification_steps"],
+        plan_revision=revision,
+    )
     required = _derived_required_capabilities(implementation_steps, verification_steps)
     unavailable = sorted(item.value for item in required if item not in available_capabilities)
     if unavailable:

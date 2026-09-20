@@ -6,13 +6,71 @@ from typing import cast
 import pytest
 
 from agent.plan_codec import plan_from_dict, plan_to_dict
-from agent.planned_acceptance import PlannedEnterpriseVerification
+from agent.planned_acceptance import (
+    PlannedEnterpriseVerification,
+    decode_acceptance_scenario,
+)
 from agent.planner import Planner
 from agent.state import TaskStatus
 from integrations.llm import ScriptedModel, ScriptedStep
 from tests.test_planner import _bundle, _plan, _response, _state, _tools
 from tools.acceptance import AcceptanceMutationMode, AcceptanceStepKind
 from tools.onec import ConfigurationTarget, SourcePath
+
+
+def test_model_acceptance_scenario_identity_binds_plan_revision_and_semantics() -> None:
+    acceptance = {
+        "name": "Verify exact value",
+        "preconditions": ["Disposable TEST contains the fixture."],
+        "steps": [
+            {"step_id": "ready", "kind": "web-client-ready"},
+            {
+                "step_id": "value",
+                "kind": "assert-field-value-equals",
+                "target": "Итог",
+                "expected": "42",
+            },
+        ],
+        "screenshot_on_failure": True,
+    }
+
+    first = decode_acceptance_scenario(
+        "enterprise-check",
+        acceptance,
+        plan_revision=1,
+    )
+    identical = decode_acceptance_scenario(
+        "enterprise-check",
+        acceptance,
+        plan_revision=1,
+    )
+    revised = decode_acceptance_scenario(
+        "enterprise-check",
+        acceptance,
+        plan_revision=2,
+    )
+    changed = decode_acceptance_scenario(
+        "enterprise-check",
+        {
+            **acceptance,
+            "steps": [
+                {"step_id": "ready", "kind": "web-client-ready"},
+                {
+                    "step_id": "value",
+                    "kind": "assert-field-value-equals",
+                    "target": "Итог",
+                    "expected": "43",
+                },
+            ],
+        },
+        plan_revision=1,
+    )
+
+    assert first.scenario_id == identical.scenario_id
+    assert first.scenario_id != revised.scenario_id
+    assert first.scenario_id != changed.scenario_id
+    assert first.scenario_id.value.startswith("enterprise-check:r1:")
+
 
 
 @pytest.mark.asyncio
