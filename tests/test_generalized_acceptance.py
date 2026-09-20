@@ -171,6 +171,44 @@ async def test_model_planned_object_create_form_rejects_goal_only_unresolved_tar
 
 
 @pytest.mark.asyncio
+async def test_model_planned_object_create_form_rejects_non_browser_object_type() -> None:
+    state = _state(
+        "Open CommonModule.Calculation as an object create form and verify field X is usable."
+    )
+    payload = _plan(state)
+    raw_plan = cast(dict[str, object], payload["plan"])
+    verification = cast(list[dict[str, object]], raw_plan["verification_steps"])[0]
+    verification["acceptance"] = {
+        "name": "Reject unsupported browser object type",
+        "preconditions": ["Disposable TEST contains the discovered resource."],
+        "steps": [
+            {"step_id": "ready", "kind": "web-client-ready"},
+            {
+                "step_id": "open",
+                "kind": "open-object-create-form",
+                "target": "CommonModule.Calculation",
+            },
+            {
+                "step_id": "field",
+                "kind": "assert-field-usable",
+                "target": "X",
+            },
+        ],
+        "screenshot_on_failure": True,
+    }
+    tools, _ = _tools()
+
+    result = await Planner(
+        ScriptedModel((ScriptedStep(response=_response(payload)),)),
+        tools,
+    ).plan(state, _bundle(state), now="2026-08-14T00:00:00Z")
+
+    assert result.state.status is TaskStatus.BLOCKED
+    assert result.plan is None
+    assert "not resolved by cited repository discovery/metadata evidence" in result.reason
+
+
+@pytest.mark.asyncio
 async def test_model_planned_enterprise_acceptance_without_independent_assertion_fails_closed() -> (
     None
 ):

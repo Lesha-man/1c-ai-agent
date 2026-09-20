@@ -228,9 +228,9 @@ def _acceptance_resolved_object_targets(
         if target is None and snippet.source_path is not None:
             _, target = resolve_source_resource(snippet.source_path)
         if target is not None:
-            references.add(
-                ConfigurationTarget(target.object_type, target.name).reference
-            )
+            root = _configuration_root_reference(target.reference)
+            if root is not None:
+                references.add(root)
     for evidence_id in cited.intersection(follow_up_evidence):
         for reference in follow_up_evidence[evidence_id]:
             root = _configuration_root_reference(reference)
