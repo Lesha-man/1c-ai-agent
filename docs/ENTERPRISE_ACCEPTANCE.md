@@ -8,9 +8,12 @@ contract.
 The model-facing acceptance contract exposes only repository-owned semantic actions. For a
 supported Catalog/Document create-form check, `open-object-create-form` accepts the grounded
 configuration-object identity and the Enterprise adapter owns the fixed create-command interaction.
-The generic `click-element` primitive remains available only to repository-authored compatibility
-scenarios and is not accepted from model-planned scenarios. The model-facing `set-field-value`
-action is limited to the exact repository-validated managed-form control identity; the adapter
+Opening a create form is conservatively classified as `MAY_COMMIT` because 1C form initialization
+and open handlers can have business-side effects; any ambiguous post-start outcome therefore
+requires UNKNOWN-state reconciliation. The generic `click-element` primitive remains available
+only to repository-authored compatibility scenarios and is not accepted from model-planned
+scenarios. The model-facing `set-field-value` action is limited to the exact repository-validated
+managed-form control identity; the adapter
 resolves the live 1C input, fills the bounded value, moves focus, and re-reads semantic form state
 before reporting the step as passed. Field input is conservatively classified as `MAY_COMMIT`
 because 1C change handlers may have side effects; timeout/cancellation after it starts therefore
@@ -45,9 +48,9 @@ The real integration test performs this sequence on the Windows 1C runner:
 8. close Chromium gracefully, stop only the exact run-owned Apache process, and
    remove the disposable run tree.
 
-Read-only semantic scenarios remain the default, while repository-bounded semantic commands may
-run as `MAY_COMMIT` only inside the owned disposable TEST and use UNKNOWN/reconciliation rules on
-ambiguous post-start outcomes. The backend reports assertion failures separately from
+Read-only semantic scenarios remain the default, while create-form opening, field input, and
+repository-bounded semantic commands run as `MAY_COMMIT` only inside the owned disposable TEST and
+use UNKNOWN/reconciliation rules on ambiguous post-start outcomes. The backend reports assertion failures separately from
 publication/browser/runtime/protocol failures. Native child stdout/stderr is retained
 as bounded repository-owned diagnostics on startup, timeout, cancellation and browser
 process failures. Evidence filenames include the original scenario digest plus a
