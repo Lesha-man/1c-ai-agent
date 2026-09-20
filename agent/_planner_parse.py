@@ -231,14 +231,6 @@ def _acceptance_resolved_object_targets(
             references.add(
                 ConfigurationTarget(target.object_type, target.name).reference
             )
-    for resource in plan.resources:
-        if (
-            resource.kind is PlannedResourceKind.CONFIGURATION_TARGET
-            and resource.evidence_ids
-        ):
-            root = _configuration_root_reference(resource.reference)
-            if root is not None:
-                references.add(root)
     for evidence_id in cited.intersection(follow_up_evidence):
         for reference in follow_up_evidence[evidence_id]:
             root = _configuration_root_reference(reference)
