@@ -10,6 +10,7 @@ from integrations.enterprise.scenario import (
 )
 from tools.acceptance import (
     ACCEPTANCE_ASSERTION_KINDS,
+    ACCEPTANCE_MUTATING_KINDS,
     ACCEPTANCE_SCENARIO_SCHEMA_VERSION,
     AcceptanceMutationMode,
     AcceptanceScenario,
@@ -39,6 +40,35 @@ def test_provider_neutral_acceptance_contract_remains_bounded_and_read_only_by_d
     assert scenario.mutation_mode is AcceptanceMutationMode.READ_ONLY
     assert scenario.steps[1].target == "Продажи"
     assert AcceptanceStepKind.ASSERT_SECTION_PRESENT in ACCEPTANCE_ASSERTION_KINDS
+
+
+def test_semantic_command_requires_explicit_may_commit_mode() -> None:
+    command = AcceptanceStep("run", AcceptanceStepKind.OPEN_COMMAND, "Пересчитать")
+
+    with pytest.raises(ValueError, match="require may-commit"):
+        AcceptanceScenario(
+            scenario_id=TestScenarioId("task.command.read-only"),
+            name="Unsafe read-only command",
+            steps=(command,),
+        )
+
+    scenario = AcceptanceScenario(
+        scenario_id=TestScenarioId("task.command"),
+        name="Run bounded semantic command",
+        steps=(command,),
+        mutation_mode=AcceptanceMutationMode.MAY_COMMIT,
+    )
+
+    assert scenario.mutation_mode is AcceptanceMutationMode.MAY_COMMIT
+    assert AcceptanceStepKind.OPEN_COMMAND in ACCEPTANCE_MUTATING_KINDS
+
+    with pytest.raises(ValueError, match="requires at least one mutating step"):
+        AcceptanceScenario(
+            scenario_id=TestScenarioId("task.false-mutation"),
+            name="Cannot overstate mutation authority",
+            steps=(AcceptanceStep("ready", AcceptanceStepKind.WEB_CLIENT_READY),),
+            mutation_mode=AcceptanceMutationMode.MAY_COMMIT,
+        )
 
 
 def test_field_value_assertion_requires_bounded_expected_value() -> None:

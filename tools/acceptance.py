@@ -58,6 +58,7 @@ ACCEPTANCE_ASSERTION_KINDS = frozenset(
         AcceptanceStepKind.ASSERT_FIELD_VALUE_EQUALS,
     }
 )
+ACCEPTANCE_MUTATING_KINDS = frozenset({AcceptanceStepKind.OPEN_COMMAND})
 
 
 @dataclass(frozen=True, slots=True)
@@ -153,6 +154,11 @@ class AcceptanceScenario:
             raise ValueError("acceptance scenarios require structured step evidence")
         if not isinstance(self.mutation_mode, AcceptanceMutationMode):
             raise TypeError("scenario mutation_mode must be AcceptanceMutationMode")
+        has_mutating_step = any(step.kind in ACCEPTANCE_MUTATING_KINDS for step in self.steps)
+        if self.mutation_mode is AcceptanceMutationMode.READ_ONLY and has_mutating_step:
+            raise ValueError("mutating acceptance steps require may-commit mutation mode")
+        if self.mutation_mode is AcceptanceMutationMode.MAY_COMMIT and not has_mutating_step:
+            raise ValueError("may-commit acceptance requires at least one mutating step")
         object.__setattr__(self, "name", name)
         object.__setattr__(self, "preconditions", preconditions)
         object.__setattr__(self, "timeout_seconds", float(self.timeout_seconds))
@@ -219,6 +225,7 @@ def _enum_tuple(values: tuple[object, ...], enum_type: type[StrEnum], field: str
 
 __all__ = [
     "ACCEPTANCE_ASSERTION_KINDS",
+    "ACCEPTANCE_MUTATING_KINDS",
     "ACCEPTANCE_SCENARIO_SCHEMA_VERSION",
     "AcceptanceCapability",
     "AcceptanceEvidence",

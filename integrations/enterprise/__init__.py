@@ -6,6 +6,7 @@ from .cc1c_web import Cc1cWebTestBackend
 from .form_scenarios import resolve_managed_form_scenario
 from .local_backend import LocalCc1cWebTestBackend
 from .scenario import (
+    ACCEPTANCE_MUTATING_KINDS,
     ACCEPTANCE_SCENARIO_SCHEMA_VERSION,
     AcceptanceCapability,
     AcceptanceEvidence,
@@ -16,6 +17,7 @@ from .scenario import (
 )
 
 __all__ = [
+    "ACCEPTANCE_MUTATING_KINDS",
     "ACCEPTANCE_SCENARIO_SCHEMA_VERSION",
     "AcceptanceCapability",
     "AcceptanceEvidence",

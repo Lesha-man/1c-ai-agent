@@ -9,7 +9,10 @@ The model-facing acceptance contract exposes only repository-owned semantic acti
 supported Catalog/Document create-form check, `open-object-create-form` accepts the grounded
 configuration-object identity and the Enterprise adapter owns the fixed create-command interaction.
 The generic `click-element` primitive remains available only to repository-authored compatibility
-scenarios and is not accepted from model-planned scenarios.
+scenarios and is not accepted from model-planned scenarios. A grounded `open-command` step is
+model-facing but conservatively derives `MAY_COMMIT` for the whole scenario. Successful execution
+is treated as a known mutating verification, while ambiguous post-start outcomes must be reconciled
+on a fresh disposable TEST before retry.
 
 ## Disposable real-1C loop
 

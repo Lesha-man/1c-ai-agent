@@ -5,6 +5,7 @@ from typing import Any
 
 from tools.acceptance import (
     ACCEPTANCE_ASSERTION_KINDS,
+    ACCEPTANCE_MUTATING_KINDS,
     AcceptanceEvidence,
     AcceptanceMutationMode,
     AcceptanceScenario,
@@ -29,6 +30,7 @@ _MODEL_STEP_KINDS = (
     AcceptanceStepKind.NAVIGATE_LINK,
     AcceptanceStepKind.OPEN_OBJECT_CREATE_FORM,
     AcceptanceStepKind.ASSERT_COMMAND_PRESENT,
+    AcceptanceStepKind.OPEN_COMMAND,
     AcceptanceStepKind.ASSERT_FIELD_USABLE,
     AcceptanceStepKind.ASSERT_FIELD_VALUE_EQUALS,
 )
@@ -116,10 +118,6 @@ class PlannedEnterpriseVerification(VerificationStep):
         if scenario.scenario_id.value != self.verification_id:
             raise PlannerValidationError(
                 "planned acceptance scenario ID must match verification_id"
-            )
-        if scenario.mutation_mode is not AcceptanceMutationMode.READ_ONLY:
-            raise PlannerValidationError(
-                "model-planned acceptance is restricted to read-only disposable TEST observations"
             )
         if not scenario.preconditions:
             raise PlannerValidationError(
@@ -218,13 +216,18 @@ def decode_acceptance_scenario(
         evidence: tuple[AcceptanceEvidence, ...] = (AcceptanceEvidence.STRUCTURED_STEPS,)
         if screenshot:
             evidence = (*evidence, AcceptanceEvidence.SCREENSHOT_ON_FAILURE)
+        mutation_mode = (
+            AcceptanceMutationMode.MAY_COMMIT
+            if any(step.kind in ACCEPTANCE_MUTATING_KINDS for step in steps)
+            else AcceptanceMutationMode.READ_ONLY
+        )
         return AcceptanceScenario(
             scenario_id=TestScenarioId(verification_id),
             name=name,
             steps=tuple(steps),
             preconditions=tuple(preconditions),
             expected_evidence=evidence,
-            mutation_mode=AcceptanceMutationMode.READ_ONLY,
+            mutation_mode=mutation_mode,
         )
     except PlannerValidationError:
         raise

@@ -11,7 +11,7 @@ from agent.planner import Planner
 from agent.state import TaskStatus
 from integrations.llm import ScriptedModel, ScriptedStep
 from tests.test_planner import _bundle, _plan, _response, _state, _tools
-from tools.acceptance import AcceptanceStepKind
+from tools.acceptance import AcceptanceMutationMode, AcceptanceStepKind
 from tools.onec import SourcePath
 
 
@@ -165,6 +165,52 @@ async def test_model_planned_enterprise_acceptance_requires_explicit_preconditio
     assert result.state.status is TaskStatus.BLOCKED
     assert result.plan is None
     assert "explicit disposable TEST preconditions" in result.reason
+
+
+@pytest.mark.asyncio
+async def test_model_planned_semantic_command_derives_may_commit_without_generic_click() -> None:
+    state = _state(
+        "Run the Пересчитать command and verify the field Итог equals 42 in disposable TEST."
+    )
+    payload = _plan(state)
+    raw_plan = cast(dict[str, object], payload["plan"])
+    verification = cast(list[dict[str, object]], raw_plan["verification_steps"])[0]
+    verification["acceptance"] = {
+        "name": "Verify recalculation behavior",
+        "preconditions": ["The fixture document is open in disposable TEST."],
+        "steps": [
+            {"step_id": "ready", "kind": "web-client-ready"},
+            {
+                "step_id": "command-present",
+                "kind": "assert-command-present",
+                "target": "Пересчитать",
+            },
+            {"step_id": "run", "kind": "open-command", "target": "Пересчитать"},
+            {
+                "step_id": "value",
+                "kind": "assert-field-value-equals",
+                "target": "Итог",
+                "expected": "42",
+            },
+        ],
+        "screenshot_on_failure": True,
+    }
+    tools, raw = _tools()
+
+    result = await Planner(
+        ScriptedModel((ScriptedStep(response=_response(payload)),)),
+        tools,
+    ).plan(state, _bundle(state), now="2026-08-14T00:00:00Z")
+
+    assert result.state.status is TaskStatus.EXECUTING
+    assert result.plan is not None
+    planned = result.plan.verification_steps[0]
+    assert isinstance(planned, PlannedEnterpriseVerification)
+    assert planned.acceptance is not None
+    assert planned.acceptance.mutation_mode is AcceptanceMutationMode.MAY_COMMIT
+    assert planned.acceptance.steps[2].kind is AcceptanceStepKind.OPEN_COMMAND
+    assert plan_from_dict(plan_to_dict(result.plan)) == result.plan
+    assert raw.mutations == []
 
 
 @pytest.mark.asyncio
