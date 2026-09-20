@@ -19,10 +19,10 @@ from tools.onec_docs import DocumentationSnippet, DocumentationStatus
 from tools.onec_standards import (
     OfficialStandardsProvider,
     StandardsBudget,
+    StandardSnippet,
     StandardsReadRequest,
     StandardsSearchRequest,
     StandardsStatus,
-    StandardSnippet,
 )
 
 from ._planner_context import (
