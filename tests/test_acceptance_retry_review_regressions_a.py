@@ -172,6 +172,7 @@ class _SharedScenarioTools(SequencedAcceptanceTools):
         del controls
         self.acceptance_calls += 1
         self.calls.append("run_acceptance")
+        assert self._shared_result.value is not None
         assert scenario.scenario_id == self._shared_result.value.scenario
         return self._shared_result
 
@@ -211,7 +212,7 @@ async def test_shared_designer_step_executes_once_for_multiple_criteria() -> Non
 @pytest.mark.asyncio
 async def test_shared_planned_enterprise_scenario_executes_once_for_multiple_criteria() -> None:
     workspace = FakeWorkspace()
-    state, base = _enterprise_state_and_plan()
+    _, base = _enterprise_state_and_plan()
     second = AcceptanceCriterion(
         "criterion-enterprise-second",
         1,
