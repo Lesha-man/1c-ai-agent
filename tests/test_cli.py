@@ -16,6 +16,7 @@ from agent.runtime import RuntimeRunResult
 from agent.state import TaskState, TaskStatus
 from integrations.local_runtime import LocalSessionFinalization
 from integrations.local_runtime_config import LocalRuntimeConfig
+from integrations.onec_standards import OneCOfficialStandardsProvider
 
 
 @dataclass
@@ -134,7 +135,7 @@ async def test_cli_new_task_emits_machine_report_and_applies_explicit_overrides(
     assert captured[0].model_timeout_seconds == 30
     assert captured[0].operation_timeout_seconds == 60
     standards = captured_kwargs[0]["standards_provider"]
-    assert isinstance(standards, object)
+    assert isinstance(standards, OneCOfficialStandardsProvider)
     assert standards._cache.path == config.task_root / "knowledge" / "v8std.sqlite"
     assert "phase=created" in output.err
     assert "phase=finished" in output.err
