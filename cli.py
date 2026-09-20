@@ -31,6 +31,10 @@ from integrations.local_runtime_config import (
     LocalRuntimeConfigError,
     load_local_runtime_config,
 )
+from integrations.onec_standards import (
+    OneCOfficialStandardsProvider,
+    SQLiteStandardsCache,
+)
 
 EXIT_SUCCESS = 0
 EXIT_TASK_FAILED = 2
@@ -54,7 +58,7 @@ class _Session(Protocol):
 
 ConfigLoader = Callable[[Path], LocalRuntimeConfig]
 NewSessionFactory = Callable[..., _Session]
-ResumeSessionFactory = Callable[[LocalRuntimeConfig, Path], _Session]
+ResumeSessionFactory = Callable[..., _Session]
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -141,12 +145,20 @@ async def run_cli_async(
         print(f"configuration error: {exc}", file=sys.stderr)
         return EXIT_CONFIGURATION
 
+    standards_provider = OneCOfficialStandardsProvider(
+        SQLiteStandardsCache(config.task_root / "knowledge" / "v8std.sqlite")
+    )
+
     session: _Session | None = None
     try:
         if args.resume:
             try:
                 task_dir = _resume_path(config, args.resume)
-                session = resume_factory(config, task_dir)
+                session = resume_factory(
+                    config,
+                    task_dir,
+                    standards_provider=standards_provider,
+                )
             except RuntimeStoreError:
                 print(
                     "resume error: durable runtime state is unavailable or invalid", file=sys.stderr
@@ -165,6 +177,7 @@ async def run_cli_async(
                     task_id=task_id,
                     goal=args.task,
                     now=_utc_now(),
+                    standards_provider=standards_provider,
                 )
             except RuntimeStoreError:
                 print(

@@ -74,3 +74,16 @@ def test_official_standard_evidence_never_grants_resource_authority() -> None:
     payload = json.loads(evidence[0].content)
     assert payload["kind"] == "official-1c-standard"
     assert payload["source"] == snippet.canonical_locator
+
+
+def test_standard_candidate_preserves_provider_truncation() -> None:
+    from dataclasses import replace
+
+    snippet = replace(
+        _snippet("v8std:std997:0", "std997", "Queries", "Bounds"),
+        truncated=True,
+    )
+
+    candidate = standards_knowledge_candidates((snippet,))[0]
+
+    assert candidate.truncated is True

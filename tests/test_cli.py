@@ -100,10 +100,11 @@ async def test_cli_new_task_emits_machine_report_and_applies_explicit_overrides(
 ) -> None:
     config = _config(tmp_path)
     captured: list[LocalRuntimeConfig] = []
+    captured_kwargs: list[dict[str, object]] = []
     session = _FakeSession("a" * 32, TaskStatus.COMPLETED)
 
     def new_factory(runtime: LocalRuntimeConfig, **kwargs: object) -> _FakeSession:
-        del kwargs
+        captured_kwargs.append(kwargs)
         captured.append(runtime)
         return session
 
@@ -132,6 +133,9 @@ async def test_cli_new_task_emits_machine_report_and_applies_explicit_overrides(
     assert captured[0].max_attempts == 5
     assert captured[0].model_timeout_seconds == 30
     assert captured[0].operation_timeout_seconds == 60
+    standards = captured_kwargs[0]["standards_provider"]
+    assert isinstance(standards, object)
+    assert standards._cache.path == config.task_root / "knowledge" / "v8std.sqlite"
     assert "phase=created" in output.err
     assert "phase=finished" in output.err
     assert session.closed
@@ -183,8 +187,13 @@ async def test_cli_resume_uses_durable_task_id_and_runtime_close_failure_is_non_
     session = _FakeSession(task_id, TaskStatus.COMPLETED, close_error=True)
     received: list[Path] = []
 
-    def resume_factory(runtime: LocalRuntimeConfig, path: Path) -> _FakeSession:
+    def resume_factory(
+        runtime: LocalRuntimeConfig,
+        path: Path,
+        **kwargs: object,
+    ) -> _FakeSession:
         assert runtime == config
+        assert "standards_provider" in kwargs
         received.append(path)
         return session
 

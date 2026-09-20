@@ -549,13 +549,25 @@ def _standards_query(
     targets: tuple[AuthoringReferenceTarget, ...],
     search_texts: tuple[str, ...],
 ) -> str:
-    pieces = [
-        "1C development standards",
-        stage.value,
-        " ".join(goal.split()),
-        *(item.path.value for item in targets[:4]),
-        *(" ".join(item.split()) for item in search_texts[:4]),
-    ]
+    normalized_goal = " ".join(goal.split())
+    target_paths = tuple(item.path.value for item in targets[:4])
+    diagnostics = tuple(" ".join(item.split()) for item in search_texts[:4])
+    if stage is AuthoringReferenceStage.REPAIR:
+        pieces = (
+            "1C development standards",
+            stage.value,
+            *diagnostics,
+            *target_paths,
+            normalized_goal,
+        )
+    else:
+        pieces = (
+            "1C development standards",
+            stage.value,
+            normalized_goal,
+            *target_paths,
+            *diagnostics,
+        )
     return " | ".join(piece for piece in pieces if piece)[:512]
 
 

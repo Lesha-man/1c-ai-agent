@@ -1,5 +1,9 @@
 from __future__ import annotations
 
+from dataclasses import replace
+
+import pytest
+
 from agent.knowledge_context import (
     KnowledgeBudget,
     KnowledgeEvidence,
@@ -276,3 +280,47 @@ def test_work_unit_context_rejects_dependencies_colliding_after_normalization() 
         assert "dependencies must be unique" in str(exc)
     else:
         raise AssertionError("expected normalized duplicate dependency rejection")
+
+
+def test_context_rejects_dependency_without_compact_summary() -> None:
+    with pytest.raises(ValueError, match="requires a compact upstream summary"):
+        WorkUnitKnowledgeContext(
+            feature_id="feature-196",
+            feature_goal="Feature goal",
+            feature_plan_summary="Feature plan",
+            work_unit_id="unit-b",
+            work_unit_goal="Implement unit B",
+            dependencies=("unit-a",),
+        )
+
+
+def test_work_unit_filters_evidence_owned_by_other_units() -> None:
+    context = _context()
+    current = _candidate(
+        "current-unit",
+        KnowledgeKind.PROJECT_EVIDENCE,
+        "current evidence",
+        500_000,
+    )
+    unrelated = replace(
+        current,
+        evidence_id="other-unit",
+        text="unrelated evidence",
+        content_sha256=content_sha256("unrelated evidence"),
+        work_unit_id="unit-other",
+    )
+
+    result = assemble_work_unit_knowledge(
+        (unrelated, current),
+        context=context,
+        stage=KnowledgeStage.AUTHORING,
+        budget=KnowledgeBudget(
+            max_chars=12_000,
+            max_estimated_tokens=3_000,
+            max_items=8,
+            max_item_chars=4_000,
+        ),
+    )
+
+    assert "current-unit" in {item.evidence_id for item in result.evidence}
+    assert "other-unit" not in {item.evidence_id for item in result.evidence}

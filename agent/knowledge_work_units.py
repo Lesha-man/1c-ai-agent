@@ -83,6 +83,12 @@ class WorkUnitKnowledgeContext:
         ids = tuple(item.work_unit_id for item in self.upstream_summaries)
         if len(ids) != len(set(ids)):
             raise ValueError("upstream summaries must have unique work_unit_id values")
+        missing_dependencies = tuple(item for item in dependencies if item not in set(ids))
+        if missing_dependencies:
+            raise ValueError(
+                "each work-unit dependency requires a compact upstream summary: "
+                + ", ".join(missing_dependencies)
+            )
         object.__setattr__(self, "feature_id", feature_id)
         object.__setattr__(self, "feature_goal", feature_goal)
         object.__setattr__(self, "feature_plan_summary", feature_plan_summary)
@@ -109,9 +115,14 @@ def assemble_work_unit_knowledge(
 ) -> KnowledgeSelection:
     if not isinstance(context, WorkUnitKnowledgeContext):
         raise TypeError("context must be a WorkUnitKnowledgeContext")
+    current_candidates = tuple(
+        item
+        for item in candidates
+        if item.work_unit_id is None or item.work_unit_id == context.work_unit_id
+    )
     scoped = (
         *_feature_summary_candidates(context),
-        *candidates,
+        *current_candidates,
         *_upstream_candidates(context),
     )
     return select_knowledge(

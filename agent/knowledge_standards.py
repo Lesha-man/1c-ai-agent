@@ -70,6 +70,10 @@ def parse_standards_request(payload: str) -> PlannerStandardsRequest | None:
     canonical = planner_output_schema().validate_json(payload, max_chars=262_144)
     root = cast(dict[str, Any], json.loads(canonical))
     if root["decision"] != _STANDARDS_DECISION:
+        if root.get("standards_request") is not None:
+            raise PlannerValidationError(
+                "non-standards decision cannot include standards_request"
+            )
         return None
     if root.get("plan") is not None or root.get("documentation_request") is not None:
         raise PlannerValidationError("standards decision cannot include plan/documentation_request")
@@ -238,6 +242,7 @@ def _standard_evidence(
             1_000_000,
             max(0, base_score - ordinal + _relevance_bonus(item, relevance_terms)),
         ),
+        truncated=item.truncated,
     )
 
 

@@ -181,3 +181,17 @@ async def test_required_standards_without_provider_is_external_dependency() -> N
     assert result.state.blocker is not None
     assert result.state.blocker.kind is BlockerKind.EXTERNAL_DEPENDENCY
     assert raw.mutations == []
+
+
+def test_non_standards_decision_rejects_leftover_standards_request() -> None:
+    from agent.knowledge_standards import parse_standards_request
+    from agent._planner_types import PlannerValidationError
+    import json
+
+    payload = {
+        "decision": "needs-human",
+        "reason": "No safe plan.",
+        "standards_request": {"operation": "search", "query": "server calls"},
+    }
+    with pytest.raises(PlannerValidationError, match="cannot include standards_request"):
+        parse_standards_request(json.dumps(payload))

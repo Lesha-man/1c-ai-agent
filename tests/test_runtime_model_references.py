@@ -657,3 +657,23 @@ async def test_tight_budget_never_rewrites_selected_project_reference_identity()
         visible = json.loads(project.content)
         visible_ids = {item["reference_id"] for item in visible["references"]}
         assert visible_ids.issubset(set(selected_ids))
+
+
+def test_repair_standards_query_keeps_diagnostic_when_goal_is_long() -> None:
+    from integrations.runtime_model_references import _standards_query
+
+    diagnostic = "Managed form server call violates client context."
+    query = _standards_query(
+        AuthoringReferenceStage.REPAIR,
+        "goal " * 300,
+        (
+            AuthoringReferenceTarget(
+                SourcePath("Catalogs/Order/Forms/ItemForm/Ext/Form/Module.bsl"),
+                "a" * 64,
+            ),
+        ),
+        (diagnostic,),
+    )
+
+    assert diagnostic in query
+    assert "Catalogs/Order/Forms/ItemForm/Ext/Form/Module.bsl" in query

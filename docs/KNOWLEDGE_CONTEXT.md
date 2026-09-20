@@ -111,6 +111,10 @@ this aggregate as `knowledge_context`.
 
 ## Failure semantics
 
+The shipped CLI composes the provider from the shared local cache at
+`<task_root>/knowledge/v8std.sqlite`; the cache is populated only by the separate explicit sync
+operation and is never committed or copied into task reports.
+
 Missing, stale or unavailable knowledge is never replaced by model memory pretending to be official
 evidence. Automatic optional baseline retrieval may truthfully degrade to the remaining accepted
 sources; a model-requested required lookup that cannot be satisfied becomes a blocked external

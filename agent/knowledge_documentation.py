@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import hashlib
+
 from tools.onec_docs import DocumentationSnippet
 
 from .knowledge_context import KnowledgeEvidence, KnowledgeKind
@@ -12,7 +14,20 @@ def documentation_knowledge_candidates(
 ) -> tuple[KnowledgeEvidence, ...]:
     return tuple(
         KnowledgeEvidence(
-            evidence_id=f"official-doc:{item.content_sha256[:24]}",
+            evidence_id=(
+                "official-doc:"
+                + hashlib.sha256(
+                    (
+                        item.canonical_locator
+                        + "\0"
+                        + item.requested_version
+                        + "\0"
+                        + item.resolved_version
+                        + "\0"
+                        + item.content_sha256
+                    ).encode("utf-8")
+                ).hexdigest()[:24]
+            ),
             kind=KnowledgeKind.OFFICIAL_DOCUMENTATION,
             reason=(
                 "exact-version official 1C platform/API semantics; "

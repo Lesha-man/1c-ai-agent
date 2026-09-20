@@ -18,6 +18,7 @@ from tools.onec import DEFAULT_CONTROLS, OneCTools, OperationControls
 from tools.onec_docs import DocumentationSnippet, DocumentationStatus
 from tools.onec_standards import (
     OfficialStandardsProvider,
+    StandardSnippet,
     StandardsBudget,
     StandardsReadRequest,
     StandardsSearchRequest,
@@ -910,7 +911,7 @@ class Planner:
                     if standards_request.operation is PlannerStandardsOperation.SEARCH
                     else standards_request.evidence_id
                 )
-                selection = select_planner_standards(
+                selection = _select_standards_with_provenance_budget(
                     standards_result.snippets,
                     max_chars=remaining,
                     already_visible_evidence_ids=(
@@ -1458,6 +1459,40 @@ def _add_documentation_state_evidence(
         updated = updated.add_evidence(evidence, updated_at=now)
         existing.add(evidence.evidence_id)
     return updated
+
+
+def _select_standards_with_provenance_budget(
+    snippets: tuple[StandardSnippet, ...],
+    *,
+    max_chars: int,
+    already_visible_evidence_ids: frozenset[str],
+    relevance_terms: tuple[str, ...],
+) -> KnowledgeSelection:
+    selection = select_planner_standards(
+        snippets,
+        max_chars=max_chars,
+        already_visible_evidence_ids=already_visible_evidence_ids,
+        relevance_terms=relevance_terms,
+    )
+    for _ in range(8):
+        follow_up = standards_follow_up_evidence(selection)
+        total_chars = sum(len(item.content) + len(item.provenance) for item in follow_up)
+        if total_chars <= max_chars:
+            return selection
+        provenance_chars = sum(len(item.provenance) for item in follow_up)
+        content_budget = max_chars - provenance_chars
+        if content_budget <= 0:
+            return _empty_knowledge_selection()
+        revised = select_planner_standards(
+            snippets,
+            max_chars=content_budget,
+            already_visible_evidence_ids=already_visible_evidence_ids,
+            relevance_terms=relevance_terms,
+        )
+        if revised == selection:
+            return _empty_knowledge_selection()
+        selection = revised
+    return _empty_knowledge_selection()
 
 
 def _empty_knowledge_selection() -> KnowledgeSelection:
