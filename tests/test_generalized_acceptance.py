@@ -12,10 +12,11 @@ from agent.planned_acceptance import (
 )
 from agent.planner import Planner
 from agent.state import TaskStatus
+from agent.verifier import _test_observation_mismatch
 from integrations.llm import ScriptedModel, ScriptedStep
 from tests.test_planner import _bundle, _plan, _response, _state, _tools
 from tools.acceptance import AcceptanceMutationMode, AcceptanceStepKind
-from tools.onec import ConfigurationTarget, SourcePath
+from tools.onec import ConfigurationTarget, SourcePath, TestObservation, TestStepObservation
 
 
 def test_model_acceptance_scenario_identity_binds_plan_revision_and_semantics() -> None:
@@ -70,6 +71,52 @@ def test_model_acceptance_scenario_identity_binds_plan_revision_and_semantics() 
     assert first.scenario_id != revised.scenario_id
     assert first.scenario_id != changed.scenario_id
     assert first.scenario_id.value.startswith("enterprise-check:r1:")
+
+
+
+def test_stale_bound_browser_pass_is_rejected_after_replan() -> None:
+    acceptance = {
+        "name": "Verify exact value",
+        "preconditions": ["Disposable TEST contains the fixture."],
+        "steps": [
+            {"step_id": "ready", "kind": "web-client-ready"},
+            {
+                "step_id": "value",
+                "kind": "assert-field-value-equals",
+                "target": "Итог",
+                "expected": "42",
+            },
+        ],
+        "screenshot_on_failure": True,
+    }
+    previous = decode_acceptance_scenario(
+        "enterprise-check",
+        acceptance,
+        plan_revision=1,
+    )
+    current = decode_acceptance_scenario(
+        "enterprise-check",
+        acceptance,
+        plan_revision=2,
+    )
+    stale_pass = TestObservation(
+        previous.scenario_id,
+        True,
+        "stale pass",
+        steps=(
+            TestStepObservation("ready", True, "web client ready"),
+            TestStepObservation("value", True, "field value equals expected", "42"),
+        ),
+    )
+
+    mismatch = _test_observation_mismatch(
+        stale_pass,
+        current.scenario_id,
+        current,
+    )
+
+    assert mismatch is not None
+    assert "different scenario" in mismatch
 
 
 
