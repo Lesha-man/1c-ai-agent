@@ -242,9 +242,7 @@ def _acceptance_resolved_object_targets(
                 continue
             _, target = resolve_source_resource(source)
             if target is not None:
-                references.add(
-                    ConfigurationTarget(target.object_type, target.name).reference
-                )
+                references.add(ConfigurationTarget(target.object_type, target.name).reference)
     return frozenset(references)
 
 

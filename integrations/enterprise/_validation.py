@@ -66,11 +66,10 @@ def validate_backend_result(
         and result.mutation_state is MutationState.UNKNOWN
     ):
         return "passed may-commit scenario cannot report unknown mutation state"
-    if (
-        scenario.mutation_mode is AcceptanceMutationMode.MAY_COMMIT
-        and result.outcome
-        in {EnterpriseOutcome.ASSERTION_FAILED, EnterpriseOutcome.APPLICATION_ERROR}
-    ):
+    if scenario.mutation_mode is AcceptanceMutationMode.MAY_COMMIT and result.outcome in {
+        EnterpriseOutcome.ASSERTION_FAILED,
+        EnterpriseOutcome.APPLICATION_ERROR,
+    }:
         mutating_ids = {
             step.step_id for step in scenario.steps if step.kind in ACCEPTANCE_MUTATING_KINDS
         }
