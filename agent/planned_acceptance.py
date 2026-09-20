@@ -137,13 +137,22 @@ class PlannedEnterpriseVerification(VerificationStep):
                 "model-planned acceptance requires at least one independent semantic assertion"
             )
         confirmed_commands: set[str] = set()
+        command_context_established = False
         for step in scenario.steps:
+            if step.kind is AcceptanceStepKind.OPEN_OBJECT_CREATE_FORM:
+                command_context_established = True
+                continue
             if step.kind is AcceptanceStepKind.ASSERT_COMMAND_PRESENT:
                 assert step.target is not None
                 confirmed_commands.add(step.target)
                 continue
             if step.kind is AcceptanceStepKind.OPEN_COMMAND:
                 assert step.target is not None
+                if not command_context_established:
+                    raise PlannerValidationError(
+                        "model-planned open-command requires an earlier "
+                        "open-object-create-form semantic context"
+                    )
                 if step.target not in confirmed_commands:
                     raise PlannerValidationError(
                         "model-planned open-command requires an earlier "

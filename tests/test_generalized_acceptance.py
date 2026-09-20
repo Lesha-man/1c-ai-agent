@@ -159,12 +159,22 @@ async def test_planner_accepts_materially_different_structured_acceptance_famili
         ],
         "screenshot_on_failure": True,
     }
+    bundle = _bundle(state)
+    raw_plan["provenance_ids"] = ["evidence-1", "object-evidence"]
+    object_evidence = replace(
+        bundle.snippets[0],
+        snippet_id="object-evidence",
+        text="Repository discovery resolved Catalog.GoldenItem.",
+        source_path=None,
+        target=ConfigurationTarget("Catalog", "GoldenItem"),
+    )
+    bundle = replace(bundle, snippets=(*bundle.snippets, object_evidence))
     tools, raw = _tools()
 
     result = await Planner(
         ScriptedModel((ScriptedStep(response=_response(payload)),)),
         tools,
-    ).plan(state, _bundle(state), now="2026-08-14T00:00:00Z")
+    ).plan(state, bundle, now="2026-08-14T00:00:00Z")
 
     assert result.state.status is TaskStatus.EXECUTING
     assert result.plan is not None
@@ -426,6 +436,11 @@ async def test_browser_only_plan_cannot_claim_persisted_business_state() -> None
         "steps": [
             {"step_id": "ready", "kind": "web-client-ready"},
             {
+                "step_id": "open",
+                "kind": "open-object-create-form",
+                "target": "Catalog.GoldenItem",
+            },
+            {
                 "step_id": "command-present",
                 "kind": "assert-command-present",
                 "target": "Пересчитать",
@@ -456,7 +471,7 @@ async def test_browser_only_plan_cannot_claim_persisted_business_state() -> None
 @pytest.mark.asyncio
 async def test_model_planned_semantic_command_derives_may_commit_without_generic_click() -> None:
     state = _state(
-        "Run the Пересчитать command and verify the field Итог equals 42 in disposable TEST."
+        "Open Catalog.GoldenItem, run Пересчитать, and verify Итог equals 42 in disposable TEST."
     )
     payload = _plan(state)
     raw_plan = cast(dict[str, object], payload["plan"])
@@ -466,6 +481,11 @@ async def test_model_planned_semantic_command_derives_may_commit_without_generic
         "preconditions": ["The fixture document is open in disposable TEST."],
         "steps": [
             {"step_id": "ready", "kind": "web-client-ready"},
+            {
+                "step_id": "open",
+                "kind": "open-object-create-form",
+                "target": "Catalog.GoldenItem",
+            },
             {
                 "step_id": "command-present",
                 "kind": "assert-command-present",
@@ -494,7 +514,7 @@ async def test_model_planned_semantic_command_derives_may_commit_without_generic
     assert isinstance(planned, PlannedEnterpriseVerification)
     assert planned.acceptance is not None
     assert planned.acceptance.mutation_mode is AcceptanceMutationMode.MAY_COMMIT
-    assert planned.acceptance.steps[2].kind is AcceptanceStepKind.OPEN_COMMAND
+    assert planned.acceptance.steps[3].kind is AcceptanceStepKind.OPEN_COMMAND
     assert plan_from_dict(plan_to_dict(result.plan)) == result.plan
     assert raw.mutations == []
 
@@ -502,7 +522,7 @@ async def test_model_planned_semantic_command_derives_may_commit_without_generic
 @pytest.mark.asyncio
 async def test_model_planned_open_command_requires_prior_semantic_command_attestation() -> None:
     state = _state(
-        "Run the Пересчитать command and verify the field Итог equals 42 in disposable TEST."
+        "Open Catalog.GoldenItem, run Пересчитать, and verify Итог equals 42 in disposable TEST."
     )
     payload = _plan(state)
     raw_plan = cast(dict[str, object], payload["plan"])
@@ -512,6 +532,11 @@ async def test_model_planned_open_command_requires_prior_semantic_command_attest
         "preconditions": ["The fixture document is open in disposable TEST."],
         "steps": [
             {"step_id": "ready", "kind": "web-client-ready"},
+            {
+                "step_id": "open",
+                "kind": "open-object-create-form",
+                "target": "Catalog.GoldenItem",
+            },
             {"step_id": "run", "kind": "open-command", "target": "Пересчитать"},
             {
                 "step_id": "value",
@@ -532,6 +557,44 @@ async def test_model_planned_open_command_requires_prior_semantic_command_attest
     assert result.state.status is TaskStatus.BLOCKED
     assert result.plan is None
     assert "requires an earlier assert-command-present" in result.reason
+
+
+@pytest.mark.asyncio
+async def test_model_planned_open_command_requires_explicit_object_form_context() -> None:
+    state = _state("Run Пересчитать and verify Итог equals 42.")
+    payload = _plan(state)
+    raw_plan = cast(dict[str, object], payload["plan"])
+    verification = cast(list[dict[str, object]], raw_plan["verification_steps"])[0]
+    verification["acceptance"] = {
+        "name": "Reject command without exact form context",
+        "preconditions": ["Disposable TEST is available."],
+        "steps": [
+            {"step_id": "ready", "kind": "web-client-ready"},
+            {
+                "step_id": "command-present",
+                "kind": "assert-command-present",
+                "target": "Пересчитать",
+            },
+            {"step_id": "run", "kind": "open-command", "target": "Пересчитать"},
+            {
+                "step_id": "value",
+                "kind": "assert-field-value-equals",
+                "target": "Итог",
+                "expected": "42",
+            },
+        ],
+        "screenshot_on_failure": True,
+    }
+    tools, _ = _tools()
+
+    result = await Planner(
+        ScriptedModel((ScriptedStep(response=_response(payload)),)),
+        tools,
+    ).plan(state, _bundle(state), now="2026-08-14T00:00:00Z")
+
+    assert result.state.status is TaskStatus.BLOCKED
+    assert result.plan is None
+    assert "open-object-create-form semantic context" in result.reason
 
 
 @pytest.mark.asyncio
