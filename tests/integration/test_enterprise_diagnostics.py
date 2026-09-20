@@ -6,6 +6,7 @@ from typing import cast
 import pytest
 
 from integrations.enterprise import (
+    AcceptanceMutationMode,
     AcceptanceScenario,
     AcceptanceStep,
     AcceptanceStepKind,
@@ -16,7 +17,7 @@ from integrations.enterprise._cc1c_process import TreeProcessOutcome
 from integrations.enterprise._cc1c_source import Cc1cWebTestSettings
 from integrations.enterprise._cc1c_terminal import process_terminal
 from integrations.enterprise._types import EnterpriseBackendResult, EnterpriseOutcome
-from tools.onec import Diagnostic, FailureKind, OperationControls
+from tools.onec import Diagnostic, FailureKind, MutationState, OperationControls
 from tools.onec import TestScenarioId as ScenarioId
 
 
@@ -94,6 +95,59 @@ def test_protocol_browser_failure_logs_raw_process_output(
     assert "Enterprise process diagnostic raw begin" in output
     assert "Error: net::ERR_CONNECTION_REFUSED" in output
     assert "Enterprise process diagnostic raw end" in output
+
+
+@pytest.mark.parametrize(("timed_out", "cancelled"), ((True, False), (False, True)))
+def test_started_mutating_web_interruption_reports_unknown_state(
+    timed_out: bool,
+    cancelled: bool,
+) -> None:
+    scenario = AcceptanceScenario(
+        scenario_id=ScenarioId("fixture.mutating-interruption"),
+        name="Potentially mutating browser command",
+        steps=(AcceptanceStep("run", AcceptanceStepKind.OPEN_COMMAND, "Пересчитать"),),
+        mutation_mode=AcceptanceMutationMode.MAY_COMMIT,
+    )
+
+    result = execution_module._process_failure(
+        0.0,
+        TreeProcessOutcome(
+            started=True,
+            exit_code=None,
+            timed_out=timed_out,
+            cancelled=cancelled,
+            termination_confirmed=True,
+        ),
+        scenario,
+    )
+
+    assert result is not None
+    assert result.mutation_state is MutationState.UNKNOWN
+    assert result.execution_started
+
+
+def test_unstarted_mutating_web_interruption_remains_known_non_mutating() -> None:
+    scenario = AcceptanceScenario(
+        scenario_id=ScenarioId("fixture.prestart-interruption"),
+        name="Command did not start",
+        steps=(AcceptanceStep("run", AcceptanceStepKind.OPEN_COMMAND, "Пересчитать"),),
+        mutation_mode=AcceptanceMutationMode.MAY_COMMIT,
+    )
+
+    result = execution_module._process_failure(
+        0.0,
+        TreeProcessOutcome(
+            started=False,
+            exit_code=None,
+            timed_out=True,
+            termination_confirmed=True,
+        ),
+        scenario,
+    )
+
+    assert result is not None
+    assert result.mutation_state is MutationState.NOT_MUTATED
+    assert not result.execution_started
 
 
 @pytest.mark.asyncio
