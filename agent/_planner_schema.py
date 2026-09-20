@@ -24,6 +24,8 @@ from .state import VerificationKind
 
 _DOCUMENTATION_DECISION = "documentation"
 _DOCUMENTATION_OPERATIONS = ("search", "read")
+_STANDARDS_DECISION = "standards"
+_STANDARDS_OPERATIONS = ("search", "read")
 
 
 def _enum_schema(values: tuple[str, ...], *, max_length: int = 64) -> JsonSchema:
@@ -213,6 +215,34 @@ _DOCUMENTATION_REQUEST = JsonSchema(
     max_properties=3,
 )
 
+_STANDARDS_REQUEST = JsonSchema(
+    JsonType.OBJECT,
+    properties=(
+        JsonProperty("operation", _enum_schema(_STANDARDS_OPERATIONS)),
+        JsonProperty(
+            "query",
+            JsonSchema(
+                JsonType.STRING,
+                description="Must contain at least one non-whitespace character.",
+                min_length=1,
+                max_length=512,
+            ),
+            required=False,
+        ),
+        JsonProperty(
+            "evidence_id",
+            JsonSchema(
+                JsonType.STRING,
+                description="Must identify previously accepted v8std evidence.",
+                min_length=1,
+                max_length=512,
+            ),
+            required=False,
+        ),
+    ),
+    max_properties=3,
+)
+
 
 def _verification_schema(verification_kind: JsonSchema) -> JsonSchema:
     return JsonSchema(
@@ -372,6 +402,7 @@ def _output_schema(plan: JsonSchema) -> JsonSchema:
                         PlanningDecision.NEEDS_HUMAN.value,
                         PlanningDecision.UNSUPPORTED.value,
                         _DOCUMENTATION_DECISION,
+                        _STANDARDS_DECISION,
                     )
                 ),
             ),
@@ -382,8 +413,13 @@ def _output_schema(plan: JsonSchema) -> JsonSchema:
                 _DOCUMENTATION_REQUEST,
                 required=False,
             ),
+            JsonProperty(
+                "standards_request",
+                _STANDARDS_REQUEST,
+                required=False,
+            ),
         ),
-        max_properties=4,
+        max_properties=5,
     )
 
 

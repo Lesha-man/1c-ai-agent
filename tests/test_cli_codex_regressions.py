@@ -74,7 +74,11 @@ async def test_resume_runtime_store_error_is_sanitized_and_uses_runtime_exit(
 ) -> None:
     config = _config(tmp_path)
 
-    def resume_factory(_config: LocalRuntimeConfig, _path: Path) -> _FakeSession:
+    def resume_factory(
+        _config: LocalRuntimeConfig,
+        _path: Path,
+        **_kwargs: object,
+    ) -> _FakeSession:
         raise RuntimeStoreError("sensitive-store-detail")
 
     code = await cli.run_cli_async(

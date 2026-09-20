@@ -16,6 +16,14 @@ from tools.model import (
 )
 from tools.onec import DEFAULT_CONTROLS, OneCTools, OperationControls
 from tools.onec_docs import DocumentationSnippet, DocumentationStatus
+from tools.onec_standards import (
+    OfficialStandardsProvider,
+    StandardsBudget,
+    StandardSnippet,
+    StandardsReadRequest,
+    StandardsSearchRequest,
+    StandardsStatus,
+)
 
 from ._planner_context import (
     FollowUpEvidence,
@@ -60,6 +68,22 @@ from ._planner_types import (
     VerificationStep,
 )
 from .discovery import DISCOVERY_SCHEMA_VERSION, DiscoveryBundle
+from .knowledge_context import (
+    KnowledgeKind,
+    KnowledgeLookupMode,
+    KnowledgeSelection,
+    KnowledgeStage,
+    KnowledgeTelemetry,
+)
+from .knowledge_standards import (
+    PlannerStandardsOperation,
+    parse_standards_request,
+    planner_standards_query,
+    select_planner_standards,
+    standards_follow_up_evidence,
+    standards_request_signature,
+    standards_state_evidence,
+)
 from .resource_limits import graceful_resource_limits_enabled
 from .state import Blocker, BlockerKind, TaskState, TaskStateError, TaskStatus
 
@@ -67,6 +91,10 @@ _DEFAULT_PLANNER_BUDGET = PlannerBudget()
 _MAX_DOCUMENTATION_CALLS = 2
 _MAX_DOCUMENTATION_EVIDENCE_CHARS = 32_768
 _MAX_DOCUMENTATION_SNIPPETS = 8
+_MAX_STANDARDS_EVIDENCE_CHARS = 8 * 1024
+_MAX_STANDARDS_PREFETCH_CHARS = 4 * 1024
+_MAX_STANDARDS_PREFETCH_RESULTS = 3
+_MAX_STANDARDS_FOLLOW_UP_CALLS = 2
 _MAX_SEMANTIC_CORRECTIONS = 1
 
 
@@ -80,13 +108,16 @@ class Planner:
         *,
         metadata_tools: MetadataTools | None = None,
         documentation: PlannerDocumentationPort | None = None,
+        standards: OfficialStandardsProvider | None = None,
         budget: PlannerBudget = _DEFAULT_PLANNER_BUDGET,
     ) -> None:
         self._model = model
         self._tools = tools
         self._metadata_tools = metadata_tools
         self._documentation = documentation
+        self._standards = standards
         self._budget = budget
+        self._knowledge_telemetry = KnowledgeTelemetry()
 
     async def plan(
         self,
@@ -114,10 +145,15 @@ class Planner:
         source_follow_up_calls = 0
         documentation_chars = 0
         documentation_calls = 0
+        standards_calls = 0
+        standards_follow_up_calls = 0
+        standards_chars = 0
+        standards_evidence_ids: set[str] = set()
         documentation_evidence_ids: set[str] = set()
         seen_calls: set[tuple[object, ...]] = set()
         seen_call_ids: set[str] = set()
         seen_documentation_requests: set[tuple[object, ...]] = set()
+        seen_standards_requests: set[tuple[str, str, str | None]] = set()
         seen_evidence_ids: set[str] = set()
         semantic_repair_follow_up_ids: set[str] = set()
         known_documentation_locators: set[str] = set()
@@ -186,6 +222,73 @@ class Planner:
             documentation_chars = sum(len(item.content) for item in cached_evidence)
             known_documentation_locators.update(item.canonical_locator for item in cached)
 
+        if self._standards is not None:
+            standards_result = None
+            standards_outcome = "error"
+            selection = _empty_knowledge_selection()
+            try:
+                standards_query = planner_standards_query(
+                    planning_state.goal,
+                    discovery,
+                )
+                standards_result = await self._standards.search(
+                    StandardsSearchRequest(
+                        standards_query,
+                        StandardsBudget(
+                            result_limit=_MAX_STANDARDS_PREFETCH_RESULTS,
+                            max_context_bytes=_MAX_STANDARDS_PREFETCH_CHARS,
+                        ),
+                    )
+                )
+                standards_outcome = standards_result.status.value
+            except asyncio.CancelledError:
+                return self._non_plan_result(
+                    planning_state,
+                    PlanningDecision.CANCELLED,
+                    "official standards prefetch was cancelled",
+                    now=now,
+                    model_turns=0,
+                    follow_up_calls=documentation_calls + standards_calls,
+                )
+            except (RuntimeError, TypeError, ValueError):
+                standards_result = None
+            standards_calls += 1
+            if (
+                standards_result is not None
+                and standards_result.status is StandardsStatus.SUCCEEDED
+            ):
+                selection = select_planner_standards(
+                    standards_result.snippets,
+                    max_chars=_MAX_STANDARDS_PREFETCH_CHARS,
+                    already_visible_evidence_ids=frozenset(seen_evidence_ids),
+                    relevance_terms=tuple(standards_query.replace("|", " ").split()[:24]),
+                )
+                standards_evidence = standards_follow_up_evidence(selection)
+                follow_up.extend(standards_evidence)
+                new_ids = {item.segment_id for item in standards_evidence}
+                seen_evidence_ids.update(new_ids)
+                standards_evidence_ids.update(new_ids)
+                standards_chars = sum(
+                    len(item.content) + len(item.provenance) for item in standards_evidence
+                )
+                existing_state_ids = {item.evidence_id for item in planning_state.evidence}
+                for evidence in standards_state_evidence(selection, recorded_at=now):
+                    if evidence.evidence_id in existing_state_ids:
+                        continue
+                    planning_state = planning_state.add_evidence(evidence, updated_at=now)
+                    existing_state_ids.add(evidence.evidence_id)
+            self._knowledge_telemetry.record_selection(
+                stage=KnowledgeStage.PLANNING,
+                lookup_mode=KnowledgeLookupMode.AUTOMATIC,
+                outcome=standards_outcome,
+                searched={
+                    KnowledgeKind.OFFICIAL_STANDARD: (
+                        0 if standards_result is None else len(standards_result.snippets)
+                    )
+                },
+                selection=selection,
+            )
+
         prefetch_call = select_prefetch_call(discovery, available)
         if prefetch_call is not None:
             remaining = self._budget.max_follow_up_evidence_chars - source_follow_up_chars
@@ -195,7 +298,7 @@ class Planner:
                     "planner source prefetch evidence budget exhausted",
                     now=now,
                     model_turns=0,
-                    follow_up_calls=documentation_calls,
+                    follow_up_calls=documentation_calls + standards_calls,
                 )
             try:
                 validation_request = build_planner_request(
@@ -215,7 +318,7 @@ class Planner:
                         "planner rejected duplicate deterministic prefetch evidence",
                         now=now,
                         model_turns=0,
-                        follow_up_calls=documentation_calls,
+                        follow_up_calls=documentation_calls + standards_calls,
                     )
                 seen_calls.add(tool_signature)
                 seen_call_ids.add(call.call_id)
@@ -231,7 +334,7 @@ class Planner:
                     f"planner prefetch context/schema budget failed: {exc}",
                     now=now,
                     model_turns=0,
-                    follow_up_calls=documentation_calls,
+                    follow_up_calls=documentation_calls + standards_calls,
                 )
             except PlannerValidationError as exc:
                 return self._blocked_result(
@@ -239,7 +342,7 @@ class Planner:
                     str(exc),
                     now=now,
                     model_turns=0,
-                    follow_up_calls=documentation_calls,
+                    follow_up_calls=documentation_calls + standards_calls,
                 )
             source_follow_up_calls += 1
             source_follow_up_chars += follow_up_result.chars
@@ -252,12 +355,12 @@ class Planner:
                     "planner deterministic prefetch was cancelled",
                     now=now,
                     model_turns=0,
-                    follow_up_calls=source_follow_up_calls + documentation_calls,
+                    follow_up_calls=source_follow_up_calls + documentation_calls + standards_calls,
                 )
 
         graceful = graceful_resource_limits_enabled()
         for turn in range(1, self._budget.max_model_turns + 1):
-            total_follow_up_calls = source_follow_up_calls + documentation_calls
+            total_follow_up_calls = source_follow_up_calls + documentation_calls + standards_calls
             turn_limit_reason = finalize_reason
             if graceful and turn == self._budget.max_model_turns and turn_limit_reason is None:
                 turn_limit_reason = "planner model-turn budget exhausted before final decision"
@@ -372,7 +475,9 @@ class Planner:
                             "planner rejected a duplicate follow-up call",
                             now=now,
                             model_turns=turn,
-                            follow_up_calls=source_follow_up_calls + documentation_calls,
+                            follow_up_calls=source_follow_up_calls
+                            + documentation_calls
+                            + standards_calls,
                         )
                     seen_calls.add(tool_signature)
                     seen_call_ids.add(call.call_id)
@@ -389,14 +494,18 @@ class Planner:
                                 reason,
                                 now=now,
                                 model_turns=turn,
-                                follow_up_calls=source_follow_up_calls + documentation_calls,
+                                follow_up_calls=source_follow_up_calls
+                                + documentation_calls
+                                + standards_calls,
                             )
                         return self._blocked_result(
                             planning_state,
                             reason,
                             now=now,
                             model_turns=turn,
-                            follow_up_calls=source_follow_up_calls + documentation_calls,
+                            follow_up_calls=source_follow_up_calls
+                            + documentation_calls
+                            + standards_calls,
                         )
                     try:
                         follow_up_result = await execute_follow_up(
@@ -411,7 +520,9 @@ class Planner:
                             str(exc),
                             now=now,
                             model_turns=turn,
-                            follow_up_calls=source_follow_up_calls + documentation_calls,
+                            follow_up_calls=source_follow_up_calls
+                            + documentation_calls
+                            + standards_calls,
                         )
                     source_follow_up_calls += 1
                     source_follow_up_chars += follow_up_result.chars
@@ -425,7 +536,9 @@ class Planner:
                             "planner follow-up discovery was cancelled",
                             now=now,
                             model_turns=turn,
-                            follow_up_calls=source_follow_up_calls + documentation_calls,
+                            follow_up_calls=source_follow_up_calls
+                            + documentation_calls
+                            + standards_calls,
                         )
                 if evidence_budget_exhausted:
                     continue
@@ -439,14 +552,16 @@ class Planner:
                         turn_limit_reason,
                         now=now,
                         model_turns=turn,
-                        follow_up_calls=source_follow_up_calls + documentation_calls,
+                        follow_up_calls=source_follow_up_calls
+                        + documentation_calls
+                        + standards_calls,
                     )
                 return self._blocked_result(
                     planning_state,
                     "planner model returned neither plan nor follow-up calls",
                     now=now,
                     model_turns=turn,
-                    follow_up_calls=source_follow_up_calls + documentation_calls,
+                    follow_up_calls=source_follow_up_calls + documentation_calls + standards_calls,
                 )
 
             try:
@@ -457,7 +572,7 @@ class Planner:
                     f"planner documentation request validation failed: {exc}",
                     now=now,
                     model_turns=turn,
-                    follow_up_calls=source_follow_up_calls + documentation_calls,
+                    follow_up_calls=source_follow_up_calls + documentation_calls + standards_calls,
                 )
             if documentation_request is not None:
                 if semantic_validation_feedback is not None:
@@ -466,7 +581,9 @@ class Planner:
                         "planner semantic correction requested additional documentation",
                         now=now,
                         model_turns=turn,
-                        follow_up_calls=source_follow_up_calls + documentation_calls,
+                        follow_up_calls=source_follow_up_calls
+                        + documentation_calls
+                        + standards_calls,
                     )
                 if finalize_only:
                     reason = (
@@ -479,7 +596,9 @@ class Planner:
                             reason,
                             now=now,
                             model_turns=turn,
-                            follow_up_calls=source_follow_up_calls + documentation_calls,
+                            follow_up_calls=source_follow_up_calls
+                            + documentation_calls
+                            + standards_calls,
                         )
                 if self._documentation is None:
                     return self._documentation_blocked_result(
@@ -487,7 +606,9 @@ class Planner:
                         "planner requires official 1C documentation but no runtime provider is configured",
                         now=now,
                         model_turns=turn,
-                        follow_up_calls=source_follow_up_calls + documentation_calls,
+                        follow_up_calls=source_follow_up_calls
+                        + documentation_calls
+                        + standards_calls,
                     )
                 if documentation_calls >= _MAX_DOCUMENTATION_CALLS:
                     reason = "planner official documentation lookup budget exhausted"
@@ -500,14 +621,18 @@ class Planner:
                             reason,
                             now=now,
                             model_turns=turn,
-                            follow_up_calls=source_follow_up_calls + documentation_calls,
+                            follow_up_calls=source_follow_up_calls
+                            + documentation_calls
+                            + standards_calls,
                         )
                     return self._blocked_result(
                         planning_state,
                         reason,
                         now=now,
                         model_turns=turn,
-                        follow_up_calls=source_follow_up_calls + documentation_calls,
+                        follow_up_calls=source_follow_up_calls
+                        + documentation_calls
+                        + standards_calls,
                     )
                 documentation_signature = (
                     documentation_request.operation,
@@ -520,7 +645,9 @@ class Planner:
                         "planner rejected a duplicate official documentation request",
                         now=now,
                         model_turns=turn,
-                        follow_up_calls=source_follow_up_calls + documentation_calls,
+                        follow_up_calls=source_follow_up_calls
+                        + documentation_calls
+                        + standards_calls,
                     )
                 if (
                     documentation_request.operation is PlannerDocumentationOperation.READ
@@ -531,7 +658,9 @@ class Planner:
                         "planner documentation read must use a locator from accepted task evidence",
                         now=now,
                         model_turns=turn,
-                        follow_up_calls=source_follow_up_calls + documentation_calls,
+                        follow_up_calls=source_follow_up_calls
+                        + documentation_calls
+                        + standards_calls,
                     )
                 seen_documentation_requests.add(documentation_signature)
                 try:
@@ -546,7 +675,9 @@ class Planner:
                         "official documentation retrieval was cancelled",
                         now=now,
                         model_turns=turn,
-                        follow_up_calls=source_follow_up_calls + documentation_calls,
+                        follow_up_calls=source_follow_up_calls
+                        + documentation_calls
+                        + standards_calls,
                     )
                 except DocumentationDependencyError as exc:
                     return self._documentation_blocked_result(
@@ -554,7 +685,9 @@ class Planner:
                         str(exc),
                         now=now,
                         model_turns=turn,
-                        follow_up_calls=source_follow_up_calls + documentation_calls,
+                        follow_up_calls=source_follow_up_calls
+                        + documentation_calls
+                        + standards_calls,
                     )
                 except DocumentationEvidenceError as exc:
                     return self._blocked_result(
@@ -562,7 +695,9 @@ class Planner:
                         str(exc),
                         now=now,
                         model_turns=turn,
-                        follow_up_calls=source_follow_up_calls + documentation_calls,
+                        follow_up_calls=source_follow_up_calls
+                        + documentation_calls
+                        + standards_calls,
                     )
                 documentation_calls += 1
                 if documentation_result.status is not DocumentationStatus.SUCCEEDED:
@@ -575,7 +710,9 @@ class Planner:
                         ),
                         now=now,
                         model_turns=turn,
-                        follow_up_calls=source_follow_up_calls + documentation_calls,
+                        follow_up_calls=source_follow_up_calls
+                        + documentation_calls
+                        + standards_calls,
                     )
                 problem, new_evidence = _append_documentation_evidence(
                     follow_up,
@@ -590,7 +727,9 @@ class Planner:
                         problem,
                         now=now,
                         model_turns=turn,
-                        follow_up_calls=source_follow_up_calls + documentation_calls,
+                        follow_up_calls=source_follow_up_calls
+                        + documentation_calls
+                        + standards_calls,
                     )
                 planning_state = _add_documentation_state_evidence(
                     planning_state,
@@ -601,6 +740,257 @@ class Planner:
                 known_documentation_locators.update(
                     item.canonical_locator for item in documentation_result.snippets
                 )
+                continue
+
+            try:
+                standards_request = parse_standards_request(payload)
+            except (PlannerValidationError, TypeError, ValueError) as exc:
+                return self._blocked_result(
+                    planning_state,
+                    f"planner standards request validation failed: {exc}",
+                    now=now,
+                    model_turns=turn,
+                    follow_up_calls=source_follow_up_calls + documentation_calls + standards_calls,
+                )
+            if standards_request is not None:
+                if semantic_validation_feedback is not None:
+                    return self._blocked_result(
+                        planning_state,
+                        "planner semantic correction requested additional standards evidence",
+                        now=now,
+                        model_turns=turn,
+                        follow_up_calls=source_follow_up_calls
+                        + documentation_calls
+                        + standards_calls,
+                    )
+                if finalize_only:
+                    reason = (
+                        turn_limit_reason or "planner official standards lookup budget exhausted"
+                    )
+                    if graceful:
+                        return self._resource_limit_result(
+                            planning_state,
+                            reason,
+                            now=now,
+                            model_turns=turn,
+                            follow_up_calls=source_follow_up_calls
+                            + documentation_calls
+                            + standards_calls,
+                        )
+                    return self._blocked_result(
+                        planning_state,
+                        reason,
+                        now=now,
+                        model_turns=turn,
+                        follow_up_calls=source_follow_up_calls
+                        + documentation_calls
+                        + standards_calls,
+                    )
+                if self._standards is None:
+                    return self._standards_blocked_result(
+                        planning_state,
+                        "required official v8std standards provider is unavailable",
+                        now=now,
+                        model_turns=turn,
+                        follow_up_calls=source_follow_up_calls
+                        + documentation_calls
+                        + standards_calls,
+                    )
+                if standards_follow_up_calls >= _MAX_STANDARDS_FOLLOW_UP_CALLS:
+                    return self._blocked_result(
+                        planning_state,
+                        "planner official standards follow-up call budget exhausted",
+                        now=now,
+                        model_turns=turn,
+                        follow_up_calls=source_follow_up_calls
+                        + documentation_calls
+                        + standards_calls,
+                    )
+                signature = standards_request_signature(standards_request)
+                if signature in seen_standards_requests:
+                    return self._blocked_result(
+                        planning_state,
+                        "planner repeated the same official standards follow-up",
+                        now=now,
+                        model_turns=turn,
+                        follow_up_calls=source_follow_up_calls
+                        + documentation_calls
+                        + standards_calls,
+                    )
+                seen_standards_requests.add(signature)
+                remaining = _MAX_STANDARDS_EVIDENCE_CHARS - standards_chars
+                if remaining < 512:
+                    return self._blocked_result(
+                        planning_state,
+                        "planner official standards evidence budget exhausted",
+                        now=now,
+                        model_turns=turn,
+                        follow_up_calls=source_follow_up_calls
+                        + documentation_calls
+                        + standards_calls,
+                    )
+                try:
+                    if standards_request.operation is PlannerStandardsOperation.SEARCH:
+                        assert standards_request.query is not None
+                        standards_result = await self._standards.search(
+                            StandardsSearchRequest(
+                                standards_request.query,
+                                StandardsBudget(
+                                    result_limit=5,
+                                    max_context_bytes=remaining,
+                                ),
+                            )
+                        )
+                    else:
+                        assert standards_request.evidence_id is not None
+                        if standards_request.evidence_id not in standards_evidence_ids:
+                            return self._blocked_result(
+                                planning_state,
+                                "standards read requires a previously accepted evidence_id",
+                                now=now,
+                                model_turns=turn,
+                                follow_up_calls=source_follow_up_calls
+                                + documentation_calls
+                                + standards_calls,
+                            )
+                        standards_result = await self._standards.read(
+                            StandardsReadRequest(
+                                standards_request.evidence_id,
+                                StandardsBudget(
+                                    result_limit=1,
+                                    max_context_bytes=remaining,
+                                ),
+                            )
+                        )
+                except asyncio.CancelledError:
+                    return self._non_plan_result(
+                        planning_state,
+                        PlanningDecision.CANCELLED,
+                        "official standards retrieval was cancelled",
+                        now=now,
+                        model_turns=turn,
+                        follow_up_calls=source_follow_up_calls
+                        + documentation_calls
+                        + standards_calls,
+                    )
+                except (RuntimeError, TypeError, ValueError) as exc:
+                    return self._standards_blocked_result(
+                        planning_state,
+                        f"required official v8std standards lookup failed: {str(exc)[:800]}",
+                        now=now,
+                        model_turns=turn,
+                        follow_up_calls=source_follow_up_calls
+                        + documentation_calls
+                        + standards_calls,
+                    )
+                standards_calls += 1
+                standards_follow_up_calls += 1
+                if standards_result.status is not StandardsStatus.SUCCEEDED:
+                    self._knowledge_telemetry.record_selection(
+                        stage=KnowledgeStage.PLANNING,
+                        lookup_mode=KnowledgeLookupMode.MODEL_REQUESTED,
+                        outcome=standards_result.status.value,
+                        searched={KnowledgeKind.OFFICIAL_STANDARD: 0},
+                        selection=_empty_knowledge_selection(),
+                    )
+                    detail = standards_result.message or standards_result.status.value
+                    return self._standards_blocked_result(
+                        planning_state,
+                        (
+                            "required official v8std standards evidence is unavailable: "
+                            f"{standards_result.status.value}: {detail}"
+                        ),
+                        now=now,
+                        model_turns=turn,
+                        follow_up_calls=source_follow_up_calls
+                        + documentation_calls
+                        + standards_calls,
+                    )
+                relevance_source = (
+                    standards_request.query
+                    if standards_request.operation is PlannerStandardsOperation.SEARCH
+                    else standards_request.evidence_id
+                )
+                selection = _select_standards_with_provenance_budget(
+                    standards_result.snippets,
+                    max_chars=remaining,
+                    already_visible_evidence_ids=(
+                        frozenset()
+                        if standards_request.operation is PlannerStandardsOperation.READ
+                        else frozenset(standards_evidence_ids)
+                    ),
+                    relevance_terms=tuple((relevance_source or "").replace("|", " ").split()[:24]),
+                )
+                self._knowledge_telemetry.record_selection(
+                    stage=KnowledgeStage.PLANNING,
+                    lookup_mode=KnowledgeLookupMode.MODEL_REQUESTED,
+                    outcome=standards_result.status.value,
+                    searched={KnowledgeKind.OFFICIAL_STANDARD: len(standards_result.snippets)},
+                    selection=selection,
+                )
+                new_evidence = standards_follow_up_evidence(selection)
+                if not new_evidence:
+                    return self._blocked_result(
+                        planning_state,
+                        "official standards lookup produced no new bounded evidence",
+                        now=now,
+                        model_turns=turn,
+                        follow_up_calls=source_follow_up_calls
+                        + documentation_calls
+                        + standards_calls,
+                    )
+                changed = False
+                for item in new_evidence:
+                    existing_index = next(
+                        (
+                            index
+                            for index, current in enumerate(follow_up)
+                            if current.segment_id == item.segment_id
+                        ),
+                        None,
+                    )
+                    if existing_index is None:
+                        follow_up.append(item)
+                        standards_evidence_ids.add(item.segment_id)
+                        seen_evidence_ids.add(item.segment_id)
+                        changed = True
+                        continue
+                    current = follow_up[existing_index]
+                    if len(item.content) <= len(current.content):
+                        continue
+                    follow_up[existing_index] = item
+                    changed = True
+                if not changed:
+                    return self._blocked_result(
+                        planning_state,
+                        "official standards read produced no expanded bounded evidence",
+                        now=now,
+                        model_turns=turn,
+                        follow_up_calls=source_follow_up_calls
+                        + documentation_calls
+                        + standards_calls,
+                    )
+                standards_chars = sum(
+                    len(item.content) + len(item.provenance)
+                    for item in follow_up
+                    if item.segment_id in standards_evidence_ids
+                )
+                if standards_chars > _MAX_STANDARDS_EVIDENCE_CHARS:
+                    return self._blocked_result(
+                        planning_state,
+                        "official standards evidence exceeds the planner budget",
+                        now=now,
+                        model_turns=turn,
+                        follow_up_calls=source_follow_up_calls
+                        + documentation_calls
+                        + standards_calls,
+                    )
+                existing_state_ids = {item.evidence_id for item in planning_state.evidence}
+                for evidence in standards_state_evidence(selection, recorded_at=now):
+                    if evidence.evidence_id in existing_state_ids:
+                        continue
+                    planning_state = planning_state.add_evidence(evidence, updated_at=now)
+                    existing_state_ids.add(evidence.evidence_id)
                 continue
 
             follow_up_evidence: EvidenceRefs = {
@@ -626,7 +1016,7 @@ class Planner:
                     str(exc),
                     now=now,
                     model_turns=turn,
-                    follow_up_calls=source_follow_up_calls + documentation_calls,
+                    follow_up_calls=source_follow_up_calls + documentation_calls + standards_calls,
                 )
             except PlannerAmbiguityError as exc:
                 return self._non_plan_result(
@@ -635,7 +1025,7 @@ class Planner:
                     str(exc),
                     now=now,
                     model_turns=turn,
-                    follow_up_calls=source_follow_up_calls + documentation_calls,
+                    follow_up_calls=source_follow_up_calls + documentation_calls + standards_calls,
                 )
             except PlannerValidationError as exc:
                 if (
@@ -668,14 +1058,16 @@ class Planner:
                         "planner model-turn budget exhausted before a valid corrected plan",
                         now=now,
                         model_turns=turn,
-                        follow_up_calls=source_follow_up_calls + documentation_calls,
+                        follow_up_calls=source_follow_up_calls
+                        + documentation_calls
+                        + standards_calls,
                     )
                 return self._blocked_result(
                     planning_state,
                     f"planner semantic validation failed: {exc}",
                     now=now,
                     model_turns=turn,
-                    follow_up_calls=source_follow_up_calls + documentation_calls,
+                    follow_up_calls=source_follow_up_calls + documentation_calls + standards_calls,
                 )
             except (TypeError, ValueError) as exc:
                 return self._blocked_result(
@@ -683,7 +1075,7 @@ class Planner:
                     f"planner semantic validation failed: {exc}",
                     now=now,
                     model_turns=turn,
-                    follow_up_calls=source_follow_up_calls + documentation_calls,
+                    follow_up_calls=source_follow_up_calls + documentation_calls + standards_calls,
                 )
 
             if decision is not PlanningDecision.PLAN:
@@ -693,7 +1085,7 @@ class Planner:
                     reason,
                     now=now,
                     model_turns=turn,
-                    follow_up_calls=source_follow_up_calls + documentation_calls,
+                    follow_up_calls=source_follow_up_calls + documentation_calls + standards_calls,
                 )
             assert plan is not None
             try:
@@ -704,14 +1096,15 @@ class Planner:
                     f"planner state validation failed: {exc}",
                     now=now,
                     model_turns=turn,
-                    follow_up_calls=source_follow_up_calls + documentation_calls,
+                    follow_up_calls=source_follow_up_calls + documentation_calls + standards_calls,
                 )
+            self._knowledge_telemetry.record_citations(plan.provenance_ids)
             return PlanningResult(
                 PlanningDecision.PLAN,
                 next_state,
                 plan,
                 turn,
-                source_follow_up_calls + documentation_calls,
+                source_follow_up_calls + documentation_calls + standards_calls,
                 bound_reason(reason),
             )
 
@@ -722,14 +1115,14 @@ class Planner:
                 reason,
                 now=now,
                 model_turns=self._budget.max_model_turns,
-                follow_up_calls=source_follow_up_calls + documentation_calls,
+                follow_up_calls=source_follow_up_calls + documentation_calls + standards_calls,
             )
         return self._blocked_result(
             planning_state,
             reason,
             now=now,
             model_turns=self._budget.max_model_turns,
-            follow_up_calls=source_follow_up_calls + documentation_calls,
+            follow_up_calls=source_follow_up_calls + documentation_calls + standards_calls,
         )
 
     def _model_failure_result(
@@ -796,6 +1189,30 @@ class Planner:
             now=now,
             model_turns=model_turns,
             follow_up_calls=follow_up_calls,
+        )
+
+    def _standards_blocked_result(
+        self,
+        state: TaskState,
+        reason: str,
+        *,
+        now: str,
+        model_turns: int,
+        follow_up_calls: int,
+    ) -> PlanningResult:
+        bounded = bound_reason(reason)
+        next_state = state.transition(
+            TaskStatus.BLOCKED,
+            updated_at=now,
+            blocker=Blocker(BlockerKind.EXTERNAL_DEPENDENCY, bounded),
+        )
+        return PlanningResult(
+            PlanningDecision.BLOCKED,
+            next_state,
+            None,
+            model_turns,
+            follow_up_calls,
+            bounded,
         )
 
     def _documentation_blocked_result(
@@ -1042,6 +1459,44 @@ def _add_documentation_state_evidence(
         updated = updated.add_evidence(evidence, updated_at=now)
         existing.add(evidence.evidence_id)
     return updated
+
+
+def _select_standards_with_provenance_budget(
+    snippets: tuple[StandardSnippet, ...],
+    *,
+    max_chars: int,
+    already_visible_evidence_ids: frozenset[str],
+    relevance_terms: tuple[str, ...],
+) -> KnowledgeSelection:
+    selection = select_planner_standards(
+        snippets,
+        max_chars=max_chars,
+        already_visible_evidence_ids=already_visible_evidence_ids,
+        relevance_terms=relevance_terms,
+    )
+    for _ in range(8):
+        follow_up = standards_follow_up_evidence(selection)
+        total_chars = sum(len(item.content) + len(item.provenance) for item in follow_up)
+        if total_chars <= max_chars:
+            return selection
+        provenance_chars = sum(len(item.provenance) for item in follow_up)
+        content_budget = max_chars - provenance_chars
+        if content_budget <= 0:
+            return _empty_knowledge_selection()
+        revised = select_planner_standards(
+            snippets,
+            max_chars=content_budget,
+            already_visible_evidence_ids=already_visible_evidence_ids,
+            relevance_terms=relevance_terms,
+        )
+        if revised == selection:
+            return _empty_knowledge_selection()
+        selection = revised
+    return _empty_knowledge_selection()
+
+
+def _empty_knowledge_selection() -> KnowledgeSelection:
+    return KnowledgeSelection((), 0, 0, 0, 0, (), False)
 
 
 def _validate_discovery_binding(

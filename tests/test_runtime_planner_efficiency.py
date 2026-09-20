@@ -9,9 +9,21 @@ import pytest
 
 from agent._planner_context import build_planner_request
 from agent._planner_types import PlannerBudget, PlanningDecision
+from agent.knowledge_context import (
+    KnowledgeBudget,
+    KnowledgeEvidence,
+    KnowledgeKind,
+    KnowledgeLookupMode,
+    KnowledgeStage,
+    content_sha256,
+    select_knowledge,
+)
 from agent.planner import Planner
 from integrations.llm import ScriptedModel, ScriptedStep
-from integrations.local_runtime import _attach_planner_efficiency_report
+from integrations.local_runtime import (
+    _attach_knowledge_context_report,
+    _attach_planner_efficiency_report,
+)
 from integrations.runtime_planner_efficiency import (
     instrument_runtime_planner_efficiency,
     planner_efficiency_report_payload,
@@ -32,6 +44,12 @@ from tools.onec_docs import (
     DocumentationSnippet,
     DocumentationSource,
     DocumentationStatus,
+)
+from tools.onec_standards import (
+    StandardSnippet,
+    StandardsResult,
+    StandardsSource,
+    StandardsStatus,
 )
 from tools.runtime_diagnostics import (
     EventLogFilter,
@@ -75,6 +93,10 @@ async def test_runtime_planner_efficiency_counts_deterministic_source_prefetch()
             "read_event_log": 0,
         },
         "documentation_follow_up_calls": 0,
+        "standards_calls": 0,
+        "standards_search_calls": 0,
+        "standards_read_calls": 0,
+        "standards_prefetch_calls": 0,
     }
 
 
@@ -288,3 +310,136 @@ async def test_runtime_planner_efficiency_forwards_runtime_diagnostics() -> None
     assert isinstance(by_capability, dict)
     assert by_capability["read_only_query"] == 1
     assert by_capability["read_event_log"] == 1
+
+
+class _FailingEfficiencyStandards:
+    async def search(self, request: object) -> StandardsResult:
+        del request
+        raise RuntimeError("standards cache unavailable")
+
+    async def read(self, request: object) -> StandardsResult:
+        raise AssertionError(f"unexpected standards read: {request!r}")
+
+
+class _EfficiencyStandards:
+    def __init__(self, result: StandardsResult) -> None:
+        self.result = result
+
+    async def search(self, request: object) -> StandardsResult:
+        del request
+        return self.result
+
+    async def read(self, request: object) -> StandardsResult:
+        raise AssertionError(f"unexpected standards read: {request!r}")
+
+
+@pytest.mark.asyncio
+async def test_runtime_planner_efficiency_attributes_standards_prefetch_separately() -> None:
+    state = _state()
+    tools, raw = _tools()
+    text = "Use bounded server calls."
+    snippet = StandardSnippet(
+        evidence_id="v8std:std998:0",
+        standard_id="std998",
+        title="Server calls",
+        section="Bounds",
+        applicability="Managed application",
+        text=text,
+        canonical_locator="https://its.1c.ru/db/v8std/content/998/hdoc",
+        source=StandardsSource.ITS,
+        synced_at="2026-09-19T00:00:00Z",
+        content_sha256=hashlib.sha256(text.encode()).hexdigest(),
+        corpus_revision="c" * 64,
+        chunk_index=0,
+    )
+    standards = _EfficiencyStandards(
+        StandardsResult(
+            StandardsStatus.SUCCEEDED,
+            (snippet,),
+            corpus_revision=snippet.corpus_revision,
+            corpus_complete=True,
+        )
+    )
+    final = _plan(state, evidence=_PREFETCH_ID)
+    plan = final["plan"]
+    assert isinstance(plan, dict)
+    provenance = plan["provenance_ids"]
+    assert isinstance(provenance, list)
+    provenance.append(snippet.evidence_id)
+    model = ScriptedModel((ScriptedStep(response=_response(final)),))
+    planner = instrument_runtime_planner_efficiency(Planner(model, tools, standards=standards))
+
+    result = await planner.plan(state, _bundle(state), now=NOW)
+    payload = planner_efficiency_report_payload(planner)
+
+    assert result.model_turns == 1
+    assert raw.mutations == []
+    assert payload is not None
+    assert payload["follow_up_calls"] == 2
+    assert payload["source_follow_up_calls"] == 1
+    assert payload["standards_calls"] == 1
+    assert payload["standards_search_calls"] == 1
+    assert payload["standards_read_calls"] == 0
+    assert payload["standards_prefetch_calls"] == 1
+    assert payload["documentation_follow_up_calls"] == 0
+
+
+@pytest.mark.asyncio
+async def test_runtime_planner_efficiency_counts_failed_standards_prefetch_as_standards() -> None:
+    state = _state()
+    tools, raw = _tools()
+    model = ScriptedModel((ScriptedStep(response=_response(_plan(state, evidence=_PREFETCH_ID))),))
+    planner = instrument_runtime_planner_efficiency(
+        Planner(model, tools, standards=_FailingEfficiencyStandards())
+    )
+
+    result = await planner.plan(state, _bundle(state), now=NOW)
+    payload = planner_efficiency_report_payload(planner)
+
+    assert result.decision is PlanningDecision.PLAN
+    assert result.follow_up_calls == 2
+    assert raw.mutations == []
+    assert payload is not None
+    assert payload["standards_calls"] == 1
+    assert payload["standards_search_calls"] == 1
+    assert payload["standards_read_calls"] == 0
+    assert payload["standards_prefetch_calls"] == 1
+    assert payload["documentation_follow_up_calls"] == 0
+
+
+def test_runtime_report_exposes_bounded_common_knowledge_telemetry() -> None:
+    planner = Planner(ScriptedModel(()), _tools()[0])
+    selection = select_knowledge(
+        (
+            KnowledgeEvidence(
+                evidence_id="v8std:telemetry",
+                kind=KnowledgeKind.OFFICIAL_STANDARD,
+                reason="runtime report fixture",
+                source="official:v8std",
+                title="Fixture",
+                section="Section",
+                content_sha256=content_sha256("bounded evidence"),
+                text="bounded evidence",
+                score=100,
+            ),
+        ),
+        stage=KnowledgeStage.PLANNING,
+        budget=KnowledgeBudget(),
+    )
+    planner._knowledge_telemetry.record_selection(
+        stage=KnowledgeStage.PLANNING,
+        lookup_mode=KnowledgeLookupMode.AUTOMATIC,
+        outcome="succeeded",
+        searched={KnowledgeKind.OFFICIAL_STANDARD: 1},
+        selection=selection,
+    )
+    session = SimpleNamespace(runner=SimpleNamespace(_planner=planner))
+    payload: dict[str, object] = {}
+
+    _attach_knowledge_context_report(payload, cast(Any, session))
+
+    report = payload["knowledge_context"]
+    assert isinstance(report, dict)
+    assert report["events"] == 1
+    assert report["kinds"]["official-1c-standard"]["selected"] == 1
+    assert "bounded evidence" not in repr(report)

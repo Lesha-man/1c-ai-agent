@@ -10,6 +10,7 @@ from typing import Any, cast
 from agent._planner_documentation import DocumentationEvidenceError
 from agent.change_policy import ChangeMode, MutationTarget
 from agent.final_review_runtime import final_review_report_payload
+from agent.knowledge_context import KnowledgeTelemetry
 from agent.orchestrator import RepairOrchestrator
 from agent.planner import Planner
 from agent.report import FinalReport, ModelReportProvenance, persist_final_report
@@ -18,6 +19,7 @@ from agent.runtime import RuntimeRunResult
 from agent.state import TaskState
 from tools.model import ModelStage
 from tools.onec_docs import OfficialDocumentationProvider
+from tools.onec_standards import OfficialStandardsProvider
 
 # Keep the previously shipped direct runtime implementation byte-for-byte in
 # local_runtime_base.py. This facade dispatches legacy/direct tasks to that path and
@@ -76,6 +78,7 @@ class _DirectLocalRuntimeSession(_base.LocalRuntimeSession):
         payload = _direct_report_payload(payload, _finalized_base_paths(payload))
         _attach_model_profile_report(payload, self, result.state)
         _attach_planner_efficiency_report(payload, self)
+        _attach_knowledge_context_report(payload, self)
         _attach_documentation_report(payload, self, result)
         _attach_authoring_reference_report(payload, self)
         report = FinalReport(payload)
@@ -102,6 +105,7 @@ class _ExtensionLocalRuntimeSession(_extension.LocalRuntimeSession):
         payload = finalized.report.to_dict()
         _attach_model_profile_report(payload, self, result.state)
         _attach_planner_efficiency_report(payload, self)
+        _attach_knowledge_context_report(payload, self)
         _attach_documentation_report(payload, self, result)
         _attach_authoring_reference_report(payload, self)
         report = FinalReport(payload)
@@ -258,6 +262,7 @@ def create_new_local_session(
     now: str,
     documentation_provider: OfficialDocumentationProvider | None = None,
     documentation_version_resolver: Callable[[Path], str] | None = None,
+    standards_provider: OfficialStandardsProvider | None = None,
 ) -> _base.LocalRuntimeSession:
     model_profiles_enabled = _uses_model_profiles(config)
     composition_config = _model_composition_config(config)
@@ -284,7 +289,11 @@ def create_new_local_session(
     if isinstance(session, (_DirectLocalRuntimeSession, _ExtensionLocalRuntimeSession)):
         session.config = config
         if model_profiles_enabled:
-            _attach_runtime_model_profiles(session)
+            _attach_runtime_model_profiles(
+                session,
+                standards_provider=standards_provider,
+            )
+        _attach_runtime_standards(session, standards_provider)
         _attach_runtime_authoring_references(session)
         _attach_runtime_documentation(
             session,
@@ -301,6 +310,7 @@ def resume_local_session(
     *,
     documentation_provider: OfficialDocumentationProvider | None = None,
     documentation_version_resolver: Callable[[Path], str] | None = None,
+    standards_provider: OfficialStandardsProvider | None = None,
 ) -> _base.LocalRuntimeSession:
     model_profiles_enabled = _uses_model_profiles(config)
     composition_config = _model_composition_config(config)
@@ -317,7 +327,11 @@ def resume_local_session(
     if isinstance(session, (_DirectLocalRuntimeSession, _ExtensionLocalRuntimeSession)):
         session.config = config
         if model_profiles_enabled:
-            _attach_runtime_model_profiles(session)
+            _attach_runtime_model_profiles(
+                session,
+                standards_provider=standards_provider,
+            )
+        _attach_runtime_standards(session, standards_provider)
         _attach_runtime_authoring_references(session)
         _attach_runtime_documentation(
             session,
@@ -364,6 +378,8 @@ def _validate_stage_credentials(config: LocalRuntimeConfig) -> None:
 
 def _attach_runtime_model_profiles(
     session: _DirectLocalRuntimeSession | _ExtensionLocalRuntimeSession,
+    *,
+    standards_provider: OfficialStandardsProvider | None = None,
 ) -> None:
     planner = session.runner._planner
     if not hasattr(planner, "_model"):
@@ -389,6 +405,8 @@ def _attach_runtime_model_profiles(
             session.runner._orchestrator,
             session.workspace,
             pool.model(ModelStage.FINAL_REVIEW),
+            standards_provider,
+            getattr(planner, "_knowledge_telemetry", None),
         )
     except RuntimeFinalReviewError as exc:
         raise LocalRuntimeError(f"cannot compose final-review stage: {exc}") from exc
@@ -432,9 +450,36 @@ def _attach_runtime_authoring_references(session: _base.LocalRuntimeSession) -> 
     authoring_model = getattr(authoring_owner, "_model", None)
     if authoring_model is None:
         raise LocalRuntimeError("configured authoring does not expose its model gateway")
-    cast(Any, authoring_owner)._model = ReferenceAwareModelGateway(authoring_model, references)
+    planner = session.runner._planner
+    standards = getattr(planner, "_standards", None)
+    telemetry = getattr(planner, "_knowledge_telemetry", None)
+    cast(Any, authoring_owner)._model = ReferenceAwareModelGateway(
+        authoring_model,
+        references,
+        standards,
+        telemetry,
+    )
     for controller in _retry_controllers(session.runner._orchestrator):
-        controller._model = ReferenceAwareModelGateway(controller._model, references)
+        controller._model = ReferenceAwareModelGateway(
+            controller._model,
+            references,
+            standards,
+            telemetry,
+        )
+
+
+def _bind_reference_documentation(
+    session: _base.LocalRuntimeSession,
+    service: RuntimeDocumentationService,
+) -> None:
+    authoring_owner = _authoring_model_owner(session.runner._authoring)
+    authoring_model = getattr(authoring_owner, "_model", None)
+    if isinstance(authoring_model, ReferenceAwareModelGateway):
+        authoring_model.bind_documentation(service)
+    for controller in _retry_controllers(session.runner._orchestrator):
+        model = getattr(controller, "_model", None)
+        if isinstance(model, ReferenceAwareModelGateway):
+            model.bind_documentation(service)
 
 
 def _attach_runtime_documentation(
@@ -453,6 +498,7 @@ def _attach_runtime_documentation(
     if not hasattr(planner, "_documentation"):
         raise LocalRuntimeError("configured planner does not expose the documentation seam")
     cast(Planner, planner)._documentation = service
+    _bind_reference_documentation(session, service)
 
     repair_documentation = RuntimeRepairDocumentation(
         service,
@@ -463,6 +509,18 @@ def _attach_runtime_documentation(
         controller.bind_documentation(repair_documentation)
     if not isinstance(orchestrator, RuntimeDocumentationOrchestrator):
         session.runner._orchestrator = RuntimeDocumentationOrchestrator(orchestrator)
+
+
+def _attach_runtime_standards(
+    session: _base.LocalRuntimeSession,
+    provider: OfficialStandardsProvider | None,
+) -> None:
+    if provider is None:
+        return
+    planner = session.runner._planner
+    if not isinstance(planner, Planner):
+        raise LocalRuntimeError("configured planner does not expose the standards seam")
+    planner._standards = provider
 
 
 def _attach_runtime_planner_efficiency(session: _base.LocalRuntimeSession) -> None:
@@ -538,6 +596,21 @@ def _attach_planner_efficiency_report(
     planning = stages.get(ModelStage.PLANNING.value)
     if isinstance(planning, dict):
         planning["follow_up"] = dict(efficiency)
+
+
+def _attach_knowledge_context_report(
+    payload: dict[str, object],
+    session: _base.LocalRuntimeSession,
+) -> None:
+    planner: object = getattr(getattr(session, "runner", None), "_planner", None)
+    seen: set[int] = set()
+    while planner is not None and id(planner) not in seen:
+        seen.add(id(planner))
+        telemetry = getattr(planner, "_knowledge_telemetry", None)
+        if isinstance(telemetry, KnowledgeTelemetry):
+            payload["knowledge_context"] = telemetry.report_payload()
+            return
+        planner = getattr(planner, "_inner", None)
 
 
 def _empty_documentation_report(*, reporting_error: str | None = None) -> dict[str, object]:

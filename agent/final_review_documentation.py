@@ -11,6 +11,12 @@ from tools.onec import (
     OperationControls,
 )
 from tools.onec_docs import DocumentationStatus
+from tools.onec_standards import (
+    OfficialStandardsProvider,
+    StandardsBudget,
+    StandardsSearchRequest,
+    StandardsStatus,
+)
 
 from ._final_review_documentation import (
     FINAL_REVIEW_DOCUMENTATION_OUTPUT_SCHEMA,
@@ -34,10 +40,12 @@ from ._planner_tools import execute_follow_up
 from ._planner_types import PlannerValidationError
 from .final_review import (
     MAX_FINAL_REVIEW_CONTEXT_CHARS,
+    MAX_FINAL_REVIEW_EVIDENCE,
     FinalReviewCandidate,
     FinalReviewError,
     FinalReviewEvidence,
     FinalReviewEvidenceKind,
+    FinalReviewResult,
     build_final_review_request,
     parse_final_review_output,
 )
@@ -47,6 +55,20 @@ from .final_review_followup import (
     _material_repair_problem,
 )
 from .final_review_runtime import FinalReviewInvocation
+from .knowledge_context import (
+    KnowledgeBudget,
+    KnowledgeKind,
+    KnowledgeLookupMode,
+    KnowledgeSelection,
+    KnowledgeStage,
+    KnowledgeTelemetry,
+    select_knowledge,
+)
+from .knowledge_standards import standards_knowledge_candidates
+
+_MAX_REVIEW_STANDARDS_CHARS = 4_096
+_MAX_REVIEW_STANDARDS_ITEMS = 3
+_MAX_REVIEW_STANDARD_ITEM_CHARS = 2_048
 
 _READ_ONLY_REVIEW_TOOLS = frozenset(
     {
@@ -73,10 +95,14 @@ class DocumentationFinalReviewer(ReadOnlyFinalReviewer):
         tools: OneCTools,
         *,
         documentation_supplier: DocumentationSupplier,
+        standards_provider: OfficialStandardsProvider | None = None,
+        knowledge_telemetry: KnowledgeTelemetry | None = None,
         operation_controls_supplier: OperationControlsSupplier = _default_operation_controls,
     ) -> None:
         super().__init__(model, tools)
         self._documentation_supplier = documentation_supplier
+        self._standards_provider = standards_provider
+        self._knowledge_telemetry = knowledge_telemetry
         self._operation_controls_supplier = operation_controls_supplier
 
     async def review(
@@ -86,6 +112,11 @@ class DocumentationFinalReviewer(ReadOnlyFinalReviewer):
         round_number: int,
         controls: ModelControls,
     ) -> FinalReviewInvocation:
+        candidate = await _with_review_standards(
+            candidate,
+            self._standards_provider,
+            self._knowledge_telemetry,
+        )
         try:
             documentation = self._documentation_supplier()
         except Exception as exc:  # noqa: BLE001
@@ -97,11 +128,16 @@ class DocumentationFinalReviewer(ReadOnlyFinalReviewer):
                 False,
             )
         if documentation is None:
-            return await super().review(
+            invocation = await super().review(
                 candidate,
                 round_number=round_number,
                 controls=controls,
             )
+            _record_review_citations(
+                self._knowledge_telemetry,
+                invocation.result,
+            )
+            return invocation
         if not callable(getattr(documentation, "cached", None)) or not callable(
             getattr(documentation, "lookup", None)
         ):
@@ -377,7 +413,154 @@ class DocumentationFinalReviewer(ReadOnlyFinalReviewer):
                     _blocked(current, f"invalid final review output: {str(exc)[:800]}"),
                     True,
                 )
+            _record_review_citations(self._knowledge_telemetry, parsed)
             return FinalReviewInvocation(parsed, model_turn_consumed)
+
+
+def _record_review_citations(
+    telemetry: KnowledgeTelemetry | None,
+    result: FinalReviewResult,
+) -> None:
+    if telemetry is None:
+        return
+    cited = tuple(
+        dict.fromkeys(
+            evidence_id for finding in result.findings for evidence_id in finding.evidence_ids
+        )
+    )
+    if cited:
+        telemetry.record_citations(cited)
+
+
+async def _with_review_standards(
+    candidate: FinalReviewCandidate,
+    provider: OfficialStandardsProvider | None,
+    telemetry: KnowledgeTelemetry | None,
+) -> FinalReviewCandidate:
+    if provider is None:
+        return candidate
+    remaining_items = MAX_FINAL_REVIEW_EVIDENCE - len(candidate.evidence)
+    remaining_chars = MAX_FINAL_REVIEW_CONTEXT_CHARS - context_chars(candidate)
+    max_chars = min(_MAX_REVIEW_STANDARDS_CHARS, remaining_chars)
+    if remaining_items <= 0 or max_chars < 256:
+        return candidate
+
+    try:
+        result = await provider.search(
+            StandardsSearchRequest(
+                _review_standards_query(candidate),
+                StandardsBudget(
+                    result_limit=min(_MAX_REVIEW_STANDARDS_ITEMS, remaining_items),
+                    max_context_bytes=max_chars,
+                ),
+            )
+        )
+    except asyncio.CancelledError:
+        raise
+    except (RuntimeError, TypeError, ValueError):
+        if telemetry is not None:
+            telemetry.record_selection(
+                stage=KnowledgeStage.REVIEW,
+                lookup_mode=KnowledgeLookupMode.AUTOMATIC,
+                outcome="error",
+                searched={KnowledgeKind.OFFICIAL_STANDARD: 0},
+                selection=_empty_review_selection(),
+            )
+        return candidate
+    if result.status is not StandardsStatus.SUCCEEDED or not result.snippets:
+        if telemetry is not None:
+            telemetry.record_selection(
+                stage=KnowledgeStage.REVIEW,
+                lookup_mode=KnowledgeLookupMode.AUTOMATIC,
+                outcome=result.status.value,
+                searched={KnowledgeKind.OFFICIAL_STANDARD: len(result.snippets)},
+                selection=_empty_review_selection(),
+            )
+        return candidate
+
+    review_query = _review_standards_query(candidate)
+    selection = select_knowledge(
+        standards_knowledge_candidates(
+            result.snippets,
+            relevance_terms=tuple(review_query.replace("|", " ").split()[:24]),
+        ),
+        stage=KnowledgeStage.REVIEW,
+        budget=KnowledgeBudget(
+            max_chars=max_chars,
+            max_estimated_tokens=max(1, max_chars // 4),
+            max_items=min(_MAX_REVIEW_STANDARDS_ITEMS, remaining_items),
+            max_item_chars=min(_MAX_REVIEW_STANDARD_ITEM_CHARS, max_chars),
+        ),
+        already_visible_evidence_ids=frozenset(item.evidence_id for item in candidate.evidence),
+    )
+    evidence = tuple(
+        FinalReviewEvidence(
+            item.evidence_id,
+            FinalReviewEvidenceKind.STANDARDS,
+            item.context_content,
+            (f"official-v8std:{item.source}#{item.section};sha256={item.content_sha256}"),
+        )
+        for item in selection.evidence
+    )
+    if not evidence:
+        if telemetry is not None:
+            telemetry.record_selection(
+                stage=KnowledgeStage.REVIEW,
+                lookup_mode=KnowledgeLookupMode.AUTOMATIC,
+                outcome=result.status.value,
+                searched={KnowledgeKind.OFFICIAL_STANDARD: len(result.snippets)},
+                selection=selection,
+            )
+        return candidate
+    try:
+        augmented = replace(candidate, evidence=(*candidate.evidence, *evidence))
+    except (FinalReviewError, ValueError):
+        if telemetry is not None:
+            telemetry.record_selection(
+                stage=KnowledgeStage.REVIEW,
+                lookup_mode=KnowledgeLookupMode.AUTOMATIC,
+                outcome="candidate-budget-rejected",
+                searched={KnowledgeKind.OFFICIAL_STANDARD: len(result.snippets)},
+                selection=_empty_review_selection(),
+            )
+        return candidate
+    if context_chars(augmented) > MAX_FINAL_REVIEW_CONTEXT_CHARS:
+        if telemetry is not None:
+            telemetry.record_selection(
+                stage=KnowledgeStage.REVIEW,
+                lookup_mode=KnowledgeLookupMode.AUTOMATIC,
+                outcome="candidate-budget-rejected",
+                searched={KnowledgeKind.OFFICIAL_STANDARD: len(result.snippets)},
+                selection=_empty_review_selection(),
+            )
+        return candidate
+    if telemetry is not None:
+        telemetry.record_selection(
+            stage=KnowledgeStage.REVIEW,
+            lookup_mode=KnowledgeLookupMode.AUTOMATIC,
+            outcome=result.status.value,
+            searched={KnowledgeKind.OFFICIAL_STANDARD: len(result.snippets)},
+            selection=selection,
+        )
+    return augmented
+
+
+def _review_standards_query(candidate: FinalReviewCandidate) -> str:
+    diff = next(
+        (item.content for item in candidate.evidence if item.kind is FinalReviewEvidenceKind.DIFF),
+        "",
+    )
+    pieces = (
+        "1C development standards adversarial final review",
+        candidate.goal,
+        " ".join(candidate.changed_resources[:8]),
+        diff[:256],
+    )
+    return " | ".join(" ".join(item.split()) for item in pieces if item)[:512]
+
+
+def _empty_review_selection() -> KnowledgeSelection:
+    return KnowledgeSelection((), 0, 0, 0, 0, (), False)
 
 
 __all__ = ["DocumentationFinalReviewer"]

@@ -80,6 +80,12 @@ search/read operations work offline from that snapshot and expose only bounded e
 chunks with provenance, completeness and freshness; they never insert the full corpus into
 one model request.
 
+The common model-agnostic knowledge policy is documented in
+[`KNOWLEDGE_CONTEXT.md`](KNOWLEDGE_CONTEXT.md). It composes project evidence,
+exact-version platform documentation, official `v8std`, project-local authoring references and
+compact work-unit summaries under the existing hard model-request budget. Knowledge evidence never
+expands mutation authority and is selected without provider/model-name rules.
+
 ### `fixtures/onec/`
 Owns deterministic repository-controlled 1C test configuration sources. CI creates a fresh temporary file infobase from these sources and destroys it after the run.
 

@@ -23,6 +23,7 @@ from agent.final_review import (
 )
 from agent.final_review_documentation import DocumentationFinalReviewer
 from agent.final_review_runtime import FinalReviewAcceptanceVerifier
+from agent.knowledge_context import KnowledgeTelemetry
 from agent.orchestrator import RepairOrchestrator
 from agent.retry import RetryController
 from integrations.runtime_final_review import attach_runtime_final_review
@@ -42,6 +43,12 @@ from tools.onec_docs import (
     DocumentationSnippet,
     DocumentationSource,
     DocumentationStatus,
+)
+from tools.onec_standards import (
+    StandardSnippet,
+    StandardsResult,
+    StandardsSource,
+    StandardsStatus,
 )
 from tools.workspace import Workspace
 
@@ -64,6 +71,119 @@ def _snippet(text: str = "Official exact-version semantic evidence.") -> Documen
 
 def _documentation_evidence_id() -> str:
     return documentation_follow_up_evidence((_snippet(),))[0].segment_id
+
+
+class FakeStandardsProvider:
+    def __init__(self, *, status: StandardsStatus = StandardsStatus.SUCCEEDED) -> None:
+        self.status = status
+        self.searches: list[object] = []
+
+    async def search(self, request: object) -> StandardsResult:
+        self.searches.append(request)
+        if self.status is not StandardsStatus.SUCCEEDED:
+            return StandardsResult(self.status, message="standards unavailable")
+        text = "Keep client/server calls explicit and bounded."
+        snippet = StandardSnippet(
+            evidence_id="v8std:std995:0",
+            standard_id="std995",
+            title="Client/server calls",
+            section="Boundaries",
+            applicability="Managed application",
+            text=text,
+            canonical_locator="https://its.1c.ru/db/v8std/content/995/hdoc",
+            source=StandardsSource.ITS,
+            synced_at=NOW,
+            content_sha256=hashlib.sha256(text.encode()).hexdigest(),
+            corpus_revision="f" * 64,
+            chunk_index=0,
+        )
+        return StandardsResult(
+            StandardsStatus.SUCCEEDED,
+            (snippet,),
+            corpus_revision=snippet.corpus_revision,
+            corpus_complete=True,
+        )
+
+    async def read(self, request: object) -> StandardsResult:
+        raise AssertionError(f"unexpected standards read: {request!r}")
+
+
+class StandardsVisiblePassModel:
+    def __init__(self) -> None:
+        self.calls = 0
+
+    async def invoke(
+        self,
+        request: ModelRequest,
+        controls: ModelControls = DEFAULT_MODEL_CONTROLS,
+    ) -> ModelTurnResult:
+        del controls
+        self.calls += 1
+        visible = "\n".join(item.content for item in request.segments)
+        assert "official-1c-standard" in visible
+        assert "Keep client/server calls explicit and bounded." in visible
+        state = next(item for item in request.segments if item.segment_id == "final-review-state")
+        fingerprint = json.loads(state.content)["candidate_fingerprint"]
+        return normalize_response(
+            request,
+            RawModelResponse(
+                ModelFinishReason.STOP,
+                structured_output_json=json.dumps(
+                    {
+                        "decision": "pass",
+                        "candidate_fingerprint": fingerprint,
+                        "reason": "Current candidate satisfies visible evidence.",
+                        "findings": [],
+                    }
+                ),
+            ),
+            duration_seconds=0.0,
+        )
+
+
+class StandardsCitingFindingModel:
+    async def invoke(
+        self,
+        request: ModelRequest,
+        controls: ModelControls = DEFAULT_MODEL_CONTROLS,
+    ) -> ModelTurnResult:
+        del controls
+        state = next(item for item in request.segments if item.segment_id == "final-review-state")
+        fingerprint = json.loads(state.content)["candidate_fingerprint"]
+        visible = "\n".join(item.content for item in request.segments)
+        assert "v8std:std995:0" in visible
+        return normalize_response(
+            request,
+            RawModelResponse(
+                ModelFinishReason.STOP,
+                structured_output_json=json.dumps(
+                    {
+                        "decision": "findings",
+                        "candidate_fingerprint": fingerprint,
+                        "reason": "Official standard materially exposes one issue.",
+                        "findings": [
+                            {
+                                "finding_id": "std-finding",
+                                "severity": "p2",
+                                "resources": [PATH.value],
+                                "invariant": (
+                                    "Server-call boundary must preserve the cited official standard."
+                                ),
+                                "failure_scenario": (
+                                    "The changed path can violate the bounded client/server call "
+                                    "contract described by the cited standard."
+                                ),
+                                "evidence_ids": ["v8std:std995:0"],
+                                "suggested_verification": (
+                                    "Exercise the affected client/server path under the current candidate."
+                                ),
+                            }
+                        ],
+                    }
+                ),
+            ),
+            duration_seconds=0.0,
+        )
 
 
 class FakeDocumentationPort:
@@ -293,3 +413,123 @@ async def test_runtime_final_review_late_binds_docs_and_preserves_operation_cont
     assert documentation.controls
     assert documentation.controls[0].timeout_seconds == 17.0
     assert documentation.controls[0].cancellation is cancellation
+
+
+@pytest.mark.asyncio
+async def test_final_review_prefetches_candidate_bound_official_standards() -> None:
+    workspace = FakeWorkspace()
+    tools = FakeTools(workspace)
+    standards = FakeStandardsProvider()
+    model = StandardsVisiblePassModel()
+    reviewer = DocumentationFinalReviewer(
+        model,
+        cast(OneCTools, tools),
+        documentation_supplier=lambda: None,
+        standards_provider=standards,
+    )
+
+    invocation = await reviewer.review(
+        _candidate(),
+        round_number=1,
+        controls=DEFAULT_MODEL_CONTROLS,
+    )
+
+    assert invocation.result.decision is FinalReviewDecision.PASS
+    assert model.calls == 1
+    assert len(standards.searches) == 1
+
+
+@pytest.mark.asyncio
+async def test_unavailable_final_review_standards_do_not_invent_evidence() -> None:
+    workspace = FakeWorkspace()
+    tools = FakeTools(workspace)
+    standards = FakeStandardsProvider(status=StandardsStatus.CACHE_MISSING)
+    model = CachedDocumentationPassModel()
+    documentation = FakeDocumentationPort(cached=(_snippet(),))
+    reviewer = DocumentationFinalReviewer(
+        model,
+        cast(OneCTools, tools),
+        documentation_supplier=lambda: documentation,
+        standards_provider=standards,
+    )
+
+    invocation = await reviewer.review(
+        _candidate(),
+        round_number=1,
+        controls=DEFAULT_MODEL_CONTROLS,
+    )
+
+    assert invocation.result.decision is FinalReviewDecision.PASS
+    assert len(standards.searches) == 1
+
+
+@pytest.mark.asyncio
+async def test_final_review_citations_keep_selected_v8std_identity_in_telemetry() -> None:
+    workspace = FakeWorkspace()
+    tools = FakeTools(workspace)
+    telemetry = KnowledgeTelemetry()
+    reviewer = DocumentationFinalReviewer(
+        StandardsCitingFindingModel(),
+        cast(OneCTools, tools),
+        documentation_supplier=lambda: None,
+        standards_provider=FakeStandardsProvider(),
+        knowledge_telemetry=telemetry,
+    )
+
+    invocation = await reviewer.review(
+        _candidate(),
+        round_number=1,
+        controls=DEFAULT_MODEL_CONTROLS,
+    )
+    payload = telemetry.report_payload()
+
+    assert invocation.result.decision is FinalReviewDecision.FINDINGS
+    selected_ids = payload["selected_evidence_ids"]
+    cited_ids = payload["cited_evidence_ids"]
+    assert isinstance(selected_ids, list)
+    assert isinstance(cited_ids, list)
+    assert "v8std:std995:0" in selected_ids
+    assert cited_ids == ["v8std:std995:0"]
+
+
+@pytest.mark.asyncio
+async def test_final_review_telemetry_does_not_claim_standards_rejected_by_candidate_budget() -> (
+    None
+):
+    base = _candidate()
+    oversized = tuple(
+        FinalReviewEvidence(
+            f"extra-{index}",
+            FinalReviewEvidenceKind.ATTEMPT,
+            "x" * 2_000,
+            f"fixture:{index}",
+        )
+        for index in range(17)
+    )
+    candidate = FinalReviewCandidate(
+        task_id=base.task_id,
+        goal=base.goal,
+        changed_resources=base.changed_resources,
+        mutation_target=base.mutation_target,
+        evidence=(*base.evidence, *oversized),
+    )
+    telemetry = KnowledgeTelemetry()
+    reviewer = DocumentationFinalReviewer(
+        StandardsVisiblePassModel(),
+        cast(OneCTools, FakeTools(FakeWorkspace())),
+        documentation_supplier=lambda: None,
+        standards_provider=FakeStandardsProvider(),
+        knowledge_telemetry=telemetry,
+    )
+
+    invocation = await reviewer.review(
+        candidate,
+        round_number=1,
+        controls=DEFAULT_MODEL_CONTROLS,
+    )
+    payload = telemetry.report_payload()
+
+    assert invocation.result.decision is FinalReviewDecision.BLOCKED
+    selected_ids = payload["selected_evidence_ids"]
+    assert isinstance(selected_ids, list)
+    assert "v8std:std995:0" not in selected_ids

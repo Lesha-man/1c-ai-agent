@@ -24,6 +24,12 @@ from tools.onec import (
     SourcePath,
     TextSnapshot,
 )
+from tools.onec_standards import (
+    OfficialStandardsProvider,
+    StandardsReadRequest,
+    StandardsResult,
+    StandardsSearchRequest,
+)
 from tools.runtime_diagnostics import (
     EventLogRequest,
     EventLogResult,
@@ -47,6 +53,10 @@ class PlannerEfficiencyTelemetry:
     model_turns: int = 0
     follow_up_calls: int = 0
     documentation_follow_up_calls: int = 0
+    standards_calls: int = 0
+    standards_search_calls: int = 0
+    standards_read_calls: int = 0
+    standards_prefetch_calls: int = 0
     source_follow_up_by_capability: dict[CapabilityName, int] = field(default_factory=dict)
 
     def record_source_call(self, capability: CapabilityName) -> None:
@@ -55,6 +65,19 @@ class PlannerEfficiencyTelemetry:
         self.source_follow_up_by_capability[capability] = (
             self.source_follow_up_by_capability.get(capability, 0) + 1
         )
+
+    def record_standards_call(self, operation: str, *, prefetch: bool = False) -> None:
+        if operation not in {"search", "read"}:
+            raise ValueError("unsupported standards telemetry operation")
+        self.standards_calls += 1
+        if operation == "search":
+            self.standards_search_calls += 1
+        else:
+            self.standards_read_calls += 1
+        if prefetch:
+            if operation != "search":
+                raise ValueError("standards prefetch must be a search")
+            self.standards_prefetch_calls += 1
 
     @property
     def source_follow_up_calls(self) -> int:
@@ -65,15 +88,21 @@ class PlannerEfficiencyTelemetry:
         result: PlanningResult,
         *,
         source_calls_before: int,
+        standards_calls_before: int,
     ) -> None:
         source_delta = self.source_follow_up_calls - source_calls_before
-        if source_delta < 0:
-            raise RuntimeError("planner telemetry source counter moved backwards")
+        standards_delta = self.standards_calls - standards_calls_before
+        if source_delta < 0 or standards_delta < 0:
+            raise RuntimeError("planner telemetry counter moved backwards")
         reported_source_calls = min(source_delta, result.follow_up_calls)
-        unreported_source_calls = source_delta - reported_source_calls
+        remaining_reported = result.follow_up_calls - reported_source_calls
+        reported_standards_calls = min(standards_delta, remaining_reported)
+        unreported_calls = (
+            source_delta - reported_source_calls + standards_delta - reported_standards_calls
+        )
         self.model_turns += result.model_turns
-        self.follow_up_calls += result.follow_up_calls + unreported_source_calls
-        self.documentation_follow_up_calls += result.follow_up_calls - reported_source_calls
+        self.follow_up_calls += result.follow_up_calls + unreported_calls
+        self.documentation_follow_up_calls += remaining_reported - reported_standards_calls
 
     def payload(self) -> dict[str, object]:
         source = {
@@ -87,7 +116,36 @@ class PlannerEfficiencyTelemetry:
             "source_follow_up_calls": self.source_follow_up_calls,
             "source_follow_up_by_capability": source,
             "documentation_follow_up_calls": self.documentation_follow_up_calls,
+            "standards_calls": self.standards_calls,
+            "standards_search_calls": self.standards_search_calls,
+            "standards_read_calls": self.standards_read_calls,
+            "standards_prefetch_calls": self.standards_prefetch_calls,
         }
+
+
+class _PlannerStandardsTelemetryProvider:
+    def __init__(
+        self,
+        inner: OfficialStandardsProvider,
+        telemetry: PlannerEfficiencyTelemetry,
+    ) -> None:
+        self._inner = inner
+        self._telemetry = telemetry
+        self._prefetch_pending = False
+
+    def begin_plan(self) -> None:
+        self._prefetch_pending = True
+
+    async def search(self, request: StandardsSearchRequest) -> StandardsResult:
+        prefetch = self._prefetch_pending
+        self._prefetch_pending = False
+        self._telemetry.record_standards_call("search", prefetch=prefetch)
+        return await self._inner.search(request)
+
+    async def read(self, request: StandardsReadRequest) -> StandardsResult:
+        self._prefetch_pending = False
+        self._telemetry.record_standards_call("read")
+        return await self._inner.read(request)
 
 
 class _PlannerReadTelemetryTools:
@@ -152,10 +210,17 @@ class RuntimePlannerEfficiency(Planner):
     def __init__(self, planner: Planner) -> None:
         self._inner = planner
         self.telemetry = PlannerEfficiencyTelemetry()
+        self._standards_provider: _PlannerStandardsTelemetryProvider | None = None
         planner._tools = cast(
             OneCTools,
             _PlannerReadTelemetryTools(planner._tools, self.telemetry),
         )
+        if planner._standards is not None:
+            self._standards_provider = _PlannerStandardsTelemetryProvider(
+                planner._standards,
+                self.telemetry,
+            )
+            planner._standards = self._standards_provider
 
     async def plan(
         self,
@@ -167,6 +232,9 @@ class RuntimePlannerEfficiency(Planner):
         operation_controls: OperationControls = DEFAULT_CONTROLS,
     ) -> PlanningResult:
         source_before = self.telemetry.source_follow_up_calls
+        standards_before = self.telemetry.standards_calls
+        if self._standards_provider is not None:
+            self._standards_provider.begin_plan()
         result = await self._inner.plan(
             state,
             discovery,
@@ -174,7 +242,11 @@ class RuntimePlannerEfficiency(Planner):
             model_controls=model_controls,
             operation_controls=operation_controls,
         )
-        self.telemetry.record_plan_result(result, source_calls_before=source_before)
+        self.telemetry.record_plan_result(
+            result,
+            source_calls_before=source_before,
+            standards_calls_before=standards_before,
+        )
         return result
 
     def __getattr__(self, name: str) -> object:
