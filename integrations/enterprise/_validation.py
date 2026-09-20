@@ -63,9 +63,9 @@ def validate_backend_result(
     if (
         scenario.mutation_mode is AcceptanceMutationMode.MAY_COMMIT
         and result.outcome is EnterpriseOutcome.PASSED
-        and result.mutation_state is not MutationState.MUTATED
+        and result.mutation_state is MutationState.UNKNOWN
     ):
-        return "passed may-commit scenario must report known mutation"
+        return "passed may-commit scenario cannot report unknown mutation state"
     if (
         scenario.mutation_mode is AcceptanceMutationMode.MAY_COMMIT
         and result.outcome

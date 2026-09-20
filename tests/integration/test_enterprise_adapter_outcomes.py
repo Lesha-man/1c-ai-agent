@@ -110,6 +110,34 @@ async def test_may_commit_success_requires_known_mutation(tmp_path: Path) -> Non
 
 
 @pytest.mark.asyncio
+async def test_conservative_may_commit_success_can_prove_no_mutation(tmp_path: Path) -> None:
+    item = AcceptanceScenario(
+        scenario_id=ScenarioId("fixture.conservative-command"),
+        name="Conservative repository-authored scenario",
+        steps=(AcceptanceStep("ready", AcceptanceStepKind.WEB_CLIENT_READY),),
+        mutation_mode=AcceptanceMutationMode.MAY_COMMIT,
+    )
+    root = tmp_path / "evidence"
+    backend = Backend(
+        EnterpriseBackendResult(
+            EnterpriseOutcome.PASSED,
+            0.1,
+            "passed without mutation",
+            steps=(EnterpriseStepResult("ready", True, "ready"),),
+            evidence=(evidence(root),),
+            mutation_state=MutationState.NOT_MUTATED,
+            execution_started=True,
+        )
+    )
+
+    result = await EnterpriseAcceptanceAdapter((item,), backend, evidence_root=root).run_test(
+        item.scenario_id
+    )
+
+    assert result.status is OperationStatus.SUCCEEDED
+
+
+@pytest.mark.asyncio
 async def test_may_commit_failure_after_command_requires_reconciliation(tmp_path: Path) -> None:
     item = mutating_scenario()
     root = tmp_path / "evidence"
