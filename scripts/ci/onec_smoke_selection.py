@@ -133,7 +133,6 @@ _BROWSER_ACCEPTANCE_PATHS = frozenset(
         "tests/integration/test_enterprise_adapter_outcomes.py",
         "tests/integration/test_enterprise_diagnostics.py",
         "tests/integration/test_enterprise_form_steps.py",
-        "tests/integration/test_enterprise_real_1c.py",
         "tests/integration/test_extension_form_module_onec_integration.py",
         "tests/integration/test_form_onec_integration.py",
         "tests/test_acceptance_contract.py",
