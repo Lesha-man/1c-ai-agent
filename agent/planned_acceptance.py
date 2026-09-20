@@ -131,6 +131,19 @@ class PlannedEnterpriseVerification(VerificationStep):
             raise PlannerValidationError(
                 "model-planned acceptance requires at least one independent semantic assertion"
             )
+        confirmed_commands: set[str] = set()
+        for step in scenario.steps:
+            if step.kind is AcceptanceStepKind.ASSERT_COMMAND_PRESENT:
+                assert step.target is not None
+                confirmed_commands.add(step.target)
+                continue
+            if step.kind is AcceptanceStepKind.OPEN_COMMAND:
+                assert step.target is not None
+                if step.target not in confirmed_commands:
+                    raise PlannerValidationError(
+                        "model-planned open-command requires an earlier "
+                        "assert-command-present for the same semantic target"
+                    )
 
 
 def planned_acceptance_schema() -> JsonSchema:

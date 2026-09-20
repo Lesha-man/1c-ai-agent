@@ -265,6 +265,41 @@ async def test_model_planned_semantic_command_derives_may_commit_without_generic
 
 
 @pytest.mark.asyncio
+async def test_model_planned_open_command_requires_prior_semantic_command_attestation() -> None:
+    state = _state(
+        "Run the Пересчитать command and verify the field Итог equals 42 in disposable TEST."
+    )
+    payload = _plan(state)
+    raw_plan = cast(dict[str, object], payload["plan"])
+    verification = cast(list[dict[str, object]], raw_plan["verification_steps"])[0]
+    verification["acceptance"] = {
+        "name": "Blind command invocation is not allowed",
+        "preconditions": ["The fixture document is open in disposable TEST."],
+        "steps": [
+            {"step_id": "ready", "kind": "web-client-ready"},
+            {"step_id": "run", "kind": "open-command", "target": "Пересчитать"},
+            {
+                "step_id": "value",
+                "kind": "assert-field-value-equals",
+                "target": "Итог",
+                "expected": "42",
+            },
+        ],
+        "screenshot_on_failure": True,
+    }
+    tools, _ = _tools()
+
+    result = await Planner(
+        ScriptedModel((ScriptedStep(response=_response(payload)),)),
+        tools,
+    ).plan(state, _bundle(state), now="2026-08-14T00:00:00Z")
+
+    assert result.state.status is TaskStatus.BLOCKED
+    assert result.plan is None
+    assert "requires an earlier assert-command-present" in result.reason
+
+
+@pytest.mark.asyncio
 async def test_model_planned_acceptance_rejects_unbounded_action_escape_hatch() -> None:
     state = _state()
     payload = _plan(state)
