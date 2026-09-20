@@ -88,7 +88,12 @@ def write_evidence(
             "summary": summary[:2048],
             "cc_1c_skills_revision": PINNED_REVISION,
             "steps": [
-                {"step_id": step.step_id, "passed": step.passed, "summary": step.summary}
+                {
+                    "step_id": step.step_id,
+                    "passed": step.passed,
+                    "summary": step.summary,
+                    "observed_value": step.observed_value,
+                }
                 for step in steps
             ],
         },

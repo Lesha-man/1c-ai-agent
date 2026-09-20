@@ -16,6 +16,14 @@ WORKFLOW_POLICY_NODE_IDS: tuple[str, ...] = ()
 _ENTERPRISE_CANARY = (
     "tests/integration/test_enterprise_real_1c.py::test_enterprise_acceptance_passes_real_fixture"
 )
+_FORM_CANARY = (
+    "tests/integration/test_form_onec_integration.py::"
+    "test_real_onec_managed_form_semantic_edit_and_enterprise_attestation"
+)
+_EXTENSION_FORM_CANARY = (
+    "tests/integration/test_extension_form_module_onec_integration.py::"
+    "test_realistic_form_module_extension_task_executes_without_mutating_base_source"
+)
 _EXTENSION_STATE_CANARY = (
     "tests/integration/test_infobase_extension_state_onec_integration.py::"
     "test_selected_infobase_extension_state_is_read_through_official_com_api"
@@ -105,10 +113,40 @@ _SHARED_BASELINE_PATHS = frozenset(
     }
 )
 _ENTERPRISE_CANARY_PATHS = frozenset({"tests/integration/test_enterprise_real_1c.py"})
+_BROWSER_ACCEPTANCE_PATHS = frozenset(
+    {
+        "agent/_planner_context.py",
+        "agent/_planner_decode.py",
+        "agent/_planner_decode_items.py",
+        "agent/_planner_parse.py",
+        "agent/plan_codec.py",
+        "agent/planned_acceptance.py",
+        "docs/ENTERPRISE_ACCEPTANCE.md",
+        "integrations/enterprise/__init__.py",
+        "integrations/enterprise/_cc1c_evidence.py",
+        "integrations/enterprise/_cc1c_execution.py",
+        "integrations/enterprise/_cc1c_protocol.py",
+        "integrations/enterprise/_cc1c_terminal.py",
+        "integrations/enterprise/_validation.py",
+        "integrations/enterprise/cc1c_web.py",
+        "integrations/enterprise/scenario.py",
+        "tests/integration/test_enterprise_adapter_outcomes.py",
+        "tests/integration/test_enterprise_diagnostics.py",
+        "tests/integration/test_enterprise_form_steps.py",
+        "tests/integration/test_enterprise_real_1c.py",
+        "tests/integration/test_extension_form_module_onec_integration.py",
+        "tests/integration/test_form_onec_integration.py",
+        "tests/test_acceptance_contract.py",
+        "tests/test_acceptance_retry_review_regressions_a.py",
+        "tests/test_form_plan_intent.py",
+        "tests/test_generalized_acceptance.py",
+        "tests/test_planner.py",
+        "tools/acceptance.py",
+    }
+)
 _PAID_COPY_PATHS = frozenset({"tests/integration/test_paid_copy_optimizations.py"})
 
 _FULL_PROFILE_PREFIXES = (
-    "integrations/enterprise/",
     "integrations/onec_cli/",
     "integrations/onec_mcp/",
     "fixtures/onec/",
@@ -179,6 +217,9 @@ def select_onec_smoke_profile(
     if files & _ENTERPRISE_CANARY_PATHS:
         nodes.add(_ENTERPRISE_CANARY)
         recognized.update(_ENTERPRISE_CANARY_PATHS)
+    if files & _BROWSER_ACCEPTANCE_PATHS:
+        nodes.update((_ENTERPRISE_CANARY, _FORM_CANARY, _EXTENSION_FORM_CANARY))
+        recognized.update(_BROWSER_ACCEPTANCE_PATHS)
     if files & _PAID_COPY_PATHS:
         nodes.add(_PAID_COPY_CANARY)
         recognized.update(_PAID_COPY_PATHS)
