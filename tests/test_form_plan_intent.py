@@ -216,6 +216,93 @@ def test_form_browser_acceptance_requires_explicit_semantic_form_open() -> None:
         _validate_form_acceptance_binding(intent, scenario)
 
 
+def test_form_browser_field_input_binds_exact_validated_control() -> None:
+    intent = parse_form_resource(_resource(_valid_reference()))
+    valid = AcceptanceScenario(
+        TestScenarioId("enterprise"),
+        "Set exact changed control",
+        (
+            AcceptanceStep("ready", AcceptanceStepKind.WEB_CLIENT_READY),
+            AcceptanceStep(
+                "open",
+                AcceptanceStepKind.OPEN_OBJECT_CREATE_FORM,
+                "Catalog.GoldenItem",
+            ),
+            AcceptanceStep(
+                "set",
+                AcceptanceStepKind.SET_FIELD_VALUE,
+                "GoldenCode",
+                "93",
+            ),
+            AcceptanceStep(
+                "field",
+                AcceptanceStepKind.ASSERT_FIELD_USABLE,
+                "GoldenCode",
+            ),
+        ),
+        preconditions=("Disposable TEST contains the validated managed form.",),
+    )
+
+    _validate_form_acceptance_binding(intent, valid)
+
+    wrong = AcceptanceScenario(
+        TestScenarioId("enterprise-wrong"),
+        "Reject wrong input target",
+        (
+            AcceptanceStep("ready", AcceptanceStepKind.WEB_CLIENT_READY),
+            AcceptanceStep(
+                "open",
+                AcceptanceStepKind.OPEN_OBJECT_CREATE_FORM,
+                "Catalog.GoldenItem",
+            ),
+            AcceptanceStep(
+                "set",
+                AcceptanceStepKind.SET_FIELD_VALUE,
+                "OtherField",
+                "93",
+            ),
+            AcceptanceStep(
+                "field",
+                AcceptanceStepKind.ASSERT_FIELD_USABLE,
+                "GoldenCode",
+            ),
+        ),
+        preconditions=("Disposable TEST contains the validated managed form.",),
+    )
+    with pytest.raises(PlannerValidationError, match="field input target must match"):
+        _validate_form_acceptance_binding(intent, wrong)
+
+
+def test_model_field_input_requires_managed_form_intent() -> None:
+    scenario = AcceptanceScenario(
+        TestScenarioId("enterprise-input"),
+        "Reject unresolved field input",
+        (
+            AcceptanceStep("ready", AcceptanceStepKind.WEB_CLIENT_READY),
+            AcceptanceStep(
+                "open",
+                AcceptanceStepKind.OPEN_OBJECT_CREATE_FORM,
+                "Catalog.GoldenItem",
+            ),
+            AcceptanceStep(
+                "set",
+                AcceptanceStepKind.SET_FIELD_VALUE,
+                "GoldenCode",
+                "93",
+            ),
+            AcceptanceStep(
+                "field",
+                AcceptanceStepKind.ASSERT_FIELD_USABLE,
+                "GoldenCode",
+            ),
+        ),
+        preconditions=("Disposable TEST is available.",),
+    )
+
+    with pytest.raises(PlannerValidationError, match="requires validated managed-form intent"):
+        _validate_form_acceptance_binding(None, scenario)
+
+
 def test_planner_policy_exposes_semantic_form_encoding_and_safety_rules() -> None:
     reference_syntax = "<type>.<object>.Form.<form>.InputField.<control>.Attribute.<attribute>"
 

@@ -270,6 +270,10 @@ def _validate_form_acceptance_binding(
     scenario: AcceptanceScenario,
 ) -> None:
     if form_intent is None:
+        if any(step.kind is AcceptanceStepKind.SET_FIELD_VALUE for step in scenario.steps):
+            raise PlannerValidationError(
+                "model-planned field input currently requires validated managed-form intent"
+            )
         return
     expected_object = form_intent.request.target.reference
     open_steps = tuple(
