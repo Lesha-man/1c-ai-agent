@@ -7,6 +7,7 @@ from .scenario import AcceptanceScenario, AcceptanceStepKind
 
 _RESULT_MARKER = "ONEC_AI_STEP="
 _MAX_EMITTED_OBSERVED_VALUE_CHARS = 1024
+_SEMANTIC_STEP_TIMEOUT_MS = 60_000
 
 
 def _compile_scenario(scenario: AcceptanceScenario) -> str:
@@ -17,6 +18,11 @@ def _compile_scenario(scenario: AcceptanceScenario) -> str:
         "const assertion=(step_id,summary,observed_value=null)=>{"
         + "emit(step_id,false,summary,observed_value);"
         + "throw new Error('ONEC_AI_ASSERTION:'+step_id);};",
+        "const stepTimeout=async(step_id,run)=>{let timer=null;try{return await Promise.race(["
+        + "Promise.resolve().then(run),new Promise((_,reject)=>{timer=setTimeout(()=>"
+        + "reject(new Error('ONEC_AI_STEP_TIMEOUT:'+step_id)),"
+        + str(_SEMANTIC_STEP_TIMEOUT_MS)
+        + ");})]);}finally{if(timer!==null)clearTimeout(timer);}};",
     ]
     for step in scenario.steps:
         sid = json.dumps(step.step_id, ensure_ascii=False)
@@ -101,8 +107,11 @@ def _compile_scenario(scenario: AcceptanceScenario) -> str:
         else:
             raise ValueError(f"unsupported Enterprise acceptance step: {step.kind.value}")
         chunks.append(
-            "try{" + body + "}catch(e){"
-            f"if(!String(e?.message||e).startsWith('ONEC_AI_ASSERTION:'))"
+            f"try{{await stepTimeout({sid},async()=>{{" + body + "});}catch(e){"
+            "const m=String(e?.message||e);"
+            f"if(m.startsWith('ONEC_AI_STEP_TIMEOUT:'))"
+            f"emit({sid},false,'semantic step timed out');"
+            f"else if(!m.startsWith('ONEC_AI_ASSERTION:'))"
             f"emit({sid},false,'application/runtime error');throw e;}}"
         )
     return "\n".join(chunks) + "\n"

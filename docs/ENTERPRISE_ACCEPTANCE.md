@@ -17,10 +17,12 @@ from the verification ID, plan revision, and complete semantic scenario content,
 semantic target/expectation change cannot reuse a stale browser PASS. Candidate mutations are
 separately guarded by the current-attempt/final-state evidence bindings.
 
-The browser contract proves semantic UI observations only. When acceptance explicitly requires
-persisted business state after save/reopen/restart, the current runtime has no independent executable
-business-state assertion and therefore fails closed instead of treating a UI-only observation as
-authoritative persistence proof.
+The browser contract proves semantic UI observations only. Each compiled semantic action/assertion
+is additionally bounded by a repository-owned 60-second step timeout inside the overall scenario
+deadline; a timed-out mutating command remains mutation-ambiguous and follows fresh-TEST
+reconciliation. When acceptance explicitly requires persisted business state after
+save/reopen/restart, the current runtime has no independent executable business-state assertion and
+therefore fails closed instead of treating a UI-only observation as authoritative persistence proof.
 
 ## Disposable real-1C loop
 

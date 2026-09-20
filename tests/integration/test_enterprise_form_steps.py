@@ -94,6 +94,23 @@ def test_compiler_uses_semantic_command_helper_for_may_commit_action() -> None:
     assert "arbitrary-selector" not in code
 
 
+def test_compiler_bounds_each_semantic_step_with_repository_timeout() -> None:
+    scenario = _scenario(
+        AcceptanceStep("ready", AcceptanceStepKind.WEB_CLIENT_READY),
+        AcceptanceStep("field", AcceptanceStepKind.ASSERT_FIELD_USABLE, "Комментарий"),
+    )
+
+    code = _compile_scenario(scenario)
+
+    assert "const stepTimeout=async(step_id,run)" in code
+    assert "60000" in code
+    assert 'await stepTimeout("ready",async()=>{' in code
+    assert 'await stepTimeout("field",async()=>{' in code
+    assert "ONEC_AI_STEP_TIMEOUT:" in code
+    assert "semantic step timed out" in code
+    assert "clearTimeout(timer)" in code
+
+
 def test_field_assertion_reports_bounded_state_when_field_is_absent() -> None:
     code = _compile_scenario(
         _scenario(AcceptanceStep("field", AcceptanceStepKind.ASSERT_FIELD_USABLE, "Комментарий"))
