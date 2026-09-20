@@ -185,8 +185,11 @@ def _scenario() -> AcceptanceScenario:
         preconditions=("semantic form edit loaded into the disposable TEST infobase",),
         steps=(
             AcceptanceStep("ready", AcceptanceStepKind.WEB_CLIENT_READY),
-            AcceptanceStep("catalog", AcceptanceStepKind.NAVIGATE_LINK, "Catalog.GoldenItem"),
-            AcceptanceStep("create", AcceptanceStepKind.CLICK_ELEMENT, "Создать"),
+            AcceptanceStep(
+                "open",
+                AcceptanceStepKind.OPEN_OBJECT_CREATE_FORM,
+                "Catalog.GoldenItem",
+            ),
             AcceptanceStep("field", AcceptanceStepKind.ASSERT_FIELD_USABLE, REQUEST.control_name),
         ),
         timeout_seconds=120.0,
@@ -200,8 +203,11 @@ def _value_observation_scenario() -> AcceptanceScenario:
         preconditions=("semantic form edit loaded into the disposable TEST infobase",),
         steps=(
             AcceptanceStep("ready", AcceptanceStepKind.WEB_CLIENT_READY),
-            AcceptanceStep("catalog", AcceptanceStepKind.NAVIGATE_LINK, "Catalog.GoldenItem"),
-            AcceptanceStep("create", AcceptanceStepKind.CLICK_ELEMENT, "Создать"),
+            AcceptanceStep(
+                "open",
+                AcceptanceStepKind.OPEN_OBJECT_CREATE_FORM,
+                "Catalog.GoldenItem",
+            ),
             AcceptanceStep("field", AcceptanceStepKind.ASSERT_FIELD_USABLE, REQUEST.control_name),
             AcceptanceStep(
                 "value",
@@ -394,8 +400,7 @@ async def test_real_onec_managed_form_semantic_edit_and_enterprise_attestation(
         assert value_result.value is not None and not value_result.value.passed
         assert tuple(item.step_id for item in value_result.value.steps) == (
             "ready",
-            "catalog",
-            "create",
+            "open",
             "field",
             "value",
         )
