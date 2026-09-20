@@ -105,18 +105,16 @@ async def test_model_planned_acceptance_can_open_grounded_object_create_form_wit
         "screenshot_on_failure": True,
     }
     bundle = _bundle(state)
+    raw_plan["provenance_ids"] = ["evidence-1", "object-evidence"]
     resolved = ConfigurationTarget("Catalog", "GoldenItem")
-    bundle = replace(
-        bundle,
-        snippets=(
-            replace(
-                bundle.snippets[0],
-                text="Repository discovery resolved Catalog.GoldenItem.",
-                source_path=None,
-                target=resolved,
-            ),
-        ),
+    object_evidence = replace(
+        bundle.snippets[0],
+        snippet_id="object-evidence",
+        text="Repository discovery resolved Catalog.GoldenItem.",
+        source_path=None,
+        target=resolved,
     )
+    bundle = replace(bundle, snippets=(*bundle.snippets, object_evidence))
     tools, raw = _tools()
 
     result = await Planner(
