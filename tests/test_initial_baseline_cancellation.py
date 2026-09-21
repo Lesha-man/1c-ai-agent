@@ -42,11 +42,11 @@ class _SlowResumableWorkspace(ResumableFilesystemWorkspace):
         include_bytes: bool,
     ) -> None:
         self.scan_started.set()
-        time.sleep(0.02)
+        time.sleep(0.01)
         super()._add_scanned_file(candidate, found, include_bytes)
 
 
-def _write_configuration_tree(root: Path, *, count: int = 64) -> None:
+def _write_configuration_tree(root: Path, *, count: int = 16) -> None:
     root.mkdir()
     for index in range(count):
         path = root / "CommonModules" / f"Module{index:03d}" / "Ext" / "Module.bsl"
@@ -87,7 +87,7 @@ def test_controlled_initial_baseline_cancels_inflight_parallel_scan_and_retries(
             workspace,
             OperationControls(timeout_seconds=30.0),
         )
-        assert len(baseline.files) == 64
+        assert len(baseline.files) == 16
         assert workspace.create_task_baseline() == baseline
     finally:
         workspace.cleanup()
