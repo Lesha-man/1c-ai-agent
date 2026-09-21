@@ -6,9 +6,8 @@ from integrations.onec_mcp.adapter import _confirm_parent_object_load
 from tools.onec import SourcePath
 
 
-@pytest.mark.parametrize(
-    ("paths", "objects", "expected"),
-    (
+def test_parent_confirmation_matches_metadata_type_and_name() -> None:
+    for paths, objects, expected in (
         ((SourcePath("Catalogs/Items.xml"),), ("Catalog.Items",), True),
         ((SourcePath("Documents/Items.xml"),), ("Catalog.Items",), False),
         ((SourcePath("Catalogs/Items.xml"),), ("Document.Items",), False),
@@ -23,11 +22,5 @@ from tools.onec import SourcePath
             ("Catalog.Items", "Document.Items"),
             True,
         ),
-    ),
-)
-def test_parent_confirmation_matches_metadata_type_and_name(
-    paths: tuple[SourcePath, ...],
-    objects: tuple[str, ...],
-    expected: bool,
-) -> None:
-    assert _confirm_parent_object_load(paths, objects) is expected
+    ):
+        assert _confirm_parent_object_load(paths, objects) is expected, (paths, objects)
