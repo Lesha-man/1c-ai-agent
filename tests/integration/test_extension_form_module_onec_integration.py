@@ -35,6 +35,12 @@ from tests.integration.test_form_onec_integration import (
     _add_baseline_form,
     _form_only_scenario,
 )
+from tests.realistic.extension_form_task import (
+    GROUP_REQUEST as STRUCTURAL_GROUP_REQUEST,
+    ROOT_REQUEST as STRUCTURAL_ROOT_REQUEST,
+    extension_form_task,
+    validate_extension_form_task,
+)
 from tests.realistic.extension_module_task import (
     FORM_EXTENSION_BEFORE,
     FORM_EXTENSION_SOURCE,
@@ -66,13 +72,7 @@ BASE_FIXTURE = ROOT / "fixtures" / "onec" / "TestConfiguration"
 EXTENSION_FIXTURE = ROOT / "fixtures" / "onec" / "TestExtension"
 EXTENSION_NAME = "OneCAITestExtension"
 _FORM_EVENT_HANDLER = "OneCAI_ПриОткрытии"
-_GROUP_REQUEST = AddBoundInputFieldRequest(
-    REQUEST.target,
-    REQUEST.form_name,
-    "OneCAIGroupedDescription",
-    "Description",
-    group_name="OneCAIGroup",
-)
+_GROUP_REQUEST = STRUCTURAL_GROUP_REQUEST
 _NOW = "2026-09-08T00:00:00Z"
 
 
@@ -333,6 +333,9 @@ def _structural_form_scenario() -> AcceptanceScenario:
 async def test_extension_form_structural_edits_fail_then_repair_in_real_onec(
     tmp_path: Path,
 ) -> None:
+    task = extension_form_task()
+    validate_extension_form_task(task)
+    assert STRUCTURAL_ROOT_REQUEST == REQUEST
     executable = _require_windows_onec()
     base_source = tmp_path / "structural-base-source"
     extension_source = tmp_path / "structural-extension-source"
