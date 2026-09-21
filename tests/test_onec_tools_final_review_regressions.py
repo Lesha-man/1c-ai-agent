@@ -42,28 +42,25 @@ def test_successful_configuration_check_requires_authoritative_evidence() -> Non
     assert result.succeeded
 
 
-@pytest.mark.parametrize(
-    "kind",
-    [
+def test_cancelled_and_verification_failures_cannot_be_safe_retries() -> None:
+    for kind in (
         FailureKind.CANCELLED,
         FailureKind.CONFIGURATION_CHECK,
         FailureKind.ACCEPTANCE_TEST,
-    ],
-)
-def test_cancelled_and_verification_failures_cannot_be_safe_retries(kind: FailureKind) -> None:
-    with pytest.raises(ValueError, match="Retryability.NEVER"):
-        OperationFailure(
+    ):
+        with pytest.raises(ValueError, match="Retryability.NEVER"):
+            OperationFailure(
+                kind=kind,
+                message="operation did not complete successfully",
+                retryability=Retryability.SAFE,
+            )
+
+        failure = OperationFailure(
             kind=kind,
             message="operation did not complete successfully",
-            retryability=Retryability.SAFE,
+            retryability=Retryability.NEVER,
         )
-
-    failure = OperationFailure(
-        kind=kind,
-        message="operation did not complete successfully",
-        retryability=Retryability.NEVER,
-    )
-    assert failure.retryability is Retryability.NEVER
+        assert failure.retryability is Retryability.NEVER
 
 
 def test_read_only_capability_set_is_derived_from_intrinsic_effects() -> None:
