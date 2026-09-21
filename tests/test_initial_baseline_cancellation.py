@@ -3,7 +3,6 @@ from __future__ import annotations
 import os
 import sys
 import threading
-import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import cast
@@ -34,6 +33,7 @@ class _EventCancellation:
 class _SlowResumableWorkspace(ResumableFilesystemWorkspace):
     def __init__(self, workspace_root: Path, *, state_root: Path) -> None:
         self.scan_started = threading.Event()
+        self.scan_release = threading.Event()
         super().__init__(workspace_root, state_root=state_root)
 
     def _add_scanned_file(
@@ -43,11 +43,12 @@ class _SlowResumableWorkspace(ResumableFilesystemWorkspace):
         include_bytes: bool,
     ) -> None:
         self.scan_started.set()
-        time.sleep(0.02)
+        if not self.scan_release.wait(timeout=30.0):
+            raise AssertionError("test scan release was not signalled")
         super()._add_scanned_file(candidate, found, include_bytes)
 
 
-def _write_configuration_tree(root: Path, *, count: int = 64) -> None:
+def _write_configuration_tree(root: Path, *, count: int = 16) -> None:
     root.mkdir()
     for index in range(count):
         path = root / "CommonModules" / f"Module{index:03d}" / "Ext" / "Module.bsl"
@@ -74,6 +75,7 @@ def test_controlled_initial_baseline_cancels_inflight_parallel_scan_and_retries(
             future = caller.submit(capture_initial_baseline, workspace, controls)
             assert workspace.scan_started.wait(timeout=2.0)
             cancelled.set()
+            workspace.scan_release.set()
             with pytest.raises(InitialBaselineCancelled, match="cancelled"):
                 future.result(timeout=5.0)
 
@@ -88,7 +90,7 @@ def test_controlled_initial_baseline_cancels_inflight_parallel_scan_and_retries(
             workspace,
             OperationControls(timeout_seconds=30.0),
         )
-        assert len(baseline.files) == 64
+        assert len(baseline.files) == 16
         assert workspace.create_task_baseline() == baseline
     finally:
         workspace.cleanup()
@@ -154,7 +156,6 @@ def test_controlled_initial_baseline_uses_lazy_cow_for_scoped_workspace(
         assert workspace.create_task_baseline() == baseline
     finally:
         workspace.cleanup()
-
 
 def test_new_local_session_bounds_initial_baseline_before_model_setup(
     tmp_path: Path,

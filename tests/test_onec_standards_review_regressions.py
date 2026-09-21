@@ -106,14 +106,9 @@ async def test_manifest_validation_runs_off_event_loop_for_search_and_read(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "error",
-    (OSError("private disk path"), sqlite3.OperationalError("private sqlite path")),
-)
 async def test_sync_normalizes_local_cache_write_failures(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
-    error: OSError | sqlite3.Error,
 ) -> None:
     root = "https://its.1c.ru/db/v8std"
     first = "https://its.1c.ru/db/v8std/content/455"
@@ -128,44 +123,51 @@ async def test_sync_normalizes_local_cache_write_failures(
         ),
     )
 
-    def fail_replace_snapshot(*_args: object, **_kwargs: object) -> None:
-        raise error
+    for error in (OSError("private disk path"), sqlite3.OperationalError("private sqlite path")):
 
-    monkeypatch.setattr(cache, "replace_snapshot", fail_replace_snapshot)
+        def fail_replace_snapshot(
+            *_args: object,
+            _error: Exception = error,
+            **_kwargs: object,
+        ) -> None:
+            raise _error
 
-    outcome = await provider.sync()
+        monkeypatch.setattr(cache, "replace_snapshot", fail_replace_snapshot)
+        outcome = await provider.sync()
 
-    assert outcome.status is StandardsStatus.PARTIAL_SYNC
-    assert outcome.cache_replaced is False
-    assert outcome.report is None
-    assert outcome.documents_discovered == 1
-    assert outcome.message == (
-        "standards cache write failed at the local storage boundary; no snapshot was committed"
-    )
-    assert "private" not in outcome.message
+        assert outcome.status is StandardsStatus.PARTIAL_SYNC
+        assert outcome.cache_replaced is False
+        assert outcome.report is None
+        assert outcome.documents_discovered == 1
+        assert outcome.message == (
+            "standards cache write failed at the local storage boundary; no snapshot was committed"
+        )
+        assert "private" not in outcome.message
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("statement", "value"),
-    (
-        ("UPDATE documents SET standard_id = ?", "std999"),
-        ("UPDATE documents SET title = ?", "Подмененный заголовок"),
-        ("UPDATE documents SET applicability = ?", "Подмененная область"),
-    ),
-)
-async def test_cache_rejects_forged_document_metadata(
-    tmp_path: Path,
-    statement: str,
-    value: str,
-) -> None:
+async def test_cache_rejects_forged_document_metadata(tmp_path: Path) -> None:
     cache = SQLiteStandardsCache(tmp_path / "v8std.sqlite")
     cache.replace_snapshot((_document(),), complete=True)
-    with closing(sqlite3.connect(cache.path)) as connection:
-        connection.execute(statement, (value,))
-        connection.commit()
+    cases = (
+        ("standard_id", "std999", "std455"),
+        ("title", "Подмененный заголовок", "Серверные вызовы"),
+        ("applicability", "Подмененная область", ""),
+    )
 
-    result = await cache.search(StandardsSearchRequest("сервере"))
+    for column, forged, original in cases:
+        with closing(sqlite3.connect(cache.path)) as connection:
+            connection.execute(f"UPDATE documents SET {column} = ?", (forged,))
+            connection.commit()
 
-    assert result.status is StandardsStatus.MALFORMED
-    assert not result.snippets
+        result = await cache.search(StandardsSearchRequest("сервере"))
+        assert result.status is StandardsStatus.MALFORMED
+        assert not result.snippets
+
+        with closing(sqlite3.connect(cache.path)) as connection:
+            connection.execute(f"UPDATE documents SET {column} = ?", (original,))
+            connection.commit()
+
+    restored = await cache.search(StandardsSearchRequest("сервере"))
+    assert restored.status is StandardsStatus.SUCCEEDED
+    assert restored.snippets

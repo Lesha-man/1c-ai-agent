@@ -9,7 +9,7 @@ import pytest
 
 from integrations.workspace import FilesystemWorkspace
 from tests.workspace_test_support import write_nested_or_skip_if_capability_unavailable
-from tools.workspace import ChangeKind, WorkspaceError, WorkspaceErrorKind, WorkspacePath
+from tools.workspace import ChangeKind, Workspace, WorkspaceError, WorkspaceErrorKind, WorkspacePath
 
 
 def _write(path: Path, content: bytes) -> None:
@@ -32,6 +32,11 @@ def test_snapshots_are_content_addressed_and_attempts_are_separate(tmp_path: Pat
     _write(root / "src" / "Модуль.bsl", "Возврат 1;\r\n".encode())
 
     workspace = FilesystemWorkspace(root)
+    contract: Workspace = workspace
+    assert contract.workspace_id
+    assert contract.workspace_id == workspace.workspace_id
+    assert contract.root == root.resolve()
+
     baseline = workspace.create_task_baseline()
     unchanged_attempt = workspace.create_attempt_snapshot()
     assert baseline.snapshot_id == unchanged_attempt.snapshot_id

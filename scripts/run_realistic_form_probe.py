@@ -223,7 +223,7 @@ async def _run(args: argparse.Namespace) -> int:
         stage = "prepare-change-target"
         policy_author = getattr(session.runner, "_authoring", None)
         if not isinstance(policy_author, PolicyAwareInitialAuthor):
-            raise RuntimeError("managed-form probe has no production change-target policy")
+            raise TypeError("managed-form probe has no production change-target policy")
         policy = await policy_author.prepare_target(state, plan)
         if (
             policy.decision.value != "succeeded"

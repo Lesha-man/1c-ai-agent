@@ -60,16 +60,16 @@ async def test_owned_process_timeout_terminates_descendant_after_parent_exit(
     outcome = await runner.run(
         ProcessRequest(
             executable=Path(sys.executable),
-            arguments=("-c", _spawning_parent(ready, marker)),
+            arguments=("-c", _spawning_parent(ready, marker, marker_delay=1.25)),
         ),
-        OperationControls(timeout_seconds=1.0),
+        OperationControls(timeout_seconds=0.5),
     )
 
     assert outcome.started
     assert outcome.timed_out
     assert outcome.termination_confirmed
     assert ready.is_file()
-    await asyncio.sleep(2.0)
+    await asyncio.sleep(1.35)
     assert not marker.exists()
 
 
@@ -85,7 +85,7 @@ async def test_task_cancel_terminates_descendant_after_parent_exit(tmp_path: Pat
         runner.run(
             ProcessRequest(
                 executable=Path(sys.executable),
-                arguments=("-c", _spawning_parent(ready, marker)),
+                arguments=("-c", _spawning_parent(ready, marker, marker_delay=0.75)),
             ),
             OperationControls(timeout_seconds=5.0),
         )
@@ -99,7 +99,7 @@ async def test_task_cancel_terminates_descendant_after_parent_exit(tmp_path: Pat
     assert outcome.started
     assert outcome.cancelled
     assert outcome.termination_confirmed
-    await asyncio.sleep(2.0)
+    await asyncio.sleep(0.85)
     assert not marker.exists()
 
 

@@ -107,21 +107,40 @@ def test_final_report_omits_raw_patch_diagnostics_and_summaries() -> None:
     assert "source/read/dump/load=Adam-Rubinstein/1C_mcp" in human
 
 
-def test_ambiguous_report_requires_disposable_test_recovery() -> None:
+def test_final_report_runtime_and_terminal_manual_actions() -> None:
     state, _ = _state_and_plan()
 
-    report = build_final_report(
+    ambiguous_payload = build_final_report(
         state,
         _diff(),
         _model(),
         runtime_blocked=True,
         ambiguous_mutation=True,
-    )
-    payload = report.to_dict()
+    ).to_dict()
+    assert ambiguous_payload["verified"] is False
+    assert ambiguous_payload["ambiguous_mutation"] is True
+    assert "disposable TEST" in str(ambiguous_payload["manual_action"])
 
-    assert payload["verified"] is False
-    assert payload["ambiguous_mutation"] is True
-    assert "disposable TEST" in str(payload["manual_action"])
+    runtime_reason = "workspace content changed outside the durable task lifecycle"
+    runtime_report = build_final_report(
+        state,
+        _diff(),
+        _model(),
+        runtime_blocked=True,
+        runtime_reason=runtime_reason,
+    )
+    runtime_payload = runtime_report.to_dict()
+    assert runtime_payload["runtime_reason"] == runtime_reason
+    assert "runtime_reason" in str(runtime_payload["manual_action"])
+    assert "Runtime: workspace content changed" in runtime_report.render_text()
+
+    cancelled = state.transition(TaskStatus.CANCELLED, updated_at="2026-08-14T04:01:00Z")
+    cancelled_payload = build_final_report(cancelled, _diff(), _model()).to_dict()
+    assert cancelled_payload["runtime_reason"] is None
+    assert cancelled_payload["manual_action"] == (
+        "Start a new task if the cancelled request should be attempted again."
+    )
+    assert "resume" not in str(cancelled_payload["manual_action"]).casefold()
 
 
 def test_final_report_persists_machine_readable_json_atomically(tmp_path: Path) -> None:
