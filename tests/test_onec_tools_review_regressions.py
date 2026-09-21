@@ -22,8 +22,9 @@ def test_source_path_rejects_windows_alternate_data_stream() -> None:
         SourcePath("dir/module.bsl:payload")
 
 
-def test_source_path_rejects_windows_reserved_or_aliased_components() -> None:
-    for path in (
+@pytest.mark.parametrize(
+    "path",
+    [
         "CON.txt",
         "dir/AUX.bsl",
         "dir./module.bsl",
@@ -36,43 +37,48 @@ def test_source_path_rejects_windows_reserved_or_aliased_components() -> None:
         "LPT².bsl",
         "LPT³.bsl",
         "bad?.bsl",
-    ):
-        with pytest.raises(ValueError):
-            SourcePath(path)
+    ],
+)
+def test_source_path_rejects_windows_reserved_or_aliased_components(path: str) -> None:
+    with pytest.raises(ValueError):
+        SourcePath(path)
 
 
-def test_operation_controls_reject_non_finite_timeout() -> None:
-    for timeout in (math.inf, -math.inf, math.nan):
-        with pytest.raises(ValueError):
-            OperationControls(timeout_seconds=timeout)
+@pytest.mark.parametrize("timeout", [math.inf, -math.inf, math.nan])
+def test_operation_controls_reject_non_finite_timeout(timeout: float) -> None:
+    with pytest.raises(ValueError):
+        OperationControls(timeout_seconds=timeout)
 
 
-def test_operation_result_rejects_non_finite_duration() -> None:
-    for duration in (math.inf, -math.inf, math.nan):
-        with pytest.raises(ValueError):
-            OperationResult[None](
-                operation=CapabilityName.CHECK_CONFIGURATION,
-                status=OperationStatus.SUCCEEDED,
-                duration_seconds=duration,
-                scope=OperationScope.full(),
-            )
+@pytest.mark.parametrize("duration", [math.inf, -math.inf, math.nan])
+def test_operation_result_rejects_non_finite_duration(duration: float) -> None:
+    with pytest.raises(ValueError):
+        OperationResult[None](
+            operation=CapabilityName.CHECK_CONFIGURATION,
+            status=OperationStatus.SUCCEEDED,
+            duration_seconds=duration,
+            scope=OperationScope.full(),
+        )
 
 
-def test_value_returning_success_requires_value() -> None:
-    for operation in (
+@pytest.mark.parametrize(
+    "operation",
+    [
         CapabilityName.SEARCH_CODE,
         CapabilityName.READ_TEXT,
         CapabilityName.DUMP_OBJECTS,
         CapabilityName.RUN_TEST,
-    ):
-        with pytest.raises(ValueError):
-            OperationResult[object](
-                operation=operation,
-                status=OperationStatus.SUCCEEDED,
-                duration_seconds=0.1,
-                scope=OperationScope.full(),
-                value=None,
-            )
+    ],
+)
+def test_value_returning_success_requires_value(operation: CapabilityName) -> None:
+    with pytest.raises(ValueError):
+        OperationResult[object](
+            operation=operation,
+            status=OperationStatus.SUCCEEDED,
+            duration_seconds=0.1,
+            scope=OperationScope.full(),
+            value=None,
+        )
 
 
 def test_failed_test_observation_cannot_be_successful_operation() -> None:
@@ -89,42 +95,47 @@ def test_failed_test_observation_cannot_be_successful_operation() -> None:
         )
 
 
-def test_special_status_and_failure_kind_must_match() -> None:
-    for status, kind in (
+@pytest.mark.parametrize(
+    ("status", "kind"),
+    [
         (OperationStatus.CANCELLED, FailureKind.LOAD),
         (OperationStatus.UNAVAILABLE, FailureKind.INVALID_INPUT),
         (OperationStatus.UNKNOWN, FailureKind.LOAD),
         (OperationStatus.FAILED, FailureKind.CANCELLED),
         (OperationStatus.FAILED, FailureKind.CAPABILITY_UNAVAILABLE),
         (OperationStatus.FAILED, FailureKind.UNKNOWN_STATE),
-    ):
-        mutation_state = (
-            MutationState.UNKNOWN if kind is FailureKind.UNKNOWN_STATE else MutationState.NOT_MUTATED
+    ],
+)
+def test_special_status_and_failure_kind_must_match(
+    status: OperationStatus, kind: FailureKind
+) -> None:
+    mutation_state = (
+        MutationState.UNKNOWN if kind is FailureKind.UNKNOWN_STATE else MutationState.NOT_MUTATED
+    )
+    retryability = (
+        Retryability.NEVER
+        if kind
+        in {
+            FailureKind.INVALID_INPUT,
+            FailureKind.CAPABILITY_UNAVAILABLE,
+            FailureKind.CANCELLED,
+        }
+        else Retryability.AFTER_RECONCILIATION
+    )
+    failure = OperationFailure(
+        kind=kind,
+        message="inconsistent classification",
+        retryability=retryability,
+        mutation_state=mutation_state,
+    )
+    with pytest.raises(ValueError):
+        OperationResult[None](
+            operation=CapabilityName.LOAD_CHANGES,
+            status=status,
+            duration_seconds=0.1,
+            scope=OperationScope.full(),
+            failure=failure,
         )
-        retryability = (
-            Retryability.NEVER
-            if kind
-            in {
-                FailureKind.INVALID_INPUT,
-                FailureKind.CAPABILITY_UNAVAILABLE,
-                FailureKind.CANCELLED,
-            }
-            else Retryability.AFTER_RECONCILIATION
-        )
-        failure = OperationFailure(
-            kind=kind,
-            message="inconsistent classification",
-            retryability=retryability,
-            mutation_state=mutation_state,
-        )
-        with pytest.raises(ValueError):
-            OperationResult[None](
-                operation=CapabilityName.LOAD_CHANGES,
-                status=status,
-                duration_seconds=0.1,
-                scope=OperationScope.full(),
-                failure=failure,
-            )
 
 
 def test_unknown_mutation_state_requires_unknown_state_kind() -> None:
