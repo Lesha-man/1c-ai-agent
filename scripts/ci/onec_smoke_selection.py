@@ -22,7 +22,7 @@ _FORM_CANARY = (
 )
 _EXTENSION_FORM_CANARY = (
     "tests/integration/test_extension_form_module_onec_integration.py::"
-    "test_realistic_form_module_extension_task_executes_without_mutating_base_source"
+    "test_extension_form_structural_edits_fail_then_repair_in_real_onec"
 )
 _EXTENSION_STATE_CANARY = (
     "tests/integration/test_infobase_extension_state_onec_integration.py::"
