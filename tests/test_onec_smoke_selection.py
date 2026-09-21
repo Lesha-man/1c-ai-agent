@@ -246,7 +246,7 @@ def test_malformed_repository_paths_are_rejected() -> None:
         " docs/REALISTIC_BENCHMARK.md",
         "docs/REALISTIC_BENCHMARK.md ",
     ):
-        with pytest.raises(ValueError, match="repository-relative"):
+        with pytest.raises(ValueError, match="normalized repository path"):
             _select(path)
 
 
