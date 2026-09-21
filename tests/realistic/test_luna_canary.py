@@ -408,9 +408,7 @@ def test_luna_canary_trailblazes_terra_pre_model_path() -> None:
     smoke = SMOKE_WORKFLOW.read_text(encoding="utf-8")
     workflow = WORKFLOW.read_text(encoding="utf-8")
     script = SCRIPT.read_text(encoding="utf-8")
-    form_script = (ROOT / "scripts" / "run_realistic_form_canary.py").read_text(
-        encoding="utf-8"
-    )
+    form_script = (ROOT / "scripts" / "run_realistic_form_canary.py").read_text(encoding="utf-8")
     terra_script = TERRA_SCRIPT.read_text(encoding="utf-8")
 
     assert WORKFLOW.exists()
