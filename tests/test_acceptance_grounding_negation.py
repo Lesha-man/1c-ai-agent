@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-import pytest
-
 from agent._planner_parse import _grounded_in
 from agent.verifier import _partial_test_observation_mismatch
 from tests.test_structured_acceptance_retry import _scenario
