@@ -1,3 +1,4 @@
+# retry 2026-09-21T10:10:00.000Z
 $ErrorActionPreference = "Continue"
 $result = [ordered]@{
   utc = [DateTime]::UtcNow.ToString("o")
