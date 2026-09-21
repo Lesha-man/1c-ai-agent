@@ -149,26 +149,22 @@ def test_current_infobase_pr_surface_excludes_unrelated_heavy_browser_tests() ->
     )
 
 
-@pytest.mark.parametrize(
-    "path",
-    [
+def test_policy_or_unit_only_pr_uses_platform_only_smoke() -> None:
+    for path in (
         ".github/workflows/onec-smoke.yml",
         "scripts/ci/onec_smoke_selection.py",
         "tests/test_onec_smoke_selection.py",
         "tests/test_infobase_codex_regressions.py",
         "tests/test_infobase_delivery.py",
-    ],
-)
-def test_policy_or_unit_only_pr_uses_platform_only_smoke(path: str) -> None:
-    selection = _select(path)
+    ):
+        selection = _select(path)
 
-    assert selection.profile == "platform-only"
-    assert selection.node_ids == ()
+        assert selection.profile == "platform-only", path
+        assert selection.node_ids == (), path
 
 
-@pytest.mark.parametrize(
-    "path",
-    [
+def test_shared_unknown_or_high_risk_changes_force_full_profile() -> None:
+    for path in (
         "pyproject.toml",
         "scripts/ci/smoke-onec-platform.ps1",
         "scripts/ci/prepare-enterprise-web-test.ps1",
@@ -178,13 +174,11 @@ def test_policy_or_unit_only_pr_uses_platform_only_smoke(path: str) -> None:
         "fixtures/onec/Configuration.xml",
         "tests/integration/test_executor_onec_integration.py",
         "unknown/path.txt",
-    ],
-)
-def test_shared_unknown_or_high_risk_changes_force_full_profile(path: str) -> None:
-    selection = _select(path)
+    ):
+        selection = _select(path)
 
-    assert selection.profile == "full"
-    assert selection.node_ids == ()
+        assert selection.profile == "full", path
+        assert selection.node_ids == (), path
 
 
 def test_browser_acceptance_surface_targets_only_browser_real_onec_canaries() -> None:
@@ -228,12 +222,12 @@ def test_selection_policy_with_infobase_change_still_targets_known_surface() -> 
     assert selection.workflow_policy_node_ids == WORKFLOW_POLICY_NODE_IDS
 
 
-@pytest.mark.parametrize("event", ["push", "workflow_dispatch", "schedule", ""])
-def test_non_pull_request_events_always_run_full(event: str) -> None:
-    selection = _select("integrations/infobase_intake.py", event=event)
+def test_non_pull_request_events_always_run_full() -> None:
+    for event in ("push", "workflow_dispatch", "schedule", ""):
+        selection = _select("integrations/infobase_intake.py", event=event)
 
-    assert selection.profile == "full"
-    assert selection.node_ids == ()
+        assert selection.profile == "full", event
+        assert selection.node_ids == (), event
 
 
 def test_empty_pull_request_change_set_fails_closed_to_full() -> None:
@@ -243,20 +237,17 @@ def test_empty_pull_request_change_set_fails_closed_to_full() -> None:
     assert selection.node_ids == ()
 
 
-@pytest.mark.parametrize(
-    "path",
-    [
+def test_malformed_repository_paths_are_rejected() -> None:
+    for path in (
         "../escape",
         "/absolute",
         r"tests\integration\test.py",
         "a//b",
         " docs/REALISTIC_BENCHMARK.md",
         "docs/REALISTIC_BENCHMARK.md ",
-    ],
-)
-def test_malformed_repository_paths_are_rejected(path: str) -> None:
-    with pytest.raises(ValueError):
-        _select(path)
+    ):
+        with pytest.raises(ValueError, match="repository-relative"):
+            _select(path)
 
 
 def test_workflow_collects_renames_and_executes_targeted_node_ids() -> None:
