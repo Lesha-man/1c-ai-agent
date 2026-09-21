@@ -14,6 +14,14 @@ from scripts.ci.onec_smoke_selection import (
 _ENTERPRISE = (
     "tests/integration/test_enterprise_real_1c.py::test_enterprise_acceptance_passes_real_fixture"
 )
+_FORM = (
+    "tests/integration/test_form_onec_integration.py::"
+    "test_real_onec_managed_form_semantic_edit_and_enterprise_attestation"
+)
+_EXTENSION_FORM = (
+    "tests/integration/test_extension_form_module_onec_integration.py::"
+    "test_realistic_form_module_extension_task_executes_without_mutating_base_source"
+)
 _EXTENSION_STATE = (
     "tests/integration/test_infobase_extension_state_onec_integration.py::"
     "test_selected_infobase_extension_state_is_read_through_official_com_api"
@@ -168,12 +176,41 @@ def test_policy_or_unit_only_pr_uses_platform_only_smoke(path: str) -> None:
         "integrations/onec_cli/adapter.py",
         "integrations/onec_mcp/adapter.py",
         "fixtures/onec/Configuration.xml",
-        "tests/integration/test_form_onec_integration.py",
+        "tests/integration/test_executor_onec_integration.py",
         "unknown/path.txt",
     ],
 )
 def test_shared_unknown_or_high_risk_changes_force_full_profile(path: str) -> None:
     selection = _select(path)
+
+    assert selection.profile == "full"
+    assert selection.node_ids == ()
+
+
+def test_browser_acceptance_surface_targets_only_browser_real_onec_canaries() -> None:
+    selection = _select(
+        "agent/_planner_parse.py",
+        "agent/planned_acceptance.py",
+        "tools/acceptance.py",
+        "integrations/enterprise/_cc1c_protocol.py",
+        "integrations/enterprise/_cc1c_evidence.py",
+        "tests/integration/test_form_onec_integration.py",
+        "tests/integration/test_extension_form_module_onec_integration.py",
+        "tests/test_planner.py",
+        "docs/ENTERPRISE_ACCEPTANCE.md",
+    )
+
+    assert selection.profile == "targeted"
+    assert selection.node_ids == tuple(sorted((_ENTERPRISE, _FORM, _EXTENSION_FORM)))
+    assert not any("test_infobase_delivery" in node for node in selection.node_ids)
+    assert not any("test_extension_metadata" in node for node in selection.node_ids)
+
+
+def test_unknown_enterprise_surface_still_fails_closed_to_full() -> None:
+    selection = _select(
+        "integrations/enterprise/_cc1c_protocol.py",
+        "integrations/enterprise/runtime.py",
+    )
 
     assert selection.profile == "full"
     assert selection.node_ids == ()

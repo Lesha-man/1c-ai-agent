@@ -31,7 +31,7 @@ from tests.integration.test_enterprise_real_1c import (
 )
 from tests.integration.test_form_onec_integration import (
     _add_baseline_form,
-    _scenario,
+    _form_only_scenario,
 )
 from tests.realistic.extension_module_task import (
     FORM_EXTENSION_BEFORE,
@@ -238,7 +238,7 @@ async def _browser_case(
             controls,
         )
         await _prepare_runtime(runner, run_root, diagnostics)
-        scenario = _scenario()
+        scenario = _form_only_scenario()
         result = await _run_scenario(
             scenario,
             _settings(
@@ -392,9 +392,9 @@ async def test_realistic_form_module_extension_task_executes_without_mutating_ba
         tmp_path,
         "control",
     )
-    assert control_result.status is OperationStatus.FAILED
+    assert control_result.status is OperationStatus.UNKNOWN
     assert control_result.failure is not None
-    assert control_result.failure.kind is FailureKind.ACCEPTANCE_TEST
+    assert control_result.failure.kind is FailureKind.UNKNOWN_STATE
     assert control_payload["outcome"] == "assertion-failed"
     assert control_payload["steps"][-1]["step_id"] == "field"
     assert control_payload["steps"][-1]["passed"] is False
@@ -410,8 +410,10 @@ async def test_realistic_form_module_extension_task_executes_without_mutating_ba
     assert effective_result.status is OperationStatus.SUCCEEDED
     assert effective_result.value is not None and effective_result.value.passed
     assert effective_payload["outcome"] == "passed"
-    assert effective_payload["steps"][-1]["step_id"] == "field"
+    assert effective_payload["steps"][-1]["step_id"] == "value"
     assert effective_payload["steps"][-1]["passed"] is True
+    value_step = next(step for step in effective_payload["steps"] if step["step_id"] == "value")
+    assert value_step["observed_value"] == "93"
 
     assert hashlib.sha256(form_xml.read_bytes()).hexdigest() == immutable_form_sha
     assert _tree_digest(base_source) == base_before

@@ -9,6 +9,7 @@ import pytest
 from agent._planner_state import apply_plan
 from agent.executor import CodeExecutor
 from agent.orchestrator import OrchestrationDecision, RepairOrchestrator
+from agent.planned_acceptance import PlannedEnterpriseVerification
 from agent.planner import Plan, VerificationStep
 from agent.retry import CorrectiveDecision, RetryController
 from agent.state import (
@@ -40,11 +41,13 @@ from tests.test_acceptance_retry import (
     _enterprise_state_and_plan,
     _failed_check,
 )
+from tools.acceptance import AcceptanceScenario, AcceptanceStep, AcceptanceStepKind
 from tools.onec import (
     CapabilityName,
     Diagnostic,
     FailureKind,
     OneCTools,
+    OperationControls,
     OperationFailure,
     OperationResult,
     OperationScope,
@@ -54,6 +57,7 @@ from tools.onec import (
     Retryability,
     TestObservation,
     TestScenarioId,
+    TestStepObservation,
 )
 from tools.workspace import Workspace, WorkspaceError, WorkspaceErrorKind, WorkspacePath
 
@@ -150,6 +154,30 @@ async def test_source_assertion_from_prior_attempt_is_not_authoritative() -> Non
     assert not report.completed
 
 
+class _SharedScenarioTools(SequencedAcceptanceTools):
+    def __init__(
+        self,
+        workspace: FakeWorkspace,
+        checks: list[OperationResult[None]],
+        result: OperationResult[TestObservation],
+    ) -> None:
+        super().__init__(workspace, checks, [])
+        self._shared_result = result
+        self.acceptance_calls = 0
+
+    async def run_acceptance(
+        self,
+        scenario: AcceptanceScenario,
+        controls: OperationControls,
+    ) -> OperationResult[TestObservation]:
+        del controls
+        self.acceptance_calls += 1
+        self.calls.append("run_acceptance")
+        assert self._shared_result.value is not None
+        assert scenario.scenario_id == self._shared_result.value.scenario
+        return self._shared_result
+
+
 @pytest.mark.asyncio
 async def test_shared_designer_step_executes_once_for_multiple_criteria() -> None:
     workspace = FakeWorkspace()
@@ -180,6 +208,97 @@ async def test_shared_designer_step_executes_once_for_multiple_criteria() -> Non
 
     assert report.completed
     assert tools.calls.count("check_configuration") == 2
+
+
+@pytest.mark.asyncio
+async def test_shared_planned_enterprise_scenario_executes_once_for_multiple_criteria() -> None:
+    workspace = FakeWorkspace()
+    _, base = _enterprise_state_and_plan()
+    second = AcceptanceCriterion(
+        "criterion-enterprise-second",
+        1,
+        "The same final-state browser interaction proves a second Enterprise criterion.",
+        VerificationKind.ENTERPRISE,
+    )
+    scenario = AcceptanceScenario(
+        scenario_id=TestScenarioId("enterprise-shared"),
+        name="Shared final-state browser verification",
+        preconditions=("Disposable TEST contains the current candidate.",),
+        steps=(
+            AcceptanceStep("ready", AcceptanceStepKind.WEB_CLIENT_READY),
+            AcceptanceStep(
+                "section",
+                AcceptanceStepKind.ASSERT_SECTION_PRESENT,
+                "Продажи",
+            ),
+        ),
+    )
+    original_enterprise = base.verification_steps[-1]
+    shared = PlannedEnterpriseVerification(
+        verification_id="enterprise-shared",
+        kind=VerificationKind.ENTERPRISE,
+        summary="Run one shared browser interaction for both criteria.",
+        resource_ids=original_enterprise.resource_ids,
+        criterion_ids=("criterion-enterprise", "criterion-enterprise-second"),
+        capability=CapabilityName.RUN_TEST,
+        acceptance=scenario,
+    )
+    plan = replace(
+        base,
+        plan_id="plan-shared-enterprise",
+        acceptance_criteria=(*base.acceptance_criteria, second),
+        verification_steps=(*base.verification_steps[:-1], shared),
+    )
+    state = _state_for_plan(plan)
+    scope = OperationScope.partial(
+        (ResourceRef(ResourceKind.TEST_SCENARIO, scenario.scenario_id.value),)
+    )
+    passed = OperationResult(
+        CapabilityName.RUN_TEST,
+        OperationStatus.SUCCEEDED,
+        0.01,
+        scope,
+        value=TestObservation(
+            scenario.scenario_id,
+            True,
+            "shared browser scenario passed",
+            steps=(
+                TestStepObservation("ready", True, "web client ready"),
+                TestStepObservation("section", True, "required section present"),
+            ),
+        ),
+    )
+    tools = _SharedScenarioTools(
+        workspace,
+        [_success_check(), _success_check()],
+        passed,
+    )
+    execution = await CodeExecutor(cast(OneCTools, tools), cast(Workspace, workspace)).execute(
+        state,
+        plan,
+        (_edit(),),
+        attempt_id="attempt-shared-enterprise",
+        now=NOW,
+    )
+
+    report = await AcceptanceVerifier(cast(OneCTools, tools)).verify(
+        execution.state,
+        plan,
+        now=NOW,
+    )
+
+    enterprise_results = tuple(
+        item
+        for item in report.results
+        if item.criterion_id in {"criterion-enterprise", "criterion-enterprise-second"}
+    )
+    assert report.completed
+    assert len(enterprise_results) == 2
+    assert all(item.outcome is VerificationOutcome.PASSED for item in enterprise_results)
+    assert tools.acceptance_calls == 1
+    assert tools.calls.count("run_acceptance") == 1
+    assert all(item.evidence_ids for item in enterprise_results)
+    assert enterprise_results[0].evidence_ids != enterprise_results[1].evidence_ids
 
 
 @pytest.mark.asyncio

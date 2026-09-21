@@ -394,6 +394,27 @@ async def test_unsupported_enterprise_capability_is_explicit() -> None:
 
 
 @pytest.mark.asyncio
+async def test_explicit_source_only_task_does_not_require_browser_verification() -> None:
+    state = _state("Source-only: comments only in the discovered module.")
+    tools, raw = _tools()
+    payload = _plan(state, enterprise=False)
+
+    result = await Planner(
+        ScriptedModel((ScriptedStep(response=_response(payload)),)),
+        tools,
+    ).plan(state, _bundle(state), now=NOW)
+
+    assert result.decision is PlanningDecision.PLAN
+    assert result.state.status is TaskStatus.EXECUTING
+    assert result.plan is not None
+    assert all(
+        item.capability is not CapabilityName.RUN_TEST for item in result.plan.verification_steps
+    )
+    assert CapabilityName.RUN_TEST not in result.plan.required_capabilities
+    assert raw.mutations == []
+
+
+@pytest.mark.asyncio
 async def test_behavioral_task_requires_enterprise_verification() -> None:
     state = _state()
     tools, _ = _tools()

@@ -6,13 +6,116 @@ from typing import cast
 import pytest
 
 from agent.plan_codec import plan_from_dict, plan_to_dict
-from agent.planned_acceptance import PlannedEnterpriseVerification
+from agent.planned_acceptance import (
+    PlannedEnterpriseVerification,
+    decode_acceptance_scenario,
+)
 from agent.planner import Planner
 from agent.state import TaskStatus
+from agent.verifier import _test_observation_mismatch
 from integrations.llm import ScriptedModel, ScriptedStep
 from tests.test_planner import _bundle, _plan, _response, _state, _tools
-from tools.acceptance import AcceptanceStepKind
-from tools.onec import SourcePath
+from tools.acceptance import AcceptanceMutationMode, AcceptanceStepKind
+from tools.onec import ConfigurationTarget, SourcePath, TestObservation, TestStepObservation
+
+
+def test_model_acceptance_scenario_identity_binds_plan_revision_and_semantics() -> None:
+    acceptance = {
+        "name": "Verify exact value",
+        "preconditions": ["Disposable TEST contains the fixture."],
+        "steps": [
+            {"step_id": "ready", "kind": "web-client-ready"},
+            {
+                "step_id": "value",
+                "kind": "assert-field-value-equals",
+                "target": "Итог",
+                "expected": "42",
+            },
+        ],
+        "screenshot_on_failure": True,
+    }
+
+    first = decode_acceptance_scenario(
+        "enterprise-check",
+        acceptance,
+        plan_revision=1,
+    )
+    identical = decode_acceptance_scenario(
+        "enterprise-check",
+        acceptance,
+        plan_revision=1,
+    )
+    revised = decode_acceptance_scenario(
+        "enterprise-check",
+        acceptance,
+        plan_revision=2,
+    )
+    changed = decode_acceptance_scenario(
+        "enterprise-check",
+        {
+            **acceptance,
+            "steps": [
+                {"step_id": "ready", "kind": "web-client-ready"},
+                {
+                    "step_id": "value",
+                    "kind": "assert-field-value-equals",
+                    "target": "Итог",
+                    "expected": "43",
+                },
+            ],
+        },
+        plan_revision=1,
+    )
+
+    assert first.scenario_id == identical.scenario_id
+    assert first.scenario_id != revised.scenario_id
+    assert first.scenario_id != changed.scenario_id
+    assert first.scenario_id.value.startswith("enterprise-check:r1:")
+
+
+def test_stale_bound_browser_pass_is_rejected_after_replan() -> None:
+    acceptance = {
+        "name": "Verify exact value",
+        "preconditions": ["Disposable TEST contains the fixture."],
+        "steps": [
+            {"step_id": "ready", "kind": "web-client-ready"},
+            {
+                "step_id": "value",
+                "kind": "assert-field-value-equals",
+                "target": "Итог",
+                "expected": "42",
+            },
+        ],
+        "screenshot_on_failure": True,
+    }
+    previous = decode_acceptance_scenario(
+        "enterprise-check",
+        acceptance,
+        plan_revision=1,
+    )
+    current = decode_acceptance_scenario(
+        "enterprise-check",
+        acceptance,
+        plan_revision=2,
+    )
+    stale_pass = TestObservation(
+        previous.scenario_id,
+        True,
+        "stale pass",
+        steps=(
+            TestStepObservation("ready", True, "web client ready"),
+            TestStepObservation("value", True, "field value equals expected", "42"),
+        ),
+    )
+
+    mismatch = _test_observation_mismatch(
+        stale_pass,
+        current.scenario_id,
+        current,
+    )
+
+    assert mismatch is not None
+    assert "different scenario" in mismatch
 
 
 @pytest.mark.asyncio
@@ -54,12 +157,22 @@ async def test_planner_accepts_materially_different_structured_acceptance_famili
         ],
         "screenshot_on_failure": True,
     }
+    bundle = _bundle(state)
+    raw_plan["provenance_ids"] = ["evidence-1", "object-evidence"]
+    object_evidence = replace(
+        bundle.snippets[0],
+        snippet_id="object-evidence",
+        text="Repository discovery resolved Catalog.GoldenItem.",
+        source_path=None,
+        target=ConfigurationTarget("Catalog", "GoldenItem"),
+    )
+    bundle = replace(bundle, snippets=(*bundle.snippets, object_evidence))
     tools, raw = _tools()
 
     result = await Planner(
         ScriptedModel((ScriptedStep(response=_response(payload)),)),
         tools,
-    ).plan(state, _bundle(state), now="2026-08-14T00:00:00Z")
+    ).plan(state, bundle, now="2026-08-14T00:00:00Z")
 
     assert result.state.status is TaskStatus.EXECUTING
     assert result.plan is not None
@@ -70,6 +183,192 @@ async def test_planner_accepts_materially_different_structured_acceptance_famili
     assert planned.acceptance.steps[-1].expected == expected
     assert raw.mutations == []
     assert plan_from_dict(plan_to_dict(result.plan)) == result.plan
+
+
+@pytest.mark.asyncio
+async def test_model_planned_acceptance_can_open_grounded_object_create_form_without_generic_click() -> (
+    None
+):
+    state = _state(
+        "Open the Catalog.GoldenItem create form and verify the Наименование field is usable."
+    )
+    payload = _plan(state)
+    raw_plan = cast(dict[str, object], payload["plan"])
+    criteria = cast(list[dict[str, object]], raw_plan["acceptance_criteria"])
+    criteria[0]["requirement"] = (
+        "The Catalog.GoldenItem create form exposes a usable Наименование field."
+    )
+    verification = cast(list[dict[str, object]], raw_plan["verification_steps"])[0]
+    verification["acceptance"] = {
+        "name": "Verify the object create form",
+        "preconditions": ["Disposable TEST contains Catalog.GoldenItem."],
+        "steps": [
+            {"step_id": "ready", "kind": "web-client-ready"},
+            {
+                "step_id": "open",
+                "kind": "open-object-create-form",
+                "target": "Catalog.GoldenItem",
+            },
+            {
+                "step_id": "field",
+                "kind": "assert-field-usable",
+                "target": "Наименование",
+            },
+        ],
+        "screenshot_on_failure": True,
+    }
+    bundle = _bundle(state)
+    raw_plan["provenance_ids"] = ["evidence-1", "object-evidence"]
+    resolved = ConfigurationTarget("Catalog", "GoldenItem")
+    object_evidence = replace(
+        bundle.snippets[0],
+        snippet_id="object-evidence",
+        text="Repository discovery resolved Catalog.GoldenItem.",
+        source_path=None,
+        target=resolved,
+    )
+    bundle = replace(bundle, snippets=(*bundle.snippets, object_evidence))
+    tools, raw = _tools()
+
+    result = await Planner(
+        ScriptedModel((ScriptedStep(response=_response(payload)),)),
+        tools,
+    ).plan(state, bundle, now="2026-08-14T00:00:00Z")
+
+    assert result.state.status is TaskStatus.EXECUTING
+    assert result.plan is not None
+    planned = result.plan.verification_steps[0]
+    assert isinstance(planned, PlannedEnterpriseVerification)
+    assert planned.acceptance is not None
+    assert planned.acceptance.steps[1].kind is AcceptanceStepKind.OPEN_OBJECT_CREATE_FORM
+    assert planned.acceptance.steps[1].target == "Catalog.GoldenItem"
+    assert planned.acceptance.mutation_mode is AcceptanceMutationMode.MAY_COMMIT
+    assert raw.mutations == []
+
+
+@pytest.mark.asyncio
+async def test_model_planned_object_create_form_rejects_goal_only_unresolved_target() -> None:
+    state = _state(
+        "Open the Catalog.GoldenItem create form and verify the Наименование field is usable."
+    )
+    payload = _plan(state)
+    raw_plan = cast(dict[str, object], payload["plan"])
+    verification = cast(list[dict[str, object]], raw_plan["verification_steps"])[0]
+    verification["acceptance"] = {
+        "name": "Verify the object create form",
+        "preconditions": ["Disposable TEST contains Catalog.GoldenItem."],
+        "steps": [
+            {"step_id": "ready", "kind": "web-client-ready"},
+            {
+                "step_id": "open",
+                "kind": "open-object-create-form",
+                "target": "Catalog.GoldenItem",
+            },
+            {
+                "step_id": "field",
+                "kind": "assert-field-usable",
+                "target": "Наименование",
+            },
+        ],
+        "screenshot_on_failure": True,
+    }
+    tools, _ = _tools()
+
+    result = await Planner(
+        ScriptedModel((ScriptedStep(response=_response(payload)),)),
+        tools,
+    ).plan(state, _bundle(state), now="2026-08-14T00:00:00Z")
+
+    assert result.state.status is TaskStatus.BLOCKED
+    assert result.plan is None
+    assert "not resolved by cited repository discovery/metadata evidence" in result.reason
+
+
+@pytest.mark.asyncio
+async def test_model_planned_object_create_form_rejects_non_browser_object_type() -> None:
+    state = _state(
+        "Open CommonModule.Calculation as an object create form and verify field X is usable."
+    )
+    payload = _plan(state)
+    raw_plan = cast(dict[str, object], payload["plan"])
+    verification = cast(list[dict[str, object]], raw_plan["verification_steps"])[0]
+    verification["acceptance"] = {
+        "name": "Reject unsupported browser object type",
+        "preconditions": ["Disposable TEST contains the discovered resource."],
+        "steps": [
+            {"step_id": "ready", "kind": "web-client-ready"},
+            {
+                "step_id": "open",
+                "kind": "open-object-create-form",
+                "target": "CommonModule.Calculation",
+            },
+            {
+                "step_id": "field",
+                "kind": "assert-field-usable",
+                "target": "X",
+            },
+        ],
+        "screenshot_on_failure": True,
+    }
+    tools, _ = _tools()
+
+    result = await Planner(
+        ScriptedModel((ScriptedStep(response=_response(payload)),)),
+        tools,
+    ).plan(state, _bundle(state), now="2026-08-14T00:00:00Z")
+
+    assert result.state.status is TaskStatus.BLOCKED
+    assert result.plan is None
+    assert "not resolved by cited repository discovery/metadata evidence" in result.reason
+
+
+@pytest.mark.asyncio
+async def test_model_planned_object_create_form_ignores_unobserved_plan_resource_target() -> None:
+    state = _state(
+        "Open the Catalog.GoldenItem create form and verify the Наименование field is usable."
+    )
+    payload = _plan(state)
+    raw_plan = cast(dict[str, object], payload["plan"])
+    resources = cast(list[dict[str, object]], raw_plan["resources"])
+    resources.append(
+        {
+            "resource_id": "browser-target",
+            "kind": "configuration-target",
+            "reference": "Catalog.GoldenItem",
+            "mutating": False,
+            "justification": "Model-declared target must not create discovery authority.",
+            "evidence_ids": ["evidence-1"],
+        }
+    )
+    verification = cast(list[dict[str, object]], raw_plan["verification_steps"])[0]
+    verification["acceptance"] = {
+        "name": "Reject self-authorized browser target",
+        "preconditions": ["Disposable TEST contains Catalog.GoldenItem."],
+        "steps": [
+            {"step_id": "ready", "kind": "web-client-ready"},
+            {
+                "step_id": "open",
+                "kind": "open-object-create-form",
+                "target": "Catalog.GoldenItem",
+            },
+            {
+                "step_id": "field",
+                "kind": "assert-field-usable",
+                "target": "Наименование",
+            },
+        ],
+        "screenshot_on_failure": True,
+    }
+    tools, _ = _tools()
+
+    result = await Planner(
+        ScriptedModel((ScriptedStep(response=_response(payload)),)),
+        tools,
+    ).plan(state, _bundle(state), now="2026-08-14T00:00:00Z")
+
+    assert result.state.status is TaskStatus.BLOCKED
+    assert result.plan is None
+    assert "not resolved by cited repository discovery/metadata evidence" in result.reason
 
 
 @pytest.mark.asyncio
@@ -116,6 +415,207 @@ async def test_model_planned_enterprise_acceptance_requires_explicit_preconditio
     assert result.state.status is TaskStatus.BLOCKED
     assert result.plan is None
     assert "explicit disposable TEST preconditions" in result.reason
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("goal", "requirement"),
+    [
+        (
+            "Run Пересчитать; Итог must equal 42 and remain stored in the database after reopening.",
+            "After reopening, the persisted business state keeps Итог equal to 42.",
+        ),
+        (
+            "Save the new catalog item.",
+            "Save the new catalog item before completing the task.",
+        ),
+        (
+            "The item still exists when the client is opened again.",
+            "The item still exists when the client is opened again.",
+        ),
+        (
+            "Записать документ.",
+            "Записать документ перед завершением задачи.",
+        ),
+    ],
+)
+async def test_browser_only_plan_cannot_claim_persisted_business_state(
+    goal: str,
+    requirement: str,
+) -> None:
+    state = _state(goal)
+    payload = _plan(state)
+    raw_plan = cast(dict[str, object], payload["plan"])
+    criteria = cast(list[dict[str, object]], raw_plan["acceptance_criteria"])
+    criteria[0]["requirement"] = requirement
+    verification = cast(list[dict[str, object]], raw_plan["verification_steps"])[0]
+    verification["acceptance"] = {
+        "name": "UI-only observation is insufficient for persisted state",
+        "preconditions": ["The fixture document is open in disposable TEST."],
+        "steps": [
+            {"step_id": "ready", "kind": "web-client-ready"},
+            {"step_id": "section", "kind": "navigate-section", "target": "КРЛФ ПС"},
+            {
+                "step_id": "command-present",
+                "kind": "assert-command-present",
+                "target": "Golden item",
+            },
+            {"step_id": "run", "kind": "open-command", "target": "Golden item"},
+        ],
+        "screenshot_on_failure": True,
+    }
+    tools, _ = _tools()
+
+    result = await Planner(
+        ScriptedModel((ScriptedStep(response=_response(payload)),)),
+        tools,
+    ).plan(state, _bundle(state), now="2026-08-14T00:00:00Z")
+
+    assert result.state.status is TaskStatus.BLOCKED
+    assert result.plan is None
+    assert "independent authoritative state assertion" in result.reason
+
+
+@pytest.mark.asyncio
+async def test_model_planned_semantic_command_derives_may_commit_without_generic_click() -> None:
+    state = _state("In section КРЛФ ПС, open the Golden item command in disposable TEST.")
+    payload = _plan(state)
+    raw_plan = cast(dict[str, object], payload["plan"])
+    verification = cast(list[dict[str, object]], raw_plan["verification_steps"])[0]
+    verification["acceptance"] = {
+        "name": "Verify command-panel navigation",
+        "preconditions": ["Disposable TEST exposes the fixture command panel."],
+        "steps": [
+            {"step_id": "ready", "kind": "web-client-ready"},
+            {"step_id": "section", "kind": "navigate-section", "target": "КРЛФ ПС"},
+            {
+                "step_id": "command-present",
+                "kind": "assert-command-present",
+                "target": "Golden item",
+            },
+            {"step_id": "run", "kind": "open-command", "target": "Golden item"},
+        ],
+        "screenshot_on_failure": True,
+    }
+    tools, raw = _tools()
+
+    result = await Planner(
+        ScriptedModel((ScriptedStep(response=_response(payload)),)),
+        tools,
+    ).plan(state, _bundle(state), now="2026-08-14T00:00:00Z")
+
+    assert result.state.status is TaskStatus.EXECUTING
+    assert result.plan is not None
+    planned = result.plan.verification_steps[0]
+    assert isinstance(planned, PlannedEnterpriseVerification)
+    assert planned.acceptance is not None
+    assert planned.acceptance.mutation_mode is AcceptanceMutationMode.MAY_COMMIT
+    assert planned.acceptance.steps[3].kind is AcceptanceStepKind.OPEN_COMMAND
+    assert plan_from_dict(plan_to_dict(result.plan)) == result.plan
+    assert raw.mutations == []
+
+
+@pytest.mark.asyncio
+async def test_model_planned_open_command_requires_prior_semantic_command_attestation() -> None:
+    state = _state("In section КРЛФ ПС, open the Golden item command.")
+    payload = _plan(state)
+    raw_plan = cast(dict[str, object], payload["plan"])
+    verification = cast(list[dict[str, object]], raw_plan["verification_steps"])[0]
+    verification["acceptance"] = {
+        "name": "Blind command invocation is not allowed",
+        "preconditions": ["Disposable TEST exposes the fixture command panel."],
+        "steps": [
+            {"step_id": "ready", "kind": "web-client-ready"},
+            {"step_id": "section", "kind": "navigate-section", "target": "КРЛФ ПС"},
+            {
+                "step_id": "section-present",
+                "kind": "assert-section-present",
+                "target": "КРЛФ ПС",
+            },
+            {"step_id": "run", "kind": "open-command", "target": "Golden item"},
+        ],
+        "screenshot_on_failure": True,
+    }
+    tools, _ = _tools()
+
+    result = await Planner(
+        ScriptedModel((ScriptedStep(response=_response(payload)),)),
+        tools,
+    ).plan(state, _bundle(state), now="2026-08-14T00:00:00Z")
+
+    assert result.state.status is TaskStatus.BLOCKED
+    assert result.plan is None
+    assert "requires an earlier assert-command-present" in result.reason
+
+
+@pytest.mark.asyncio
+async def test_model_planned_open_command_requires_explicit_command_panel_context() -> None:
+    state = _state("Open the Golden item command from section КРЛФ ПС.")
+    payload = _plan(state)
+    raw_plan = cast(dict[str, object], payload["plan"])
+    verification = cast(list[dict[str, object]], raw_plan["verification_steps"])[0]
+    verification["acceptance"] = {
+        "name": "Reject command without exact panel context",
+        "preconditions": ["Disposable TEST is available."],
+        "steps": [
+            {"step_id": "ready", "kind": "web-client-ready"},
+            {
+                "step_id": "command-present",
+                "kind": "assert-command-present",
+                "target": "Golden item",
+            },
+            {"step_id": "run", "kind": "open-command", "target": "Golden item"},
+        ],
+        "screenshot_on_failure": True,
+    }
+    tools, _ = _tools()
+
+    result = await Planner(
+        ScriptedModel((ScriptedStep(response=_response(payload)),)),
+        tools,
+    ).plan(state, _bundle(state), now="2026-08-14T00:00:00Z")
+
+    assert result.state.status is TaskStatus.BLOCKED
+    assert result.plan is None
+    assert "navigate-section command-panel context" in result.reason
+
+
+@pytest.mark.asyncio
+async def test_model_planned_navigation_away_invalidates_command_panel_context() -> None:
+    state = _state("In section КРЛФ ПС attest Golden item, then navigate to Catalog.GoldenItem.")
+    payload = _plan(state)
+    raw_plan = cast(dict[str, object], payload["plan"])
+    verification = cast(list[dict[str, object]], raw_plan["verification_steps"])[0]
+    verification["acceptance"] = {
+        "name": "Reject stale command-panel context",
+        "preconditions": ["Disposable TEST exposes the fixture command panel."],
+        "steps": [
+            {"step_id": "ready", "kind": "web-client-ready"},
+            {"step_id": "section", "kind": "navigate-section", "target": "КРЛФ ПС"},
+            {
+                "step_id": "command-present",
+                "kind": "assert-command-present",
+                "target": "Golden item",
+            },
+            {
+                "step_id": "away",
+                "kind": "navigate-link",
+                "target": "Catalog.GoldenItem",
+            },
+            {"step_id": "run", "kind": "open-command", "target": "Golden item"},
+        ],
+        "screenshot_on_failure": True,
+    }
+    tools, _ = _tools()
+
+    result = await Planner(
+        ScriptedModel((ScriptedStep(response=_response(payload)),)),
+        tools,
+    ).plan(state, _bundle(state), now="2026-08-14T00:00:00Z")
+
+    assert result.state.status is TaskStatus.BLOCKED
+    assert result.plan is None
+    assert "navigate-section command-panel context" in result.reason
 
 
 @pytest.mark.asyncio

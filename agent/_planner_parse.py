@@ -5,8 +5,9 @@ import re
 from collections.abc import Mapping
 from typing import Any, cast
 
+from tools.acceptance import AcceptanceScenario, AcceptanceStepKind
 from tools.metadata import MetadataCapabilityManifest
-from tools.onec import CapabilityName, MutationEffect, SourcePath
+from tools.onec import CapabilityName, ConfigurationTarget, MutationEffect, SourcePath
 
 from ._planner_decode import EvidenceRefs, decode_plan
 from ._planner_schema import planner_parse_schema
@@ -20,7 +21,7 @@ from ._planner_types import (
 )
 from ._planner_validate import validate_plan_semantics
 from .discovery import DiscoveryBundle, resolve_source_resource
-from .form_intent import validate_form_plan
+from .form_intent import FormPlanIntent, validate_form_plan
 from .planned_acceptance import PlannedEnterpriseVerification
 from .state import TaskState, VerificationKind
 
@@ -34,6 +35,48 @@ _AMBIGUITY_MARKERS = (
 )
 _CODE_ONLY_EXECUTOR_IMPLEMENTATION_CAPABILITIES = frozenset(
     {CapabilityName.WRITE_TEXT, CapabilityName.LOAD_CHANGES}
+)
+_BROWSER_OBJECT_TYPES = frozenset({"Catalog", "Document"})
+_PERSISTED_STATE_MARKERS = (
+    "persisted in the database",
+    "stored in the database",
+    "saved in the database",
+    "persisted business state",
+    "after reopening",
+    "after re-opening",
+    "when reopened",
+    "when re-opened",
+    "after reload",
+    "after restarting",
+    "after restart",
+    "opened again",
+    "open again",
+    "still exists",
+    "continues to exist",
+    "сохранено в базе",
+    "сохраняется в базе",
+    "записано в базе",
+    "после повторного открытия",
+    "при повторном открытии",
+    "после перезагрузки",
+    "после перезапуска",
+    "существует после",
+    "остаётся после",
+    "остается после",
+)
+_PERSISTED_STATE_PATTERNS = (
+    re.compile(
+        r"\b(?:save|persist|store|write)\b[^.!?;\n]{0,64}"
+        r"\b(?:catalog item|item|document|record|business object|transaction)\b"
+    ),
+    re.compile(
+        r"\b(?:catalog item|item|document|record|business object|transaction)\b"
+        r"[^.!?;\n]{0,64}\b(?:save|persist|store|write)\b"
+    ),
+    re.compile(
+        r"\b(?:записать|записывать|сохранить|сохранять)\b[^.!?;\n]{0,64}"
+        r"\b(?:документ\w*|элемент\w*|объект\w*|запис\w*|справочник\w*)\b"
+    ),
 )
 
 
@@ -97,6 +140,7 @@ def parse_planning_output(
         capability_effects,
         allow_required_source_static=False,
     )
+    form_intent = validate_form_plan(plan)
     _validate_model_acceptance_contract(
         plan,
         state=state,
@@ -104,9 +148,9 @@ def parse_planning_output(
         initial_evidence_ids=initial_evidence_ids,
         follow_up_evidence=follow_up_evidence,
         follow_up_content=follow_up_content,
+        form_intent=form_intent,
     )
     _validate_executor_compatibility(plan)
-    validate_form_plan(plan)
 
     if ambiguous:
         _validate_ambiguity_resolution(plan, discovery, follow_up_evidence)
@@ -121,6 +165,7 @@ def _validate_model_acceptance_contract(
     initial_evidence_ids: frozenset[str] | None,
     follow_up_evidence: EvidenceRefs,
     follow_up_content: Mapping[str, str] | None = None,
+    form_intent: FormPlanIntent | None = None,
 ) -> None:
     content = {} if follow_up_content is None else follow_up_content
     enterprise_verifications = tuple(
@@ -168,6 +213,12 @@ def _validate_model_acceptance_contract(
         excluded_source_paths=mutating_source_paths,
         excluded_targets=mutating_targets,
     )
+    resolved_object_targets = _acceptance_resolved_object_targets(
+        plan,
+        discovery=discovery,
+        initial_evidence_ids=initial_evidence_ids,
+        follow_up_evidence=follow_up_evidence,
+    )
     for verification in enterprise_verifications:
         if not isinstance(verification, PlannedEnterpriseVerification):
             raise PlannerValidationError(
@@ -175,7 +226,21 @@ def _validate_model_acceptance_contract(
             )
         scenario = verification.acceptance
         assert scenario is not None
+        _validate_independent_business_state_requirement(
+            plan,
+            state=state,
+            verification=verification,
+        )
+        _validate_form_acceptance_binding(form_intent, scenario)
         for step in scenario.steps:
+            if (
+                step.kind is AcceptanceStepKind.OPEN_OBJECT_CREATE_FORM
+                and step.target not in resolved_object_targets
+            ):
+                raise PlannerValidationError(
+                    f"acceptance object target {step.target!r} is not resolved by cited "
+                    "repository discovery/metadata evidence"
+                )
             if step.target is not None and not _grounded_in(step.target, target_material):
                 raise PlannerValidationError(
                     f"acceptance target {step.target!r} is not grounded in the user goal "
@@ -186,6 +251,155 @@ def _validate_model_acceptance_contract(
                     f"acceptance expected value {step.expected!r} is not grounded in the user goal "
                     "or independent cited visible evidence"
                 )
+
+
+def _validate_independent_business_state_requirement(
+    plan: Plan,
+    *,
+    state: TaskState,
+    verification: PlannedEnterpriseVerification,
+) -> None:
+    criteria = {item.criterion_id: item for item in plan.acceptance_criteria if item.required}
+    texts = [state.goal]
+    texts.extend(
+        criteria[criterion_id].requirement
+        for criterion_id in verification.criterion_ids
+        if criterion_id in criteria
+    )
+    if any(_requires_independent_business_state_proof(text) for text in texts):
+        raise PlannerValidationError(
+            "persisted business-state acceptance requires an independent authoritative "
+            "state assertion that the current browser contract does not provide"
+        )
+
+
+def _requires_independent_business_state_proof(value: str) -> bool:
+    normalized = _normalized_grounding_text(value)
+    return any(marker in normalized for marker in _PERSISTED_STATE_MARKERS) or any(
+        pattern.search(normalized) is not None for pattern in _PERSISTED_STATE_PATTERNS
+    )
+
+
+_FORM_FIELD_ASSERTION_KINDS = frozenset(
+    {
+        AcceptanceStepKind.ASSERT_FIELD_USABLE,
+        AcceptanceStepKind.ASSERT_FIELD_VALUE_EQUALS,
+    }
+)
+
+
+def _validate_form_acceptance_binding(
+    form_intent: FormPlanIntent | None,
+    scenario: AcceptanceScenario,
+) -> None:
+    if form_intent is None:
+        if any(step.kind is AcceptanceStepKind.SET_FIELD_VALUE for step in scenario.steps):
+            raise PlannerValidationError(
+                "model-planned field input currently requires validated managed-form intent"
+            )
+        return
+    expected_object = form_intent.request.target.reference
+    open_steps = tuple(
+        step for step in scenario.steps if step.kind is AcceptanceStepKind.OPEN_OBJECT_CREATE_FORM
+    )
+    if not open_steps:
+        raise PlannerValidationError(
+            "managed-form acceptance must open the validated target object form"
+        )
+    if any(step.target != expected_object for step in open_steps):
+        raise PlannerValidationError(
+            "managed-form acceptance object target must match the validated form intent"
+        )
+    in_expected_form = False
+    for step in scenario.steps:
+        if step.kind is AcceptanceStepKind.OPEN_OBJECT_CREATE_FORM:
+            in_expected_form = step.target == expected_object
+            continue
+        if step.kind in {
+            AcceptanceStepKind.NAVIGATE_SECTION,
+            AcceptanceStepKind.NAVIGATE_LINK,
+        }:
+            in_expected_form = False
+            continue
+        if (
+            step.kind
+            in {
+                AcceptanceStepKind.SET_FIELD_VALUE,
+                AcceptanceStepKind.ASSERT_FIELD_USABLE,
+                AcceptanceStepKind.ASSERT_FIELD_VALUE_EQUALS,
+            }
+            and not in_expected_form
+        ):
+            raise PlannerValidationError(
+                "managed-form field interaction requires the current validated target form context"
+            )
+    expected_control = form_intent.request.control_name
+    if any(
+        step.kind is AcceptanceStepKind.SET_FIELD_VALUE and step.target != expected_control
+        for step in scenario.steps
+    ):
+        raise PlannerValidationError(
+            "managed-form field input target must match the validated changed control identity"
+        )
+    if not any(
+        step.kind in _FORM_FIELD_ASSERTION_KINDS and step.target == expected_control
+        for step in scenario.steps
+    ):
+        raise PlannerValidationError(
+            "managed-form acceptance must assert the validated changed control identity"
+        )
+
+
+def _acceptance_resolved_object_targets(
+    plan: Plan,
+    *,
+    discovery: DiscoveryBundle,
+    initial_evidence_ids: frozenset[str] | None,
+    follow_up_evidence: EvidenceRefs,
+) -> frozenset[str]:
+    cited = set(plan.provenance_ids)
+    cited.update(
+        evidence_id for resource in plan.resources for evidence_id in resource.evidence_ids
+    )
+    visible = (
+        frozenset(item.snippet_id for item in discovery.snippets)
+        if initial_evidence_ids is None
+        else initial_evidence_ids
+    )
+    references: set[str] = set()
+    for snippet in discovery.snippets:
+        if snippet.snippet_id not in cited or snippet.snippet_id not in visible:
+            continue
+        target = snippet.target
+        if target is None and snippet.source_path is not None:
+            _, target = resolve_source_resource(snippet.source_path)
+        if target is not None:
+            root = _configuration_root_reference(target.reference)
+            if root is not None:
+                references.add(root)
+    for evidence_id in cited.intersection(follow_up_evidence):
+        for reference in follow_up_evidence[evidence_id]:
+            root = _configuration_root_reference(reference)
+            if root is not None:
+                references.add(root)
+            try:
+                source = SourcePath(reference)
+            except (TypeError, ValueError):
+                continue
+            _, target = resolve_source_resource(source)
+            if target is not None:
+                references.add(ConfigurationTarget(target.object_type, target.name).reference)
+    return frozenset(references)
+
+
+def _configuration_root_reference(value: str) -> str | None:
+    parts = value.split(".")
+    if len(parts) < 2 or parts[0] not in _BROWSER_OBJECT_TYPES:
+        return None
+    try:
+        return ConfigurationTarget(parts[0], parts[1]).reference
+    except ValueError:
+        return None
 
 
 def _acceptance_grounding_material(

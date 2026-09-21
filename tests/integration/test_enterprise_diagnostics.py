@@ -5,7 +5,9 @@ from typing import cast
 
 import pytest
 
+import integrations.enterprise.cc1c_web as web_module
 from integrations.enterprise import (
+    AcceptanceMutationMode,
     AcceptanceScenario,
     AcceptanceStep,
     AcceptanceStepKind,
@@ -16,7 +18,7 @@ from integrations.enterprise._cc1c_process import TreeProcessOutcome
 from integrations.enterprise._cc1c_source import Cc1cWebTestSettings
 from integrations.enterprise._cc1c_terminal import process_terminal
 from integrations.enterprise._types import EnterpriseBackendResult, EnterpriseOutcome
-from tools.onec import Diagnostic, FailureKind, OperationControls
+from tools.onec import Diagnostic, FailureKind, MutationState, OperationControls
 from tools.onec import TestScenarioId as ScenarioId
 
 
@@ -96,6 +98,59 @@ def test_protocol_browser_failure_logs_raw_process_output(
     assert "Enterprise process diagnostic raw end" in output
 
 
+@pytest.mark.parametrize(("timed_out", "cancelled"), ((True, False), (False, True)))
+def test_started_mutating_web_interruption_reports_unknown_state(
+    timed_out: bool,
+    cancelled: bool,
+) -> None:
+    scenario = AcceptanceScenario(
+        scenario_id=ScenarioId("fixture.mutating-interruption"),
+        name="Potentially mutating browser command",
+        steps=(AcceptanceStep("run", AcceptanceStepKind.OPEN_COMMAND, "Пересчитать"),),
+        mutation_mode=AcceptanceMutationMode.MAY_COMMIT,
+    )
+
+    result = execution_module._process_failure(
+        0.0,
+        TreeProcessOutcome(
+            started=True,
+            exit_code=None,
+            timed_out=timed_out,
+            cancelled=cancelled,
+            termination_confirmed=True,
+        ),
+        scenario,
+    )
+
+    assert result is not None
+    assert result.mutation_state is MutationState.UNKNOWN
+    assert result.execution_started
+
+
+def test_unstarted_mutating_web_interruption_remains_known_non_mutating() -> None:
+    scenario = AcceptanceScenario(
+        scenario_id=ScenarioId("fixture.prestart-interruption"),
+        name="Command did not start",
+        steps=(AcceptanceStep("run", AcceptanceStepKind.OPEN_COMMAND, "Пересчитать"),),
+        mutation_mode=AcceptanceMutationMode.MAY_COMMIT,
+    )
+
+    result = execution_module._process_failure(
+        0.0,
+        TreeProcessOutcome(
+            started=False,
+            exit_code=None,
+            timed_out=True,
+            termination_confirmed=True,
+        ),
+        scenario,
+    )
+
+    assert result is not None
+    assert result.mutation_state is MutationState.NOT_MUTATED
+    assert not result.execution_started
+
+
 @pytest.mark.asyncio
 async def test_backend_diagnostics_reach_operation_result(tmp_path: Path) -> None:
     scenario = AcceptanceScenario(
@@ -120,3 +175,45 @@ async def test_backend_diagnostics_reach_operation_result(tmp_path: Path) -> Non
 
     assert result.failure is not None and result.failure.kind is FailureKind.TOOL_STARTUP
     assert any(item.raw_excerpt == "stderr detail" for item in result.diagnostics)
+
+
+def test_post_execution_normalization_failure_preserves_mutation_ambiguity() -> None:
+    mutating = AcceptanceScenario(
+        scenario_id=ScenarioId("fixture.normalization-mutation"),
+        name="Create form may mutate before evidence normalization",
+        steps=(
+            AcceptanceStep(
+                "open",
+                AcceptanceStepKind.OPEN_OBJECT_CREATE_FORM,
+                "Catalog.GoldenItem",
+            ),
+        ),
+        mutation_mode=AcceptanceMutationMode.MAY_COMMIT,
+    )
+
+    result = web_module._normalization_error_result(
+        mutating,
+        0.0,
+        execution_started=True,
+    )
+
+    assert result.outcome is EnterpriseOutcome.PROTOCOL_ERROR
+    assert result.execution_started
+    assert result.mutation_state is MutationState.UNKNOWN
+
+
+def test_pre_execution_normalization_failure_remains_known_non_mutating() -> None:
+    read_only = AcceptanceScenario(
+        scenario_id=ScenarioId("fixture.normalization-prestart"),
+        name="Compilation failed before browser execution",
+        steps=(AcceptanceStep("ready", AcceptanceStepKind.WEB_CLIENT_READY),),
+    )
+
+    result = web_module._normalization_error_result(
+        read_only,
+        0.0,
+        execution_started=False,
+    )
+
+    assert not result.execution_started
+    assert result.mutation_state is MutationState.NOT_MUTATED

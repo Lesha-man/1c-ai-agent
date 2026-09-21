@@ -42,9 +42,11 @@ class AcceptanceStepKind(StrEnum):
     ASSERT_SECTION_PRESENT = "assert-section-present"
     NAVIGATE_SECTION = "navigate-section"
     NAVIGATE_LINK = "navigate-link"
+    OPEN_OBJECT_CREATE_FORM = "open-object-create-form"
     ASSERT_COMMAND_PRESENT = "assert-command-present"
     OPEN_COMMAND = "open-command"
     CLICK_ELEMENT = "click-element"
+    SET_FIELD_VALUE = "set-field-value"
     ASSERT_FIELD_USABLE = "assert-field-usable"
     ASSERT_FIELD_VALUE_EQUALS = "assert-field-value-equals"
 
@@ -55,6 +57,13 @@ ACCEPTANCE_ASSERTION_KINDS = frozenset(
         AcceptanceStepKind.ASSERT_COMMAND_PRESENT,
         AcceptanceStepKind.ASSERT_FIELD_USABLE,
         AcceptanceStepKind.ASSERT_FIELD_VALUE_EQUALS,
+    }
+)
+ACCEPTANCE_MUTATING_KINDS = frozenset(
+    {
+        AcceptanceStepKind.OPEN_OBJECT_CREATE_FORM,
+        AcceptanceStepKind.OPEN_COMMAND,
+        AcceptanceStepKind.SET_FIELD_VALUE,
     }
 )
 
@@ -77,7 +86,10 @@ class AcceptanceStep:
         if needs_target != (target is not None):
             state = "requires" if needs_target else "does not accept"
             raise ValueError(f"{self.kind.value} {state} target")
-        needs_expected = self.kind is AcceptanceStepKind.ASSERT_FIELD_VALUE_EQUALS
+        needs_expected = self.kind in {
+            AcceptanceStepKind.SET_FIELD_VALUE,
+            AcceptanceStepKind.ASSERT_FIELD_VALUE_EQUALS,
+        }
         if needs_expected:
             if self.expected is None:
                 raise ValueError(f"{self.kind.value} requires expected")
@@ -152,6 +164,9 @@ class AcceptanceScenario:
             raise ValueError("acceptance scenarios require structured step evidence")
         if not isinstance(self.mutation_mode, AcceptanceMutationMode):
             raise TypeError("scenario mutation_mode must be AcceptanceMutationMode")
+        has_mutating_step = any(step.kind in ACCEPTANCE_MUTATING_KINDS for step in self.steps)
+        if self.mutation_mode is AcceptanceMutationMode.READ_ONLY and has_mutating_step:
+            raise ValueError("mutating acceptance steps require may-commit mutation mode")
         object.__setattr__(self, "name", name)
         object.__setattr__(self, "preconditions", preconditions)
         object.__setattr__(self, "timeout_seconds", float(self.timeout_seconds))
@@ -218,6 +233,7 @@ def _enum_tuple(values: tuple[object, ...], enum_type: type[StrEnum], field: str
 
 __all__ = [
     "ACCEPTANCE_ASSERTION_KINDS",
+    "ACCEPTANCE_MUTATING_KINDS",
     "ACCEPTANCE_SCENARIO_SCHEMA_VERSION",
     "AcceptanceCapability",
     "AcceptanceEvidence",

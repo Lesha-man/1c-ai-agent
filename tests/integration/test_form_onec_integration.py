@@ -17,6 +17,7 @@ from agent.verifier import AcceptanceVerifier
 from integrations.cc_1c_skills.bootstrap import materialize as materialize_cc_1c_skills
 from integrations.cc_1c_skills.forms import PinnedFormEditor
 from integrations.enterprise import (
+    AcceptanceMutationMode,
     AcceptanceScenario,
     AcceptanceStep,
     AcceptanceStepKind,
@@ -64,6 +65,7 @@ _RUN_ID = "enterprise-real"
 _SCENARIO_ID = OneCTestScenarioId("enterprise")
 _VALUE_SCENARIO_ID = OneCTestScenarioId("enterprise-field-value")
 _IMPOSSIBLE_CODE_VALUE = "ONEC_AI_IMPOSSIBLE_EXPECTED_VALUE"
+_SET_CODE_VALUE = "93"
 
 
 class _FormExecutorTools:
@@ -178,18 +180,84 @@ def _add_baseline_form(skills_root: Path, fixture_source: Path, run_root: Path) 
     return Path(powershell)
 
 
+def _expose_catalog_command(fixture_source: Path) -> None:
+    subsystem = fixture_source / "Subsystems" / "КрлфПС.xml"
+    text = subsystem.read_text(encoding="utf-8")
+    anchor = '\t\t\t\t<xr:Item xsi:type="xr:MDObjectRef">CommonModule.М</xr:Item>'
+    catalog = '\t\t\t\t<xr:Item xsi:type="xr:MDObjectRef">Catalog.GoldenItem</xr:Item>'
+    if catalog in text:
+        return
+    if anchor not in text:
+        pytest.fail("runtime fixture subsystem anchor for Catalog.GoldenItem is missing")
+    subsystem.write_text(text.replace(anchor, f"{anchor}\n{catalog}", 1), encoding="utf-8")
+
+
 def _scenario() -> AcceptanceScenario:
+    return AcceptanceScenario(
+        scenario_id=_SCENARIO_ID,
+        name="Managed form field and command-panel navigation are usable",
+        preconditions=("semantic form edit loaded into the disposable TEST infobase",),
+        steps=(
+            AcceptanceStep("ready", AcceptanceStepKind.WEB_CLIENT_READY),
+            AcceptanceStep("section", AcceptanceStepKind.NAVIGATE_SECTION, "КРЛФ ПС"),
+            AcceptanceStep(
+                "command-present",
+                AcceptanceStepKind.ASSERT_COMMAND_PRESENT,
+                "Golden item",
+            ),
+            AcceptanceStep("command", AcceptanceStepKind.OPEN_COMMAND, "Golden item"),
+            AcceptanceStep(
+                "open",
+                AcceptanceStepKind.OPEN_OBJECT_CREATE_FORM,
+                "Catalog.GoldenItem",
+            ),
+            AcceptanceStep("field", AcceptanceStepKind.ASSERT_FIELD_USABLE, REQUEST.control_name),
+            AcceptanceStep(
+                "set",
+                AcceptanceStepKind.SET_FIELD_VALUE,
+                REQUEST.control_name,
+                _SET_CODE_VALUE,
+            ),
+            AcceptanceStep(
+                "value",
+                AcceptanceStepKind.ASSERT_FIELD_VALUE_EQUALS,
+                REQUEST.control_name,
+                _SET_CODE_VALUE,
+            ),
+        ),
+        timeout_seconds=120.0,
+        mutation_mode=AcceptanceMutationMode.MAY_COMMIT,
+    )
+
+
+def _form_only_scenario() -> AcceptanceScenario:
     return AcceptanceScenario(
         scenario_id=_SCENARIO_ID,
         name="Managed form field is visible and usable",
         preconditions=("semantic form edit loaded into the disposable TEST infobase",),
         steps=(
             AcceptanceStep("ready", AcceptanceStepKind.WEB_CLIENT_READY),
-            AcceptanceStep("catalog", AcceptanceStepKind.NAVIGATE_LINK, "Catalog.GoldenItem"),
-            AcceptanceStep("create", AcceptanceStepKind.CLICK_ELEMENT, "Создать"),
+            AcceptanceStep(
+                "open",
+                AcceptanceStepKind.OPEN_OBJECT_CREATE_FORM,
+                "Catalog.GoldenItem",
+            ),
             AcceptanceStep("field", AcceptanceStepKind.ASSERT_FIELD_USABLE, REQUEST.control_name),
+            AcceptanceStep(
+                "set",
+                AcceptanceStepKind.SET_FIELD_VALUE,
+                REQUEST.control_name,
+                _SET_CODE_VALUE,
+            ),
+            AcceptanceStep(
+                "value",
+                AcceptanceStepKind.ASSERT_FIELD_VALUE_EQUALS,
+                REQUEST.control_name,
+                _SET_CODE_VALUE,
+            ),
         ),
         timeout_seconds=120.0,
+        mutation_mode=AcceptanceMutationMode.MAY_COMMIT,
     )
 
 
@@ -200,8 +268,11 @@ def _value_observation_scenario() -> AcceptanceScenario:
         preconditions=("semantic form edit loaded into the disposable TEST infobase",),
         steps=(
             AcceptanceStep("ready", AcceptanceStepKind.WEB_CLIENT_READY),
-            AcceptanceStep("catalog", AcceptanceStepKind.NAVIGATE_LINK, "Catalog.GoldenItem"),
-            AcceptanceStep("create", AcceptanceStepKind.CLICK_ELEMENT, "Создать"),
+            AcceptanceStep(
+                "open",
+                AcceptanceStepKind.OPEN_OBJECT_CREATE_FORM,
+                "Catalog.GoldenItem",
+            ),
             AcceptanceStep("field", AcceptanceStepKind.ASSERT_FIELD_USABLE, REQUEST.control_name),
             AcceptanceStep(
                 "value",
@@ -211,6 +282,7 @@ def _value_observation_scenario() -> AcceptanceScenario:
             ),
         ),
         timeout_seconds=120.0,
+        mutation_mode=AcceptanceMutationMode.MAY_COMMIT,
     )
 
 
@@ -245,6 +317,7 @@ async def test_real_onec_managed_form_semantic_edit_and_enterprise_attestation(
     run_root.mkdir(parents=True, exist_ok=False)
     (run_root / ".onec-ai-disposable-test").write_text(_RUN_ID, encoding="utf-8")
     shutil.copytree(FIXTURE, fixture_source)
+    _expose_catalog_command(fixture_source)
     source_root.mkdir()
     verify_root.mkdir()
     diagnostics.mkdir(parents=True)
@@ -388,14 +461,13 @@ async def test_real_onec_managed_form_semantic_edit_and_enterprise_attestation(
             evidence_root=enterprise_evidence,
         )
         value_result = await value_enterprise.run_test(value_scenario.scenario_id, controls)
-        assert value_result.status is OperationStatus.FAILED
+        assert value_result.status is OperationStatus.UNKNOWN
         assert value_result.failure is not None
-        assert value_result.failure.kind is FailureKind.ACCEPTANCE_TEST
+        assert value_result.failure.kind is FailureKind.UNKNOWN_STATE
         assert value_result.value is not None and not value_result.value.passed
         assert tuple(item.step_id for item in value_result.value.steps) == (
             "ready",
-            "catalog",
-            "create",
+            "open",
             "field",
             "value",
         )
@@ -456,7 +528,10 @@ async def test_real_onec_managed_form_semantic_edit_and_enterprise_attestation(
                     "database_update_called": tools.update_database_calls,
                     "fresh_redump_attested": True,
                     "enterprise_field_attested": True,
+                    "enterprise_field_value_set": _SET_CODE_VALUE,
                     "enterprise_field_value_observed": True,
+                    "enterprise_command_panel_attested": True,
+                    "enterprise_open_command_invoked": True,
                 },
                 ensure_ascii=False,
                 indent=2,

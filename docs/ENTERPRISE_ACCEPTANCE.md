@@ -5,6 +5,37 @@ Issue #21 adds a development/test-only 1C:Enterprise acceptance path behind
 Playwright scripts; no upstream command names are exposed through the stable tool
 contract.
 
+The model-facing acceptance contract exposes only repository-owned semantic actions. For a
+supported Catalog/Document create-form check, `open-object-create-form` accepts the grounded
+configuration-object identity and the Enterprise adapter owns the fixed create-command interaction.
+Opening a create form is conservatively classified as `MAY_COMMIT` because 1C form initialization
+and open handlers can have business-side effects; any ambiguous post-start outcome therefore
+requires UNKNOWN-state reconciliation. The generic `click-element` primitive remains available
+only to repository-authored compatibility scenarios and is not accepted from model-planned
+scenarios. The model-facing `set-field-value` action is limited to the exact repository-validated
+managed-form control identity; the adapter
+resolves the live 1C input, fills the bounded value, moves focus, and re-reads semantic form state
+before reporting the step as passed. Field input is conservatively classified as `MAY_COMMIT`
+because 1C change handlers may have side effects; timeout/cancellation after it starts therefore
+requires UNKNOWN-state reconciliation rather than blind replay. A grounded `open-command` step is model-facing only in an explicit command-panel
+context established by `navigate-section`, after `assert-command-present` attests the same
+visible function-panel command target. This matches the pinned provider API: `getCommands()`
+returns grouped visible command labels and `openCommand()` opens a function-panel command, not
+a button on the active object form. It conservatively derives `MAY_COMMIT` for the whole
+scenario. Successful execution
+is treated as a known mutating verification, while ambiguous post-start outcomes must be reconciled
+on a fresh disposable TEST before retry. Model-planned scenario identity is derived by the repository
+from the verification ID, plan revision, and complete semantic scenario content, so replanning or a
+semantic target/expectation change cannot reuse a stale browser PASS. Candidate mutations are
+separately guarded by the current-attempt/final-state evidence bindings.
+
+The browser contract proves semantic UI observations only. Each compiled semantic action/assertion
+is additionally bounded by a repository-owned 60-second step timeout inside the overall scenario
+deadline; a timed-out mutating command remains mutation-ambiguous and follows fresh-TEST
+reconciliation. When acceptance explicitly requires persisted business state after
+save/reopen/restart, the current runtime has no independent executable business-state assertion and
+therefore fails closed instead of treating a UI-only observation as authoritative persistence proof.
+
 ## Disposable real-1C loop
 
 The real integration test performs this sequence on the Windows 1C runner:
@@ -14,12 +45,15 @@ The real integration test performs this sequence on the Windows 1C runner:
 3. run `UpdateDBCfg` and verify the native result;
 4. prepare a run-owned web-test runtime;
 5. publish only that disposable infobase;
-6. execute a structured PASS scenario and a controlled failed assertion;
+6. execute a structured PASS scenario including a real section command-panel attestation/open,
+   managed create-form navigation, field input and value assertion, plus a controlled failed assertion;
 7. verify structured JSON evidence;
 8. close Chromium gracefully, stop only the exact run-owned Apache process, and
    remove the disposable run tree.
 
-The backend is read-only for the MVP. It reports assertion failures separately from
+Read-only semantic scenarios remain the default, while create-form opening, field input, and
+repository-bounded semantic commands run as `MAY_COMMIT` only inside the owned disposable TEST and
+use UNKNOWN/reconciliation rules on ambiguous post-start outcomes. The backend reports assertion failures separately from
 publication/browser/runtime/protocol failures. Native child stdout/stderr is retained
 as bounded repository-owned diagnostics on startup, timeout, cancellation and browser
 process failures. Evidence filenames include the original scenario digest plus a

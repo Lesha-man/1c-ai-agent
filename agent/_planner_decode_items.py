@@ -50,12 +50,14 @@ def decode_steps(values: list[dict[str, Any]]) -> tuple[PlanStep, ...]:
 
 def decode_verifications(
     values: list[dict[str, Any]],
+    *,
+    plan_revision: int = 1,
 ) -> tuple[VerificationStep, ...]:
     result: list[VerificationStep] = []
     for item in values:
         kind = VerificationKind(item["kind"])
         if "acceptance" in item:
-            result.append(decode_planned_enterprise_verification(item))
+            result.append(decode_planned_enterprise_verification(item, plan_revision=plan_revision))
             continue
         raw_capability = item.get("capability")
         result.append(

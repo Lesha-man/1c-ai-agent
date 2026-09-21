@@ -129,9 +129,13 @@ def plan_from_dict(value: object) -> Plan:
         schema_version = _integer(payload, "schema_version")
         if schema_version != PLAN_SCHEMA_VERSION:
             raise PlanCodecError(f"unsupported persisted plan schema version: {schema_version}")
+        revision = _integer(payload, "revision")
         resources = tuple(_resource(item) for item in _array(payload, "resources"))
         steps = tuple(_step(item) for item in _array(payload, "implementation_steps"))
-        verification = tuple(_verification(item) for item in _array(payload, "verification_steps"))
+        verification = tuple(
+            _verification(item, plan_revision=revision)
+            for item in _array(payload, "verification_steps")
+        )
         criteria = tuple(_criterion(item) for item in _array(payload, "acceptance_criteria"))
         metadata_requests = tuple(
             _metadata_request(item) for item in _array(payload, "metadata_requests")
@@ -141,7 +145,7 @@ def plan_from_dict(value: object) -> Plan:
             raise PlanCodecError("broad_change_justification must be a string or null")
         return Plan(
             plan_id=_string(payload, "plan_id"),
-            revision=_integer(payload, "revision"),
+            revision=revision,
             task_id=_string(payload, "task_id"),
             task_goal=_string(payload, "task_goal"),
             rationale=_string(payload, "rationale"),
@@ -276,7 +280,7 @@ def _step(value: object) -> PlanStep:
     )
 
 
-def _verification(value: object) -> VerificationStep:
+def _verification(value: object, *, plan_revision: int) -> VerificationStep:
     item = _object(value, "verification step")
     legacy_keys = {
         "verification_id",
@@ -301,7 +305,11 @@ def _verification(value: object) -> VerificationStep:
     if raw_acceptance is not None:
         if kind is not VerificationKind.ENTERPRISE:
             raise PlanCodecError("structured acceptance requires enterprise verification kind")
-        scenario = decode_acceptance_scenario(verification_id, raw_acceptance)
+        scenario = decode_acceptance_scenario(
+            verification_id,
+            raw_acceptance,
+            plan_revision=plan_revision,
+        )
         return PlannedEnterpriseVerification(
             verification_id=verification_id,
             kind=kind,
