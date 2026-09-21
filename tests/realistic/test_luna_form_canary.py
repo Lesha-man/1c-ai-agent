@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import shutil
 import subprocess
 from dataclasses import replace
 from pathlib import Path
@@ -13,7 +14,6 @@ from agent._planner_types import PlannerBudget
 from agent.final_review_runtime import _select_review_supporting_evidence
 from agent.planner import PlanChangeClass
 from agent.state import TaskState
-import scripts.run_realistic_form_canary as form_canary
 from scripts.run_realistic_form_canary import (
     FORM_CANARY_MAX_INPUT_TOKENS,
     FORM_CANARY_MAX_MODEL_TURNS,
@@ -102,8 +102,8 @@ def test_managed_form_extension_template_uses_pinned_cfe_init_without_model_secr
 
     monkeypatch.setenv("OPENAI_API_KEY", "broker-token")
     monkeypatch.setenv("ONEC_PAID_MODEL_BROKER_URL", "http://127.0.0.1:1")
-    monkeypatch.setattr(form_canary.shutil, "which", lambda _name: "powershell.exe")
-    monkeypatch.setattr(form_canary.subprocess, "run", run)
+    monkeypatch.setattr(shutil, "which", lambda _name: "powershell.exe")
+    monkeypatch.setattr(subprocess, "run", run)
 
     extension = _prepare_task_extension_template(base, skills, output)
 

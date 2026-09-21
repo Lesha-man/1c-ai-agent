@@ -82,8 +82,7 @@ async def verify_task_extension_infobase(
         path for path, value in expected_scope.items() if value.startswith("sha256:")
     )
     hashed_present = sum(
-        path in actual_scope and actual_scope[path].startswith("sha256:")
-        for path in hashed_paths
+        path in actual_scope and actual_scope[path].startswith("sha256:") for path in hashed_paths
     )
     shape_matched = set(expected_scope) == set(actual_scope)
     matched = expected_scope == actual_scope
