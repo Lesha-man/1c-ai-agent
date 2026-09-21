@@ -124,8 +124,13 @@ async def test_sync_normalizes_local_cache_write_failures(
     )
 
     for error in (OSError("private disk path"), sqlite3.OperationalError("private sqlite path")):
-        def fail_replace_snapshot(*_args: object, **_kwargs: object) -> None:
-            raise error
+
+        def fail_replace_snapshot(
+            *_args: object,
+            _error: Exception = error,
+            **_kwargs: object,
+        ) -> None:
+            raise _error
 
         monkeypatch.setattr(cache, "replace_snapshot", fail_replace_snapshot)
         outcome = await provider.sync()
@@ -166,4 +171,3 @@ async def test_cache_rejects_forged_document_metadata(tmp_path: Path) -> None:
     restored = await cache.search(StandardsSearchRequest("сервере"))
     assert restored.status is StandardsStatus.SUCCEEDED
     assert restored.snippets
-
