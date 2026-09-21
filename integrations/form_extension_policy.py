@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from uuid import UUID
 
-from tools.onec import SourcePath
+from tools.onec import ConfigurationTarget, SourcePath
 
 from . import _workspace_atomic as atomic
 from ._workspace_safe_io import read_source_anchored
@@ -28,11 +28,105 @@ class FormExtensionPolicyError(ValueError):
 
 
 @dataclass(frozen=True, slots=True)
+class FormBaseEvidence:
+    representation_sha256: str
+    parent_uuid: str
+    form_uuid: str
+
+
+@dataclass(frozen=True, slots=True)
 class FormExtensionEvidence:
     base_representation_sha256: str
     extension_representation_sha256: str
     base_form_uuid: str
     extension_form_uuid: str
+
+
+def assess_base_form_representation(
+    base_root: Path,
+    target: ConfigurationTarget,
+    form_name: str,
+) -> FormBaseEvidence:
+    """Attest one authoritative managed-form identity from immutable logical-base source."""
+
+    if target.child_path or target.object_type not in {"Catalog", "Document"}:
+        raise FormExtensionPolicyError(
+            "managed-form extension target must be one top-level Catalog or Document"
+        )
+    if not form_name or len(form_name) > 128 or not (
+        (form_name[0] == "_" or form_name[0].isalpha())
+        and all(char == "_" or char.isalpha() or char.isdigit() for char in form_name[1:])
+    ):
+        raise FormExtensionPolicyError("managed-form name must be a portable 1C identifier")
+    directory = "Catalogs" if target.object_type == "Catalog" else "Documents"
+    parent_path = SourcePath(f"{directory}/{target.name}.xml")
+    form_metadata_path = SourcePath(f"{directory}/{target.name}/Forms/{form_name}.xml")
+    form_path = SourcePath(f"{directory}/{target.name}/Forms/{form_name}/Ext/Form.xml")
+    base = _root(base_root, "logical base")
+    try:
+        base_identity = atomic.capture_root_identity(base)
+    except OSError as exc:
+        raise FormExtensionPolicyError(
+            f"logical base root identity cannot be captured: {exc}"
+        ) from None
+    base_parent = _required_source(
+        base,
+        base_identity,
+        parent_path,
+        "logical base parent metadata",
+        missing_fallback_safe=False,
+    )
+    base_form_metadata = _required_source(
+        base,
+        base_identity,
+        form_metadata_path,
+        "logical base form metadata",
+        missing_fallback_safe=False,
+    )
+    base_form = _required_source(
+        base,
+        base_identity,
+        form_path,
+        "logical base form representation",
+        missing_fallback_safe=False,
+    )
+    parent_identity = _metadata_identity(
+        base_parent,
+        target.object_type,
+        target.name,
+        "logical base parent metadata",
+    )
+    form_identity = _metadata_identity(
+        base_form_metadata,
+        "Form",
+        form_name,
+        "logical base form metadata",
+        require_managed_form=True,
+    )
+    if parent_identity.adopted or parent_identity.extended_uuid is not None:
+        raise FormExtensionPolicyError(
+            "logical base form owner is not an ordinary base-configuration object"
+        )
+    if form_identity.adopted or form_identity.extended_uuid is not None:
+        raise FormExtensionPolicyError(
+            "logical base form is not an ordinary base-configuration form"
+        )
+    if form_name.casefold() not in _registered_forms(base_parent, target.object_type):
+        raise FormExtensionPolicyError(
+            "logical base parent metadata does not register the requested form"
+        )
+    _validate_form_document(base_form, require_base_form=False, label="logical base form")
+    return FormBaseEvidence(
+        _representation_sha256(
+            (
+                (parent_path, base_parent),
+                (form_metadata_path, base_form_metadata),
+                (form_path, base_form),
+            )
+        ),
+        parent_identity.uuid,
+        form_identity.uuid,
+    )
 
 
 def assess_form_extension_representation(
@@ -380,7 +474,9 @@ def _canonical_uuid(value: str, label: str) -> str:
 
 
 __all__ = [
+    "FormBaseEvidence",
     "FormExtensionEvidence",
     "FormExtensionPolicyError",
+    "assess_base_form_representation",
     "assess_form_extension_representation",
 ]
