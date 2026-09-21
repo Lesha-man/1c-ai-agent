@@ -233,7 +233,7 @@ async def test_adopted_extension_uses_logical_base_for_default_form_and_binding(
     )
     editor = PinnedFormEditor(
         extension,
-        _skills_root(tmp_path / "skills"),
+        _skills_root(tmp_path),
         runner,
         logical_base_root=base,
     )
@@ -266,7 +266,7 @@ async def test_adopted_extension_fails_closed_when_logical_base_default_form_dis
     runner = ScriptedRunner()
     editor = PinnedFormEditor(
         extension,
-        _skills_root(tmp_path / "skills"),
+        _skills_root(tmp_path),
         runner,
         logical_base_root=base,
     )
