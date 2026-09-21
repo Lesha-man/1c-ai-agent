@@ -10,15 +10,18 @@ from integrations.workspace import FilesystemWorkspace
 from tools.workspace import WorkspaceError, WorkspaceErrorKind, WorkspacePath
 
 
-def test_workspace_path_rejects_padded_windows_reserved_basenames() -> None:
-    for value in (
+@pytest.mark.parametrize(
+    "value",
+    [
         "CON .txt",
         "aux .xml",
         "nested/LPT1 .bsl",
         "nested/com¹ .xml",
-    ):
-        with pytest.raises(ValueError):
-            WorkspacePath(value)
+    ],
+)
+def test_workspace_path_rejects_padded_windows_reserved_basenames(value: str) -> None:
+    with pytest.raises(ValueError):
+        WorkspacePath(value)
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows private-write regression")
