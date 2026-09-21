@@ -84,9 +84,6 @@ def test_delivery_product_changes_target_delivery_and_intake_canaries() -> None:
         "integrations/_infobase_delivery_service.py",
         "integrations/_infobase_delivery_state.py",
         "tests/test_infobase_delivery.py",
-        "tests/test_onec_cli_process_regressions.py",
-        "tests/test_workspace_blob_reuse.py",
-        "tests/realistic/test_luna_canary.py",
     )
 
     assert selection.profile == "targeted"
@@ -159,6 +156,9 @@ def test_policy_or_unit_only_pr_uses_platform_only_smoke() -> None:
         "tests/test_onec_smoke_selection.py",
         "tests/test_infobase_codex_regressions.py",
         "tests/test_infobase_delivery.py",
+        "tests/test_onec_cli_process_regressions.py",
+        "tests/test_workspace_blob_reuse.py",
+        "tests/realistic/test_luna_canary.py",
     ):
         selection = _select(path)
 
