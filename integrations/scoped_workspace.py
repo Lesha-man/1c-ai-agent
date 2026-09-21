@@ -18,6 +18,7 @@ from tools.workspace import (
     WorkspaceSnapshot,
 )
 
+from .cow_workspace import CopyOnWriteFilesystemWorkspace
 from .resumable_workspace import ResumableFilesystemWorkspace
 
 _BASE_PREFIX = "base_configuration"
@@ -39,9 +40,9 @@ class ScopedRuntimeWorkspace:
         base_state_root: Path,
         extension_state_root: Path,
     ) -> None:
-        self._base = ResumableFilesystemWorkspace(base_root, state_root=base_state_root)
+        self._base = CopyOnWriteFilesystemWorkspace(base_root, state_root=base_state_root)
         try:
-            self._extension = ResumableFilesystemWorkspace(
+            self._extension = CopyOnWriteFilesystemWorkspace(
                 extension_root,
                 state_root=extension_state_root,
             )
@@ -95,14 +96,14 @@ class ScopedRuntimeWorkspace:
             )
 
         self = cls.__new__(cls)
-        self._base = ResumableFilesystemWorkspace.reopen(
+        self._base = CopyOnWriteFilesystemWorkspace.reopen(
             base_root,
             state_root=base_state_root,
             workspace_id=base_id,
             snapshots=base_snapshots,
             task_baseline=base_baseline,
         )
-        self._extension = ResumableFilesystemWorkspace.reopen(
+        self._extension = CopyOnWriteFilesystemWorkspace.reopen(
             extension_root,
             state_root=extension_state_root,
             workspace_id=extension_id,
