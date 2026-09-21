@@ -27,53 +27,59 @@ class UndefinedOffsetTimezone(tzinfo):
         return "undefined-offset"
 
 
-def test_terminal_failure_kinds_are_non_retryable_and_non_mutating() -> None:
-    for kind in (
+@pytest.mark.parametrize(
+    "kind",
+    [
         FailureKind.INVALID_INPUT,
         FailureKind.CAPABILITY_UNAVAILABLE,
         FailureKind.SOURCE_VALIDATION,
-    ):
-        with pytest.raises(ValueError):
-            OperationFailure(
-                kind=kind,
-                message="terminal failure",
-                retryability=Retryability.SAFE,
-            )
+    ],
+)
+def test_terminal_failure_kinds_are_non_retryable_and_non_mutating(kind: FailureKind) -> None:
+    with pytest.raises(ValueError):
+        OperationFailure(
+            kind=kind,
+            message="terminal failure",
+            retryability=Retryability.SAFE,
+        )
 
-        with pytest.raises(ValueError):
-            OperationFailure(
-                kind=kind,
-                message="terminal failure",
-                retryability=Retryability.NEVER,
-                mutation_state=MutationState.MUTATED,
-            )
-
-        failure = OperationFailure(
+    with pytest.raises(ValueError):
+        OperationFailure(
             kind=kind,
             message="terminal failure",
             retryability=Retryability.NEVER,
+            mutation_state=MutationState.MUTATED,
         )
-        assert failure.retryability is Retryability.NEVER
-        assert failure.mutation_state is MutationState.NOT_MUTATED
+
+    failure = OperationFailure(
+        kind=kind,
+        message="terminal failure",
+        retryability=Retryability.NEVER,
+    )
+    assert failure.retryability is Retryability.NEVER
+    assert failure.mutation_state is MutationState.NOT_MUTATED
 
 
-def test_startup_failures_are_non_mutating_but_may_be_retryable() -> None:
-    for kind in (FailureKind.PLATFORM_STARTUP, FailureKind.TOOL_STARTUP):
-        with pytest.raises(ValueError):
-            OperationFailure(
-                kind=kind,
-                message="startup failure",
-                retryability=Retryability.SAFE,
-                mutation_state=MutationState.MUTATED,
-            )
-
-        failure = OperationFailure(
+@pytest.mark.parametrize(
+    "kind",
+    [FailureKind.PLATFORM_STARTUP, FailureKind.TOOL_STARTUP],
+)
+def test_startup_failures_are_non_mutating_but_may_be_retryable(kind: FailureKind) -> None:
+    with pytest.raises(ValueError):
+        OperationFailure(
             kind=kind,
             message="startup failure",
             retryability=Retryability.SAFE,
+            mutation_state=MutationState.MUTATED,
         )
-        assert failure.retryability is Retryability.SAFE
-        assert failure.mutation_state is MutationState.NOT_MUTATED
+
+    failure = OperationFailure(
+        kind=kind,
+        message="startup failure",
+        retryability=Retryability.SAFE,
+    )
+    assert failure.retryability is Retryability.SAFE
+    assert failure.mutation_state is MutationState.NOT_MUTATED
 
 
 def test_all_default_constructed_controls_bound_operation_lifetime() -> None:
