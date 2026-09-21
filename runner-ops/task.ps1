@@ -1,21 +1,25 @@
-$ErrorActionPreference = "Stop"
-$names = @(
-    "OPENAI_API_KEY",
-    "PAID_PROXY_OPENAI_API_KEY",
-    "OPENAI_PROXY_URL",
-    "ONEC_PAID_MODEL_BROKER_URL",
-    "DEEPSEEK_API_KEY"
-)
+$ErrorActionPreference = "Continue"
 $result = [ordered]@{
-    utc = [DateTime]::UtcNow.ToString("o")
-    identity = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
-    process = [ordered]@{}
-    user = [ordered]@{}
-    machine = [ordered]@{}
+  utc = [DateTime]::UtcNow.ToString("o")
+  identity = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
+  gh_present = $false
+  gh_auth_ok = $false
+  repo_api_ok = $false
+  actions_api_ok = $false
+  origin_lsremote_ok = $false
 }
-foreach ($name in $names) {
-    $result.process[$name] = -not [string]::IsNullOrWhiteSpace([Environment]::GetEnvironmentVariable($name, "Process"))
-    $result.user[$name] = -not [string]::IsNullOrWhiteSpace([Environment]::GetEnvironmentVariable($name, "User"))
-    $result.machine[$name] = -not [string]::IsNullOrWhiteSpace([Environment]::GetEnvironmentVariable($name, "Machine"))
+$gh = Get-Command gh -ErrorAction SilentlyContinue
+if ($null -ne $gh) {
+  $result.gh_present = $true
+  & gh auth status 1>$null 2>$null
+  $result.gh_auth_ok = ($LASTEXITCODE -eq 0)
+  if ($result.gh_auth_ok) {
+    & gh api repos/Lesha-man/1c-ai-agent 1>$null 2>$null
+    $result.repo_api_ok = ($LASTEXITCODE -eq 0)
+    & gh api repos/Lesha-man/1c-ai-agent/actions/workflows/targeted-golden.yml 1>$null 2>$null
+    $result.actions_api_ok = ($LASTEXITCODE -eq 0)
+  }
 }
+& git ls-remote origin HEAD 1>$null 2>$null
+$result.origin_lsremote_ok = ($LASTEXITCODE -eq 0)
 $result | ConvertTo-Json -Depth 5 | Write-Host
