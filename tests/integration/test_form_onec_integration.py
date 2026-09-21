@@ -229,6 +229,7 @@ def _scenario() -> AcceptanceScenario:
         mutation_mode=AcceptanceMutationMode.MAY_COMMIT,
     )
 
+
 def _form_only_scenario() -> AcceptanceScenario:
     return AcceptanceScenario(
         scenario_id=_SCENARIO_ID,
