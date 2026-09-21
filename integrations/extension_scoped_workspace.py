@@ -48,6 +48,7 @@ class ExtensionMetadataMutationWorkspace:
     def create_attempt_snapshot(self) -> WorkspaceSnapshot:
         full = self._owner.create_attempt_snapshot()
         if self._rollback_anchor is None:
+            self._owner.prepare_full_rollback(full)
             self._rollback_anchor = full
         return self._project(full)
 

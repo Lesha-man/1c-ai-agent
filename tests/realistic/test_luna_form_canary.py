@@ -234,15 +234,27 @@ async def test_managed_form_instrumentation_resolves_runtime_wrappers() -> None:
         async def add_bound_input_field(self, *_args: object, **_kwargs: object) -> Any:
             return SimpleNamespace(succeeded=True, receipt=object())
 
-    form_tools = FormTools()
-    executor = SimpleNamespace(_form_tools=form_tools)
-    repair = SimpleNamespace(_form_executor=executor)
-    wrapped = SimpleNamespace(_inner=SimpleNamespace(_inner=repair))
+    extension_form_tools = FormTools()
+    base_form_tools = FormTools()
+    extension_executor = SimpleNamespace(
+        _form_tools=extension_form_tools,
+        execute=lambda: None,
+    )
+    base_executor = SimpleNamespace(
+        _form_tools=base_form_tools,
+        execute=lambda: None,
+    )
+    routing = SimpleNamespace(
+        _extension=SimpleNamespace(_form_executor=extension_executor),
+        _base=SimpleNamespace(_form_executor=base_executor),
+    )
+    wrapped = SimpleNamespace(_inner=SimpleNamespace(_inner=routing))
     session = SimpleNamespace(runner=SimpleNamespace(_orchestrator=wrapped))
     counters: dict[str, int] = {}
 
     _instrument_form_edit(session, counters)
-    result = await form_tools.add_bound_input_field()
+    result = await extension_form_tools.add_bound_input_field()
+    await base_form_tools.add_bound_input_field()
 
     assert result.succeeded is True
     assert counters == {"form_edit_calls": 1, "form_edit_confirmed": 1}

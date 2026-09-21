@@ -122,6 +122,27 @@ def test_cow_unprepared_external_change_fails_closed(tmp_path: Path) -> None:
         workspace.cleanup()
 
 
+def test_cow_full_rollback_preparation_restores_external_changes(tmp_path: Path) -> None:
+    source = tmp_path / "source"
+    paths = _write_tree(source, count=4)
+    workspace = CopyOnWriteFilesystemWorkspace(source, state_root=tmp_path / "state")
+    added = source / "unexpected.txt"
+    original = paths[1].read_bytes()
+    try:
+        baseline = workspace.create_task_baseline()
+        workspace.prepare_full_rollback(baseline)
+
+        paths[1].write_text("Procedure External()\nEndProcedure\n", encoding="utf-8")
+        added.write_text("unexpected\n", encoding="utf-8")
+
+        workspace.rollback_task()
+
+        assert paths[1].read_bytes() == original
+        assert not added.exists()
+    finally:
+        workspace.cleanup()
+
+
 def test_cow_prepared_new_file_is_removed_by_rollback(tmp_path: Path) -> None:
     source = tmp_path / "source"
     _write_tree(source, count=2)

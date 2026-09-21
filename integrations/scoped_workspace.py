@@ -281,6 +281,29 @@ class ScopedRuntimeWorkspace:
         _, scopes = self.diff_with_scope_summary(snapshot, max_patch_chars=1)
         return scopes
 
+    def scope_snapshot_matches(
+        self,
+        snapshot: WorkspaceSnapshot,
+        target: MutationTarget,
+    ) -> bool | None:
+        base_snapshot, extension_snapshot, _ = _split_snapshot(
+            snapshot,
+            self._base.workspace_id,
+            self._extension.workspace_id,
+        )
+        if target is MutationTarget.EXTENSION:
+            return self._extension.quick_snapshot_matches(extension_snapshot)
+        return self._base.quick_snapshot_matches(base_snapshot)
+
+    def prepare_full_rollback(self, snapshot: WorkspaceSnapshot) -> None:
+        base_snapshot, extension_snapshot, _ = _split_snapshot(
+            snapshot,
+            self._base.workspace_id,
+            self._extension.workspace_id,
+        )
+        self._base.prepare_full_rollback(base_snapshot)
+        self._extension.prepare_full_rollback(extension_snapshot)
+
     def rollback_attempt(self, snapshot: WorkspaceSnapshot) -> None:
         base_snapshot, extension_snapshot, _ = _split_snapshot(
             snapshot,

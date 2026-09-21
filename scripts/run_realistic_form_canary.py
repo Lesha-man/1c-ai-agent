@@ -286,19 +286,32 @@ def _load_prepared_inputs(
     return deepcopy(task), content_paths, dict(pristine)
 
 
-def _production_form_tools(orchestrator: Any) -> Any:
-    current = orchestrator
+def _production_form_executor(orchestrator: Any) -> Any:
+    pending = [orchestrator]
     seen: set[int] = set()
-    while current is not None:
+    while pending:
+        current = pending.pop()
+        if current is None:
+            continue
         identity = id(current)
         if identity in seen:
-            break
+            continue
         seen.add(identity)
         executor = getattr(current, "_form_executor", None)
-        form_tools = getattr(executor, "_form_tools", None)
-        if form_tools is not None and callable(getattr(form_tools, "add_bound_input_field", None)):
-            return form_tools
-        current = getattr(current, "_inner", None)
+        if executor is not None and callable(getattr(executor, "execute", None)):
+            return executor
+        for attribute in ("_base", "_inner", "_extension"):
+            child = getattr(current, attribute, None)
+            if child is not None:
+                pending.append(child)
+    raise TypeError("Luna managed-form canary has no production FormExecutor")
+
+
+def _production_form_tools(orchestrator: Any) -> Any:
+    executor = _production_form_executor(orchestrator)
+    form_tools = getattr(executor, "_form_tools", None)
+    if form_tools is not None and callable(getattr(form_tools, "add_bound_input_field", None)):
+        return form_tools
     raise TypeError("Luna managed-form canary has no production semantic form editor")
 
 

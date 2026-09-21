@@ -5,6 +5,7 @@ import os
 import stat
 from collections.abc import Sequence
 from pathlib import Path
+from typing import Self
 
 from tools.workspace import (
     SnapshotFile,
@@ -42,7 +43,7 @@ class ResumableFilesystemWorkspace(FilesystemWorkspace):
         task_baseline: WorkspaceSnapshot,
         allowed_roots: Sequence[WorkspacePath] | None = None,
         excluded_roots: Sequence[WorkspacePath] = (),
-    ) -> ResumableFilesystemWorkspace:
+    ) -> Self:
         if len(workspace_id) != 32 or any(char not in "0123456789abcdef" for char in workspace_id):
             raise WorkspaceError(
                 WorkspaceErrorKind.INVALID_PATH,
