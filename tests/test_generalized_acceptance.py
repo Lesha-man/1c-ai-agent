@@ -489,52 +489,32 @@ async def test_browser_only_plan_cannot_claim_persisted_business_state(
 @pytest.mark.asyncio
 async def test_model_planned_semantic_command_derives_may_commit_without_generic_click() -> None:
     state = _state(
-        "Open Catalog.GoldenItem, run Пересчитать, and verify Итог equals 42 in disposable TEST."
+        "In section КРЛФ ПС, open the Golden item command in disposable TEST."
     )
     payload = _plan(state)
     raw_plan = cast(dict[str, object], payload["plan"])
     verification = cast(list[dict[str, object]], raw_plan["verification_steps"])[0]
     verification["acceptance"] = {
-        "name": "Verify recalculation behavior",
-        "preconditions": ["The fixture document is open in disposable TEST."],
+        "name": "Verify command-panel navigation",
+        "preconditions": ["Disposable TEST exposes the fixture command panel."],
         "steps": [
             {"step_id": "ready", "kind": "web-client-ready"},
-            {
-                "step_id": "open",
-                "kind": "open-object-create-form",
-                "target": "Catalog.GoldenItem",
-            },
+            {"step_id": "section", "kind": "navigate-section", "target": "КРЛФ ПС"},
             {
                 "step_id": "command-present",
                 "kind": "assert-command-present",
-                "target": "Пересчитать",
+                "target": "Golden item",
             },
-            {"step_id": "run", "kind": "open-command", "target": "Пересчитать"},
-            {
-                "step_id": "value",
-                "kind": "assert-field-value-equals",
-                "target": "Итог",
-                "expected": "42",
-            },
+            {"step_id": "run", "kind": "open-command", "target": "Golden item"},
         ],
         "screenshot_on_failure": True,
     }
-    bundle = _bundle(state)
-    raw_plan["provenance_ids"] = ["evidence-1", "object-evidence"]
-    object_evidence = replace(
-        bundle.snippets[0],
-        snippet_id="object-evidence",
-        text="Repository discovery resolved Catalog.GoldenItem.",
-        source_path=None,
-        target=ConfigurationTarget("Catalog", "GoldenItem"),
-    )
-    bundle = replace(bundle, snippets=(*bundle.snippets, object_evidence))
     tools, raw = _tools()
 
     result = await Planner(
         ScriptedModel((ScriptedStep(response=_response(payload)),)),
         tools,
-    ).plan(state, bundle, now="2026-08-14T00:00:00Z")
+    ).plan(state, _bundle(state), now="2026-08-14T00:00:00Z")
 
     assert result.state.status is TaskStatus.EXECUTING
     assert result.plan is not None
@@ -549,29 +529,22 @@ async def test_model_planned_semantic_command_derives_may_commit_without_generic
 
 @pytest.mark.asyncio
 async def test_model_planned_open_command_requires_prior_semantic_command_attestation() -> None:
-    state = _state(
-        "Open Catalog.GoldenItem, run Пересчитать, and verify Итог equals 42 in disposable TEST."
-    )
+    state = _state("In section КРЛФ ПС, open the Golden item command.")
     payload = _plan(state)
     raw_plan = cast(dict[str, object], payload["plan"])
     verification = cast(list[dict[str, object]], raw_plan["verification_steps"])[0]
     verification["acceptance"] = {
         "name": "Blind command invocation is not allowed",
-        "preconditions": ["The fixture document is open in disposable TEST."],
+        "preconditions": ["Disposable TEST exposes the fixture command panel."],
         "steps": [
             {"step_id": "ready", "kind": "web-client-ready"},
+            {"step_id": "section", "kind": "navigate-section", "target": "КРЛФ ПС"},
             {
-                "step_id": "open",
-                "kind": "open-object-create-form",
-                "target": "Catalog.GoldenItem",
+                "step_id": "section-present",
+                "kind": "assert-section-present",
+                "target": "КРЛФ ПС",
             },
-            {"step_id": "run", "kind": "open-command", "target": "Пересчитать"},
-            {
-                "step_id": "value",
-                "kind": "assert-field-value-equals",
-                "target": "Итог",
-                "expected": "42",
-            },
+            {"step_id": "run", "kind": "open-command", "target": "Golden item"},
         ],
         "screenshot_on_failure": True,
     }
@@ -588,28 +561,22 @@ async def test_model_planned_open_command_requires_prior_semantic_command_attest
 
 
 @pytest.mark.asyncio
-async def test_model_planned_open_command_requires_explicit_object_form_context() -> None:
-    state = _state("Run Пересчитать and verify Итог equals 42.")
+async def test_model_planned_open_command_requires_explicit_command_panel_context() -> None:
+    state = _state("Open the Golden item command from section КРЛФ ПС.")
     payload = _plan(state)
     raw_plan = cast(dict[str, object], payload["plan"])
     verification = cast(list[dict[str, object]], raw_plan["verification_steps"])[0]
     verification["acceptance"] = {
-        "name": "Reject command without exact form context",
+        "name": "Reject command without exact panel context",
         "preconditions": ["Disposable TEST is available."],
         "steps": [
             {"step_id": "ready", "kind": "web-client-ready"},
             {
                 "step_id": "command-present",
                 "kind": "assert-command-present",
-                "target": "Пересчитать",
+                "target": "Golden item",
             },
-            {"step_id": "run", "kind": "open-command", "target": "Пересчитать"},
-            {
-                "step_id": "value",
-                "kind": "assert-field-value-equals",
-                "target": "Итог",
-                "expected": "42",
-            },
+            {"step_id": "run", "kind": "open-command", "target": "Golden item"},
         ],
         "screenshot_on_failure": True,
     }
@@ -622,62 +589,47 @@ async def test_model_planned_open_command_requires_explicit_object_form_context(
 
     assert result.state.status is TaskStatus.BLOCKED
     assert result.plan is None
-    assert "open-object-create-form semantic context" in result.reason
+    assert "navigate-section command-panel context" in result.reason
 
 
 @pytest.mark.asyncio
-async def test_model_planned_navigation_invalidates_object_form_command_context() -> None:
+async def test_model_planned_navigation_away_invalidates_command_panel_context() -> None:
     state = _state(
-        "Open Catalog.GoldenItem, then navigate to Продажи; do not run Пересчитать on stale context."
+        "In section КРЛФ ПС attest Golden item, then navigate to Catalog.GoldenItem."
     )
     payload = _plan(state)
     raw_plan = cast(dict[str, object], payload["plan"])
     verification = cast(list[dict[str, object]], raw_plan["verification_steps"])[0]
     verification["acceptance"] = {
-        "name": "Reject stale object form command context",
-        "preconditions": ["Disposable TEST contains Catalog.GoldenItem."],
+        "name": "Reject stale command-panel context",
+        "preconditions": ["Disposable TEST exposes the fixture command panel."],
         "steps": [
             {"step_id": "ready", "kind": "web-client-ready"},
-            {
-                "step_id": "open",
-                "kind": "open-object-create-form",
-                "target": "Catalog.GoldenItem",
-            },
+            {"step_id": "section", "kind": "navigate-section", "target": "КРЛФ ПС"},
             {
                 "step_id": "command-present",
                 "kind": "assert-command-present",
-                "target": "Пересчитать",
+                "target": "Golden item",
             },
-            {"step_id": "away", "kind": "navigate-section", "target": "Продажи"},
-            {"step_id": "run", "kind": "open-command", "target": "Пересчитать"},
             {
-                "step_id": "section",
-                "kind": "assert-section-present",
-                "target": "Продажи",
+                "step_id": "away",
+                "kind": "navigate-link",
+                "target": "Catalog.GoldenItem",
             },
+            {"step_id": "run", "kind": "open-command", "target": "Golden item"},
         ],
         "screenshot_on_failure": True,
     }
-    bundle = _bundle(state)
-    raw_plan["provenance_ids"] = ["evidence-1", "object-evidence"]
-    object_evidence = replace(
-        bundle.snippets[0],
-        snippet_id="object-evidence",
-        text="Repository discovery resolved Catalog.GoldenItem.",
-        source_path=None,
-        target=ConfigurationTarget("Catalog", "GoldenItem"),
-    )
-    bundle = replace(bundle, snippets=(*bundle.snippets, object_evidence))
     tools, _ = _tools()
 
     result = await Planner(
         ScriptedModel((ScriptedStep(response=_response(payload)),)),
         tools,
-    ).plan(state, bundle, now="2026-08-14T00:00:00Z")
+    ).plan(state, _bundle(state), now="2026-08-14T00:00:00Z")
 
     assert result.state.status is TaskStatus.BLOCKED
     assert result.plan is None
-    assert "open-object-create-form semantic context" in result.reason
+    assert "navigate-section command-panel context" in result.reason
 
 
 @pytest.mark.asyncio

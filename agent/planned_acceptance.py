@@ -138,21 +138,26 @@ class PlannedEnterpriseVerification(VerificationStep):
                 "model-planned acceptance requires at least one independent semantic assertion"
             )
         confirmed_commands: set[str] = set()
-        command_context_established = False
+        command_panel_context = False
+        object_form_context = False
         for step in scenario.steps:
-            if step.kind is AcceptanceStepKind.OPEN_OBJECT_CREATE_FORM:
-                command_context_established = True
+            if step.kind is AcceptanceStepKind.NAVIGATE_SECTION:
+                command_panel_context = True
+                object_form_context = False
                 confirmed_commands.clear()
                 continue
-            if step.kind in {
-                AcceptanceStepKind.NAVIGATE_SECTION,
-                AcceptanceStepKind.NAVIGATE_LINK,
-            }:
-                command_context_established = False
+            if step.kind is AcceptanceStepKind.OPEN_OBJECT_CREATE_FORM:
+                command_panel_context = False
+                object_form_context = True
+                confirmed_commands.clear()
+                continue
+            if step.kind is AcceptanceStepKind.NAVIGATE_LINK:
+                command_panel_context = False
+                object_form_context = False
                 confirmed_commands.clear()
                 continue
             if step.kind is AcceptanceStepKind.SET_FIELD_VALUE:
-                if not command_context_established:
+                if not object_form_context:
                     raise PlannerValidationError(
                         "model-planned set-field-value requires an earlier "
                         "open-object-create-form semantic context"
@@ -160,21 +165,24 @@ class PlannedEnterpriseVerification(VerificationStep):
                 continue
             if step.kind is AcceptanceStepKind.ASSERT_COMMAND_PRESENT:
                 assert step.target is not None
-                if command_context_established:
+                if command_panel_context:
                     confirmed_commands.add(step.target)
                 continue
             if step.kind is AcceptanceStepKind.OPEN_COMMAND:
                 assert step.target is not None
-                if not command_context_established:
+                if not command_panel_context:
                     raise PlannerValidationError(
                         "model-planned open-command requires an earlier "
-                        "open-object-create-form semantic context"
+                        "navigate-section command-panel context"
                     )
                 if step.target not in confirmed_commands:
                     raise PlannerValidationError(
                         "model-planned open-command requires an earlier "
                         "assert-command-present for the same semantic target"
                     )
+                command_panel_context = False
+                object_form_context = False
+                confirmed_commands.clear()
 
 
 def planned_acceptance_schema() -> JsonSchema:

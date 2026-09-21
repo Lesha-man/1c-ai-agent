@@ -56,8 +56,16 @@ def _compile_scenario(scenario: AcceptanceScenario) -> str:
             )
         elif step.kind is AcceptanceStepKind.ASSERT_COMMAND_PRESENT:
             body = (
-                f"{{const c=await getCommands();const t={target};"
-                f"if(!c.some(x=>x.name===t)) assertion({sid},'required command not present');"
+                f"{{const raw=await getCommands();const t={target};"
+                "const groups=Array.isArray(raw)?raw:[];"
+                "const commands=groups.flatMap(v=>Array.isArray(v)?v:[v])"
+                ".filter(v=>typeof v==='string');"
+                "const norm=v=>String(v??'').trim().replace(/\\u00a0/g,' ')"
+                ".replace(/[\\r\\n]+/g,' ').replace(/  +/g,' ')"
+                ".replace(/ё/gi,'е').toLowerCase();"
+                "const expected=norm(t);"
+                f"if(!commands.some(v=>{{const n=norm(v);return n===expected||n.includes(expected);}}))"
+                f" assertion({sid},'required command not present');"
                 f"emit({sid},true,'required command present');}}"
             )
         elif step.kind is AcceptanceStepKind.OPEN_COMMAND:

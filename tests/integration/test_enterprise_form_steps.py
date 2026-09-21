@@ -83,16 +83,25 @@ def test_compiler_owns_create_command_for_semantic_object_create_form_action() -
     assert "arbitrary-selector" not in code
 
 
-def test_compiler_uses_semantic_command_helper_for_may_commit_action() -> None:
+def test_compiler_uses_pinned_command_groups_and_semantic_open_helper() -> None:
     scenario = _scenario(
-        AcceptanceStep("run", AcceptanceStepKind.OPEN_COMMAND, "Пересчитать"),
+        AcceptanceStep(
+            "present",
+            AcceptanceStepKind.ASSERT_COMMAND_PRESENT,
+            "Golden item",
+        ),
+        AcceptanceStep("run", AcceptanceStepKind.OPEN_COMMAND, "Golden item"),
         mutation_mode=AcceptanceMutationMode.MAY_COMMIT,
     )
 
     code = _compile_scenario(scenario)
 
-    assert 'openCommand("Пересчитать")' in code
+    assert "const raw=await getCommands()" in code
+    assert "groups.flatMap(v=>Array.isArray(v)?v:[v])" in code
+    assert "typeof v==='string'" in code
+    assert 'openCommand("Golden item")' in code
     assert "command opened" in code
+    assert "x.name===t" not in code
     assert "arbitrary-selector" not in code
 
 

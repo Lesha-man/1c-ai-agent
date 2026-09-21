@@ -170,6 +170,7 @@ class Cc1cWebTestBackend:
             )
 
         web_url = f"http://127.0.0.1:{self._settings.port}/{self._settings.publication_name}"
+        execution_started = False
         try:
             compiled_scenario = _compile_scenario(scenario).encode("utf-8")
             self._web_test_attempted = True
@@ -187,6 +188,7 @@ class Cc1cWebTestBackend:
                 stdin=compiled_scenario,
                 env=self._child_env,
             )
+            execution_started = execution.started
             result = normalize_web_execution(self._settings, scenario, started, execution)
             if (
                 AcceptanceEvidence.SCREENSHOT_ON_FAILURE in scenario.expected_evidence
@@ -199,7 +201,7 @@ class Cc1cWebTestBackend:
             result = _normalization_error_result(
                 scenario,
                 started,
-                execution_started=self._web_test_attempted,
+                execution_started=execution_started,
             )
         return await self._finish(result)
 

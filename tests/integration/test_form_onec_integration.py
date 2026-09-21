@@ -180,13 +180,32 @@ def _add_baseline_form(skills_root: Path, fixture_source: Path, run_root: Path) 
     return Path(powershell)
 
 
+def _expose_catalog_command(fixture_source: Path) -> None:
+    subsystem = fixture_source / "Subsystems" / "КрлфПС.xml"
+    text = subsystem.read_text(encoding="utf-8")
+    anchor = '\t\t\t\t<xr:Item xsi:type="xr:MDObjectRef">CommonModule.М</xr:Item>'
+    catalog = '\t\t\t\t<xr:Item xsi:type="xr:MDObjectRef">Catalog.GoldenItem</xr:Item>'
+    if catalog in text:
+        return
+    if anchor not in text:
+        pytest.fail("runtime fixture subsystem anchor for Catalog.GoldenItem is missing")
+    subsystem.write_text(text.replace(anchor, f"{anchor}\n{catalog}", 1), encoding="utf-8")
+
+
 def _scenario() -> AcceptanceScenario:
     return AcceptanceScenario(
         scenario_id=_SCENARIO_ID,
-        name="Managed form field is visible and usable",
+        name="Managed form field and command-panel navigation are usable",
         preconditions=("semantic form edit loaded into the disposable TEST infobase",),
         steps=(
             AcceptanceStep("ready", AcceptanceStepKind.WEB_CLIENT_READY),
+            AcceptanceStep("section", AcceptanceStepKind.NAVIGATE_SECTION, "КРЛФ ПС"),
+            AcceptanceStep(
+                "command-present",
+                AcceptanceStepKind.ASSERT_COMMAND_PRESENT,
+                "Golden item",
+            ),
+            AcceptanceStep("command", AcceptanceStepKind.OPEN_COMMAND, "Golden item"),
             AcceptanceStep(
                 "open",
                 AcceptanceStepKind.OPEN_OBJECT_CREATE_FORM,
@@ -205,17 +224,10 @@ def _scenario() -> AcceptanceScenario:
                 REQUEST.control_name,
                 _SET_CODE_VALUE,
             ),
-            AcceptanceStep(
-                "save-present",
-                AcceptanceStepKind.ASSERT_COMMAND_PRESENT,
-                "Записать",
-            ),
-            AcceptanceStep("save", AcceptanceStepKind.OPEN_COMMAND, "Записать"),
         ),
         timeout_seconds=120.0,
         mutation_mode=AcceptanceMutationMode.MAY_COMMIT,
     )
-
 
 def _value_observation_scenario() -> AcceptanceScenario:
     return AcceptanceScenario(
@@ -273,6 +285,7 @@ async def test_real_onec_managed_form_semantic_edit_and_enterprise_attestation(
     run_root.mkdir(parents=True, exist_ok=False)
     (run_root / ".onec-ai-disposable-test").write_text(_RUN_ID, encoding="utf-8")
     shutil.copytree(FIXTURE, fixture_source)
+    _expose_catalog_command(fixture_source)
     source_root.mkdir()
     verify_root.mkdir()
     diagnostics.mkdir(parents=True)
@@ -485,8 +498,8 @@ async def test_real_onec_managed_form_semantic_edit_and_enterprise_attestation(
                     "enterprise_field_attested": True,
                     "enterprise_field_value_set": _SET_CODE_VALUE,
                     "enterprise_field_value_observed": True,
-                    "enterprise_save_command_attested": True,
-                    "enterprise_save_command_invoked": True,
+                    "enterprise_command_panel_attested": True,
+                    "enterprise_open_command_invoked": True,
                 },
                 ensure_ascii=False,
                 indent=2,

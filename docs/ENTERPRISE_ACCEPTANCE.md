@@ -17,10 +17,12 @@ managed-form control identity; the adapter
 resolves the live 1C input, fills the bounded value, moves focus, and re-reads semantic form state
 before reporting the step as passed. Field input is conservatively classified as `MAY_COMMIT`
 because 1C change handlers may have side effects; timeout/cancellation after it starts therefore
-requires UNKNOWN-state reconciliation rather than blind replay. A grounded `open-command` step is
-model-facing only after `open-object-create-form` establishes an exact supported object-form
-context and `assert-command-present` attests the same command target. It conservatively derives
-`MAY_COMMIT` for the whole scenario. Successful execution
+requires UNKNOWN-state reconciliation rather than blind replay. A grounded `open-command` step is model-facing only in an explicit command-panel
+context established by `navigate-section`, after `assert-command-present` attests the same
+visible function-panel command target. This matches the pinned provider API: `getCommands()`
+returns grouped visible command labels and `openCommand()` opens a function-panel command, not
+a button on the active object form. It conservatively derives `MAY_COMMIT` for the whole
+scenario. Successful execution
 is treated as a known mutating verification, while ambiguous post-start outcomes must be reconciled
 on a fresh disposable TEST before retry. Model-planned scenario identity is derived by the repository
 from the verification ID, plan revision, and complete semantic scenario content, so replanning or a
@@ -43,7 +45,8 @@ The real integration test performs this sequence on the Windows 1C runner:
 3. run `UpdateDBCfg` and verify the native result;
 4. prepare a run-owned web-test runtime;
 5. publish only that disposable infobase;
-6. execute a structured PASS scenario and a controlled failed assertion;
+6. execute a structured PASS scenario including a real section command-panel attestation/open,
+   managed create-form navigation, field input and value assertion, plus a controlled failed assertion;
 7. verify structured JSON evidence;
 8. close Chromium gracefully, stop only the exact run-owned Apache process, and
    remove the disposable run tree.

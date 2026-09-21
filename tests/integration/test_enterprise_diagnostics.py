@@ -13,6 +13,7 @@ from integrations.enterprise import (
     EnterpriseAcceptanceAdapter,
 )
 from integrations.enterprise import _cc1c_execution as execution_module
+import integrations.enterprise.cc1c_web as web_module
 from integrations.enterprise._cc1c_process import TreeProcessOutcome
 from integrations.enterprise._cc1c_source import Cc1cWebTestSettings
 from integrations.enterprise._cc1c_terminal import process_terminal
