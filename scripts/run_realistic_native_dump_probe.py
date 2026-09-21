@@ -140,7 +140,6 @@ def _mark_stage(stage: str) -> None:
     print(f"Luna native dump probe phase={stage} state=started", flush=True)
 
 
-
 def _safe_disposable_failure_signature(exc: BaseException) -> str:
     message = " ".join(str(exc).split()).casefold()
     signatures = (

@@ -24,8 +24,6 @@ def _diagnostic(code: str, message: str, raw_excerpt: str = "") -> SimpleNamespa
     return SimpleNamespace(code=code, message=message, raw_excerpt=raw_excerpt)
 
 
-
-
 @pytest.mark.parametrize(
     ("message", "expected"),
     [
@@ -54,7 +52,7 @@ def test_native_dump_probe_cleanup_does_not_overwrite_failure_stage() -> None:
     script = SCRIPT.read_text(encoding="utf-8")
 
     assert '_mark_stage("cleanup")' not in script
-    assert 'phase=cleanup state=started' in script
+    assert "phase=cleanup state=started" in script
     assert "failure_signature={_safe_disposable_failure_signature(exc)}" in script
 
 
