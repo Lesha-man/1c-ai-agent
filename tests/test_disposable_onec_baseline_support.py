@@ -13,7 +13,7 @@ from integrations.disposable_onec import (
     DisposableOneCError,
     DisposableOneCSettings,
 )
-from integrations.onec_cli import ConfigurationCheckProfile
+from integrations.onec_cli import ConfigurationCheckProfile, OneCCliSettings
 from integrations.onec_cli.process import ProcessOutcome, ProcessRequest
 from tests.test_disposable_onec import _Updater
 from tools.onec import OperationControls
@@ -99,9 +99,9 @@ async def test_baseline_clone_uses_configured_check_profile(tmp_path: Path) -> N
         configuration_check_profile=ConfigurationCheckProfile.SERVER,
     )
     baseline = _baseline(tmp_path)
-    captured = []
+    captured: list[OneCCliSettings] = []
 
-    def cli_factory(cli_settings):
+    def cli_factory(cli_settings: OneCCliSettings) -> _Updater:
         captured.append(cli_settings)
         return _Updater()
 
