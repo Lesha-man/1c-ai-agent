@@ -1406,7 +1406,20 @@ def _form_repair_has_initial_resource_evidence(
     if not isinstance(reference, str):
         return False
     parts = reference.split(".")
-    if len(parts) != 8 or parts[2] != "Form" or parts[4] != "InputField" or parts[6] != "Attribute":
+    field_reference = (
+        len(parts) == 8
+        and parts[2] == "Form"
+        and parts[4] == "InputField"
+        and parts[6] == "Attribute"
+    )
+    grouped_reference = (
+        len(parts) == 10
+        and parts[2] == "Form"
+        and parts[4] == "Group"
+        and parts[6] == "InputField"
+        and parts[8] == "Attribute"
+    )
+    if not (field_reference or grouped_reference):
         return False
     evidence_ids = mutating[0].get("evidence_ids")
     if not isinstance(evidence_ids, list):

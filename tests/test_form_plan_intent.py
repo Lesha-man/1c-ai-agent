@@ -68,6 +68,18 @@ def _valid_reference() -> str:
     )
 
 
+def _group_reference() -> str:
+    return semantic_form_reference(
+        AddBoundInputFieldRequest(
+            ConfigurationTarget("Catalog", "GoldenItem"),
+            "ItemForm",
+            "GoldenGroupedCode",
+            "Code",
+            group_name="GoldenGroup",
+        )
+    )
+
+
 def _plan(
     *,
     resource: PlannedResource | None = None,
@@ -345,8 +357,12 @@ def test_managed_form_navigation_invalidates_field_interaction_context() -> None
 
 def test_planner_policy_exposes_semantic_form_encoding_and_safety_rules() -> None:
     reference_syntax = "<type>.<object>.Form.<form>.InputField.<control>.Attribute.<attribute>"
+    group_syntax = (
+        "<type>.<object>.Form.<form>.Group.<group>.InputField.<control>.Attribute.<attribute>"
+    )
 
     assert reference_syntax in _SYSTEM_POLICY
+    assert group_syntax in _SYSTEM_POLICY
     assert "change_class=form" in _SYSTEM_POLICY
     assert "expected_mutation=configuration-change" in _SYSTEM_POLICY
     assert "never use generic write_text for Form.xml" in _SYSTEM_POLICY
@@ -386,6 +402,26 @@ def test_form_semantic_correction_requires_visible_initial_form_evidence() -> No
         json.dumps(raw),
         discovery,
         budget,
+    )
+
+
+def test_group_semantic_form_reference_round_trips_to_typed_request() -> None:
+    intent = parse_form_resource(_resource(_group_reference()))
+
+    assert intent.evidence_reference == "Catalog.GoldenItem.Form.ItemForm"
+    assert intent.request.target == ConfigurationTarget("Catalog", "GoldenItem")
+    assert intent.request.form_name == "ItemForm"
+    assert intent.request.group_name == "GoldenGroup"
+    assert intent.request.control_name == "GoldenGroupedCode"
+    assert intent.request.attribute_name == "Code"
+    assert intent.request.edit_operation.value == "add_bound_input_group"
+
+    payload = json.loads(_form_correction_payload())
+    payload["plan"]["resources"][0]["reference"] = _group_reference()
+    assert _form_repair_has_initial_resource_evidence(
+        json.dumps(payload),
+        _form_discovery(),
+        PlannerBudget(),
     )
 
 

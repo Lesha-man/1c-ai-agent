@@ -263,12 +263,17 @@ class FormExecutor:
                 blocker_evidence=analysis_evidence,
             )
 
-        edit = await self._form_tools.add_bound_input_field(request, controls)
+        edit = (
+            await self._form_tools.add_bound_input_group(request, controls)
+            if request.group_name is not None
+            else await self._form_tools.add_bound_input_field(request, controls)
+        )
+        edit_operation_id = f"{attempt_id}:3:{request.edit_operation.value}"
         working, edit_evidence = _record_form_result(
             working,
             edit,
             attempt_id=attempt_id,
-            operation_id=f"{attempt_id}:3:add_bound_input_field",
+            operation_id=edit_operation_id,
             now=now,
         )
         if not edit.succeeded:
@@ -295,6 +300,7 @@ class FormExecutor:
             or receipt.form_name != request.form_name
             or receipt.control_name != request.control_name
             or receipt.data_path != request.data_path
+            or receipt.group_name != request.group_name
             or receipt.source_path != form_workspace_path
         ):
             return await finish_failure(
@@ -641,6 +647,7 @@ class FormExecutor:
             or proof.form_name != request.form_name
             or proof.control_name != request.control_name
             or proof.data_path != request.data_path
+            or proof.group_name != request.group_name
             or proof.source_path != form_workspace_path
             or proof.source_sha256 != receipt.after_sha256
             or proof.tool_attestation != receipt.provenance.attestation_id
@@ -748,7 +755,12 @@ def _validate_preflight(
             "required semantic capabilities are unavailable: " + "; ".join(missing)
         )
     form_manifest = form_tools.capabilities()
-    for operation in FormOperationName:
+    required_form_operations = (
+        FormOperationName.ANALYZE_FORM,
+        intent.request.edit_operation,
+        FormOperationName.ATTEST_BOUND_INPUT_FIELD,
+    )
+    for operation in required_form_operations:
         capability = form_manifest.get(operation)
         if capability is None or not capability.available:
             reason = (
@@ -788,6 +800,7 @@ def _record_form_result(
             f"; source={result.receipt.source_path.value}; "
             f"before={result.receipt.before_sha256}; after={result.receipt.after_sha256}; "
             f"control={result.receipt.control_name}; data_path={result.receipt.data_path}; "
+            f"group={result.receipt.group_name}; "
             f"tool={result.receipt.provenance.attestation_id}"
         )
         artifact_ref = f"workspace-path:{result.receipt.source_path.value}"
@@ -797,6 +810,7 @@ def _record_form_result(
             f"sha256={result.attestation.source_sha256}; "
             f"control={result.attestation.control_name}; "
             f"data_path={result.attestation.data_path}; "
+            f"group={result.attestation.group_name}; "
             f"tool={result.attestation.tool_attestation}"
         )
         artifact_ref = f"workspace-path:{result.attestation.source_path.value}"

@@ -76,6 +76,16 @@ class _ObservedFormTools:
         self.last_failure = result.failure
         return result
 
+    async def add_bound_input_group(
+        self,
+        request: AddBoundInputFieldRequest,
+        controls: OperationControls = DEFAULT_CONTROLS,
+    ) -> FormEditResult:
+        result = await self._tools.add_bound_input_group(request, controls)
+        self.last_edit_result = result
+        self.last_failure = result.failure
+        return result
+
     async def attest_bound_input_field(
         self,
         request: AddBoundInputFieldRequest,
@@ -298,7 +308,7 @@ def _persist_form_edit_outcome(
 
     if not execution.state.attempts or execution.state.attempts[-1].attempt_id != attempt_id:
         return execution
-    operation_id = f"{attempt_id}:3:add_bound_input_field"
+    operation_id = f"{attempt_id}:3:{edit.operation.value}"
     attempt = execution.state.attempts[-1]
     if any(item.operation_id == operation_id for item in attempt.tool_outcomes):
         return execution

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from collections.abc import Callable
 from pathlib import Path
 
@@ -38,6 +39,32 @@ _FORM_WITH_REQUEST = """<?xml version="1.0" encoding="UTF-8"?>
     <InputField name="Комментарий" id="2"><DataPath>Объект.Комментарий</DataPath></InputField>
     <ContextMenu name="КомментарийContextMenu" id="3" />
     <ExtendedTooltip name="КомментарийExtendedTooltip" id="4" />
+  </ChildItems>
+</Form>
+"""
+_FORM_WITH_GROUP = """<?xml version="1.0" encoding="UTF-8"?>
+<Form xmlns="http://v8.1c.ru/8.3/xcf/logform">
+  <ChildItems>
+    <InputField name="Description" id="1"><DataPath>Объект.Description</DataPath></InputField>
+    <UsualGroup name="КомментарийГруппа" id="2">
+      <ExtendedTooltip name="КомментарийГруппаExtendedTooltip" id="3" />
+      <ChildItems>
+        <InputField name="Комментарий" id="4"><DataPath>Объект.Комментарий</DataPath></InputField>
+        <ContextMenu name="КомментарийContextMenu" id="5" />
+        <ExtendedTooltip name="КомментарийExtendedTooltip" id="6" />
+      </ChildItems>
+    </UsualGroup>
+  </ChildItems>
+</Form>
+"""
+_FORM_WITH_GROUP_FIELD_OUTSIDE = """<?xml version="1.0" encoding="UTF-8"?>
+<Form xmlns="http://v8.1c.ru/8.3/xcf/logform">
+  <ChildItems>
+    <InputField name="Description" id="1"><DataPath>Объект.Description</DataPath></InputField>
+    <UsualGroup name="КомментарийГруппа" id="2">
+      <ExtendedTooltip name="КомментарийГруппаExtendedTooltip" id="3" />
+    </UsualGroup>
+    <InputField name="Комментарий" id="4"><DataPath>Объект.Комментарий</DataPath></InputField>
   </ChildItems>
 </Form>
 """
@@ -93,6 +120,7 @@ def _request(
     control_name: str = "Комментарий",
     attribute_name: str = "Комментарий",
     parent: str | None = None,
+    group_name: str | None = None,
 ) -> AddBoundInputFieldRequest:
     return AddBoundInputFieldRequest(
         ConfigurationTarget("Catalog", "GoldenItem"),
@@ -100,6 +128,7 @@ def _request(
         control_name,
         attribute_name,
         parent,
+        group_name=group_name,
     )
 
 
@@ -236,6 +265,58 @@ async def test_success_runs_info_edit_validate_info_and_attests_binding(tmp_path
     edit_request = runner.calls[1][1]
     json_path = Path(edit_request.arguments[edit_request.arguments.index("-JsonPath") + 1])
     assert not json_path.exists()
+
+
+@pytest.mark.asyncio
+async def test_group_edit_uses_typed_group_payload_and_attests_nested_field(tmp_path: Path) -> None:
+    captured: dict[str, object] = {}
+
+    def mutate(script: str, request: ProcessRequest) -> None:
+        if script != "form-edit":
+            return
+        json_path = Path(request.arguments[request.arguments.index("-JsonPath") + 1])
+        captured.update(json.loads(json_path.read_text(encoding="utf-8")))
+        _replace_form(script, request, _FORM_WITH_GROUP)
+
+    runner = ScriptedRunner(mutate=mutate)
+    editor = PinnedFormEditor(_source_root(tmp_path), _skills_root(tmp_path), runner)
+    request = _request(group_name="КомментарийГруппа")
+
+    result = await editor.add_bound_input_group(request)
+
+    assert result.succeeded and result.receipt is not None
+    assert result.operation is FormOperationName.ADD_BOUND_INPUT_GROUP
+    assert result.receipt.group_name == "КомментарийГруппа"
+    assert captured == {
+        "elements": [
+            {
+                "group": "КомментарийГруппа",
+                "children": [{"input": "Комментарий", "path": "Объект.Комментарий"}],
+            }
+        ]
+    }
+
+    attested = await editor.attest_bound_input_field(request)
+    assert attested.succeeded and attested.attestation is not None
+    assert attested.attestation.group_name == "КомментарийГруппа"
+
+
+@pytest.mark.asyncio
+async def test_group_edit_rejects_field_outside_requested_group(tmp_path: Path) -> None:
+    runner = ScriptedRunner(
+        mutate=lambda script, request: _replace_form(
+            script,
+            request,
+            _FORM_WITH_GROUP_FIELD_OUTSIDE,
+        )
+    )
+    editor = PinnedFormEditor(_source_root(tmp_path), _skills_root(tmp_path), runner)
+
+    result = await editor.add_bound_input_group(_request(group_name="КомментарийГруппа"))
+
+    assert result.failure is not None
+    assert result.failure.kind is FormFailureKind.SOURCE_VALIDATION
+    assert "not nested inside" in result.failure.message
 
 
 @pytest.mark.asyncio

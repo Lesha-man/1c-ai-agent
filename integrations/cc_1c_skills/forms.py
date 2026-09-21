@@ -262,6 +262,15 @@ class PinnedFormEditor:
                 FormFailureKind.DUPLICATE_CONTROL,
                 f"managed-form control already exists: {request.control_name}",
             )
+        if request.group_name is not None and any(
+            item.name.casefold() == request.group_name.casefold() for item in parsed
+        ):
+            return _edit_failure(
+                request,
+                started,
+                FormFailureKind.DUPLICATE_CONTROL,
+                f"managed-form group already exists: {request.group_name}",
+            )
         if controls.cancellation is not None and controls.cancellation.is_cancelled:
             return _edit_failure(
                 request,
@@ -297,16 +306,21 @@ class PinnedFormEditor:
         form_path = self._path(form_source_path(request.target, request.form_name))
         with tempfile.TemporaryDirectory(prefix="onec-ai-form-edit-") as temporary:
             change_path = Path(temporary) / "change.json"
+            field = {
+                "input": request.control_name,
+                "path": request.data_path,
+            }
+            element = (
+                field
+                if request.group_name is None
+                else {
+                    "group": request.group_name,
+                    "children": [field],
+                }
+            )
             change_path.write_text(
                 json.dumps(
-                    {
-                        "elements": [
-                            {
-                                "input": request.control_name,
-                                "path": request.data_path,
-                            }
-                        ]
-                    },
+                    {"elements": [element]},
                     ensure_ascii=False,
                     separators=(",", ":"),
                 ),
@@ -444,7 +458,7 @@ class PinnedFormEditor:
                 diagnostics=tuple(diagnostics),
             )
         return FormEditResult(
-            FormOperationName.ADD_BOUND_INPUT_FIELD,
+            request.edit_operation,
             OperationStatus.SUCCEEDED,
             _duration(started),
             request,
@@ -457,9 +471,25 @@ class PinnedFormEditor:
                 before_sha,
                 after_sha,
                 self._provenance,
+                request.group_name,
             ),
             diagnostics=tuple(diagnostics),
         )
+
+    async def add_bound_input_group(
+        self,
+        request: AddBoundInputFieldRequest,
+        controls: OperationControls = DEFAULT_CONTROLS,
+    ) -> FormEditResult:
+        if request.group_name is None:
+            started = perf_counter()
+            return _edit_failure(
+                request,
+                started,
+                FormFailureKind.INVALID_REQUEST,
+                "group form edit requires group_name",
+            )
+        return await self.add_bound_input_field(request, controls)
 
     async def attest_bound_input_field(
         self,
@@ -551,6 +581,7 @@ class PinnedFormEditor:
                 form_source_path(request.target, request.form_name),
                 hashlib.sha256(final_bytes).hexdigest(),
                 self._provenance.attestation_id,
+                request.group_name,
             ),
             diagnostics=tuple(diagnostics),
         )
@@ -823,6 +854,21 @@ def _verify_control(
     actual = _child_text(matches[0], "DataPath")
     if actual != request.data_path:
         return f"managed-form InputField binds to {actual!r}, expected {request.data_path!r}"
+    if request.group_name is None:
+        return None
+    groups = [
+        element
+        for element in root.iter()
+        if _local(element.tag) == "UsualGroup"
+        and (_element_name(element) or "").casefold() == request.group_name.casefold()
+    ]
+    if len(groups) != 1:
+        return f"managed-form edit must produce exactly one UsualGroup named {request.group_name}"
+    if not any(element is matches[0] for element in groups[0].iter()):
+        return (
+            f"managed-form InputField {request.control_name} is not nested inside "
+            f"UsualGroup {request.group_name}"
+        )
     return None
 
 
@@ -843,12 +889,22 @@ def _post_edit_error(
     if changed:
         return "form-edit rewrote existing named elements: " + ", ".join(changed)
     added = sorted(set(after_named) - set(before_named))
-    wanted = request.control_name.casefold()
-    unrelated = [name for name in added if not name.casefold().startswith(wanted)]
+    allowed_prefixes = {request.control_name.casefold()}
+    if request.group_name is not None:
+        allowed_prefixes.add(request.group_name.casefold())
+    unrelated = [
+        name
+        for name in added
+        if not any(name.casefold().startswith(prefix) for prefix in allowed_prefixes)
+    ]
     if unrelated:
         return "form-edit added unrelated named elements: " + ", ".join(unrelated)
-    if not any(name.casefold() == wanted for name in added):
+    if not any(name.casefold() == request.control_name.casefold() for name in added):
         return "requested field not added"
+    if request.group_name is not None and not any(
+        name.casefold() == request.group_name.casefold() for name in added
+    ):
+        return "requested group not added"
     return None
 
 
@@ -1040,7 +1096,7 @@ def _edit_failure(
     diagnostics: tuple[Diagnostic, ...] = (),
 ) -> FormEditResult:
     return FormEditResult(
-        FormOperationName.ADD_BOUND_INPUT_FIELD,
+        request.edit_operation,
         status,
         _duration(started),
         request,
