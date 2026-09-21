@@ -583,13 +583,13 @@ class PolicyAwareInitialAuthor:
         self._preexisting_extensions = preexisting_extensions
         self._existing_extension_target = existing_extension_target
 
-    async def author(
+    async def prepare_target(
         self,
         state: TaskState,
         plan: Plan,
-        *,
-        controls: ModelControls = DEFAULT_MODEL_CONTROLS,
     ) -> InitialAuthoringResult:
+        """Durably select/checkpoint the mutation target without invoking the inner author."""
+
         eligibility: ExtensionEligibility
         bindings: tuple[ExtensionModuleBinding, ...]
         metadata_bindings: tuple[ExtensionMetadataTargetBinding, ...]
@@ -667,6 +667,22 @@ class PolicyAwareInitialAuthor:
                 (),
                 decision.reason,
             )
+        return InitialAuthoringResult(
+            InitialAuthoringDecision.SUCCEEDED,
+            (),
+            decision.reason,
+        )
+
+    async def author(
+        self,
+        state: TaskState,
+        plan: Plan,
+        *,
+        controls: ModelControls = DEFAULT_MODEL_CONTROLS,
+    ) -> InitialAuthoringResult:
+        prepared = await self.prepare_target(state, plan)
+        if prepared.decision is not InitialAuthoringDecision.SUCCEEDED:
+            return prepared
         return await self._inner.author(state, plan, controls=controls)
 
 

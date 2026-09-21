@@ -10,7 +10,11 @@ from typing import Any, cast
 
 from scripts import run_realistic_form_canary as form_canary
 from scripts import run_realistic_luna_canary as localized
-from tests.realistic.luna_form_task import build_form_plan, form_request_from_task
+from tests.realistic.luna_form_task import (
+    FORM_CANARY_TASK_ID,
+    build_form_plan,
+    form_request_from_task,
+)
 
 _PROBE_API_KEY_ENV = "ONEC_REALISTIC_FORM_PROBE_API_KEY"
 _PROBE_TASK_ID = "realistic-luna-form-probe"
@@ -106,8 +110,9 @@ def _instrument_platform_tools(tools: Any, counters: dict[str, int]) -> None:
 async def _run(args: argparse.Namespace) -> int:
     sys.dont_write_bytecode = True
 
-    from agent.change_policy import ChangeMode
+    from agent.change_policy import ChangeMode, MutationTarget
     from agent.verifier import AcceptanceVerifier
+    from integrations.change_mode import PolicyAwareInitialAuthor
     from integrations.local_runtime import create_new_local_session
     from integrations.local_runtime_config import load_local_runtime_config
     from integrations.onec_cli import ConfigurationCheckProfile
@@ -189,11 +194,8 @@ async def _run(args: argparse.Namespace) -> int:
         stage = "create-session"
         session = create_new_local_session(
             config,
-            task_id=_PROBE_TASK_ID,
-            goal=(
-                "Deterministic managed-form/Enterprise diagnostic only; model invocation is "
-                "forbidden. " + legacy._required_string(task, "request")
-            ),
+            task_id=FORM_CANARY_TASK_ID,
+            goal=legacy._required_string(task, "request"),
             now=legacy.utc_now(),
         )
         _forbid_model_calls(session)
@@ -209,12 +211,31 @@ async def _run(args: argparse.Namespace) -> int:
         )
         tools = cast(Any, session.recovery)._tools
         _instrument_platform_tools(tools, counters)
-        stage = "resolve-form-executor"
-        executor = form_canary._production_form_executor(session.runner._orchestrator)
 
         stage = "build-form-plan"
         now = legacy.utc_now()
         state, plan = build_form_plan(task, now=now)
+
+        stage = "persist-form-plan"
+        session.store.save_state(state)
+        session.store.save_plan(plan)
+
+        stage = "prepare-change-target"
+        policy_author = getattr(session.runner, "_authoring", None)
+        if not isinstance(policy_author, PolicyAwareInitialAuthor):
+            raise RuntimeError("managed-form probe has no production change-target policy")
+        policy = await policy_author.prepare_target(state, plan)
+        if (
+            policy.decision.value != "succeeded"
+            or session.workspace.mutation_target is not MutationTarget.EXTENSION
+        ):
+            raise RuntimeError(
+                "managed-form probe could not bind the production extension target"
+            )
+
+        stage = "resolve-form-executor"
+        executor = form_canary._production_form_executor(session.runner._orchestrator)
+
         controls = deadline.operation_controls(
             config.runtime_controls.operation,
             "semantic managed-form execution",

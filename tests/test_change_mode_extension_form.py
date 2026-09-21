@@ -3,24 +3,33 @@ from __future__ import annotations
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
+
 from agent._planner_types import (
     ExpectedMutationClass,
+    Plan,
     PlanChangeClass,
     PlannedResource,
     PlannedResourceKind,
     PlanStep,
     PlanStepKind,
 )
+from agent.authoring import InitialAuthoringDecision, InitialAuthoringResult
 from agent.change_policy import ChangeMode, MutationTarget
+from agent.state import TaskState
 from integrations.change_mode import (
     ChangeTargetStore,
+    PolicyAwareInitialAuthor,
     change_target_fingerprint,
     extension_eligibility,
 )
 from integrations.extension_form_target import ExtensionFormTargetBinding
 from integrations.scoped_workspace import ScopedRuntimeWorkspace
 from tests.executor_test_support import _state_and_plan
+from tests.test_form_executor import _state_and_plan as _form_state_and_plan
+from tools.model import DEFAULT_MODEL_CONTROLS, ModelControls
 from tools.onec import CapabilityName, ConfigurationTarget
+from tools.workspace import WorkspaceSnapshot
 
 _REFERENCE = "Catalog.GoldenItem.Form.ItemForm.InputField.GoldenCode.Attribute.Code"
 _PARENT_UUID = "11111111-1111-4111-8111-111111111111"
@@ -93,6 +102,80 @@ def _form_plan() -> object:
         implementation_steps=(author, load),
         required_capabilities=(CapabilityName.DUMP_OBJECTS, CapabilityName.LOAD_CHANGES),
     )
+
+
+class _NeverAuthor:
+    def __init__(self) -> None:
+        self.calls = 0
+
+    async def author(
+        self,
+        state: TaskState,
+        plan: Plan,
+        *,
+        controls: ModelControls = DEFAULT_MODEL_CONTROLS,
+    ) -> InitialAuthoringResult:
+        del state, plan, controls
+        self.calls += 1
+        return InitialAuthoringResult(
+            InitialAuthoringDecision.SUCCEEDED,
+            (),
+            "unexpected inner author call",
+        )
+
+
+class _CheckpointStore:
+    def __init__(self) -> None:
+        self.snapshots: list[WorkspaceSnapshot] = []
+
+    def save_checkpoint(
+        self,
+        state: TaskState,
+        checkpoint: WorkspaceSnapshot,
+        *,
+        updated_at: str,
+    ) -> object:
+        assert updated_at == state.updated_at
+        self.snapshots.append(checkpoint)
+        return object()
+
+
+@pytest.mark.asyncio
+async def test_form_target_can_be_prepared_without_invoking_inner_author(
+    tmp_path: Path,
+) -> None:
+    state, plan = _form_state_and_plan()
+    workspace = _workspace(tmp_path)
+    workspace.create_task_baseline()
+    task_dir = tmp_path / "task"
+    task_dir.mkdir()
+    store = ChangeTargetStore(task_dir)
+    checkpoints = _CheckpointStore()
+    inner = _NeverAuthor()
+    author = PolicyAwareInitialAuthor(
+        inner,
+        workspace,
+        store,
+        checkpoints,
+        mode=ChangeMode.EXTENSION_FIRST,
+        allow_direct_fallback=False,
+    )
+
+    result = await author.prepare_target(state, plan)
+
+    assert result.decision is InitialAuthoringDecision.SUCCEEDED
+    assert inner.calls == 0
+    assert workspace.mutation_target is MutationTarget.EXTENSION
+    assert len(checkpoints.snapshots) == 1
+    record = store.load()
+    assert record is not None
+    assert record.mutation_target is MutationTarget.EXTENSION
+    assert len(record.extension_form_bindings) == 1
+    assert record.extension_form_bindings[0].target == ConfigurationTarget(
+        "Catalog", "GoldenItem"
+    )
+    assert record.extension_form_bindings[0].form_name == "ItemForm"
+    assert workspace.policy_fingerprint == change_target_fingerprint(record)
 
 
 def test_extension_policy_accepts_authoritative_form_before_adoption(tmp_path: Path) -> None:
