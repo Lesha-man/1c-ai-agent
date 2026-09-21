@@ -3,8 +3,9 @@ import pytest
 from tools.workspace import WorkspacePath
 
 
-def test_workspace_path_rejects_windows_reserved_or_aliased_components() -> None:
-    for path in (
+@pytest.mark.parametrize(
+    "path",
+    [
         "CON.txt",
         "dir/AUX.bsl",
         "dir./module.bsl",
@@ -12,6 +13,8 @@ def test_workspace_path_rejects_windows_reserved_or_aliased_components() -> None
         "COM¹.txt",
         "LPT³.bsl",
         "bad?.bsl",
-    ):
-        with pytest.raises(ValueError):
-            WorkspacePath(path)
+    ],
+)
+def test_workspace_path_rejects_windows_reserved_or_aliased_components(path: str) -> None:
+    with pytest.raises(ValueError):
+        WorkspacePath(path)
