@@ -278,9 +278,9 @@ def test_onec_workflow_cancels_only_stale_same_pr_runs_and_serializes_real_onec_
         "${{ github.event.pull_request.number || github.ref }}"
     ) in smoke
     assert "cancel-in-progress: ${{ github.event_name == 'pull_request' }}" in smoke
-    assert "group: onec-integration-${{ github.repository }}" in smoke
+    assert "group: onec-runner-${{ github.repository }}" in smoke
     assert "cancel-in-progress: false" in smoke
-    assert "group: onec-integration-${{ github.repository }}" in luna
+    assert "group: onec-runner-${{ github.repository }}" in luna
     assert "cancel-in-progress: false" in luna
 
 

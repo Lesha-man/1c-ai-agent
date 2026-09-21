@@ -82,7 +82,7 @@ There is currently one runner process, so Python and real 1C jobs share runner c
 
 Real 1C jobs use two concurrency layers. The workflow-level group is scoped to the PR/ref and
 cancels only stale runs from that same PR. The actual Luna/1C jobs additionally acquire the
-repository-wide `onec-integration-${{ github.repository }}` group with
+repository-wide `onec-runner-${{ github.repository }}` group with
 `cancel-in-progress: false`, shared with runner maintenance. This keeps destructive integration
 work serialized without allowing a newer commit in an unrelated PR to cancel an active 1C run.
 
