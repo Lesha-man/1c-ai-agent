@@ -84,6 +84,7 @@ _PLATFORM_ONLY_PATHS = frozenset(
         "tests/test_infobase_runtime.py",
         "tests/test_onec_test_baseline.py",
         "tests/test_runtime_platform_version.py",
+        "tests/realistic/test_luna_canary.py",
     }
 )
 
