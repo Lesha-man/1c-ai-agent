@@ -36,7 +36,6 @@ from tools.model import ModelFinishReason, RawModelResponse
 from tools.workspace import Workspace
 
 
-
 def _terra_localized_task() -> dict[str, Any]:
     return {
         "task_id": "rt-01-localized",
