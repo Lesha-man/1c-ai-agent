@@ -1,11 +1,17 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Any, cast
 
 import pytest
 
+from agent.change_policy import ChangeMode
 from tests.golden.benchmark import BenchmarkError
-from tests.golden.live_runner import _create_output_root, _verification_targets
+from tests.golden.live_runner import (
+    _create_output_root,
+    _task_runtime_config,
+    _verification_targets,
+)
 
 
 def test_verification_targets_are_derived_from_public_mutation_scope() -> None:
@@ -33,3 +39,43 @@ def test_live_output_root_must_be_fresh_and_outside_repository(tmp_path: Path) -
 
     with pytest.raises(BenchmarkError, match="must not already exist"):
         _create_output_root(output)
+
+
+def test_managed_form_golden_task_uses_task_owned_extension(tmp_path: Path) -> None:
+    captured: dict[str, object] = {}
+
+    class Config:
+        def with_overrides(self, **kwargs: object) -> dict[str, object]:
+            captured.update(kwargs)
+            return kwargs
+
+    result = _task_runtime_config(
+        "form-simple-control",
+        cast(Any, Config()),
+        workspace_root=tmp_path / "workspace",
+        runtime_root=tmp_path / "runtime",
+        max_attempts=1,
+    )
+
+    assert result["change_mode"] is ChangeMode.EXTENSION_FIRST
+    assert result["allow_direct_fallback"] is False
+    extension = cast(Path, result["extension_source_root"])
+    assert extension.name == "TestExtension"
+    assert result["extension_name"] == "OneCAITestExtension"
+
+
+def test_non_form_golden_task_keeps_direct_compatibility(tmp_path: Path) -> None:
+    class Config:
+        def with_overrides(self, **kwargs: object) -> dict[str, object]:
+            return kwargs
+
+    result = _task_runtime_config(
+        "code-business-rule",
+        cast(Any, Config()),
+        workspace_root=tmp_path / "workspace",
+        runtime_root=tmp_path / "runtime",
+        max_attempts=1,
+    )
+
+    assert result["change_mode"] is ChangeMode.DIRECT
+    assert "extension_source_root" not in result

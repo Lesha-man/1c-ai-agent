@@ -27,6 +27,7 @@ from integrations.local_runtime import LocalRuntimeSession, create_new_local_ses
 from integrations.local_runtime_config import LocalRuntimeConfig
 from integrations.onec_cli import OneCCliAdapter, OneCCliSettings, resolve_onec_executable
 from integrations.onec_docs import OneCOfficialDocsProvider
+from integrations.onec_extension import OneCExtensionAdapter, OneCExtensionSettings
 from integrations.onec_mcp import OneCMcpSettings, OneCMcpTools
 from tools.forms import AddBoundInputFieldRequest, managed_form_test_scenario_id
 from tools.onec import (
@@ -73,6 +74,10 @@ _REPARSE_POINT = 0x400
 _GIT_SHA = re.compile(r"^[0-9a-f]{40}$")
 _PLATFORM_VERSION = re.compile(r"(?P<version>\d+\.\d+\.\d+)(?:\.\d+)?")
 _MODEL_PROFILE_SCHEMA_VERSION = 3
+_FORM_TASK_ID = "form-simple-control"
+_FORM_EXTENSION_NAME = "OneCAITestExtension"
+_FORM_EXTENSION_TEMPLATE = ROOT / "fixtures" / "onec" / "TestExtension"
+_FORM_PATH = Path("Catalogs/GoldenItem/Forms/ItemForm/Ext/Form.xml")
 
 
 @dataclass(frozen=True, slots=True)
@@ -183,6 +188,35 @@ def _benchmark_model_config(config: LocalRuntimeConfig) -> dict[str, object]:
     return payload
 
 
+
+def _task_runtime_config(
+    task_id: str,
+    base_config: LocalRuntimeConfig,
+    *,
+    workspace_root: Path,
+    runtime_root: Path,
+    max_attempts: int,
+) -> LocalRuntimeConfig:
+    if task_id == _FORM_TASK_ID:
+        if not _FORM_EXTENSION_TEMPLATE.is_dir():
+            raise BenchmarkError("Golden managed-form extension template is unavailable")
+        return base_config.with_overrides(
+            workspace_root=workspace_root,
+            task_root=runtime_root,
+            max_attempts=max_attempts,
+            change_mode=ChangeMode.EXTENSION_FIRST,
+            allow_direct_fallback=False,
+            extension_source_root=_FORM_EXTENSION_TEMPLATE,
+            extension_name=_FORM_EXTENSION_NAME,
+        )
+    return base_config.with_overrides(
+        workspace_root=workspace_root,
+        task_root=runtime_root,
+        max_attempts=max_attempts,
+        change_mode=ChangeMode.DIRECT,
+    )
+
+
 async def _run_task(
     task: Mapping[str, Any],
     base_config: LocalRuntimeConfig,
@@ -215,11 +249,12 @@ async def _run_task(
     budget = _required_mapping(task, "budget")
     max_attempts = _required_int(budget, "max_attempts")
     max_seconds = _required_float(budget, "max_seconds")
-    task_config = base_config.with_overrides(
+    task_config = _task_runtime_config(
+        task_id,
+        base_config,
         workspace_root=workspace_root,
-        task_root=runtime_root,
+        runtime_root=runtime_root,
         max_attempts=max_attempts,
-        change_mode=ChangeMode.DIRECT,
     )
     session = create_new_local_session(
         task_config,
@@ -479,6 +514,90 @@ def _grade_documentation(
     )
 
 
+async def _independent_verify_extension_form(
+    task: Mapping[str, Any],
+    config: LocalRuntimeConfig,
+    session: LocalRuntimeSession,
+    verifier_root: Path,
+    baseline: dict[str, bytes],
+    executable: Path,
+) -> IndependentVerification:
+    started = perf_counter()
+    reasons: list[str] = []
+    extension_root = session.paths.extension_source_root
+    if extension_root is None or not extension_root.is_dir():
+        return IndependentVerification(
+            False,
+            False,
+            False,
+            False,
+            max(0.0, perf_counter() - started),
+            ("task-owned extension source is unavailable",),
+        )
+
+    base_unchanged = _read_tree(config.workspace_root) == baseline
+    if not base_unchanged:
+        reasons.append("base configuration changed during extension-only form task")
+
+    form_path = extension_root / _FORM_PATH
+    try:
+        extension_form = form_path.read_bytes()
+    except OSError:
+        extension_form = b""
+        reasons.append("task-owned extension form is unavailable")
+
+    final = dict(baseline)
+    if extension_form:
+        final[_FORM_PATH.as_posix()] = extension_form
+    workspace_grade = grade_workspace_semantics(
+        _required_string(task, "task_id"),
+        baseline=baseline,
+        final=final,
+    )
+    reasons.extend(workspace_grade.reasons)
+    workspace_passed = base_unchanged and workspace_grade.passed
+
+    adapter = OneCExtensionAdapter(
+        OneCExtensionSettings(
+            infobase_path=session.environment.infobase_path,
+            source_root=extension_root,
+            extension_name=config.mutation_extension_name,
+            evidence_root=verifier_root / "extension-cli-evidence",
+            executable=executable,
+            disposable_test_infobase=True,
+        )
+    )
+    controls = config.runtime_controls.operation
+    designer = await adapter.check_configuration(controls)
+    designer_passed = designer.status is OperationStatus.SUCCEEDED
+    if not designer_passed:
+        reasons.append("independent extension Designer check failed")
+
+    enterprise_passed = True
+    if "enterprise" in _string_tuple(task, "verification_methods"):
+        enterprise_passed = await _verify_enterprise(
+            _required_string(task, "task_id"),
+            workspace_grade.form_control_name,
+            workspace_grade.form_data_path,
+            config,
+            session,
+            verifier_root,
+            executable,
+        )
+        if not enterprise_passed:
+            reasons.append("independent Enterprise verification failed or is unavailable")
+
+    passed = workspace_passed and designer_passed and enterprise_passed
+    return IndependentVerification(
+        passed,
+        workspace_passed,
+        designer_passed,
+        enterprise_passed,
+        max(0.0, perf_counter() - started),
+        tuple(dict.fromkeys(reasons)),
+    )
+
+
 async def _independent_verify(
     task: Mapping[str, Any],
     config: LocalRuntimeConfig,
@@ -497,6 +616,16 @@ async def _independent_verify(
             False,
             max(0.0, perf_counter() - started),
             (reason or "independent verifier cannot resolve 1C",),
+        )
+    task_id = _required_string(task, "task_id")
+    if task_id == _FORM_TASK_ID and config.change_mode is not ChangeMode.DIRECT:
+        return await _independent_verify_extension_form(
+            task,
+            config,
+            session,
+            verifier_root,
+            baseline,
+            executable,
         )
     dump_root = verifier_root / "dump"
     dump_root.mkdir()
@@ -531,7 +660,6 @@ async def _independent_verify(
             if dumped.status is not OperationStatus.SUCCEEDED:
                 reasons.append(f"independent dump failed for {target.reference}")
         final = _read_tree(dump_root)
-        task_id = _required_string(task, "task_id")
         workspace_grade = grade_workspace_semantics(
             task_id,
             baseline=baseline,
