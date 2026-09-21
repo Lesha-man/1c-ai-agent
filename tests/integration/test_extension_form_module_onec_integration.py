@@ -54,7 +54,6 @@ from tools.acceptance import (
     AcceptanceStep,
     AcceptanceStepKind,
 )
-from tools.forms import AddBoundInputFieldRequest
 from tools.model import DEFAULT_MODEL_CONTROLS, ModelControls
 from tools.onec import (
     FailureKind,
