@@ -727,10 +727,10 @@ def _extension_assessment_details(
             True,
         )
     if plan.change_class is PlanChangeClass.METADATA:
-        eligibility, module_bindings, metadata_bindings, safe = _metadata_extension_assessment(
+        eligibility, metadata_modules, metadata_bindings, safe = _metadata_extension_assessment(
             plan, workspace, preexisting_extensions
         )
-        return eligibility, module_bindings, metadata_bindings, (), safe
+        return eligibility, metadata_modules, metadata_bindings, (), safe
     if plan.change_class is PlanChangeClass.FORM:
         try:
             intent = validate_form_plan(plan)
@@ -1029,6 +1029,7 @@ def _record_schema(
         if target is MutationTarget.EXTENSION and bindings:
             return _TARGET_SCHEMA_VERSION
     return current.schema_version
+
 
 def _assert_legacy_binding_compatible(
     target: MutationTarget | None,

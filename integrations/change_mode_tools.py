@@ -244,7 +244,7 @@ class ChangeModeOneCTools:
             if not materialized_form.succeeded:
                 return _form_materialization_failure(materialized_form, scope)
             form_receipt = materialized_form.receipt
-            assert receipt is not None
+            assert form_receipt is not None
             try:
                 assert_materialized_form_binding(
                     form_binding,
@@ -330,7 +330,7 @@ class ChangeModeOneCTools:
         if not materialized.succeeded:
             return _materialization_failure(materialized, scope)
         metadata_receipt = materialized.receipt
-        assert receipt is not None
+        assert metadata_receipt is not None
         try:
             if (
                 metadata_receipt.binding.target != binding.target

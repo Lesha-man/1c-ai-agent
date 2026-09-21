@@ -10,7 +10,10 @@ from integrations.cc_1c_skills.extension_forms import (
     ExtensionFormMaterializationFailureKind,
     PinnedExtensionFormMaterializer,
 )
-from integrations.extension_form_target import ExtensionFormTargetBinding, assess_extension_form_target
+from integrations.extension_form_target import (
+    ExtensionFormTargetBinding,
+    assess_extension_form_target,
+)
 from integrations.onec_cli.process import ProcessOutcome, ProcessRequest
 from tools.onec import (
     ConfigurationTarget,
