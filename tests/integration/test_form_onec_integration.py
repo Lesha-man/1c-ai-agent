@@ -229,6 +229,37 @@ def _scenario() -> AcceptanceScenario:
         mutation_mode=AcceptanceMutationMode.MAY_COMMIT,
     )
 
+def _form_only_scenario() -> AcceptanceScenario:
+    return AcceptanceScenario(
+        scenario_id=_SCENARIO_ID,
+        name="Managed form field is visible and usable",
+        preconditions=("semantic form edit loaded into the disposable TEST infobase",),
+        steps=(
+            AcceptanceStep("ready", AcceptanceStepKind.WEB_CLIENT_READY),
+            AcceptanceStep(
+                "open",
+                AcceptanceStepKind.OPEN_OBJECT_CREATE_FORM,
+                "Catalog.GoldenItem",
+            ),
+            AcceptanceStep("field", AcceptanceStepKind.ASSERT_FIELD_USABLE, REQUEST.control_name),
+            AcceptanceStep(
+                "set",
+                AcceptanceStepKind.SET_FIELD_VALUE,
+                REQUEST.control_name,
+                _SET_CODE_VALUE,
+            ),
+            AcceptanceStep(
+                "value",
+                AcceptanceStepKind.ASSERT_FIELD_VALUE_EQUALS,
+                REQUEST.control_name,
+                _SET_CODE_VALUE,
+            ),
+        ),
+        timeout_seconds=120.0,
+        mutation_mode=AcceptanceMutationMode.MAY_COMMIT,
+    )
+
+
 def _value_observation_scenario() -> AcceptanceScenario:
     return AcceptanceScenario(
         scenario_id=_VALUE_SCENARIO_ID,

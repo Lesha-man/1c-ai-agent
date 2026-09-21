@@ -454,23 +454,13 @@ async def test_browser_only_plan_cannot_claim_persisted_business_state(
         "preconditions": ["The fixture document is open in disposable TEST."],
         "steps": [
             {"step_id": "ready", "kind": "web-client-ready"},
-            {
-                "step_id": "open",
-                "kind": "open-object-create-form",
-                "target": "Catalog.GoldenItem",
-            },
+            {"step_id": "section", "kind": "navigate-section", "target": "КРЛФ ПС"},
             {
                 "step_id": "command-present",
                 "kind": "assert-command-present",
-                "target": "Пересчитать",
+                "target": "Golden item",
             },
-            {"step_id": "run", "kind": "open-command", "target": "Пересчитать"},
-            {
-                "step_id": "value",
-                "kind": "assert-field-value-equals",
-                "target": "Итог",
-                "expected": "42",
-            },
+            {"step_id": "run", "kind": "open-command", "target": "Golden item"},
         ],
         "screenshot_on_failure": True,
     }
@@ -488,9 +478,7 @@ async def test_browser_only_plan_cannot_claim_persisted_business_state(
 
 @pytest.mark.asyncio
 async def test_model_planned_semantic_command_derives_may_commit_without_generic_click() -> None:
-    state = _state(
-        "In section КРЛФ ПС, open the Golden item command in disposable TEST."
-    )
+    state = _state("In section КРЛФ ПС, open the Golden item command in disposable TEST.")
     payload = _plan(state)
     raw_plan = cast(dict[str, object], payload["plan"])
     verification = cast(list[dict[str, object]], raw_plan["verification_steps"])[0]
@@ -594,9 +582,7 @@ async def test_model_planned_open_command_requires_explicit_command_panel_contex
 
 @pytest.mark.asyncio
 async def test_model_planned_navigation_away_invalidates_command_panel_context() -> None:
-    state = _state(
-        "In section КРЛФ ПС attest Golden item, then navigate to Catalog.GoldenItem."
-    )
+    state = _state("In section КРЛФ ПС attest Golden item, then navigate to Catalog.GoldenItem.")
     payload = _plan(state)
     raw_plan = cast(dict[str, object], payload["plan"])
     verification = cast(list[dict[str, object]], raw_plan["verification_steps"])[0]
