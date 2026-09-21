@@ -199,3 +199,18 @@ def test_independent_verifier_avoids_redundant_full_designer_check() -> None:
     assert "mcp.dump_objects" in text
     assert "OneCCliAdapter" not in text
     assert ".check_configuration(" not in text
+
+
+def test_extension_form_oracle_projection_ignores_adoption_support_files() -> None:
+    target_path = "Catalogs/Items/Forms/ItemForm/Ext/Form.xml"
+    snapshot = {
+        "Configuration.xml": "extension-root",
+        "Catalogs/Items.xml": "adopted-parent",
+        "Catalogs/Items/Forms/ItemForm.xml": "form-metadata",
+        target_path: "oracle-form",
+    }
+
+    assert verification_projection(snapshot, target_path) == {
+        "Catalogs/Items/Forms/ItemForm.xml": "form-metadata",
+        target_path: "oracle-form",
+    }

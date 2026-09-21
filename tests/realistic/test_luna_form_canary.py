@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import subprocess
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -12,12 +13,14 @@ from agent._planner_types import PlannerBudget
 from agent.final_review_runtime import _select_review_supporting_evidence
 from agent.planner import PlanChangeClass
 from agent.state import TaskState
+import scripts.run_realistic_form_canary as form_canary
 from scripts.run_realistic_form_canary import (
     FORM_CANARY_MAX_INPUT_TOKENS,
     FORM_CANARY_MAX_MODEL_TURNS,
     FORM_CANARY_MAX_OUTPUT_TOKENS,
     _form_execution_passes,
     _instrument_form_edit,
+    _prepare_task_extension_template,
 )
 from scripts.run_realistic_luna_canary import (
     CANARY_INPUT_ALLOWANCE_PER_CALL,
@@ -73,6 +76,45 @@ def _state_with_discovery_evidence(evidence_ids: tuple[str, ...]) -> TaskState:
             plan_revisions=(),
         ),
     )
+
+
+def test_managed_form_extension_template_uses_pinned_cfe_init_without_model_secrets(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    base = tmp_path / "base"
+    skills = tmp_path / "skills"
+    output = tmp_path / "output"
+    base.mkdir()
+    output.mkdir()
+    script = skills / ".claude" / "skills" / "cfe-init" / "scripts" / "cfe-init.ps1"
+    script.parent.mkdir(parents=True)
+    script.write_text("Write-Host pinned", encoding="utf-8")
+    captured: dict[str, object] = {}
+
+    def run(command: tuple[str, ...], **kwargs: object) -> subprocess.CompletedProcess[str]:
+        captured["command"] = command
+        captured["env"] = kwargs["env"]
+        destination = Path(command[command.index("-OutputDir") + 1])
+        destination.mkdir()
+        (destination / "Configuration.xml").write_text("<MetaDataObject/>", encoding="utf-8")
+        return subprocess.CompletedProcess(command, 0, "prepared", "")
+
+    monkeypatch.setenv("OPENAI_API_KEY", "broker-token")
+    monkeypatch.setenv("ONEC_PAID_MODEL_BROKER_URL", "http://127.0.0.1:1")
+    monkeypatch.setattr(form_canary.shutil, "which", lambda _name: "powershell.exe")
+    monkeypatch.setattr(form_canary.subprocess, "run", run)
+
+    extension = _prepare_task_extension_template(base, skills, output)
+
+    command = cast(tuple[str, ...], captured["command"])
+    environment = cast(dict[str, str], captured["env"])
+    assert extension == output / "extension-template"
+    assert command[command.index("-ConfigPath") + 1] == str(base.resolve())
+    assert command[command.index("-Purpose") + 1] == "Patch"
+    assert "-NoRole" in command
+    assert "OPENAI_API_KEY" not in environment
+    assert "ONEC_PAID_MODEL_BROKER_URL" not in environment
 
 
 def test_managed_form_candidate_scan_caches_parent_default_resolution(

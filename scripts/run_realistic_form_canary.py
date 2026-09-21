@@ -5,6 +5,8 @@ import asyncio
 import hashlib
 import json
 import os
+import shutil
+import subprocess
 import sys
 from copy import deepcopy
 from dataclasses import replace
@@ -24,6 +26,84 @@ FORM_CANARY_MAX_OUTPUT_TOKENS = 96_000
 _PREPARED_SCHEMA_VERSION = 2
 _MAX_PREPARED_BYTES = 16 * 1024 * 1024
 _PREPARED_SHA256_ENV = "LUNA_CANARY_TASK_PREPARED_SHA256"
+_FORM_EXTENSION_NAME = "OneCAILunaCanary"
+_CFE_INIT_RELATIVE = Path(".claude/skills/cfe-init/scripts/cfe-init.ps1")
+_EXTENSION_TEMPLATE_TIMEOUT_SECONDS = 120.0
+
+
+def _prepare_task_extension_template(
+    base_source: Path,
+    skills_root: Path,
+    output_root: Path,
+) -> Path:
+    base = base_source.resolve(strict=True)
+    skills = skills_root.resolve(strict=True)
+    destination = output_root / "extension-template"
+    if destination.exists() or destination.is_symlink():
+        raise RuntimeError("refusing to reuse Luna managed-form extension template")
+    script = skills / _CFE_INIT_RELATIVE
+    if not script.is_file() or script.is_symlink():
+        raise RuntimeError("pinned cfe-init script is unavailable")
+    powershell = shutil.which("powershell.exe") or shutil.which("powershell")
+    if powershell is None:
+        raise RuntimeError("PowerShell is required for Luna managed-form extension preparation")
+
+    environment = os.environ.copy()
+    for name in (
+        "OPENAI_API_KEY",
+        "DEEPSEEK_API_KEY",
+        "ONEC_PAID_MODEL_BROKER_URL",
+        "OPENAI_PROXY_URL",
+    ):
+        environment.pop(name, None)
+    command = (
+        powershell,
+        "-NoProfile",
+        "-NonInteractive",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-File",
+        str(script),
+        "-Name",
+        _FORM_EXTENSION_NAME,
+        "-ConfigPath",
+        str(base),
+        "-OutputDir",
+        str(destination),
+        "-Purpose",
+        "Patch",
+        "-NoRole",
+    )
+    try:
+        completed = subprocess.run(
+            command,
+            cwd=script.parent,
+            check=False,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=_EXTENSION_TEMPLATE_TIMEOUT_SECONDS,
+            env=environment,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise RuntimeError("pinned cfe-init could not prepare Luna task extension") from exc
+
+    log = output_root / "extension-template-preparation.log"
+    log.write_text(
+        f"stdout:\n{completed.stdout}\n\nstderr:\n{completed.stderr}\n",
+        encoding="utf-8",
+    )
+    if completed.returncode != 0:
+        detail = " ".join(completed.stderr.split())[-1024:]
+        raise RuntimeError(
+            "pinned cfe-init failed while preparing Luna task extension"
+            + (f": {detail}" if detail else "")
+        )
+    configuration = destination / "Configuration.xml"
+    if not configuration.is_file() or configuration.is_symlink():
+        raise RuntimeError("pinned cfe-init did not create a valid task extension")
+    return destination
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -335,6 +415,11 @@ async def _run(args: argparse.Namespace) -> int:
 
     output = args.output.resolve()
     output.mkdir(parents=True, exist_ok=False)
+    extension_template = _prepare_task_extension_template(
+        source.root,
+        base.skills_root,
+        output,
+    )
     config = replace(
         base,
         workspace_root=source.root,
@@ -349,8 +434,10 @@ async def _run(args: argparse.Namespace) -> int:
         configuration_check_profile=ConfigurationCheckProfile.SERVER,
         max_attempts=1,
         max_cycles=1,
-        change_mode=ChangeMode.DIRECT,
+        change_mode=ChangeMode.EXTENSION_FIRST,
         allow_direct_fallback=False,
+        extension_source_root=extension_template,
+        extension_name=_FORM_EXTENSION_NAME,
     )
     protected = (
         snapshot_protected_repository(),
@@ -406,6 +493,7 @@ async def _run(args: argparse.Namespace) -> int:
             output,
             ledger,
             protected,
+            change_mode=ChangeMode.EXTENSION_FIRST,
         )
     finally:
         shared._instrument_runtime = original_instrument

@@ -4,10 +4,13 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
 
+from agent.change_policy import ChangeMode
 from tests.realistic.shared_source_runner import (
     _cleanup_shared_session,
+    _extension_change_in_target_scope,
     _restore_seed,
     _seed_shared_source,
+    _workspace_oracle,
 )
 
 
@@ -88,3 +91,27 @@ def test_shared_source_cleanup_rolls_back_before_pristine_restore(tmp_path: Path
         "quick-check",
         "workspace-cleanup",
     ]
+
+
+def test_extension_mode_keeps_seeded_base_as_workspace_oracle() -> None:
+    pristine = {"Catalogs/Items/Forms/ItemForm/Ext/Form.xml": "oracle"}
+    seeded = {"Catalogs/Items/Forms/ItemForm/Ext/Form.xml": "task-input"}
+
+    assert _workspace_oracle(ChangeMode.DIRECT, pristine, seeded) is pristine
+    assert _workspace_oracle(ChangeMode.EXTENSION_FIRST, pristine, seeded) is seeded
+
+
+def test_extension_change_scope_accepts_only_task_owned_target_tree() -> None:
+    target = "Catalogs/Items/Forms/ItemForm/Ext/Form.xml"
+
+    assert _extension_change_in_target_scope("extension/Configuration.xml", target)
+    assert _extension_change_in_target_scope("extension/Catalogs/Items.xml", target)
+    assert _extension_change_in_target_scope(
+        "extension/Catalogs/Items/Forms/ItemForm/Ext/Form.xml",
+        target,
+    )
+    assert not _extension_change_in_target_scope(
+        "base_configuration/Catalogs/Items/Forms/ItemForm/Ext/Form.xml",
+        target,
+    )
+    assert not _extension_change_in_target_scope("extension/Catalogs/Other.xml", target)
