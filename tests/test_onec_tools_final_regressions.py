@@ -49,8 +49,10 @@ def test_successful_load_requires_authoritative_evidence() -> None:
     ("name", "required_effect"),
     [
         (CapabilityName.WRITE_TEXT, MutationEffect.WORKSPACE),
+        (CapabilityName.DUMP_OBJECTS, MutationEffect.WORKSPACE),
         (CapabilityName.LOAD_CHANGES, MutationEffect.INFOBASE),
         (CapabilityName.UPDATE_DATABASE, MutationEffect.INFOBASE),
+        (CapabilityName.RUN_TEST, MutationEffect.INFOBASE),
     ],
 )
 def test_mutating_capabilities_reject_read_only_manifest_declarations(

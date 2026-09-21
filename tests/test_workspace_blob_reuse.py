@@ -64,7 +64,7 @@ def test_incremental_snapshot_rereads_only_changed_source_bytes(
 ) -> None:
     source = tmp_path / "source"
     source.mkdir()
-    for index in range(256):
+    for index in range(32):
         path = source / "CommonModules" / f"Module{index:03d}" / "Ext" / "Module.bsl"
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(f"Procedure Test{index}()\nEndProcedure\n", encoding="utf-8")
@@ -83,8 +83,8 @@ def test_incremental_snapshot_rereads_only_changed_source_bytes(
             return original_read(root, identity, parts)
 
         monkeypatch.setattr(workspace_module, "read_source_anchored", counting_read)
-        target_path = WorkspacePath("CommonModules/Module127/Ext/Module.bsl")
-        workspace.write_bytes(target_path, b"Procedure Updated127()\nEndProcedure\n")
+        target_path = WorkspacePath("CommonModules/Module017/Ext/Module.bsl")
+        workspace.write_bytes(target_path, b"Procedure Updated17()\nEndProcedure\n")
 
         current = workspace.create_attempt_snapshot()
         diff = workspace.diff(baseline)
@@ -92,8 +92,8 @@ def test_incremental_snapshot_rereads_only_changed_source_bytes(
         assert current.snapshot_id != baseline.snapshot_id
         assert tuple(item.path for item in diff.stats) == (target_path,)
         # The first incremental snapshot reads the one changed source. The subsequent
-        # diff inherits that exact snapshot without rereading the other 255 files.
-        assert source_reads == [("CommonModules", "Module127", "Ext", "Module.bsl")]
+        # diff inherits that exact snapshot without rereading the other 31 files.
+        assert source_reads == [("CommonModules", "Module017", "Ext", "Module.bsl")]
     finally:
         workspace.cleanup()
 

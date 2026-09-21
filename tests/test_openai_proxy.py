@@ -50,6 +50,10 @@ class _Proxy407Error(OpenAIError):
     status_code = 407
 
 
+class _NotFoundModel407(OpenAIError):
+    status_code = 404
+
+
 class _Proxy407Responses:
     def __init__(self) -> None:
         self.calls = 0
@@ -282,6 +286,13 @@ def test_explicit_proxy_requires_openai_credential_before_sdk_client(
 
 @pytest.mark.asyncio
 async def test_proxy_authentication_failure_is_terminal_and_sanitized() -> None:
+    assert (
+        proxy_module._is_proxy_authentication_failure(
+            _NotFoundModel407("requested model-407 does not exist")
+        )
+        is False
+    )
+
     raw = _Proxy407Client()
     client = proxy_module._ProxyClient(raw)
     model = OpenAIResponsesModel(

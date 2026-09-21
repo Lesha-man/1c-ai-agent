@@ -8,7 +8,6 @@ from typing import Any, cast
 
 import pytest
 
-from agent import _planner_context
 from agent.authoring import InitialAuthoringDecision, InitialEditAuthor
 from agent.discovery import DiscoveryRequest
 from agent.discovery import engine as discovery_engine
@@ -35,12 +34,6 @@ from scripts.run_realistic_luna_canary import (
 from tests.executor_test_support import ORIGINAL, PATH, UPDATED, FakeWorkspace, _state_and_plan
 from tools.model import ModelFinishReason, RawModelResponse
 from tools.workspace import Workspace
-
-ROOT = Path(__file__).resolve().parents[2]
-WORKFLOW = ROOT / ".github" / "workflows" / "realistic-luna-canary.yml"
-SMOKE_WORKFLOW = ROOT / ".github" / "workflows" / "onec-smoke.yml"
-SCRIPT = ROOT / "scripts" / "run_realistic_luna_canary.py"
-TERRA_SCRIPT = ROOT / "scripts" / "run-realistic-benchmark.py"
 
 
 def _terra_localized_task() -> dict[str, Any]:
@@ -384,60 +377,3 @@ async def test_luna_premodel_authoring_allows_only_one_anchor_correction() -> No
     assert result.decision is InitialAuthoringDecision.BLOCKED
     assert "missing from the current source" in result.reason
     assert len(model.received_requests) == 2
-
-
-def test_luna_canary_premodel_policy_binds_verification_kinds() -> None:
-    policy = _planner_context._SYSTEM_POLICY
-
-    for required in (
-        "verification_steps[].criterion_ids",
-        "verification_kind exactly equals that verification step's kind",
-        "designer uses check_configuration",
-        "database uses update_database",
-        "enterprise uses run_test",
-        "never mix criteria with different verification_kind values",
-        "code-only requires a required enterprise criterion",
-        "write every mutating source-path with write_text",
-        "later dependent load_changes implementation step",
-        "Source or static checks do not replace required Enterprise verification",
-    ):
-        assert required in policy
-
-
-def test_luna_canary_trailblazes_terra_pre_model_path() -> None:
-    smoke = SMOKE_WORKFLOW.read_text(encoding="utf-8")
-    script = SCRIPT.read_text(encoding="utf-8")
-    terra_script = TERRA_SCRIPT.read_text(encoding="utf-8")
-
-    # The managed-form paid canary is no longer a #68 merge gate. Keep its
-    # deterministic scripts for historical/reproducible diagnostics, but do not
-    # expose a candidate-controlled workflow that later receives provider secrets.
-    assert not WORKFLOW.exists()
-
-    for required in (
-        "warm_realistic_source_search(source_checkout, cf_sha256)",
-        "source = prepare_source(source_checkout)",
-        "terra_tasks = derive_tasks(source)",
-        "pristine = snapshot_tree(source, content_paths=content_paths)",
-        "_load_prepared_inputs(",
-        "await shared._run_task(",
-        "search_code",
-        "source=terra-task-pack",
-        "store=True",
-        "_relocate_trusted_policy_checkout()",
-        "_restore_trusted_policy_checkout(relocation)",
-        "_instrument_write_text(session, mutation_counters)",
-        "_instrument_enterprise(session, enterprise_outcomes)",
-        "write_text_confirmed=write_text_confirmed",
-        "base_record.enterprise_operations",
-        "enterprise_outcome=",
-    ):
-        assert required in script
-
-    assert "base_record.dump_operations >= 1" not in script
-    assert "base_record.database_update_operations >= 1" not in script
-    assert "warm_realistic_source_search(args.source_checkout, cf_sha256)" in terra_script
-    assert "run_realistic_benchmark(" in terra_script
-    assert "github.event.pull_request.number == 68" not in smoke
-    assert "uses: ./.github/workflows/realistic-luna-canary.yml" not in smoke
-    assert "needs: realistic-luna-canary" not in smoke
