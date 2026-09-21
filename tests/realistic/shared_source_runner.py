@@ -817,8 +817,7 @@ async def _execute_task_session(
     else:
         changed_resources = _reported_changed_resources(final_payload)
         unrelated = sum(
-            not _extension_change_in_target_scope(path, target_path)
-            for path in changed_resources
+            not _extension_change_in_target_scope(path, target_path) for path in changed_resources
         )
     attempts = len(result.state.attempts)
 
