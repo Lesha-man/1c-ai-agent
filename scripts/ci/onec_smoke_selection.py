@@ -192,6 +192,7 @@ def select_onec_smoke_profile(
     nodes: set[str] = set()
     recognized: set[str] = set(_PLATFORM_ONLY_PATHS)
     recognized.update(_WORKFLOW_POLICY_PATHS)
+    recognized.update(path for path in files if _is_python_test_only_path(path))
 
     if files & _INFOBASE_SOURCE_PATHS:
         nodes.update((_EXTENSION_STATE_CANARY, _INFOBASE_INTAKE_CANARY))
@@ -229,6 +230,14 @@ def select_onec_smoke_profile(
     if nodes:
         return OneCSmokeSelection(_TARGETED_PROFILE, tuple(sorted(nodes)), False)
     return OneCSmokeSelection(_PLATFORM_ONLY_PROFILE, (), False)
+
+
+def _is_python_test_only_path(path: str) -> bool:
+    return (
+        path.startswith("tests/")
+        and path.endswith(".py")
+        and not path.startswith(("tests/integration/", "tests/golden/"))
+    )
 
 
 def _requires_full_profile(files: frozenset[str]) -> bool:
