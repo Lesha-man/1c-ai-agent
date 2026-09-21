@@ -41,11 +41,16 @@ from tools.runtime_diagnostics import (
 )
 from tools.workspace import WorkspaceError, WorkspacePath
 
+from .cc_1c_skills.extension_forms import (
+    ExtensionFormMaterializationFailureKind,
+    ExtensionFormMaterializationResult,
+)
 from .cc_1c_skills.extension_metadata import (
     ExtensionMetadataMaterializationFailureKind,
     ExtensionMetadataMaterializationResult,
 )
 from .effective_configuration import ExistingExtensionInput
+from .extension_form_target import ExtensionFormTargetBinding, assert_materialized_form_binding
 from .extension_metadata_policy import ExtensionMetadataPolicyError
 from .extension_metadata_target import (
     ExtensionMetadataTargetBinding,
@@ -54,6 +59,16 @@ from .extension_metadata_target import (
 from .onec_extension import OneCExtensionAdapter
 from .runtime_tools import ProductOneCTools
 from .scoped_workspace import ScopedRuntimeWorkspace
+
+
+class ExtensionFormMaterializer(Protocol):
+    async def ensure_adopted(
+        self,
+        binding: ExtensionFormTargetBinding,
+        *,
+        preexisting_extensions: tuple[ExistingExtensionInput, ...] = (),
+        controls: OperationControls = DEFAULT_CONTROLS,
+    ) -> ExtensionFormMaterializationResult: ...
 
 
 class ExtensionMetadataMaterializer(Protocol):
@@ -76,6 +91,11 @@ class ChangeModeOneCTools:
         workspace: ScopedRuntimeWorkspace,
         *,
         extension_metadata_materializer: ExtensionMetadataMaterializer | None = None,
+        extension_form_materializer: ExtensionFormMaterializer | None = None,
+        extension_form_binding: Callable[
+            [ConfigurationTarget], ExtensionFormTargetBinding | None
+        ]
+        | None = None,
         extension_metadata_binding: Callable[
             [ConfigurationTarget], ExtensionMetadataTargetBinding | None
         ]
@@ -86,6 +106,8 @@ class ChangeModeOneCTools:
         self._extension = extension
         self._workspace = workspace
         self._extension_metadata_materializer = extension_metadata_materializer
+        self._extension_form_materializer = extension_form_materializer
+        self._extension_form_binding = extension_form_binding
         self._extension_metadata_binding = extension_metadata_binding
         self._preexisting_extensions = preexisting_extensions
 
@@ -209,6 +231,90 @@ class ChangeModeOneCTools:
             return _extension_unavailable_dump(scope)
 
         requested = tuple(targets)
+        form_binding: ExtensionFormTargetBinding | None = None
+        if len(requested) == 1 and self._extension_form_binding is not None:
+            try:
+                form_binding = self._extension_form_binding(requested[0])
+            except (ValueError, TypeError) as exc:
+                return _extension_metadata_input_failure(scope, str(exc))
+        if form_binding is not None and self._extension_form_materializer is not None:
+            materialized_form = await self._extension_form_materializer.ensure_adopted(
+                form_binding,
+                preexisting_extensions=self._preexisting_extensions,
+                controls=controls,
+            )
+            if not materialized_form.succeeded:
+                return _form_materialization_failure(materialized_form, scope)
+            receipt = materialized_form.receipt
+            assert receipt is not None
+            try:
+                assert_materialized_form_binding(
+                    form_binding,
+                    base_representation_sha256=receipt.representation.base_representation_sha256,
+                    base_form_uuid=receipt.representation.base_form_uuid,
+                )
+            except (ValueError, TypeError) as exc:
+                return _form_materialization_binding_failure(materialized_form, scope, str(exc))
+            form_path = SourcePath(_form_source_path(form_binding))
+            if receipt.created:
+                return OperationResult(
+                    CapabilityName.DUMP_OBJECTS,
+                    OperationStatus.SUCCEEDED,
+                    materialized_form.duration_seconds,
+                    scope,
+                    value=(form_path,),
+                    affected_resources=scope.resources,
+                    evidence=(
+                        EvidenceRef(
+                            f"extension-form-materializer:{receipt.provenance.scripts[0].script_sha256[:16]}",
+                            EvidenceKind.OTHER,
+                            (
+                                f"{receipt.provenance.repository}@{receipt.provenance.revision}:"
+                                f"{receipt.provenance.scripts[0].script_path}"
+                            ),
+                            receipt.provenance.scripts[0].script_sha256,
+                            "text/x-powershell",
+                        ),
+                    ),
+                    diagnostics=(
+                        *materialized_form.diagnostics,
+                        Diagnostic.bounded(
+                            "extension.form.materialized",
+                            (
+                                f"target={form_binding.target.reference}; "
+                                f"form={form_binding.form_name}; source={form_path.value}"
+                            ),
+                        ),
+                    ),
+                )
+            dumped = await self._extension.dump_objects(requested, scope, controls)
+            if not dumped.succeeded:
+                return dumped
+            try:
+                self._workspace.read_bytes(WorkspacePath(form_path.value))
+            except WorkspaceError:
+                return _extension_metadata_input_failure(
+                    scope,
+                    "authoritative extension dump did not reproduce the bound managed form",
+                )
+            post_dump = await self._extension_form_materializer.ensure_adopted(
+                form_binding,
+                preexisting_extensions=self._preexisting_extensions,
+                controls=controls,
+            )
+            if not post_dump.succeeded:
+                return _form_materialization_failure(post_dump, scope)
+            return OperationResult(
+                CapabilityName.DUMP_OBJECTS,
+                dumped.status,
+                dumped.duration_seconds + materialized_form.duration_seconds,
+                scope,
+                value=(form_path,),
+                affected_resources=dumped.affected_resources,
+                evidence=(*dumped.evidence,),
+                diagnostics=(*materialized_form.diagnostics, *dumped.diagnostics),
+            )
+
         binding: ExtensionMetadataTargetBinding | None = None
         if len(requested) == 1 and self._extension_metadata_binding is not None:
             try:
@@ -338,6 +444,75 @@ def _extension_unavailable_dump(
             "no validated task extension source is configured",
             Retryability.NEVER,
             MutationState.NOT_MUTATED,
+        ),
+    )
+
+
+def _form_source_path(binding: ExtensionFormTargetBinding) -> str:
+    directory = "Catalogs" if binding.target.object_type == "Catalog" else "Documents"
+    return f"{directory}/{binding.target.name}/Forms/{binding.form_name}/Ext/Form.xml"
+
+
+def _form_materialization_failure(
+    result: ExtensionFormMaterializationResult,
+    scope: OperationScope,
+) -> OperationResult[tuple[SourcePath, ...]]:
+    failure = result.failure
+    assert failure is not None
+    kind = {
+        ExtensionFormMaterializationFailureKind.INVALID_REQUEST: FailureKind.INVALID_INPUT,
+        ExtensionFormMaterializationFailureKind.SOURCE_VALIDATION: FailureKind.SOURCE_VALIDATION,
+        ExtensionFormMaterializationFailureKind.BORROW_STARTUP: FailureKind.TOOL_STARTUP,
+        ExtensionFormMaterializationFailureKind.BORROW_FAILED: FailureKind.DUMP,
+        ExtensionFormMaterializationFailureKind.TIMEOUT: FailureKind.TIMEOUT,
+        ExtensionFormMaterializationFailureKind.CANCELLED: FailureKind.CANCELLED,
+        ExtensionFormMaterializationFailureKind.UNKNOWN_STATE: FailureKind.UNKNOWN_STATE,
+    }[failure.kind]
+    status = result.status
+    if failure.mutation_state is MutationState.MUTATED and kind in {
+        FailureKind.INVALID_INPUT,
+        FailureKind.SOURCE_VALIDATION,
+        FailureKind.CANCELLED,
+    }:
+        kind = FailureKind.DUMP
+        status = OperationStatus.FAILED
+    affected = scope.resources if failure.mutation_state is MutationState.MUTATED else ()
+    return OperationResult(
+        CapabilityName.DUMP_OBJECTS,
+        status,
+        result.duration_seconds,
+        scope,
+        affected_resources=affected,
+        diagnostics=result.diagnostics,
+        failure=OperationFailure(
+            kind,
+            failure.message,
+            failure.retryability,
+            failure.mutation_state,
+        ),
+    )
+
+
+def _form_materialization_binding_failure(
+    result: ExtensionFormMaterializationResult,
+    scope: OperationScope,
+    message: str,
+) -> OperationResult[tuple[SourcePath, ...]]:
+    receipt = result.receipt
+    mutated = receipt is not None and receipt.created
+    state = MutationState.MUTATED if mutated else MutationState.NOT_MUTATED
+    return OperationResult(
+        CapabilityName.DUMP_OBJECTS,
+        OperationStatus.FAILED,
+        result.duration_seconds,
+        scope,
+        affected_resources=scope.resources if mutated else (),
+        diagnostics=result.diagnostics,
+        failure=OperationFailure(
+            FailureKind.DUMP if mutated else FailureKind.SOURCE_VALIDATION,
+            message[:4096] or "extension form materialization binding mismatch",
+            Retryability.AFTER_RECONCILIATION if mutated else Retryability.NEVER,
+            state,
         ),
     )
 

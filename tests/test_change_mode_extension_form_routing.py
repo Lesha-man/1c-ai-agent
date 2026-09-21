@@ -1,0 +1,231 @@
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any, cast
+
+import pytest
+
+from agent.change_policy import MutationTarget
+from integrations.cc_1c_skills.extension_forms import (
+    ExtensionFormMaterializationFailure,
+    ExtensionFormMaterializationFailureKind,
+    ExtensionFormMaterializationReceipt,
+    ExtensionFormMaterializationResult,
+)
+from integrations.change_mode_tools import ChangeModeOneCTools, ExtensionFormMaterializer
+from integrations.extension_form_target import ExtensionFormTargetBinding
+from integrations.extension_scoped_workspace import ExtensionScopedRuntimeWorkspace
+from integrations.form_extension_policy import FormExtensionEvidence
+from integrations.onec_extension import OneCExtensionAdapter
+from integrations.runtime_tools import ProductOneCTools
+from tools.forms import FormToolProvenance, FormToolScript
+from tools.onec import (
+    DEFAULT_CONTROLS,
+    CapabilityName,
+    ConfigurationTarget,
+    FailureKind,
+    MutationState,
+    OperationControls,
+    OperationResult,
+    OperationScope,
+    OperationStatus,
+    ResourceRef,
+    Retryability,
+    SourcePath,
+)
+
+TARGET = ConfigurationTarget("Catalog", "GoldenItem")
+FORM_PATH = SourcePath("Catalogs/GoldenItem/Forms/ItemForm/Ext/Form.xml")
+PARENT_UUID = "11111111-1111-4111-8111-111111111111"
+FORM_UUID = "22222222-2222-4222-8222-222222222222"
+EXT_FORM_UUID = "33333333-3333-4333-8333-333333333333"
+
+
+class FakeMaterializer:
+    def __init__(self, result: ExtensionFormMaterializationResult) -> None:
+        self.result = result
+        self.calls = 0
+
+    async def ensure_adopted(self, *args: Any, **kwargs: Any) -> ExtensionFormMaterializationResult:
+        del args, kwargs
+        self.calls += 1
+        return self.result
+
+
+class FakeExtension:
+    def __init__(self) -> None:
+        self.dump_calls = 0
+
+    async def dump_objects(
+        self,
+        targets: Any,
+        scope: OperationScope,
+        controls: OperationControls = DEFAULT_CONTROLS,
+    ) -> OperationResult[tuple[SourcePath, ...]]:
+        del controls
+        self.dump_calls += 1
+        assert tuple(targets) == (TARGET,)
+        return OperationResult(
+            CapabilityName.DUMP_OBJECTS,
+            OperationStatus.SUCCEEDED,
+            0.01,
+            scope,
+            value=(SourcePath("Catalogs/GoldenItem.xml"),),
+            affected_resources=scope.resources,
+        )
+
+
+def _workspace(tmp_path: Path, *, with_form: bool) -> ExtensionScopedRuntimeWorkspace:
+    base = tmp_path / "base"
+    extension = tmp_path / "extension"
+    base.mkdir()
+    extension.mkdir()
+    if with_form:
+        form = extension / FORM_PATH.value
+        form.parent.mkdir(parents=True)
+        form.write_text("<Form><BaseForm>base</BaseForm></Form>", encoding="utf-8")
+    workspace = ExtensionScopedRuntimeWorkspace(
+        base,
+        extension,
+        base_state_root=tmp_path / "base-state",
+        extension_state_root=tmp_path / "extension-state",
+    )
+    workspace.bind_target(MutationTarget.EXTENSION)
+    return workspace
+
+
+def _binding() -> ExtensionFormTargetBinding:
+    return ExtensionFormTargetBinding(
+        TARGET,
+        "ItemForm",
+        "a" * 64,
+        PARENT_UUID,
+        FORM_UUID,
+    )
+
+
+def _receipt(*, created: bool) -> ExtensionFormMaterializationReceipt:
+    binding = _binding()
+    return ExtensionFormMaterializationReceipt(
+        binding,
+        FormExtensionEvidence(
+            binding.base_representation_sha256,
+            "b" * 64,
+            FORM_UUID,
+            EXT_FORM_UUID,
+        ),
+        created,
+        "c" * 64,
+        "d" * 64,
+        "e" * 64 if created else "d" * 64,
+        FormToolProvenance(
+            "Nikolay-Shirokov/cc-1c-skills",
+            "f" * 40,
+            (
+                FormToolScript(
+                    "cfe-borrow",
+                    ".claude/skills/cfe-borrow/scripts/cfe-borrow.ps1",
+                    "1" * 64,
+                ),
+            ),
+        ),
+    )
+
+
+def _tools(
+    tmp_path: Path,
+    materializer: FakeMaterializer,
+    extension: FakeExtension,
+    *,
+    with_form: bool,
+) -> ChangeModeOneCTools:
+    workspace = _workspace(tmp_path, with_form=with_form)
+    return ChangeModeOneCTools(
+        cast(ProductOneCTools, object()),
+        cast(OneCExtensionAdapter, extension),
+        workspace,
+        extension_form_materializer=cast(ExtensionFormMaterializer, materializer),
+        extension_form_binding=lambda target: _binding() if target == TARGET else None,
+    )
+
+
+@pytest.mark.asyncio
+async def test_first_extension_form_dump_materializes_without_designer_redump(
+    tmp_path: Path,
+) -> None:
+    materializer = FakeMaterializer(
+        ExtensionFormMaterializationResult(
+            OperationStatus.SUCCEEDED,
+            0.01,
+            _binding(),
+            receipt=_receipt(created=True),
+        )
+    )
+    extension = FakeExtension()
+    tools = _tools(tmp_path, materializer, extension, with_form=False)
+    scope = OperationScope.partial((ResourceRef.from_target(TARGET),))
+
+    result = await tools.dump_objects((TARGET,), scope)
+
+    assert result.succeeded
+    assert result.value == (FORM_PATH,)
+    assert result.affected_resources == scope.resources
+    assert any(item.code == "extension.form.materialized" for item in result.diagnostics)
+    assert materializer.calls == 1
+    assert extension.dump_calls == 0
+
+
+@pytest.mark.asyncio
+async def test_existing_adopted_form_uses_designer_then_revalidates_policy(
+    tmp_path: Path,
+) -> None:
+    materializer = FakeMaterializer(
+        ExtensionFormMaterializationResult(
+            OperationStatus.SUCCEEDED,
+            0.01,
+            _binding(),
+            receipt=_receipt(created=False),
+        )
+    )
+    extension = FakeExtension()
+    tools = _tools(tmp_path, materializer, extension, with_form=True)
+    scope = OperationScope.partial((ResourceRef.from_target(TARGET),))
+
+    result = await tools.dump_objects((TARGET,), scope)
+
+    assert result.succeeded
+    assert result.value == (FORM_PATH,)
+    assert materializer.calls == 2
+    assert extension.dump_calls == 1
+
+
+@pytest.mark.asyncio
+async def test_mutated_form_materialization_validation_failure_is_dump_failure(
+    tmp_path: Path,
+) -> None:
+    materializer = FakeMaterializer(
+        ExtensionFormMaterializationResult(
+            OperationStatus.FAILED,
+            0.01,
+            _binding(),
+            failure=ExtensionFormMaterializationFailure(
+                ExtensionFormMaterializationFailureKind.SOURCE_VALIDATION,
+                "borrowed form has invalid adoption identity",
+                Retryability.AFTER_RECONCILIATION,
+                MutationState.MUTATED,
+            ),
+        )
+    )
+    extension = FakeExtension()
+    tools = _tools(tmp_path, materializer, extension, with_form=False)
+    scope = OperationScope.partial((ResourceRef.from_target(TARGET),))
+
+    result = await tools.dump_objects((TARGET,), scope)
+
+    assert result.status is OperationStatus.FAILED
+    assert result.failure is not None
+    assert result.failure.kind is FailureKind.DUMP
+    assert result.failure.mutation_state is MutationState.MUTATED
+    assert result.failure.retryability is Retryability.AFTER_RECONCILIATION
+    assert result.affected_resources == scope.resources
+    assert extension.dump_calls == 0

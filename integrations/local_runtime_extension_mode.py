@@ -28,7 +28,9 @@ from tools.onec import (
 from tools.workspace import Workspace, WorkspacePath
 
 from . import local_runtime_base as _base
+from .cc_1c_skills.extension_forms import PinnedExtensionFormMaterializer
 from .cc_1c_skills.extension_metadata import PinnedExtensionMetadataMaterializer
+from .cc_1c_skills.forms import PinnedFormEditor
 from .cc_1c_skills.metadata import PinnedMetadataEditor
 from .change_mode import ChangeModeError, ChangeTargetStore, PolicyAwareInitialAuthor
 from .change_mode_tools import ChangeModeOneCTools
@@ -39,6 +41,7 @@ from .effective_configuration import (
     ExistingExtensionMutationTarget,
     source_tree_fingerprint,
 )
+from .extension_form_target import ExtensionFormTargetBinding
 from .extension_metadata_target import ExtensionMetadataTargetBinding
 from .extension_scoped_workspace import ExtensionScopedRuntimeWorkspace
 from .local_runtime_config import LocalRuntimeConfig, LocalTaskPaths
@@ -239,6 +242,11 @@ class LocalRuntimeSession(_base.LocalRuntimeSession):
                     if target is None
                     else [item.to_dict() for item in target.extension_metadata_bindings]
                 ),
+                "extension_form_bindings": (
+                    []
+                    if target is None
+                    else [item.to_dict() for item in target.extension_form_bindings]
+                ),
                 "diff_scopes": diff_scopes,
                 "selected_existing_extension": _selected_existing_extension_report(
                     self.config,
@@ -410,12 +418,26 @@ def _upgrade_session(
             AsyncOwnedProcessRunner(),
         )
     )
+    form_materializer = (
+        None
+        if extension is None or extension_workspace is None
+        else PinnedExtensionFormMaterializer(
+            extension_workspace.root,
+            extension_workspace.extension_root,
+            session.config.skills_root,
+            AsyncOwnedProcessRunner(),
+        )
+    )
     if isinstance(extension, OneCExtensionAdapter):
         tools = ChangeModeOneCTools(
             base_tools,
             extension,
             workspace,
             extension_metadata_materializer=materializer,
+            extension_form_materializer=form_materializer,
+            extension_form_binding=lambda target: _extension_form_binding(
+                target_store, target
+            ),
             extension_metadata_binding=lambda target: _extension_metadata_binding(
                 target_store, target
             ),
@@ -449,10 +471,20 @@ def _upgrade_session(
     )
     base_orchestrator = cast(RepairOrchestrator, runner._orchestrator)
     base_orchestrator._source_search_invalidator = recovery.invalidate_source_search
+    extension_forms = (
+        None
+        if extension_workspace is None
+        else PinnedFormEditor(
+            extension_workspace.extension_root,
+            session.config.skills_root,
+            AsyncOwnedProcessRunner(),
+        )
+    )
     extension_orchestrator = RepairOrchestrator(
         cast(OneCTools, tools),
         workspace,
         base_orchestrator._retry,
+        form_tools=extension_forms,
         disposable_fixture_reconciler=recovery,
         source_search_invalidator=recovery.invalidate_source_search,
     )
@@ -490,6 +522,19 @@ def _upgrade_session(
         initialized=session.initialized,
         enterprise=session.enterprise,
     )
+
+
+def _extension_form_binding(
+    store: ChangeTargetStore,
+    target: ConfigurationTarget,
+) -> ExtensionFormTargetBinding | None:
+    record = store.load()
+    if record is None or record.mutation_target is not MutationTarget.EXTENSION:
+        return None
+    matches = tuple(item for item in record.extension_form_bindings if item.target == target)
+    if len(matches) > 1:
+        raise ValueError("durable change target contains duplicate extension form bindings")
+    return None if not matches else matches[0]
 
 
 def _extension_metadata_binding(
