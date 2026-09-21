@@ -37,6 +37,12 @@ def _bounded_error_text(value: object, *, limit: int = 512) -> str:
     return text[:limit] if text else "none"
 
 
+def _production_form_executor(orchestrator: Any) -> Any:
+    """Compatibility seam delegating to the shared extension-aware resolver."""
+
+    return form_canary._production_form_executor(orchestrator)
+
+
 def _forbid_model_calls(session: Any) -> None:
     from tests.realistic import shared_source_runner as shared
 
