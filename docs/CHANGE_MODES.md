@@ -44,7 +44,10 @@ Catalog/Document forms over already-existing metadata: (1) add one root InputFie
 existing object attribute and (2) add one new UsualGroup containing one bound InputField. The
 repository resolves/adopts the exact base form through pinned tooling, stores the authoritative
 base/form identity, rejects competing pre-existing form layers, and verifies the generated form
-tree semantically. The model never authors raw Form.xml, adoption UUIDs, parent links, selectors,
+tree semantically. Extension-form authoring reads existing-attribute binding and explicit
+DefaultObjectForm authority from the immutable logical-base metadata rather than assuming the
+adopted parent repeats those base properties. The model never authors raw Form.xml, adoption UUIDs,
+parent links, selectors,
 or arbitrary layout trees. Server-only common modules, catalog/document object or manager modules,
 arbitrary BSL paths, broader metadata/form/mixed/new-object changes, arbitrary existing-control
 property rewrites, complex nesting, and base-dump mutation plans remain unsupported by this default

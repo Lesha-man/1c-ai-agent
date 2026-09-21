@@ -25,6 +25,18 @@ _OBJECT_XML = """<?xml version="1.0" encoding="UTF-8"?>
   </Catalog>
 </MetaDataObject>
 """
+_ADOPTED_OBJECT_XML = """<?xml version="1.0" encoding="UTF-8"?>
+<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses">
+  <Catalog>
+    <Properties>
+      <ObjectBelonging>Adopted</ObjectBelonging>
+      <Name>GoldenItem</Name>
+      <ExtendedConfigurationObject>11111111-1111-4111-8111-111111111111</ExtendedConfigurationObject>
+    </Properties>
+    <ChildObjects/>
+  </Catalog>
+</MetaDataObject>
+"""
 _FORM_XML = """<?xml version="1.0" encoding="UTF-8"?>
 <Form xmlns="http://v8.1c.ru/8.3/xcf/logform">
   <ChildItems>
@@ -205,6 +217,66 @@ async def test_analysis_reports_existing_controls_through_form_info(tmp_path: Pa
         ("Description", "InputField", "Объект.Description")
     ]
     assert [name for name, _ in runner.calls] == ["form-info"]
+
+
+@pytest.mark.asyncio
+async def test_adopted_extension_uses_logical_base_for_default_form_and_binding(
+    tmp_path: Path,
+) -> None:
+    base = _source_root(tmp_path / "base")
+    extension = _source_root(
+        tmp_path / "extension",
+        object_xml=_ADOPTED_OBJECT_XML,
+    )
+    runner = ScriptedRunner(
+        mutate=lambda script, request: _replace_form(script, request, _FORM_WITH_REQUEST)
+    )
+    editor = PinnedFormEditor(
+        extension,
+        _skills_root(tmp_path / "skills"),
+        runner,
+        logical_base_root=base,
+    )
+
+    result = await editor.add_bound_input_field(_request())
+
+    assert result.succeeded
+    assert result.receipt is not None
+    assert [name for name, _ in runner.calls] == [
+        "form-info",
+        "form-edit",
+        "form-validate",
+        "form-info",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_adopted_extension_fails_closed_when_logical_base_default_form_disagrees(
+    tmp_path: Path,
+) -> None:
+    base_object = _OBJECT_XML.replace(
+        "<DefaultObjectForm>Catalog.GoldenItem.Form.ObjectForm</DefaultObjectForm>",
+        "<DefaultObjectForm>Catalog.GoldenItem.Form.OtherForm</DefaultObjectForm>",
+    )
+    base = _source_root(tmp_path / "base", object_xml=base_object)
+    extension = _source_root(
+        tmp_path / "extension",
+        object_xml=_ADOPTED_OBJECT_XML,
+    )
+    runner = ScriptedRunner()
+    editor = PinnedFormEditor(
+        extension,
+        _skills_root(tmp_path / "skills"),
+        runner,
+        logical_base_root=base,
+    )
+
+    result = await editor.add_bound_input_field(_request())
+
+    assert result.failure is not None
+    assert result.failure.kind is FormFailureKind.INVALID_REQUEST
+    assert "default object form" in result.failure.message
+    assert runner.calls == []
 
 
 @pytest.mark.asyncio

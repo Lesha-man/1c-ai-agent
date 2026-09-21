@@ -476,6 +476,7 @@ def _upgrade_session(
             extension_workspace.extension_root,
             session.config.skills_root,
             AsyncOwnedProcessRunner(),
+            logical_base_root=extension_workspace.root,
         )
     )
     extension_orchestrator = RepairOrchestrator(

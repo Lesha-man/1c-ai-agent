@@ -391,6 +391,7 @@ async def test_extension_form_structural_edits_fail_then_repair_in_real_onec(
         materialized_skills,
         AsyncOwnedProcessRunner(),
         powershell_executable=powershell,
+        logical_base_root=base_source,
     )
     root_edit = await editor.add_bound_input_field(REQUEST, controls)
     assert root_edit.status is OperationStatus.SUCCEEDED

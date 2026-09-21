@@ -89,10 +89,18 @@ class PinnedFormEditor:
         runner: ProcessRunner,
         *,
         powershell_executable: Path = Path("powershell.exe"),
+        logical_base_root: Path | None = None,
     ) -> None:
         self._root = Path(os.path.abspath(os.fspath(source_root)))
         if not self._root.is_dir():
             raise ValueError("form source_root must be an existing directory")
+        self._logical_base_root = (
+            None
+            if logical_base_root is None
+            else Path(os.path.abspath(os.fspath(logical_base_root)))
+        )
+        if self._logical_base_root is not None and not self._logical_base_root.is_dir():
+            raise ValueError("form logical_base_root must be an existing directory")
         self._runner = runner
         self._powershell = powershell_executable
         catalog = SkillCatalog(materialized_skills)
@@ -629,21 +637,45 @@ class PinnedFormEditor:
                     Retryability.NEVER,
                 )
             form_bytes = form_path.read_bytes()
-            object_bytes = object_path.read_bytes()
+            source_object_bytes = object_path.read_bytes()
+            authoritative_object_bytes = source_object_bytes
+            if self._logical_base_root is not None:
+                logical_object_path = self._path_under(
+                    self._logical_base_root,
+                    object_relative,
+                )
+                if not logical_object_path.is_file():
+                    return FormFailure(
+                        FormFailureKind.SOURCE_VALIDATION,
+                        "logical-base metadata object source is unavailable: "
+                        + object_relative.value,
+                        Retryability.NEVER,
+                    )
+                authoritative_object_bytes = logical_object_path.read_bytes()
         except (OSError, ValueError) as exc:
             return FormFailure(
                 FormFailureKind.SOURCE_VALIDATION,
                 f"managed-form source cannot be read safely: {exc}",
                 Retryability.NEVER,
             )
-        identity_error = _object_identity_error(object_bytes, request)
+        identity_error = _object_identity_error(source_object_bytes, request)
         if identity_error is not None:
             return FormFailure(
                 FormFailureKind.SOURCE_VALIDATION,
                 identity_error,
                 Retryability.NEVER,
             )
-        default_form_error = _default_object_form_error(object_bytes, request)
+        authoritative_identity_error = _object_identity_error(
+            authoritative_object_bytes,
+            request,
+        )
+        if authoritative_identity_error is not None:
+            return FormFailure(
+                FormFailureKind.SOURCE_VALIDATION,
+                "logical-base metadata identity is invalid: " + authoritative_identity_error,
+                Retryability.NEVER,
+            )
+        default_form_error = _default_object_form_error(authoritative_object_bytes, request)
         if default_form_error is not None:
             return FormFailure(
                 FormFailureKind.INVALID_REQUEST,
@@ -657,15 +689,19 @@ class PinnedFormEditor:
                 form_error,
                 Retryability.NEVER,
             )
-        return form_bytes, object_bytes
+        return form_bytes, authoritative_object_bytes
 
     def _path(self, relative: WorkspacePath) -> Path:
-        root = self._root.resolve(strict=True)
-        target = root.joinpath(*relative.parts)
+        return self._path_under(self._root, relative)
+
+    @staticmethod
+    def _path_under(root: Path, relative: WorkspacePath) -> Path:
+        resolved_root = root.resolve(strict=True)
+        target = resolved_root.joinpath(*relative.parts)
         resolved = target.resolve(strict=False)
-        if resolved != root and root not in resolved.parents:
+        if resolved != resolved_root and resolved_root not in resolved.parents:
             raise ValueError("managed-form source path escapes configured source root")
-        current = root
+        current = resolved_root
         for part in relative.parts:
             current = current / part
             if current.exists() and current.is_symlink():
