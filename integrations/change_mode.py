@@ -17,13 +17,13 @@ from agent._planner_types import (
     PlannedResourceKind,
 )
 from agent.authoring import InitialAuthoringDecision, InitialAuthoringResult
-from agent.form_intent import validate_form_plan
 from agent.change_policy import (
     ChangeMode,
     ExtensionEligibility,
     MutationTarget,
     select_change_target,
 )
+from agent.form_intent import validate_form_plan
 from agent.runtime_store import RuntimeStoreError
 from agent.state import TaskState, TaskStatus
 from tools.metadata import MetadataOperationName
@@ -617,7 +617,7 @@ class PolicyAwareInitialAuthor:
                     form_bindings,
                     direct_fallback_safe,
                 ) = await asyncio.to_thread(
-                    _extension_assessment,
+                    _extension_assessment_details,
                     plan,
                     self._workspace,
                     self._preexisting_extensions,
@@ -675,7 +675,7 @@ def extension_eligibility(
     workspace: ScopedRuntimeWorkspace,
     preexisting_extensions: tuple[ExistingExtensionInput, ...] = (),
 ) -> ExtensionEligibility:
-    eligibility, _, _, _, _ = _extension_assessment(
+    eligibility, _, _, _ = _extension_assessment(
         plan,
         workspace,
         preexisting_extensions,
@@ -685,6 +685,27 @@ def extension_eligibility(
 
 
 def _extension_assessment(
+    plan: Plan,
+    workspace: ScopedRuntimeWorkspace,
+    preexisting_extensions: tuple[ExistingExtensionInput, ...],
+    *,
+    skip: bool,
+) -> tuple[
+    ExtensionEligibility,
+    tuple[ExtensionModuleBinding, ...],
+    tuple[ExtensionMetadataTargetBinding, ...],
+    bool,
+]:
+    eligibility, module_bindings, metadata_bindings, _, safe = _extension_assessment_details(
+        plan,
+        workspace,
+        preexisting_extensions,
+        skip=skip,
+    )
+    return eligibility, module_bindings, metadata_bindings, safe
+
+
+def _extension_assessment_details(
     plan: Plan,
     workspace: ScopedRuntimeWorkspace,
     preexisting_extensions: tuple[ExistingExtensionInput, ...],
@@ -706,10 +727,10 @@ def _extension_assessment(
             True,
         )
     if plan.change_class is PlanChangeClass.METADATA:
-        eligibility, bindings, metadata_bindings, safe = _metadata_extension_assessment(
+        eligibility, module_bindings, metadata_bindings, safe = _metadata_extension_assessment(
             plan, workspace, preexisting_extensions
         )
-        return eligibility, bindings, metadata_bindings, (), safe
+        return eligibility, module_bindings, metadata_bindings, (), safe
     if plan.change_class is PlanChangeClass.FORM:
         try:
             intent = validate_form_plan(plan)
@@ -722,7 +743,13 @@ def _extension_assessment(
                 False,
             )
         if intent is None:
-            return ExtensionEligibility(False, "form plan has no semantic intent"), (), (), (), False
+            return (
+                ExtensionEligibility(False, "form plan has no semantic intent"),
+                (),
+                (),
+                (),
+                False,
+            )
         assessment = assess_extension_form_target(
             workspace.root,
             workspace.extension_root,
@@ -783,7 +810,7 @@ def _extension_assessment(
             True,
         )
 
-    bindings: list[ExtensionModuleBinding] = []
+    module_bindings: list[ExtensionModuleBinding] = []
     seen: set[str] = set()
     for item in mutating:
         if item.kind is not PlannedResourceKind.SOURCE_PATH:
@@ -828,29 +855,29 @@ def _extension_assessment(
                 False,
             )
         seen.add(key)
-        assessment = assess_extension_module(
+        module_assessment = assess_extension_module(
             workspace.root,
             workspace.extension_root,
             source,
             preexisting_extensions=preexisting_extensions,
         )
-        if not assessment.supported or assessment.binding is None:
+        if not module_assessment.supported or module_assessment.binding is None:
             return (
                 ExtensionEligibility(
                     False,
                     f"mutating source {source.value} is not certified for safe extension "
-                    f"attachment mode: {assessment.reason}",
+                    f"attachment mode: {module_assessment.reason}",
                 ),
                 (),
                 (),
                 (),
-                assessment.direct_fallback_safe,
+                module_assessment.direct_fallback_safe,
             )
-        bindings.append(assessment.binding)
+        module_bindings.append(module_assessment.binding)
 
     normalized = tuple(
         sorted(
-            bindings,
+            module_bindings,
             key=lambda item: (item.logical_source.value.casefold(), item.logical_source.value),
         )
     )
@@ -865,6 +892,7 @@ def _extension_assessment(
         (),
         True,
     )
+
 
 def _metadata_extension_assessment(
     plan: Plan,
@@ -1146,7 +1174,9 @@ def _form_bindings_from_payload(raw: object) -> tuple[ExtensionFormTargetBinding
         }:
             raise ValueError("extension form binding target has an invalid schema")
         child_path = target_raw["child_path"]
-        if not isinstance(child_path, list) or any(not isinstance(part, str) for part in child_path):
+        if not isinstance(child_path, list) or any(
+            not isinstance(part, str) for part in child_path
+        ):
             raise TypeError("extension form binding child_path must contain strings")
         binding = ExtensionFormTargetBinding(
             ConfigurationTarget(

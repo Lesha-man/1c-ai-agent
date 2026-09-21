@@ -196,9 +196,7 @@ def _preexisting_form_conflict(
 
 def _form_module_source(target: ConfigurationTarget, form_name: str) -> SourcePath:
     directory = "Catalogs" if target.object_type == "Catalog" else "Documents"
-    return SourcePath(
-        f"{directory}/{target.name}/Forms/{form_name}/Ext/Form/Module.bsl"
-    )
+    return SourcePath(f"{directory}/{target.name}/Forms/{form_name}/Ext/Form/Module.bsl")
 
 
 def _identifier(value: str) -> bool:

@@ -92,9 +92,7 @@ class ChangeModeOneCTools:
         *,
         extension_metadata_materializer: ExtensionMetadataMaterializer | None = None,
         extension_form_materializer: ExtensionFormMaterializer | None = None,
-        extension_form_binding: Callable[
-            [ConfigurationTarget], ExtensionFormTargetBinding | None
-        ]
+        extension_form_binding: Callable[[ConfigurationTarget], ExtensionFormTargetBinding | None]
         | None = None,
         extension_metadata_binding: Callable[
             [ConfigurationTarget], ExtensionMetadataTargetBinding | None
@@ -245,18 +243,18 @@ class ChangeModeOneCTools:
             )
             if not materialized_form.succeeded:
                 return _form_materialization_failure(materialized_form, scope)
-            receipt = materialized_form.receipt
+            form_receipt = materialized_form.receipt
             assert receipt is not None
             try:
                 assert_materialized_form_binding(
                     form_binding,
-                    base_representation_sha256=receipt.representation.base_representation_sha256,
-                    base_form_uuid=receipt.representation.base_form_uuid,
+                    base_representation_sha256=form_receipt.representation.base_representation_sha256,
+                    base_form_uuid=form_receipt.representation.base_form_uuid,
                 )
             except (ValueError, TypeError) as exc:
                 return _form_materialization_binding_failure(materialized_form, scope, str(exc))
             form_path = SourcePath(_form_source_path(form_binding))
-            if receipt.created:
+            if form_receipt.created:
                 return OperationResult(
                     CapabilityName.DUMP_OBJECTS,
                     OperationStatus.SUCCEEDED,
@@ -266,13 +264,13 @@ class ChangeModeOneCTools:
                     affected_resources=scope.resources,
                     evidence=(
                         EvidenceRef(
-                            f"extension-form-materializer:{receipt.provenance.scripts[0].script_sha256[:16]}",
+                            f"extension-form-materializer:{form_receipt.provenance.scripts[0].script_sha256[:16]}",
                             EvidenceKind.OTHER,
                             (
-                                f"{receipt.provenance.repository}@{receipt.provenance.revision}:"
-                                f"{receipt.provenance.scripts[0].script_path}"
+                                f"{form_receipt.provenance.repository}@{form_receipt.provenance.revision}:"
+                                f"{form_receipt.provenance.scripts[0].script_path}"
                             ),
-                            receipt.provenance.scripts[0].script_sha256,
+                            form_receipt.provenance.scripts[0].script_sha256,
                             "text/x-powershell",
                         ),
                     ),
@@ -331,28 +329,28 @@ class ChangeModeOneCTools:
         )
         if not materialized.succeeded:
             return _materialization_failure(materialized, scope)
-        receipt = materialized.receipt
+        metadata_receipt = materialized.receipt
         assert receipt is not None
         try:
             if (
-                receipt.binding.target != binding.target
-                or receipt.binding.source_path != binding.source_path
+                metadata_receipt.binding.target != binding.target
+                or metadata_receipt.binding.source_path != binding.source_path
             ):
                 raise ExtensionMetadataPolicyError(
                     "materialized adopted object does not match the durable metadata target"
                 )
             assert_materialized_target_binding(
                 binding,
-                base_source_sha256=receipt.binding.base_source_sha256,
-                base_object_uuid=receipt.binding.base_object_uuid,
+                base_source_sha256=metadata_receipt.binding.base_source_sha256,
+                base_object_uuid=metadata_receipt.binding.base_object_uuid,
             )
         except (ExtensionMetadataPolicyError, ValueError) as exc:
             return _materialization_binding_failure(materialized, scope, str(exc))
 
-        if not receipt.created:
+        if not metadata_receipt.created:
             return await self._extension.dump_objects(requested, scope, controls)
         source = SourcePath(binding.source_path.value)
-        provenance = receipt.provenance
+        provenance = metadata_receipt.provenance
         return OperationResult(
             CapabilityName.DUMP_OBJECTS,
             OperationStatus.SUCCEEDED,

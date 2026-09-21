@@ -10,9 +10,15 @@ from integrations.cc_1c_skills.extension_forms import (
     ExtensionFormMaterializationFailureKind,
     PinnedExtensionFormMaterializer,
 )
-from integrations.extension_form_target import assess_extension_form_target
+from integrations.extension_form_target import ExtensionFormTargetBinding, assess_extension_form_target
 from integrations.onec_cli.process import ProcessOutcome, ProcessRequest
-from tools.onec import ConfigurationTarget, MutationState, OperationControls, OperationStatus, Retryability
+from tools.onec import (
+    ConfigurationTarget,
+    MutationState,
+    OperationControls,
+    OperationStatus,
+    Retryability,
+)
 
 _PARENT_UUID = "11111111-1111-4111-8111-111111111111"
 _FORM_UUID = "22222222-2222-4222-8222-222222222222"
@@ -111,7 +117,7 @@ def _materialize(request: ProcessRequest) -> None:
     _write_adopted(root)
 
 
-def _binding(base: Path, extension: Path):
+def _binding(base: Path, extension: Path) -> ExtensionFormTargetBinding:
     assessment = assess_extension_form_target(base, extension, _TARGET, _FORM)
     assert assessment.supported and assessment.binding is not None
     return assessment.binding

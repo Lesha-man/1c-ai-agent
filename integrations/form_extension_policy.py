@@ -53,9 +53,13 @@ def assess_base_form_representation(
         raise FormExtensionPolicyError(
             "managed-form extension target must be one top-level Catalog or Document"
         )
-    if not form_name or len(form_name) > 128 or not (
-        (form_name[0] == "_" or form_name[0].isalpha())
-        and all(char == "_" or char.isalpha() or char.isdigit() for char in form_name[1:])
+    if (
+        not form_name
+        or len(form_name) > 128
+        or not (
+            (form_name[0] == "_" or form_name[0].isalpha())
+            and all(char == "_" or char.isalpha() or char.isdigit() for char in form_name[1:])
+        )
     ):
         raise FormExtensionPolicyError("managed-form name must be a portable 1C identifier")
     directory = "Catalogs" if target.object_type == "Catalog" else "Documents"

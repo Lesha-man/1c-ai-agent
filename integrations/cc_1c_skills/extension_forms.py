@@ -337,7 +337,9 @@ class PinnedExtensionFormMaterializer:
                 started,
                 ExtensionFormMaterializationFailureKind.CANCELLED,
                 "cfe-borrow was cancelled",
-                Retryability.AFTER_RECONCILIATION if observed is MutationState.MUTATED else Retryability.NEVER,
+                Retryability.AFTER_RECONCILIATION
+                if observed is MutationState.MUTATED
+                else Retryability.NEVER,
                 status=OperationStatus.CANCELLED,
                 mutation_state=observed,
                 diagnostics=diagnostics,
@@ -348,7 +350,9 @@ class PinnedExtensionFormMaterializer:
                 started,
                 ExtensionFormMaterializationFailureKind.TIMEOUT,
                 "cfe-borrow exceeded its operation time bound",
-                Retryability.AFTER_RECONCILIATION if observed is MutationState.MUTATED else Retryability.SAFE,
+                Retryability.AFTER_RECONCILIATION
+                if observed is MutationState.MUTATED
+                else Retryability.SAFE,
                 mutation_state=observed,
                 diagnostics=diagnostics,
             )
@@ -358,7 +362,9 @@ class PinnedExtensionFormMaterializer:
                 started,
                 ExtensionFormMaterializationFailureKind.BORROW_FAILED,
                 f"pinned cfe-borrow failed with exit code {outcome.exit_code}",
-                Retryability.AFTER_RECONCILIATION if observed is MutationState.MUTATED else Retryability.NEVER,
+                Retryability.AFTER_RECONCILIATION
+                if observed is MutationState.MUTATED
+                else Retryability.NEVER,
                 mutation_state=observed,
                 diagnostics=diagnostics,
             )

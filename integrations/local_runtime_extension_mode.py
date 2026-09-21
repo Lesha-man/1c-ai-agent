@@ -435,9 +435,7 @@ def _upgrade_session(
             workspace,
             extension_metadata_materializer=materializer,
             extension_form_materializer=form_materializer,
-            extension_form_binding=lambda target: _extension_form_binding(
-                target_store, target
-            ),
+            extension_form_binding=lambda target: _extension_form_binding(target_store, target),
             extension_metadata_binding=lambda target: _extension_metadata_binding(
                 target_store, target
             ),
