@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+from dataclasses import replace
 from typing import cast
 
 import pytest
@@ -80,6 +81,21 @@ EDITED_FORM = (
     b"</InputField><InputField name='GoldenCode'>"
     b"<DataPath>\xd0\x9e\xd0\xb1\xd1\x8a\xd0\xb5\xd0\xba\xd1\x82.Code</DataPath>"
     b"</InputField></ChildItems></Form>\n"
+)
+GROUP_REQUEST = AddBoundInputFieldRequest(
+    TARGET,
+    "ItemForm",
+    "GoldenGroupedCode",
+    "Code",
+    group_name="GoldenGroup",
+)
+EDITED_GROUP_FORM = (
+    b"<Form><ChildItems><InputField name='Name'>"
+    b"<DataPath>\xd0\x9e\xd0\xb1\xd1\x8a\xd0\xb5\xd0\xba\xd1\x82.Description</DataPath>"
+    b"</InputField><UsualGroup name='GoldenGroup'><ChildItems>"
+    b"<InputField name='GoldenGroupedCode'>"
+    b"<DataPath>\xd0\x9e\xd0\xb1\xd1\x8a\xd0\xb5\xd0\xba\xd1\x82.Code</DataPath>"
+    b"</InputField></ChildItems></UsualGroup></ChildItems></Form>\n"
 )
 OBJECT_XML = b"<Catalog><Properties><Name>GoldenItem</Name></Properties></Catalog>\n"
 PROVENANCE = FormToolProvenance(
@@ -215,6 +231,62 @@ class FakeFormTools:
                 FORM_WS,
                 hashlib.sha256(current).hexdigest(),
                 PROVENANCE.attestation_id,
+            ),
+        )
+
+
+class GroupFormTools(FakeFormTools):
+    async def add_bound_input_group(
+        self,
+        request: AddBoundInputFieldRequest,
+        controls: OperationControls,
+    ) -> FormEditResult:
+        del controls
+        self.calls.append("add_bound_input_group")
+        before = self.workspace.read_bytes(FORM_WS)
+        self.workspace.write_bytes(FORM_WS, EDITED_GROUP_FORM)
+        return FormEditResult(
+            FormOperationName.ADD_BOUND_INPUT_GROUP,
+            OperationStatus.SUCCEEDED,
+            0.01,
+            request,
+            receipt=FormEditReceipt(
+                TARGET,
+                request.form_name,
+                request.control_name,
+                request.data_path,
+                FORM_WS,
+                hashlib.sha256(before).hexdigest(),
+                hashlib.sha256(EDITED_GROUP_FORM).hexdigest(),
+                PROVENANCE,
+                request.group_name,
+            ),
+        )
+
+    async def attest_bound_input_field(
+        self,
+        request: AddBoundInputFieldRequest,
+        controls: OperationControls,
+    ) -> FormAttestationResult:
+        del controls
+        self.calls.append("attest_bound_input_field")
+        current = self.workspace.read_bytes(FORM_WS)
+        if current != EDITED_GROUP_FORM:
+            raise AssertionError("post-load dump must reproduce grouped edited form")
+        return FormAttestationResult(
+            FormOperationName.ATTEST_BOUND_INPUT_FIELD,
+            OperationStatus.SUCCEEDED,
+            0.01,
+            request,
+            attestation=FormAttestation(
+                TARGET,
+                request.form_name,
+                request.control_name,
+                request.data_path,
+                FORM_WS,
+                hashlib.sha256(current).hexdigest(),
+                PROVENANCE.attestation_id,
+                request.group_name,
             ),
         )
 
@@ -470,6 +542,55 @@ async def test_form_executor_loads_exact_form_scope_and_updates_database_once() 
         "attest_bound_input_field",
     ]
     assert result.source_mutations[0].path == FORM
+
+
+@pytest.mark.asyncio
+async def test_form_executor_dispatches_grouped_semantic_plan_to_group_operation() -> None:
+    workspace = FormWorkspace()
+    platform = FakePlatformTools(workspace)
+    forms = GroupFormTools(workspace)
+    state, plan = _state_and_plan()
+    grouped_plan = replace(
+        plan,
+        plan_id="plan-form-group",
+        resources=(
+            replace(
+                plan.resources[0],
+                reference=semantic_form_reference(GROUP_REQUEST),
+            ),
+        ),
+    )
+    grouped_state = TaskState.create(
+        task_id=grouped_plan.task_id,
+        goal=grouped_plan.task_goal,
+        created_at=NOW,
+    ).transition(TaskStatus.PLANNING, updated_at=NOW)
+    grouped_state = apply_plan(grouped_state, grouped_plan, now=NOW)
+
+    result = await FormExecutor(
+        cast(FormTools, forms),
+        cast(OneCTools, platform),
+        cast(Workspace, workspace),
+    ).execute(
+        grouped_state,
+        grouped_plan,
+        attempt_id="form-group-attempt-1",
+        now=NOW,
+    )
+
+    assert result.decision.value == "succeeded"
+    assert result.state.status is TaskStatus.VERIFYING
+    assert forms.calls == [
+        "analyze_form",
+        "add_bound_input_group",
+        "attest_bound_input_field",
+    ]
+    edit_evidence = next(
+        item
+        for item in result.state.evidence
+        if item.operation_id == "form-group-attempt-1:3:add_bound_input_group"
+    )
+    assert "group=GoldenGroup" in edit_evidence.summary
 
 
 @pytest.mark.asyncio

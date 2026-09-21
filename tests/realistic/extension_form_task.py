@@ -3,7 +3,8 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
-from tools.forms import AddBoundInputFieldRequest, semantic_form_reference
+from agent.form_intent import semantic_form_reference
+from tools.forms import AddBoundInputFieldRequest
 from tools.onec import ConfigurationTarget
 
 EXTENSION_FORM_TASK_ID = "realistic-extension-form-structural"

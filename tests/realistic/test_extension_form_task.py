@@ -4,6 +4,7 @@ from copy import deepcopy
 
 import pytest
 
+from agent.form_intent import semantic_form_reference
 from tests.realistic.extension_form_task import (
     EXTENSION_FORM_TASK_ID,
     GROUP_REQUEST,
@@ -11,7 +12,7 @@ from tests.realistic.extension_form_task import (
     extension_form_task,
     validate_extension_form_task,
 )
-from tools.forms import FormOperationName, semantic_form_reference
+from tools.forms import FormOperationName
 
 
 def test_extension_form_realistic_task_binds_two_structural_operations_and_browser_acceptance() -> None:
