@@ -49,22 +49,21 @@ async def test_argparse_invalid_value_uses_configuration_exit_code(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("argv", [["   "], ["--resume", "   "]])
 async def test_blank_task_or_resume_target_is_configuration_error_before_config_load(
     tmp_path: Path,
-    argv: list[str],
 ) -> None:
-    called = False
+    for argv in (["   "], ["--resume", "   "]):
+        called = False
 
-    def loader(_path: Path) -> LocalRuntimeConfig:
-        nonlocal called
-        called = True
-        return _config(tmp_path)
+        def loader(_path: Path) -> LocalRuntimeConfig:
+            nonlocal called
+            called = True
+            return _config(tmp_path)
 
-    code = await cli.run_cli_async(argv, config_loader=loader)
+        code = await cli.run_cli_async(argv, config_loader=loader)
 
-    assert code == cli.EXIT_CONFIGURATION
-    assert not called
+        assert code == cli.EXIT_CONFIGURATION, argv
+        assert not called, argv
 
 
 @pytest.mark.asyncio
