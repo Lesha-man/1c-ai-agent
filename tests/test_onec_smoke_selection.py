@@ -158,7 +158,6 @@ def test_policy_or_unit_only_pr_uses_platform_only_smoke() -> None:
         "tests/test_infobase_delivery.py",
         "tests/test_onec_cli_process_regressions.py",
         "tests/test_workspace_blob_reuse.py",
-        "tests/realistic/test_luna_canary.py",
     ):
         selection = _select(path)
 
@@ -176,6 +175,7 @@ def test_shared_unknown_or_high_risk_changes_force_full_profile() -> None:
         "integrations/onec_mcp/adapter.py",
         "fixtures/onec/Configuration.xml",
         "tests/integration/test_executor_onec_integration.py",
+        "tests/realistic/test_luna_canary.py",
         "unknown/path.txt",
     ):
         selection = _select(path)

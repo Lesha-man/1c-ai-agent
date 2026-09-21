@@ -236,7 +236,7 @@ def _is_python_test_only_path(path: str) -> bool:
     return (
         path.startswith("tests/")
         and path.endswith(".py")
-        and not path.startswith(("tests/integration/", "tests/golden/"))
+        and path.removeprefix("tests/").count("/") == 0
     )
 
 
