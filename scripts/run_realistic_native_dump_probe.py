@@ -140,6 +140,31 @@ def _mark_stage(stage: str) -> None:
     print(f"Luna native dump probe phase={stage} state=started", flush=True)
 
 
+
+def _safe_disposable_failure_signature(exc: BaseException) -> str:
+    message = " ".join(str(exc).split()).casefold()
+    signatures = (
+        ("baseline clone requires a fresh disposable run root", "clone-run-root-not-fresh"),
+        ("disposable run-root parent is unavailable", "clone-run-root-parent-unavailable"),
+        ("trusted baseline infobase is unavailable", "clone-baseline-unavailable"),
+        ("trusted baseline infobase must be a real directory", "clone-baseline-unsafe"),
+        ("trusted baseline infobase overlaps mutable task state", "clone-baseline-overlap"),
+        ("trusted baseline 1cv8.1cd is unavailable", "clone-baseline-db-unavailable"),
+        ("trusted baseline 1cv8.1cd must be a real file", "clone-baseline-db-unsafe"),
+        ("baseline clone did not materialize 1cv8.1cd", "clone-db-not-materialized"),
+        (
+            "fresh disposable 1c baseline failed authoritative checkconfig",
+            "clone-baseline-check-failed",
+        ),
+        ("pre-existing extension", "clone-preexisting-extension"),
+        ("1c bootstrap phase", "clone-bootstrap-failed"),
+    )
+    for fragment, signature in signatures:
+        if fragment in message:
+            return signature
+    return "unclassified"
+
+
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description=(
@@ -422,7 +447,7 @@ async def _run(args: argparse.Namespace) -> int:
             enterprise_result = await enterprise.run_test(CODE_ONLY_SMOKE_SCENARIO_ID, controls)
     finally:
         if session is not None:
-            _mark_stage("cleanup")
+            print("Luna native dump probe phase=cleanup state=started", flush=True)
             try:
                 await asyncio.to_thread(session.workspace.rollback_task)
             except Exception as exc:  # noqa: BLE001
@@ -536,7 +561,9 @@ def main() -> int:
         return asyncio.run(_run(_parser().parse_args()))
     except Exception as exc:  # noqa: BLE001
         print(
-            f"Luna native dump probe error: class={type(exc).__name__} stage={_CURRENT_STAGE}",
+            "Luna native dump probe error: "
+            f"class={type(exc).__name__} stage={_CURRENT_STAGE} "
+            f"failure_signature={_safe_disposable_failure_signature(exc)}",
             flush=True,
         )
         return 1
