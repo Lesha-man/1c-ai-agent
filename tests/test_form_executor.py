@@ -549,7 +549,7 @@ async def test_form_executor_dispatches_grouped_semantic_plan_to_group_operation
     workspace = FormWorkspace()
     platform = FakePlatformTools(workspace)
     forms = GroupFormTools(workspace)
-    state, plan = _state_and_plan()
+    _state, plan = _state_and_plan()
     grouped_plan = replace(
         plan,
         plan_id="plan-form-group",

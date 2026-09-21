@@ -15,7 +15,9 @@ from tests.realistic.extension_form_task import (
 from tools.forms import FormOperationName
 
 
-def test_extension_form_realistic_task_binds_two_structural_operations_and_browser_acceptance() -> None:
+def test_extension_form_realistic_task_binds_two_structural_operations_and_browser_acceptance() -> (
+    None
+):
     task = extension_form_task()
 
     validate_extension_form_task(task)

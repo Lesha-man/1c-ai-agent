@@ -37,7 +37,11 @@ from tests.integration.test_form_onec_integration import (
 )
 from tests.realistic.extension_form_task import (
     GROUP_REQUEST as STRUCTURAL_GROUP_REQUEST,
+)
+from tests.realistic.extension_form_task import (
     ROOT_REQUEST as STRUCTURAL_ROOT_REQUEST,
+)
+from tests.realistic.extension_form_task import (
     extension_form_task,
     validate_extension_form_task,
 )
