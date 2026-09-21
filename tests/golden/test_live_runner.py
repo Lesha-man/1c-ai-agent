@@ -49,12 +49,15 @@ def test_managed_form_golden_task_uses_task_owned_extension(tmp_path: Path) -> N
             captured.update(kwargs)
             return kwargs
 
-    result = _task_runtime_config(
-        "form-simple-control",
-        cast(Any, Config()),
-        workspace_root=tmp_path / "workspace",
-        runtime_root=tmp_path / "runtime",
-        max_attempts=1,
+    result = cast(
+        dict[str, object],
+        cast(Any, _task_runtime_config)(
+            "form-simple-control",
+            cast(Any, Config()),
+            workspace_root=tmp_path / "workspace",
+            runtime_root=tmp_path / "runtime",
+            max_attempts=1,
+        ),
     )
 
     assert result["change_mode"] is ChangeMode.EXTENSION_FIRST
@@ -69,12 +72,15 @@ def test_non_form_golden_task_keeps_direct_compatibility(tmp_path: Path) -> None
         def with_overrides(self, **kwargs: object) -> dict[str, object]:
             return kwargs
 
-    result = _task_runtime_config(
-        "code-business-rule",
-        cast(Any, Config()),
-        workspace_root=tmp_path / "workspace",
-        runtime_root=tmp_path / "runtime",
-        max_attempts=1,
+    result = cast(
+        dict[str, object],
+        cast(Any, _task_runtime_config)(
+            "code-business-rule",
+            cast(Any, Config()),
+            workspace_root=tmp_path / "workspace",
+            runtime_root=tmp_path / "runtime",
+            max_attempts=1,
+        ),
     )
 
     assert result["change_mode"] is ChangeMode.DIRECT

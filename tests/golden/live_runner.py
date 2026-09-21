@@ -188,7 +188,6 @@ def _benchmark_model_config(config: LocalRuntimeConfig) -> dict[str, object]:
     return payload
 
 
-
 def _task_runtime_config(
     task_id: str,
     base_config: LocalRuntimeConfig,
