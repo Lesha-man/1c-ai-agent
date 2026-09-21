@@ -575,6 +575,7 @@ def _build_effective_session(
             paths.onec_run_root,
             paths.evidence_root / "bootstrap",
             effective_extensions,
+            configuration_check_profile=config.configuration_check_profile,
         ),
         validated_extension_identity=True,
     )

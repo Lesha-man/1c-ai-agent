@@ -24,7 +24,7 @@ from .effective_configuration import (
     normalize_existing_extensions,
     source_tree_fingerprint,
 )
-from .onec_cli import OneCCliAdapter, OneCCliSettings
+from .onec_cli import ConfigurationCheckProfile, OneCCliAdapter, OneCCliSettings
 from .onec_cli.process import AsyncOwnedProcessRunner, ProcessRequest, ProcessRunner
 from .onec_extension import OneCExtensionAdapter, OneCExtensionSettings
 
@@ -65,6 +65,7 @@ class DisposableOneCSettings:
     run_root: Path
     evidence_root: Path
     preexisting_extensions: tuple[ExistingExtensionInput, ...] = ()
+    configuration_check_profile: ConfigurationCheckProfile = ConfigurationCheckProfile.STRICT
 
     def __post_init__(self) -> None:
         executable = Path(os.path.abspath(self.onec_executable))
@@ -100,6 +101,8 @@ class DisposableOneCSettings:
         object.__setattr__(self, "source_root", source)
         object.__setattr__(self, "run_root", run)
         object.__setattr__(self, "evidence_root", evidence)
+        if not isinstance(self.configuration_check_profile, ConfigurationCheckProfile):
+            raise TypeError("configuration_check_profile must be a ConfigurationCheckProfile")
         object.__setattr__(self, "preexisting_extensions", extensions)
 
 
@@ -292,6 +295,7 @@ class DisposableOneCEnvironment:
                     evidence_root=self.settings.evidence_root / "initial-update",
                     executable=self.settings.onec_executable,
                     disposable_test_infobase=True,
+                    configuration_check_profile=self.settings.configuration_check_profile,
                 )
             )
             update = await cli.update_database(controls)
@@ -319,6 +323,7 @@ class DisposableOneCEnvironment:
                 evidence_root=self.settings.evidence_root / "baseline-check",
                 executable=self.settings.onec_executable,
                 disposable_test_infobase=True,
+                configuration_check_profile=self.settings.configuration_check_profile,
             )
         )
         await self._require_base_check(cli, controls)
