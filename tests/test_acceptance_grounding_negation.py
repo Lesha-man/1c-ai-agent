@@ -8,36 +8,26 @@ from tests.test_structured_acceptance_retry import _scenario
 from tools.onec import TestObservation, TestScenarioId, TestStepObservation
 
 
-@pytest.mark.parametrize(
-    "material",
-    [
+def test_empty_expected_value_is_not_grounded_by_negated_requirements() -> None:
+    for material in (
         ("the field итог must not be blank",),
         ("do not clear the field итог",),
         ('the field итог must not equal ""',),
         ("поле итог не должно быть пустым",),
         ("поле итог не очищать",),
-    ],
-)
-def test_empty_expected_value_is_not_grounded_by_negated_requirements(
-    material: tuple[str, ...],
-) -> None:
-    assert not _grounded_in("", material)
+    ):
+        assert not _grounded_in("", material), material
 
 
-@pytest.mark.parametrize(
-    "material",
-    [
+def test_empty_expected_value_remains_grounded_by_explicit_empty_requirements() -> None:
+    for material in (
         ("the field итог must be blank",),
         ("clear the field итог",),
         ('the field итог must equal ""',),
         ("поле итог должно быть пустым",),
         ("очистить поле итог",),
-    ],
-)
-def test_empty_expected_value_remains_grounded_by_explicit_empty_requirements(
-    material: tuple[str, ...],
-) -> None:
-    assert _grounded_in("", material)
+    ):
+        assert _grounded_in("", material), material
 
 
 def test_partial_observation_rejects_wrong_scenario_identity() -> None:
