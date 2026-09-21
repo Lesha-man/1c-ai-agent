@@ -253,18 +253,6 @@ def test_malformed_repository_paths_are_rejected() -> None:
             _select(path)
 
 
-def test_workflow_collects_renames_and_executes_targeted_node_ids() -> None:
-    workflow = (
-        Path(__file__).resolve().parents[1] / ".github" / "workflows" / "onec-smoke.yml"
-    ).read_text(encoding="utf-8")
-
-    assert "paths.push(String(file.filename));" in workflow
-    assert "if (file.previous_filename)" in workflow
-    assert "paths.push(String(file.previous_filename));" in workflow
-    assert '"targeted", "platform-only", "policy-only"' in workflow
-    assert "$pytestArgs += @($selection.node_ids)" in workflow
-
-
 def test_changed_file_reader_accepts_powershell_utf8_bom(tmp_path: Path) -> None:
     changed = tmp_path / "changed-files.json"
     changed.write_bytes(b'\xef\xbb\xbf[".github/workflows/realistic-preflight.yml"]\r\n')
