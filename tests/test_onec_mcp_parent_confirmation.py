@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-import pytest
-
 from integrations.onec_mcp.adapter import _confirm_parent_object_load
 from tools.onec import SourcePath
 
