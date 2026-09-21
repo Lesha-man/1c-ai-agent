@@ -67,48 +67,36 @@ def test_streamed_pinned_download_publishes_only_exact_digest(
     assert _temporary_entries(tmp_path) == []
 
 
-@pytest.mark.parametrize(
-    "url",
-    [
+def test_pinned_download_rejects_non_https_or_credential_urls(tmp_path: Path) -> None:
+    for url in (
         "http://example.test/file.zip",
         "ftp://example.test/file.zip",
         "https://user:secret@example.test/file.zip",
         "https:///missing-host.zip",
-    ],
-)
-def test_pinned_download_rejects_non_https_or_credential_urls(
-    url: str,
-    tmp_path: Path,
-) -> None:
-    with pytest.raises(ValueError, match="credential-free HTTPS"):
-        download.download_pinned_https(url, tmp_path / "artifact.zip", "0" * 64)
+    ):
+        with pytest.raises(ValueError, match="credential-free HTTPS"):
+            download.download_pinned_https(url, tmp_path / "artifact.zip", "0" * 64)
 
 
-@pytest.mark.parametrize("digest", ["", "0" * 63, "g" * 64])
-def test_pinned_download_rejects_malformed_expected_digest(
-    digest: str,
-    tmp_path: Path,
-) -> None:
-    with pytest.raises(ValueError, match="64 hexadecimal"):
-        download.download_pinned_https(
-            "https://example.test/file.zip",
-            tmp_path / "artifact.zip",
-            digest,
-        )
+def test_pinned_download_rejects_malformed_expected_digest(tmp_path: Path) -> None:
+    for digest in ("", "0" * 63, "g" * 64):
+        with pytest.raises(ValueError, match="64 hexadecimal"):
+            download.download_pinned_https(
+                "https://example.test/file.zip",
+                tmp_path / "artifact.zip",
+                digest,
+            )
 
 
-@pytest.mark.parametrize("timeout", [0.0, -1.0, float("inf"), float("nan"), 601.0])
-def test_pinned_download_rejects_unbounded_timeout(
-    timeout: float,
-    tmp_path: Path,
-) -> None:
-    with pytest.raises(ValueError, match="timeout is outside"):
-        download.download_pinned_https(
-            "https://example.test/file.zip",
-            tmp_path / "artifact.zip",
-            "0" * 64,
-            timeout_seconds=timeout,
-        )
+def test_pinned_download_rejects_unbounded_timeout(tmp_path: Path) -> None:
+    for timeout in (0.0, -1.0, float("inf"), float("nan"), 601.0):
+        with pytest.raises(ValueError, match="timeout is outside"):
+            download.download_pinned_https(
+                "https://example.test/file.zip",
+                tmp_path / "artifact.zip",
+                "0" * 64,
+                timeout_seconds=timeout,
+            )
 
 
 def test_pinned_download_rejects_non_https_final_redirect(
