@@ -141,18 +141,7 @@ def test_prepare_extracts_exact_committed_bytes_and_records_evidence(tmp_path: P
     assert json.loads((results / "metadata.json").read_text(encoding="utf-8")) == metadata
 
 
-@pytest.mark.parametrize(
-    ("override", "message"),
-    [
-        ({"expected_sha": "not-a-sha"}, "expected SHA"),
-        ({"actual_ref": "refs/heads/main"}, "unexpected ref"),
-        ({"actor": "somebody-else"}, "unexpected actor"),
-        ({"triggering_actor": "somebody-else"}, "unexpected triggering actor"),
-    ],
-)
-def test_prepare_rejects_untrusted_invocation(
-    tmp_path: Path, override: dict[str, str], message: str
-) -> None:
+def test_prepare_rejects_untrusted_invocation(tmp_path: Path) -> None:
     repository, sha = _task_repository(tmp_path)
     arguments: dict[str, Any] = {
         "repository": repository,
@@ -165,10 +154,17 @@ def test_prepare_rejects_untrusted_invocation(
         "triggering_actor": "Lesha-man",
         "runner_name": "onec-runner",
     }
-    arguments.update(override)
+    cases = (
+        ({"expected_sha": "not-a-sha"}, "expected SHA"),
+        ({"actual_ref": "refs/heads/main"}, "unexpected ref"),
+        ({"actor": "somebody-else"}, "unexpected actor"),
+        ({"triggering_actor": "somebody-else"}, "unexpected triggering actor"),
+    )
 
-    with pytest.raises(runner_ops_contract.ContractError, match=message):
-        runner_ops_contract.prepare_task(**arguments)
+    for override, message in cases:
+        call_arguments = {**arguments, **override}
+        with pytest.raises(runner_ops_contract.ContractError, match=message):
+            runner_ops_contract.prepare_task(**call_arguments)
 
 
 def test_prepare_rejects_checkout_drift(tmp_path: Path) -> None:
