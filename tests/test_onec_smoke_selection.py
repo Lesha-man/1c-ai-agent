@@ -57,6 +57,13 @@ def test_realistic_workflow_only_change_skips_real_onec_profile() -> None:
     assert selection.measure_workflow_profile is False
 
 
+def test_realistic_luna_canary_policy_change_uses_same_policy_only_profile() -> None:
+    selection = _select(".github/workflows/realistic-luna-canary.yml")
+
+    assert selection.profile == "policy-only"
+    assert selection.node_ids == ()
+
+
 def test_realistic_preflight_policy_change_uses_same_policy_only_profile() -> None:
     selection = _select(
         ".github/workflows/realistic-preflight.yml",

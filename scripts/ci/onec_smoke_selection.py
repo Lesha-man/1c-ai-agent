@@ -45,6 +45,7 @@ _PAID_COPY_CANARY = "tests/integration/test_paid_copy_optimizations.py"
 _WORKFLOW_POLICY_PATHS = frozenset(
     {
         ".github/workflows/realistic-benchmark.yml",
+        ".github/workflows/realistic-luna-canary.yml",
         ".github/workflows/realistic-preflight.yml",
         "docs/REALISTIC_BENCHMARK.md",
         "tests/realistic/test_local_runner_policy.py",
@@ -61,6 +62,7 @@ _WORKFLOW_POLICY_PATHS = frozenset(
 _WORKFLOW_ENTRYPOINTS = frozenset(
     {
         ".github/workflows/realistic-benchmark.yml",
+        ".github/workflows/realistic-luna-canary.yml",
         ".github/workflows/realistic-preflight.yml",
     }
 )

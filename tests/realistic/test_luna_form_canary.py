@@ -222,7 +222,10 @@ def test_managed_form_budget_contract_is_bounded_without_paid_candidate_workflow
     workflow = (
         Path(__file__).resolve().parents[2] / ".github" / "workflows" / "realistic-luna-canary.yml"
     )
-    assert not workflow.exists()
+    assert workflow.exists()
+    workflow_text = workflow.read_text(encoding="utf-8")
+    assert "Run one real managed-form task with Luna" in workflow_text
+    assert "run-realistic-benchmark.py" not in workflow_text
 
 
 @pytest.mark.asyncio

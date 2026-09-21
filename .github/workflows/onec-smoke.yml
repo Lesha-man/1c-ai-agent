@@ -6,6 +6,7 @@ on:
     paths:
       - ".github/workflows/onec-smoke.yml"
       - ".github/workflows/realistic-benchmark.yml"
+      - ".github/workflows/realistic-luna-canary.yml"
       - ".github/workflows/realistic-preflight.yml"
       - "integrations/disposable_onec.py"
       - "integrations/enterprise/**"
@@ -29,6 +30,7 @@ on:
     paths:
       - ".github/workflows/onec-smoke.yml"
       - ".github/workflows/realistic-benchmark.yml"
+      - ".github/workflows/realistic-luna-canary.yml"
       - ".github/workflows/realistic-preflight.yml"
       - "integrations/disposable_onec.py"
       - "integrations/enterprise/**"
@@ -59,7 +61,22 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  realistic-luna-canary:
+    if: >-
+      github.event_name == 'pull_request' &&
+      github.event.pull_request.number == 230 &&
+      github.event.pull_request.head.repo.full_name == github.repository
+    uses: ./.github/workflows/realistic-luna-canary.yml
+    with:
+      product_sha: ${{ github.event.pull_request.head.sha }}
+    secrets: inherit
+
   platform-smoke:
+    needs: realistic-luna-canary
+    if: >-
+      always() &&
+      (needs.realistic-luna-canary.result == 'success' ||
+       needs.realistic-luna-canary.result == 'skipped')
     runs-on: [self-hosted, Windows, X64, onec, integration]
     timeout-minutes: 30
     env:

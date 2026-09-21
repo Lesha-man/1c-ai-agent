@@ -102,14 +102,17 @@ def test_post_edit_probe_applies_only_exact_marker_removal() -> None:
     assert repaired == '\ufeffСообщить("Текст");\r\n'
 
 
-def test_managed_form_probe_is_unpaid_without_candidate_secret_workflow() -> None:
+def test_managed_form_probe_is_unpaid_and_extension_first() -> None:
     probe = FORM_PROBE.read_text(encoding="utf-8")
 
     assert "session.run(" not in probe
     assert "model_invocations=0" in probe
+    assert "ChangeMode.EXTENSION_FIRST" in probe
+    assert "_prepare_task_extension_template" in probe
+    assert "verify_task_extension_infobase" in probe
     assert "managed-form deterministic execution did not run UpdateDBCfg" in probe
     assert "managed-form Enterprise field-usability verification failed" in probe
-    assert not WORKFLOW.exists()
+    assert WORKFLOW.exists()
 
 
 def test_managed_form_probe_resolves_executor_through_runtime_wrapper() -> None:

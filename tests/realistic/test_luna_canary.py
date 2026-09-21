@@ -406,13 +406,22 @@ def test_luna_canary_premodel_policy_binds_verification_kinds() -> None:
 
 def test_luna_canary_trailblazes_terra_pre_model_path() -> None:
     smoke = SMOKE_WORKFLOW.read_text(encoding="utf-8")
+    workflow = WORKFLOW.read_text(encoding="utf-8")
     script = SCRIPT.read_text(encoding="utf-8")
+    form_script = (ROOT / "scripts" / "run_realistic_form_canary.py").read_text(
+        encoding="utf-8"
+    )
     terra_script = TERRA_SCRIPT.read_text(encoding="utf-8")
 
-    # The managed-form paid canary is no longer a #68 merge gate. Keep its
-    # deterministic scripts for historical/reproducible diagnostics, but do not
-    # expose a candidate-controlled workflow that later receives provider secrets.
-    assert not WORKFLOW.exists()
+    assert WORKFLOW.exists()
+    assert "name: Realistic Luna Canary" in workflow
+    assert "Run one real managed-form task with Luna" in workflow
+    assert "PAID_PROXY_OPENAI_MODEL: gpt-5.6-luna" in workflow
+    assert 'change_mode = "extension-first"' in workflow
+    assert "run_realistic_form_canary.py" in workflow
+    assert "run-realistic-benchmark.py" not in workflow
+    assert "ChangeMode.EXTENSION_FIRST" in form_script
+    assert "extension_source_root=extension_template" in form_script
 
     for required in (
         "warm_realistic_source_search(source_checkout, cf_sha256)",
@@ -438,6 +447,6 @@ def test_luna_canary_trailblazes_terra_pre_model_path() -> None:
     assert "base_record.database_update_operations >= 1" not in script
     assert "warm_realistic_source_search(args.source_checkout, cf_sha256)" in terra_script
     assert "run_realistic_benchmark(" in terra_script
-    assert "github.event.pull_request.number == 68" not in smoke
-    assert "uses: ./.github/workflows/realistic-luna-canary.yml" not in smoke
-    assert "needs: realistic-luna-canary" not in smoke
+    assert "github.event.pull_request.number == 230" in smoke
+    assert "uses: ./.github/workflows/realistic-luna-canary.yml" in smoke
+    assert "needs: realistic-luna-canary" in smoke

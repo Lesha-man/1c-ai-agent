@@ -126,7 +126,10 @@ async def _run(args: argparse.Namespace) -> int:
     from tests.realistic import runner as legacy
     from tests.realistic import shared_source_runner as shared
     from tests.realistic.private_tasks import compare_snapshot, prepare_source
-    from tests.realistic.verification import configuration_target, verify_task_infobase
+    from tests.realistic.verification import (
+        configuration_target,
+        verify_task_extension_infobase,
+    )
     from tools.onec import OneCTools
 
     commit = localized._attest_product_commit(args.product_commit)
@@ -153,6 +156,11 @@ async def _run(args: argparse.Namespace) -> int:
 
     base = load_local_runtime_config(args.config)
     _require_product_platform(base, "8.3.27")
+    extension_template = form_canary._prepare_task_extension_template(
+        source.root,
+        base.skills_root,
+        output,
+    )
     config = replace(
         base,
         workspace_root=source.root,
@@ -167,8 +175,10 @@ async def _run(args: argparse.Namespace) -> int:
         configuration_check_profile=ConfigurationCheckProfile.SERVER,
         max_attempts=1,
         max_cycles=1,
-        change_mode=ChangeMode.DIRECT,
+        change_mode=ChangeMode.EXTENSION_FIRST,
         allow_direct_fallback=False,
+        extension_source_root=extension_template,
+        extension_name=form_canary._FORM_EXTENSION_NAME,
     )
 
     previous_key = os.environ.get(_PROBE_API_KEY_ENV)
@@ -280,7 +290,7 @@ async def _run(args: argparse.Namespace) -> int:
         )
         verifier_root = output / "independent-verifier"
         verifier_root.mkdir()
-        independent_passed, independent_reason = await verify_task_infobase(
+        independent_passed, independent_reason = await verify_task_extension_infobase(
             verification_config,
             session,
             verifier_root,

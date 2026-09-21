@@ -183,10 +183,10 @@ def test_enterprise_cleanup_retries_only_the_exact_owned_apache_path() -> None:
     assert "apache-stop-timeout" in lifecycle
 
 
-def test_native_dump_probe_remains_unpaid_without_candidate_secret_workflow() -> None:
+def test_native_dump_probe_remains_unpaid_inside_restored_luna_gate() -> None:
     script = SCRIPT.read_text(encoding="utf-8")
 
-    assert not WORKFLOW.exists()
+    assert WORKFLOW.exists()
     assert "session.run(" not in script
     assert "unused-native-dump-probe-key" in script
     assert "rollback_task" in script
