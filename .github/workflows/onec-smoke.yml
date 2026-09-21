@@ -57,7 +57,7 @@ permissions:
   pull-requests: read
 
 concurrency:
-  group: onec-integration-${{ github.repository }}
+  group: onec-smoke-${{ github.repository }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -77,6 +77,9 @@ jobs:
       always() &&
       (needs.realistic-luna-canary.result == 'success' ||
        needs.realistic-luna-canary.result == 'skipped')
+    concurrency:
+      group: onec-integration-${{ github.repository }}
+      cancel-in-progress: false
     runs-on: [self-hosted, Windows, X64, onec, integration]
     timeout-minutes: 30
     env:

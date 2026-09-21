@@ -266,6 +266,24 @@ def test_malformed_repository_paths_are_rejected(path: str) -> None:
         _select(path)
 
 
+def test_onec_workflow_cancels_only_stale_same_pr_runs_and_serializes_real_onec_jobs() -> None:
+    root = Path(__file__).resolve().parents[1]
+    smoke = (root / ".github" / "workflows" / "onec-smoke.yml").read_text(encoding="utf-8")
+    luna = (root / ".github" / "workflows" / "realistic-luna-canary.yml").read_text(
+        encoding="utf-8"
+    )
+
+    assert (
+        "group: onec-smoke-${{ github.repository }}-"
+        "${{ github.event.pull_request.number || github.ref }}"
+    ) in smoke
+    assert "cancel-in-progress: ${{ github.event_name == 'pull_request' }}" in smoke
+    assert "group: onec-integration-${{ github.repository }}" in smoke
+    assert "cancel-in-progress: false" in smoke
+    assert "group: onec-integration-${{ github.repository }}" in luna
+    assert "cancel-in-progress: false" in luna
+
+
 def test_workflow_collects_renames_and_executes_targeted_node_ids() -> None:
     workflow = (
         Path(__file__).resolve().parents[1] / ".github" / "workflows" / "onec-smoke.yml"

@@ -13,6 +13,9 @@ permissions:
 
 jobs:
   canary:
+    concurrency:
+      group: onec-integration-${{ github.repository }}
+      cancel-in-progress: false
     runs-on: [self-hosted, Windows, X64, onec, integration]
     timeout-minutes: 45
     env:
