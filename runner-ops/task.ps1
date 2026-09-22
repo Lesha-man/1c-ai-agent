@@ -1,54 +1,43 @@
-$ErrorActionPreference = "Stop"
+$ErrorActionPreference = "Continue"
 Set-StrictMode -Version Latest
 
-$targetProductHead = "fb48251dc446ae2c0c6f6efeeadb72b462096890"
-$repoRoot = "C:\actions-runner\_work\1c-ai-agent\1c-ai-agent"
 $cutoff = [DateTime]::UtcNow.AddHours(-8)
-$result = [ordered]@{
-  utc = [DateTime]::UtcNow.ToString("o")
-  product_expected_head = $targetProductHead
-  product_checkout_exists = Test-Path -LiteralPath $repoRoot -PathType Container
-  product_checkout_head = $null
-  product_checkout_status = @()
-  failed_canary_root_exists = Test-Path -LiteralPath "C:\actions-runner\_work\_temp\realistic-luna-canary-35724774953-1"
-  recent_onec_logs = @()
-}
-if ($result.product_checkout_exists) {
-  $result.product_checkout_head = (& git -C $repoRoot rev-parse HEAD 2>$null | Select-Object -First 1)
-  $result.product_checkout_status = @(& git -C $repoRoot status --short 2>$null | Select-Object -First 20)
-}
+Write-Host ("utc=" + ([DateTime]::UtcNow.ToString("o")))
+$failedRoot = "C:\actions-runner\_work\_temp\realistic-luna-canary-35724774953-1"
+Write-Host ("failed_canary_root_exists=" + (Test-Path -LiteralPath $failedRoot))
 
 $roots = @(
   "C:\actions-runner\_work\_temp",
-  $repoRoot,
   (Join-Path $env:LOCALAPPDATA "Temp")
-) | Where-Object { $_ -and (Test-Path -LiteralPath $_ -PathType Container) } | Select-Object -Unique
-
+)
 $seen = New-Object 'System.Collections.Generic.HashSet[string]'
+$count = 0
 foreach ($root in $roots) {
-  foreach ($file in Get-ChildItem -LiteralPath $root -Filter "onec.log" -File -Recurse -ErrorAction SilentlyContinue) {
+  if (-not (Test-Path -LiteralPath $root -PathType Container)) { continue }
+  Write-Host ("scan_root=" + $root)
+  $files = @(Get-ChildItem -LiteralPath $root -Filter "onec.log" -File -Recurse -ErrorAction SilentlyContinue)
+  foreach ($file in $files) {
     if ($file.LastWriteTimeUtc -lt $cutoff) { continue }
-    if ($file.Length -gt 4MB) { continue }
+    if ($file.Length -gt 4194304) { continue }
     if (-not $seen.Add($file.FullName)) { continue }
-    $lines = @()
+    Write-Host ("LOG path=" + $file.FullName)
+    Write-Host ("LOG utc=" + ("{0:o}" -f $file.LastWriteTimeUtc) + " bytes=" + $file.Length)
     try {
-      $tail = @(Get-Content -LiteralPath $file.FullName -Tail 250 -ErrorAction Stop)
-      $lines = @(
-        $tail |
+      $matches = @(
+        Get-Content -LiteralPath $file.FullName -Tail 300 -ErrorAction Stop |
           Where-Object { $_ -match '(?i)error|failed|failure|checkconfig|extension|ошиб|не найден|недопуст|конфликт|предупреж' } |
-          Select-Object -Last 30
+          Select-Object -Last 40
       )
+      foreach ($line in $matches) {
+        Write-Host ("DIAG " + $line)
+      }
     } catch {
-      $lines = @("READ_ERROR: " + $_.Exception.GetType().Name)
+      Write-Host ("READ_ERROR " + $_.Exception.Message)
     }
-    $result.recent_onec_logs += [pscustomobject]@{
-      path = $file.FullName
-      last_write_utc = $($file.LastWriteTimeUtc.ToString("o"))
-      bytes = $file.Length
-      diagnostic_lines = $lines
-    }
-    if ($result.recent_onec_logs.Count -ge 30) { break }
+    $count++
+    if ($count -ge 30) { break }
   }
-  if ($result.recent_onec_logs.Count -ge 30) { break }
+  if ($count -ge 30) { break }
 }
-$result | ConvertTo-Json -Depth 7 | Write-Host
+Write-Host ("recent_onec_logs_count=" + $count)
+exit 0
