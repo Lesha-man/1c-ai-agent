@@ -7,7 +7,6 @@ from typing import Any, cast
 import pytest
 
 from agent.change_policy import ChangeMode
-from tools.onec import OperationStatus
 from tests.realistic.shared_source_runner import (
     _bootstrap_task_extension,
     _cleanup_shared_session,
@@ -16,6 +15,7 @@ from tests.realistic.shared_source_runner import (
     _seed_shared_source,
     _workspace_oracle,
 )
+from tools.onec import OperationStatus
 
 
 def _task() -> dict[str, object]:
