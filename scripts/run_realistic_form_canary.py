@@ -9,7 +9,7 @@ import shutil
 import subprocess
 import sys
 from copy import deepcopy
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, cast
 
@@ -23,12 +23,22 @@ from tests.realistic.luna_form_task import (
 FORM_CANARY_MAX_MODEL_TURNS = 6
 FORM_CANARY_MAX_INPUT_TOKENS = 1_500_000
 FORM_CANARY_MAX_OUTPUT_TOKENS = 96_000
-_PREPARED_SCHEMA_VERSION = 2
+_PREPARED_SCHEMA_VERSION = 3
 _MAX_PREPARED_BYTES = 16 * 1024 * 1024
 _PREPARED_SHA256_ENV = "LUNA_CANARY_TASK_PREPARED_SHA256"
 _FORM_EXTENSION_NAME = "OneCAILunaCanary"
 _CFE_INIT_RELATIVE = Path(".claude/skills/cfe-init/scripts/cfe-init.ps1")
 _EXTENSION_TEMPLATE_TIMEOUT_SECONDS = 120.0
+_PREPARED_EXTENSION_CONTAINER = "managed-form-extension-prepared"
+_PREMODEL_FORM_BORROW_TIMEOUT_SECONDS = 900.0
+
+
+@dataclass(frozen=True, slots=True)
+class PreparedFormExtensionTemplate:
+    root: Path
+    source_fingerprint: str
+    binding_identity_sha256: str
+
 
 
 def _prepare_task_extension_template(
@@ -106,6 +116,136 @@ def _prepare_task_extension_template(
     return destination
 
 
+
+def _prepared_extension_template_root(prepared_state: Path) -> Path:
+    return prepared_state.parent / _PREPARED_EXTENSION_CONTAINER / "extension-template"
+
+
+def _require_sha256(value: object, label: str) -> str:
+    if not isinstance(value, str):
+        raise RuntimeError(f"{label} must be SHA-256 text")
+    digest = value.strip().casefold()
+    if len(digest) != 64 or any(char not in "0123456789abcdef" for char in digest):
+        raise RuntimeError(f"{label} must be SHA-256")
+    return digest
+
+
+def _attest_prepared_extension_template(
+    base_root: Path,
+    prepared: PreparedFormExtensionTemplate,
+    request: Any,
+) -> None:
+    from integrations.effective_configuration import source_tree_fingerprint
+    from integrations.extension_form_target import assess_extension_form_target
+
+    try:
+        actual = source_tree_fingerprint(prepared.root)
+    except Exception as exc:  # noqa: BLE001
+        raise RuntimeError(
+            "prepared managed-form extension template is unsafe or unreadable"
+        ) from exc
+    if actual != prepared.source_fingerprint:
+        raise RuntimeError("prepared managed-form extension template fingerprint changed")
+    assessment = assess_extension_form_target(
+        base_root,
+        prepared.root,
+        request.target,
+        request.form_name,
+    )
+    if (
+        not assessment.supported
+        or not assessment.representation_present
+        or assessment.binding is None
+        or assessment.binding.identity_sha256 != prepared.binding_identity_sha256
+    ):
+        raise RuntimeError(
+            "prepared managed-form extension template disagrees with the exact seeded base"
+        )
+
+
+def _attest_prepared_extension_for_task(
+    source_root: Path,
+    task: dict[str, Any],
+    prepared: PreparedFormExtensionTemplate,
+) -> None:
+    from tests.realistic import shared_source_runner as shared
+
+    request = form_request_from_task(task)
+    seed = shared._seed_shared_source(source_root, task)
+    try:
+        _attest_prepared_extension_template(source_root, prepared, request)
+    except BaseException as exc:
+        if not shared._restore_seed(seed):
+            exc.add_note("managed-form prepared-template seed restoration also failed")
+        raise
+    if not shared._restore_seed(seed):
+        raise RuntimeError("managed-form prepared-template seed restoration failed")
+
+
+async def _prepare_reusable_extension_template(
+    source_root: Path,
+    task: dict[str, Any],
+    *,
+    skills_root: Path,
+    prepared_state: Path,
+) -> PreparedFormExtensionTemplate:
+    from integrations.cc_1c_skills.extension_forms import PinnedExtensionFormMaterializer
+    from integrations.effective_configuration import source_tree_fingerprint
+    from integrations.extension_form_target import assess_extension_form_target
+    from integrations.onec_cli import AsyncOwnedProcessRunner
+    from tests.realistic import shared_source_runner as shared
+    from tools.onec import OperationControls
+
+    container = prepared_state.parent / _PREPARED_EXTENSION_CONTAINER
+    if container.exists() or container.is_symlink():
+        raise RuntimeError("refusing to reuse prepared managed-form extension container")
+    container.mkdir()
+    request = form_request_from_task(task)
+    seed = shared._seed_shared_source(source_root, task)
+    prepared: PreparedFormExtensionTemplate | None = None
+    try:
+        extension_root = _prepare_task_extension_template(source_root, skills_root, container)
+        assessment = assess_extension_form_target(
+            source_root,
+            extension_root,
+            request.target,
+            request.form_name,
+        )
+        if not assessment.supported or assessment.binding is None:
+            raise RuntimeError(
+                "managed-form target is not eligible for prepared extension adoption"
+            )
+        materializer = PinnedExtensionFormMaterializer(
+            source_root,
+            extension_root,
+            skills_root,
+            AsyncOwnedProcessRunner(),
+        )
+        result = await materializer.ensure_adopted(
+            assessment.binding,
+            controls=OperationControls(
+                timeout_seconds=_PREMODEL_FORM_BORROW_TIMEOUT_SECONDS
+            ),
+        )
+        if not result.succeeded or result.receipt is None:
+            failure = getattr(result, "failure", None)
+            kind = getattr(getattr(failure, "kind", None), "value", "unknown")
+            raise RuntimeError(f"pre-model managed-form extension adoption failed: {kind}")
+        prepared = PreparedFormExtensionTemplate(
+            extension_root,
+            source_tree_fingerprint(extension_root),
+            assessment.binding.identity_sha256,
+        )
+        _attest_prepared_extension_template(source_root, prepared, request)
+    except BaseException as exc:
+        if not shared._restore_seed(seed):
+            exc.add_note("managed-form pre-model seed restoration also failed")
+        raise
+    if not shared._restore_seed(seed):
+        raise RuntimeError("managed-form pre-model seed restoration failed")
+    assert prepared is not None
+    return prepared
+
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description=(
@@ -168,6 +308,7 @@ def _write_prepared_inputs(
     task: dict[str, Any],
     content_paths: tuple[str, ...],
     pristine: dict[str, str],
+    extension_template: PreparedFormExtensionTemplate,
 ) -> None:
     target = localized._run_owned_prepared_path(path, must_exist=False)
     payload = {
@@ -178,6 +319,10 @@ def _write_prepared_inputs(
         "task": task,
         "content_paths": list(content_paths),
         "pristine": pristine,
+        "extension_template": {
+            "source_fingerprint": extension_template.source_fingerprint,
+            "binding_identity_sha256": extension_template.binding_identity_sha256,
+        },
     }
     encoded = (
         json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")) + "\n"
@@ -196,7 +341,12 @@ def _load_prepared_inputs(
     commit: str,
     profile: str,
     cf_sha256: str,
-) -> tuple[dict[str, Any], tuple[str, ...], dict[str, str]]:
+) -> tuple[
+    dict[str, Any],
+    tuple[str, ...],
+    dict[str, str],
+    PreparedFormExtensionTemplate,
+]:
     target = localized._run_owned_prepared_path(path, must_exist=True)
     data = target.read_bytes()
     if not data or len(data) > _MAX_PREPARED_BYTES:
@@ -223,6 +373,7 @@ def _load_prepared_inputs(
     task_raw = payload.get("task")
     paths_raw = payload.get("content_paths")
     pristine_raw = payload.get("pristine")
+    extension_raw = payload.get("extension_template")
     if not isinstance(task_raw, dict):
         raise TypeError("Luna managed-form prepared task is invalid")
     if (
@@ -236,6 +387,32 @@ def _load_prepared_inputs(
         raise RuntimeError("Luna managed-form content paths contain duplicates")
     if not isinstance(pristine_raw, dict) or not pristine_raw:
         raise RuntimeError("Luna managed-form source snapshot is invalid")
+    if not isinstance(extension_raw, dict) or set(extension_raw) != {
+        "source_fingerprint",
+        "binding_identity_sha256",
+    }:
+        raise RuntimeError("Luna managed-form prepared extension identity is invalid")
+    extension_template = PreparedFormExtensionTemplate(
+        _prepared_extension_template_root(target),
+        _require_sha256(
+            extension_raw.get("source_fingerprint"),
+            "extension source fingerprint",
+        ),
+        _require_sha256(
+            extension_raw.get("binding_identity_sha256"),
+            "extension form binding identity",
+        ),
+    )
+    from integrations.effective_configuration import source_tree_fingerprint
+
+    try:
+        actual_extension_fingerprint = source_tree_fingerprint(extension_template.root)
+    except Exception as exc:  # noqa: BLE001
+        raise RuntimeError(
+            "Luna managed-form prepared extension template is unavailable"
+        ) from exc
+    if actual_extension_fingerprint != extension_template.source_fingerprint:
+        raise RuntimeError("Luna managed-form prepared extension template changed")
     if any(
         not isinstance(key, str) or not isinstance(value, str)
         for key, value in pristine_raw.items()
@@ -283,7 +460,7 @@ def _load_prepared_inputs(
         value = pristine.get(content_path)
         if not isinstance(value, str) or not value.startswith("sha256:"):
             raise RuntimeError("Luna managed-form target snapshot is not content-bound")
-    return deepcopy(task), content_paths, dict(pristine)
+    return deepcopy(task), content_paths, dict(pristine), extension_template
 
 
 def _production_form_executor(orchestrator: Any) -> Any:
@@ -365,14 +542,25 @@ async def _prepare_pre_model(args: argparse.Namespace) -> int:
         skills_root=base.skills_root,
         operation_timeout_seconds=base.operation_timeout_seconds,
     )
-    _write_prepared_inputs(
+    prepared_state = localized._run_owned_prepared_path(
         cast(Path, args.prepare_output),
+        must_exist=False,
+    )
+    extension_template = await _prepare_reusable_extension_template(
+        source.root,
+        task,
+        skills_root=base.skills_root,
+        prepared_state=prepared_state,
+    )
+    _write_prepared_inputs(
+        prepared_state,
         commit=commit,
         profile=profile,
         cf_sha256=cf_sha256,
         task=task,
         content_paths=content_paths,
         pristine=pristine,
+        extension_template=extension_template,
     )
     request = form_request_from_task(task)
     print(
@@ -405,6 +593,7 @@ async def _run(args: argparse.Namespace) -> int:
     base = load_local_runtime_config(args.config)
     _require_product_platform(base, "8.3.27")
 
+    prepared_extension: PreparedFormExtensionTemplate | None = None
     if args.prepared_input is None:
         source, task, content_paths, pristine = await _derive_form_inputs(
             args.source_checkout,
@@ -416,7 +605,7 @@ async def _run(args: argparse.Namespace) -> int:
         started = shared._phase_started("benchmark", "source-index")
         source = prepare_source(args.source_checkout)
         shared._phase_completed("benchmark", "source-index", started)
-        task, content_paths, pristine = _load_prepared_inputs(
+        task, content_paths, pristine, prepared_extension = _load_prepared_inputs(
             args.prepared_input,
             commit=commit,
             profile=profile,
@@ -428,11 +617,15 @@ async def _run(args: argparse.Namespace) -> int:
 
     output = args.output.resolve()
     output.mkdir(parents=True, exist_ok=False)
-    extension_template = _prepare_task_extension_template(
-        source.root,
-        base.skills_root,
-        output,
-    )
+    if prepared_extension is None:
+        extension_template = _prepare_task_extension_template(
+            source.root,
+            base.skills_root,
+            output,
+        )
+    else:
+        _attest_prepared_extension_for_task(source.root, task, prepared_extension)
+        extension_template = prepared_extension.root
     config = replace(
         base,
         workspace_root=source.root,

@@ -130,7 +130,7 @@ async def _run(args: argparse.Namespace) -> int:
     commit = localized._attest_product_commit(args.product_commit)
     profile, cf_sha256 = localized._trusted_source_identity()
     source = prepare_source(args.source_checkout)
-    task, _content_paths, pristine = form_canary._load_prepared_inputs(
+    task, _content_paths, pristine, prepared_extension = form_canary._load_prepared_inputs(
         args.prepared_input,
         commit=commit,
         profile=profile,
@@ -151,11 +151,7 @@ async def _run(args: argparse.Namespace) -> int:
 
     base = load_local_runtime_config(args.config)
     _require_product_platform(base, "8.3.27")
-    extension_template = form_canary._prepare_task_extension_template(
-        source.root,
-        base.skills_root,
-        output,
-    )
+    extension_template = prepared_extension.root
     config = replace(
         base,
         workspace_root=source.root,
@@ -192,6 +188,12 @@ async def _run(args: argparse.Namespace) -> int:
     stage = "seed-shared-source"
     try:
         seed = shared._seed_shared_source(source.root, task)
+        stage = "attest-prepared-extension"
+        form_canary._attest_prepared_extension_template(
+            source.root,
+            prepared_extension,
+            request,
+        )
         stage = "create-session"
         session = create_new_local_session(
             config,

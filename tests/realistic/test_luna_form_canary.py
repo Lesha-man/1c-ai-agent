@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import shutil
 import subprocess
 from dataclasses import replace
@@ -14,13 +15,17 @@ from agent._planner_types import PlannerBudget
 from agent.final_review_runtime import _select_review_supporting_evidence
 from agent.planner import PlanChangeClass
 from agent.state import TaskState
+from integrations.effective_configuration import source_tree_fingerprint
 from scripts.run_realistic_form_canary import (
     FORM_CANARY_MAX_INPUT_TOKENS,
     FORM_CANARY_MAX_MODEL_TURNS,
     FORM_CANARY_MAX_OUTPUT_TOKENS,
+    PreparedFormExtensionTemplate,
     _form_execution_passes,
     _instrument_form_edit,
+    _load_prepared_inputs,
     _prepare_task_extension_template,
+    _write_prepared_inputs,
 )
 from scripts.run_realistic_luna_canary import (
     CANARY_INPUT_ALLOWANCE_PER_CALL,
@@ -115,6 +120,75 @@ def test_managed_form_extension_template_uses_pinned_cfe_init_without_model_secr
     assert "-NoRole" in command
     assert "OPENAI_API_KEY" not in environment
     assert "ONEC_PAID_MODEL_BROKER_URL" not in environment
+
+
+
+def test_managed_form_prepared_state_binds_reusable_extension_tree(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    run_root = tmp_path / "run"
+    run_root.mkdir()
+    prepared_path = run_root / "luna-task-prepared.json"
+    extension_root = run_root / "managed-form-extension-prepared" / "extension-template"
+    extension_root.mkdir(parents=True)
+    (extension_root / "Configuration.xml").write_text(
+        "<MetaDataObject/>",
+        encoding="utf-8",
+    )
+    prepared_extension = PreparedFormExtensionTemplate(
+        extension_root,
+        source_tree_fingerprint(extension_root),
+        "a" * 64,
+    )
+    task = _task()
+    target = cast(str, task["target_path"])
+    content_paths = (
+        target,
+        "Catalogs/GoldenItem.xml",
+        "Configuration.xml",
+        "CommonModules/A.xml",
+        "CommonModules/B.xml",
+    )
+    pristine = {path: f"sha256:{'b' * 64}|size:1" for path in content_paths}
+
+    monkeypatch.setenv("RUNNER_TEMP", str(tmp_path))
+    monkeypatch.setenv("LUNA_CANARY_ROOT", str(run_root))
+    _write_prepared_inputs(
+        prepared_path,
+        commit="c" * 40,
+        profile="owner-real-cf",
+        cf_sha256="d" * 64,
+        task=task,
+        content_paths=content_paths,
+        pristine=pristine,
+        extension_template=prepared_extension,
+    )
+    monkeypatch.setenv(
+        "LUNA_CANARY_TASK_PREPARED_SHA256",
+        hashlib.sha256(prepared_path.read_bytes()).hexdigest(),
+    )
+
+    loaded_task, loaded_paths, loaded_pristine, loaded_extension = _load_prepared_inputs(
+        prepared_path,
+        commit="c" * 40,
+        profile="owner-real-cf",
+        cf_sha256="d" * 64,
+    )
+
+    assert loaded_task == task
+    assert loaded_paths == content_paths
+    assert loaded_pristine == pristine
+    assert loaded_extension == prepared_extension
+
+    (extension_root / "Configuration.xml").write_text("<Changed/>", encoding="utf-8")
+    with pytest.raises(RuntimeError, match="prepared extension template changed"):
+        _load_prepared_inputs(
+            prepared_path,
+            commit="c" * 40,
+            profile="owner-real-cf",
+            cf_sha256="d" * 64,
+        )
 
 
 def test_managed_form_candidate_scan_caches_parent_default_resolution(
