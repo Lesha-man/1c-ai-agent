@@ -617,7 +617,6 @@ async def _run_task(
         raise
 
 
-
 async def _bootstrap_task_extension(
     session: LocalRuntimeSession,
     deadline: legacy._TaskDeadline,
