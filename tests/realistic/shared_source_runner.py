@@ -533,6 +533,7 @@ async def _run_task(
     protected: tuple[ProtectedRepositorySnapshot, ...],
     *,
     change_mode: ChangeMode = ChangeMode.DIRECT,
+    bootstrap_task_extension: bool = False,
 ) -> tuple[legacy.RealisticTaskRecord, bool]:
     task_id = legacy._required_string(task, "task_id")
     family = legacy._required_string(task, "family")
@@ -587,6 +588,7 @@ async def _run_task(
             target,
             deadline,
             task_id,
+            bootstrap_task_extension=bootstrap_task_extension,
         )
         return await _execute_task_session(
             task,
@@ -615,6 +617,45 @@ async def _run_task(
         raise
 
 
+
+async def _bootstrap_task_extension(
+    session: LocalRuntimeSession,
+    deadline: legacy._TaskDeadline,
+    base_controls: Any,
+    task_id: str,
+) -> None:
+    extension = getattr(session.recovery, "_extension", None)
+    if extension is None:
+        raise RealisticTaskPackError(
+            "prepared task extension bootstrap requires the task-owned extension adapter"
+        )
+
+    operations = (
+        ("task-extension-load", "prepared task extension load", extension.reload_source),
+        (
+            "task-extension-CheckConfig",
+            "prepared task extension CheckConfig",
+            extension.check_configuration,
+        ),
+        (
+            "task-extension-UpdateDBCfg",
+            "prepared task extension UpdateDBCfg",
+            extension.update_database,
+        ),
+    )
+    for phase, label, operation in operations:
+        started = _phase_started(task_id, phase)
+        controls = deadline.operation_controls(base_controls, label)
+        result = await operation(controls)
+        _phase_completed(task_id, phase, started)
+        if result.status is not OperationStatus.SUCCEEDED:
+            if deadline.exhausted():
+                raise RealisticTaskPackError(f"{legacy._TASK_BUDGET_REASON} during {label}")
+            raise RealisticTaskPackError(
+                f"{label} failed ({legacy._operation_failure_details(result)})"
+            )
+        deadline.require_remaining(label)
+
 async def _prepare_task_environment(
     session: LocalRuntimeSession,
     config: LocalRuntimeConfig,
@@ -623,6 +664,8 @@ async def _prepare_task_environment(
     target: ConfigurationTarget,
     deadline: legacy._TaskDeadline,
     task_id: str,
+    *,
+    bootstrap_task_extension: bool = False,
 ) -> None:
     base_controls = config.runtime_controls.operation
 
@@ -676,6 +719,9 @@ async def _prepare_task_environment(
             f"seeded benchmark TEST failed UpdateDBCfg ({legacy._operation_failure_details(updated)})"
         )
     deadline.require_remaining("seed UpdateDBCfg")
+
+    if bootstrap_task_extension:
+        await _bootstrap_task_extension(session, deadline, base_controls, task_id)
 
     try:
         reused_enterprise = _reuse_luna_enterprise_bootstrap(session.environment.settings.run_root)

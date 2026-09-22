@@ -695,6 +695,7 @@ async def _run(args: argparse.Namespace) -> int:
             ledger,
             protected,
             change_mode=ChangeMode.EXTENSION_FIRST,
+            bootstrap_task_extension=prepared_extension is not None,
         )
     finally:
         shared._instrument_runtime = original_instrument

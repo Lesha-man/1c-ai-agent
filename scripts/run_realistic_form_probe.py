@@ -211,6 +211,7 @@ async def _run(args: argparse.Namespace) -> int:
             target,
             deadline,
             _PROBE_TASK_ID,
+            bootstrap_task_extension=True,
         )
         tools = cast(Any, session.recovery)._tools
         _instrument_platform_tools(tools, counters)
