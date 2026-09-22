@@ -854,7 +854,7 @@ def _controls(form_bytes: bytes) -> tuple[FormControl, ...] | FormFailure:
     root = ET.fromstring(form_bytes)
     result: list[FormControl] = []
     seen: set[str] = set()
-    for element in root.iter():
+    for element in _semantic_form_elements(root):
         name = _element_name(element)
         kind = _local(element.tag)
         if name is None or kind not in _UI_CONTROL_KINDS:
@@ -881,7 +881,7 @@ def _verify_control(
         return f"managed-form source is not valid XML: {exc}"
     matches = [
         element
-        for element in root.iter()
+        for element in _semantic_form_elements(root)
         if _local(element.tag) == "InputField"
         and (_element_name(element) or "").casefold() == request.control_name.casefold()
     ]
@@ -894,7 +894,7 @@ def _verify_control(
         return None
     groups = [
         element
-        for element in root.iter()
+        for element in _semantic_form_elements(root)
         if _local(element.tag) == "UsualGroup"
         and (_element_name(element) or "").casefold() == request.group_name.casefold()
     ]
@@ -916,8 +916,12 @@ def _post_edit_error(
     semantic_error = _verify_control(after, request)
     if semantic_error is not None:
         return semantic_error
-    before_named = _named_bytes(ET.fromstring(before))
-    after_named = _named_bytes(ET.fromstring(after))
+    before_root = ET.fromstring(before)
+    after_root = ET.fromstring(after)
+    if _base_form_bytes(before_root) != _base_form_bytes(after_root):
+        return "form-edit rewrote extension BaseForm snapshot"
+    before_named = _named_bytes(before_root)
+    after_named = _named_bytes(after_root)
     missing = sorted(set(before_named) - set(after_named))
     if missing:
         return "form-edit removed existing named elements: " + ", ".join(missing)
@@ -946,7 +950,7 @@ def _post_edit_error(
 
 def _named_bytes(root: ET.Element) -> dict[str, bytes]:
     result: dict[str, bytes] = {}
-    for element in root.iter():
+    for element in _semantic_form_elements(root):
         name = _element_name(element)
         if name is None or _local(element.tag) in {"Form", "ChildItems"}:
             continue
@@ -954,6 +958,29 @@ def _named_bytes(root: ET.Element) -> dict[str, bytes]:
         isolated.tail = None
         result[name] = ET.tostring(isolated, encoding="utf-8")
     return result
+
+
+def _semantic_form_elements(root: ET.Element) -> tuple[ET.Element, ...]:
+    result: list[ET.Element] = []
+    pending = list(reversed(list(root)))
+    while pending:
+        element = pending.pop()
+        if _local(element.tag) == "BaseForm":
+            continue
+        result.append(element)
+        pending.extend(reversed(list(element)))
+    return tuple(result)
+
+
+def _base_form_bytes(root: ET.Element) -> bytes | None:
+    matches = [element for element in list(root) if _local(element.tag) == "BaseForm"]
+    if not matches:
+        return None
+    if len(matches) != 1:
+        return b"__invalid_multiple_base_forms__"
+    isolated = deepcopy(matches[0])
+    isolated.tail = None
+    return ET.tostring(isolated, encoding="utf-8")
 
 
 def _element_name(element: ET.Element) -> str | None:

@@ -89,6 +89,31 @@ _FORM_WITH_UNRELATED = """<?xml version="1.0" encoding="UTF-8"?>
   </ChildItems>
 </Form>
 """
+_ADOPTED_FORM_XML = """<?xml version="1.0" encoding="UTF-8"?>
+<Form xmlns="http://v8.1c.ru/8.3/xcf/logform">
+  <ChildItems>
+    <InputField name="Description" id="1"><DataPath>Объект.Description</DataPath></InputField>
+  </ChildItems>
+  <BaseForm>
+    <ChildItems>
+      <InputField name="Description" id="1"><DataPath>Объект.Description</DataPath></InputField>
+    </ChildItems>
+  </BaseForm>
+</Form>
+"""
+_ADOPTED_FORM_WITH_REQUEST = """<?xml version="1.0" encoding="UTF-8"?>
+<Form xmlns="http://v8.1c.ru/8.3/xcf/logform">
+  <ChildItems>
+    <InputField name="Description" id="1"><DataPath>Объект.Description</DataPath></InputField>
+    <InputField name="Комментарий" id="2"><DataPath>Объект.Комментарий</DataPath></InputField>
+  </ChildItems>
+  <BaseForm>
+    <ChildItems>
+      <InputField name="Description" id="1"><DataPath>Объект.Description</DataPath></InputField>
+    </ChildItems>
+  </BaseForm>
+</Form>
+"""
 
 
 def _skills_root(tmp_path: Path) -> Path:
@@ -220,6 +245,96 @@ async def test_analysis_reports_existing_controls_through_form_info(tmp_path: Pa
 
 
 @pytest.mark.asyncio
+async def test_adopted_extension_analysis_ignores_baseform_snapshot_duplicates(
+    tmp_path: Path,
+) -> None:
+    base = _source_root(tmp_path / "base")
+    extension = _source_root(
+        tmp_path / "extension",
+        object_xml=_ADOPTED_OBJECT_XML,
+        form_xml=_ADOPTED_FORM_XML,
+    )
+    runner = ScriptedRunner()
+    editor = PinnedFormEditor(
+        extension,
+        _skills_root(tmp_path),
+        runner,
+        logical_base_root=base,
+    )
+
+    result = await editor.analyze_form(_request())
+
+    assert result.succeeded and result.analysis is not None
+    assert [(item.name, item.kind) for item in result.analysis.controls] == [
+        ("Description", "InputField")
+    ]
+    assert [name for name, _ in runner.calls] == ["form-info"]
+
+
+@pytest.mark.asyncio
+async def test_adopted_extension_edit_preserves_baseform_snapshot(
+    tmp_path: Path,
+) -> None:
+    base = _source_root(tmp_path / "base")
+    extension = _source_root(
+        tmp_path / "extension",
+        object_xml=_ADOPTED_OBJECT_XML,
+        form_xml=_ADOPTED_FORM_XML,
+    )
+    runner = ScriptedRunner(
+        mutate=lambda script, request: _replace_form(
+            script,
+            request,
+            _ADOPTED_FORM_WITH_REQUEST,
+        )
+    )
+    editor = PinnedFormEditor(
+        extension,
+        _skills_root(tmp_path),
+        runner,
+        logical_base_root=base,
+    )
+
+    result = await editor.add_bound_input_field(_request())
+
+    assert result.succeeded and result.receipt is not None
+
+
+@pytest.mark.asyncio
+async def test_adopted_extension_edit_rejects_baseform_snapshot_rewrite(
+    tmp_path: Path,
+) -> None:
+    base = _source_root(tmp_path / "base")
+    extension = _source_root(
+        tmp_path / "extension",
+        object_xml=_ADOPTED_OBJECT_XML,
+        form_xml=_ADOPTED_FORM_XML,
+    )
+    changed_base = _ADOPTED_FORM_WITH_REQUEST.replace(
+        '<InputField name="Description" id="1"><DataPath>Объект.Description</DataPath></InputField>\n'
+        "    </ChildItems>\n  </BaseForm>",
+        '<InputField name="ChangedBase" id="1"><DataPath>Объект.Description</DataPath></InputField>\n'
+        "    </ChildItems>\n  </BaseForm>",
+    )
+    runner = ScriptedRunner(
+        mutate=lambda script, request: _replace_form(script, request, changed_base)
+    )
+    editor = PinnedFormEditor(
+        extension,
+        _skills_root(tmp_path),
+        runner,
+        logical_base_root=base,
+    )
+
+    result = await editor.add_bound_input_field(_request())
+
+    assert result.failure is not None
+    assert result.failure.kind is FormFailureKind.SOURCE_VALIDATION
+    assert result.failure.mutation_state is MutationState.MUTATED
+    assert "BaseForm snapshot" in result.failure.message
+
+
+@pytest.mark.asyncio
 async def test_adopted_extension_uses_logical_base_for_default_form_and_binding(
     tmp_path: Path,
 ) -> None:
@@ -276,6 +391,37 @@ async def test_adopted_extension_fails_closed_when_logical_base_default_form_dis
     assert result.failure is not None
     assert result.failure.kind is FormFailureKind.INVALID_REQUEST
     assert "default object form" in result.failure.message
+    assert runner.calls == []
+
+
+@pytest.mark.asyncio
+async def test_duplicate_control_inside_active_form_part_still_fails_closed(
+    tmp_path: Path,
+) -> None:
+    duplicate_active = _ADOPTED_FORM_XML.replace(
+        "  </ChildItems>\n  <BaseForm>",
+        '    <InputField name="Description" id="9"><DataPath>Объект.Description</DataPath></InputField>\n'
+        "  </ChildItems>\n  <BaseForm>",
+    )
+    base = _source_root(tmp_path / "base")
+    extension = _source_root(
+        tmp_path / "extension",
+        object_xml=_ADOPTED_OBJECT_XML,
+        form_xml=duplicate_active,
+    )
+    runner = ScriptedRunner()
+    editor = PinnedFormEditor(
+        extension,
+        _skills_root(tmp_path),
+        runner,
+        logical_base_root=base,
+    )
+
+    result = await editor.analyze_form(_request())
+
+    assert result.failure is not None
+    assert result.failure.kind is FormFailureKind.SOURCE_VALIDATION
+    assert "duplicate named element: Description" in result.failure.message
     assert runner.calls == []
 
 
