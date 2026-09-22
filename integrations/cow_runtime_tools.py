@@ -24,6 +24,7 @@ from tools.workspace import WorkspaceError, WorkspacePath
 from .cow_workspace import CopyOnWriteFilesystemWorkspace
 from .onec_mcp.source_layout import metadata_object_folder, metadata_root_source_path
 from .runtime_tools import ProductOneCTools
+from .scoped_workspace import ScopedRuntimeWorkspace
 
 _Stop = tuple[OperationStatus, FailureKind, Retryability, str]
 _UTF8_BOM = b"\xef\xbb\xbf"
@@ -194,19 +195,28 @@ async def prepare_cow_dump_workspace(
         if descendants not in roots:
             roots.append(descendants)
 
+    budget_aware = isinstance(
+        workspace,
+        (CopyOnWriteFilesystemWorkspace, ScopedRuntimeWorkspace),
+    )
     try:
         for path in paths:
             budget.check()
-            if isinstance(workspace, CopyOnWriteFilesystemWorkspace):
-                await asyncio.to_thread(workspace.prepare_mutation, path, budget.check)
-            elif callable(prepare_path):
+            if budget_aware and callable(prepare_path):
                 await asyncio.to_thread(prepare_path, path, budget.check)
-            else:
+            elif callable(prepare_path):
+                await asyncio.to_thread(prepare_path, path)
+            elif budget_aware:
                 await asyncio.to_thread(prepare_root, path, budget.check)
+            else:
+                await asyncio.to_thread(prepare_root, path)
             budget.check()
         for root in roots:
             budget.check()
-            await asyncio.to_thread(prepare_root, root, budget.check)
+            if budget_aware:
+                await asyncio.to_thread(prepare_root, root, budget.check)
+            else:
+                await asyncio.to_thread(prepare_root, root)
             budget.check()
     except CowOperationStopped as exc:
         return budget.controls, cow_prepare_failure(scope, started, *exc.outcome)
