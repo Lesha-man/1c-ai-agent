@@ -607,6 +607,7 @@ class OneCExtensionAdapter:
                     "extension operation cancelled after process start",
                     started_at,
                     evidence,
+                    diagnostics=diagnostics,
                 )
             return _failure(
                 operation,
@@ -653,7 +654,6 @@ class OneCExtensionAdapter:
                 affected_resources=_mutation_resources(operation, scope),
                 evidence=evidence,
                 diagnostics=(
-                    *diagnostics,
                     Diagnostic.bounded(
                         "onec.extension.target",
                         f"extension={self.settings.extension_name}",
@@ -786,7 +786,11 @@ def _process_diagnostics(
             Diagnostic.bounded("onec.extension.stderr", "owned 1C stderr", outcome.stderr)
         )
     try:
-        tail = _read_tail_text(log_path, MAX_DIAGNOSTIC_RAW_CHARS) if log_path.is_file() else ""
+        tail = (
+            _read_tail_text(log_path, MAX_DIAGNOSTIC_RAW_CHARS)
+            if log_path.is_file()
+            else ""
+        )
     except OSError as exc:
         diagnostics.append(
             Diagnostic.bounded(
