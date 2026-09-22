@@ -116,6 +116,7 @@ async def _run(args: argparse.Namespace) -> int:
     from integrations.local_runtime import create_new_local_session
     from integrations.local_runtime_config import load_local_runtime_config
     from integrations.onec_cli import ConfigurationCheckProfile
+    from integrations.scoped_workspace import ScopedRuntimeWorkspace
     from tests.golden.live_runner import _require_product_platform
     from tests.realistic import runner as legacy
     from tests.realistic import shared_source_runner as shared
@@ -224,14 +225,15 @@ async def _run(args: argparse.Namespace) -> int:
         policy_author = getattr(session.runner, "_authoring", None)
         if not isinstance(policy_author, PolicyAwareInitialAuthor):
             raise TypeError("managed-form probe has no production change-target policy")
+        runtime_workspace = session.workspace
+        if not isinstance(runtime_workspace, ScopedRuntimeWorkspace):
+            raise TypeError("managed-form probe has no scoped runtime workspace")
         policy = await policy_author.prepare_target(state, plan)
         if (
             policy.decision.value != "succeeded"
-            or session.workspace.mutation_target is not MutationTarget.EXTENSION
+            or runtime_workspace.mutation_target is not MutationTarget.EXTENSION
         ):
-            raise RuntimeError(
-                "managed-form probe could not bind the production extension target"
-            )
+            raise RuntimeError("managed-form probe could not bind the production extension target")
 
         stage = "resolve-form-executor"
         executor = form_canary._production_form_executor(session.runner._orchestrator)

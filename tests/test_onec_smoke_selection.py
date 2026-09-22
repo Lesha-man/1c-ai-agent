@@ -63,6 +63,7 @@ def test_realistic_luna_canary_policy_change_uses_same_policy_only_profile() -> 
     assert selection.profile == "policy-only"
     assert selection.node_ids == ()
 
+
 def test_realistic_preflight_policy_change_uses_same_policy_only_profile() -> None:
     selection = _select(
         ".github/workflows/realistic-preflight.yml",
@@ -278,6 +279,7 @@ def test_onec_workflow_cancels_only_stale_same_pr_runs_and_serializes_real_onec_
     assert "cancel-in-progress: false" in smoke
     assert "group: onec-runner-${{ github.repository }}" in luna
     assert "cancel-in-progress: false" in luna
+
 
 def test_changed_file_reader_accepts_powershell_utf8_bom(tmp_path: Path) -> None:
     changed = tmp_path / "changed-files.json"

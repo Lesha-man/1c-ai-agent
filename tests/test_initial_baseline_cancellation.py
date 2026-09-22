@@ -157,6 +157,7 @@ def test_controlled_initial_baseline_uses_lazy_cow_for_scoped_workspace(
     finally:
         workspace.cleanup()
 
+
 def test_new_local_session_bounds_initial_baseline_before_model_setup(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

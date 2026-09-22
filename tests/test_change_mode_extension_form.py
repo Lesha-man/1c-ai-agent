@@ -171,9 +171,7 @@ async def test_form_target_can_be_prepared_without_invoking_inner_author(
     assert record is not None
     assert record.mutation_target is MutationTarget.EXTENSION
     assert len(record.extension_form_bindings) == 1
-    assert record.extension_form_bindings[0].target == ConfigurationTarget(
-        "Catalog", "GoldenItem"
-    )
+    assert record.extension_form_bindings[0].target == ConfigurationTarget("Catalog", "GoldenItem")
     assert record.extension_form_bindings[0].form_name == "ItemForm"
     assert workspace.policy_fingerprint == change_target_fingerprint(record)
 
