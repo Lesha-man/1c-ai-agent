@@ -61,7 +61,7 @@ from tools.onec import (
 from tools.onec import EvidenceKind as ToolEvidenceKind
 from tools.onec import EvidenceRef as ToolEvidenceRef
 from tools.onec import MutationState as ToolMutationState
-from tools.workspace import Workspace, WorkspacePath
+from tools.workspace import SnapshotFile, Workspace, WorkspacePath, WorkspaceSnapshot
 
 TARGET = ConfigurationTarget("Catalog", "GoldenItem")
 REQUEST = AddBoundInputFieldRequest(TARGET, "ItemForm", "GoldenCode", "Code")

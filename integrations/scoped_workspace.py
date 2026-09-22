@@ -20,7 +20,6 @@ from tools.workspace import (
 )
 
 from .cow_workspace import CopyOnWriteFilesystemWorkspace
-from .resumable_workspace import ResumableFilesystemWorkspace
 
 _BASE_PREFIX = "base_configuration"
 _EXTENSION_PREFIX = "extension"
