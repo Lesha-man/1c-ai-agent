@@ -138,7 +138,7 @@ def _attest_prepared_extension_template(
 
     try:
         actual = source_tree_fingerprint(prepared.root)
-    except Exception as exc
+    except Exception as exc:
         raise RuntimeError(
             "prepared managed-form extension template is unsafe or unreadable"
         ) from exc
@@ -404,7 +404,7 @@ def _load_prepared_inputs(
 
     try:
         actual_extension_fingerprint = source_tree_fingerprint(extension_template.root)
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         raise RuntimeError("Luna managed-form prepared extension template is unavailable") from exc
     if actual_extension_fingerprint != extension_template.source_fingerprint:
         raise RuntimeError("Luna managed-form prepared extension template changed")
