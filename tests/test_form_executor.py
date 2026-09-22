@@ -628,6 +628,10 @@ async def test_form_executor_dispatches_grouped_semantic_plan_to_group_operation
         if item.operation_id == "form-group-attempt-1:3:add_bound_input_group"
     )
     assert "group=GoldenGroup" in edit_evidence.summary
+    source_hash_evidence = next(
+        item for item in result.state.evidence if item.source == "workspace.source-hash"
+    )
+    assert source_hash_evidence.operation_id == "form-group-attempt-1:3:add_bound_input_group"
 
 
 @pytest.mark.asyncio

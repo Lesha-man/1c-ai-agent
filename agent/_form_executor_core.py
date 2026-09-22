@@ -411,7 +411,7 @@ class FormExecutor:
         working = record_source_mutation_evidence(
             working,
             attempt_id=attempt_id,
-            operation_id=f"{attempt_id}:3:add_bound_input_field",
+            operation_id=f"{attempt_id}:3:{request.edit_operation.value}",
             mutation=mutation,
             diff=current_diff,
             authorized_paths=(form_path,),
