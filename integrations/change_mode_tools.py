@@ -49,6 +49,7 @@ from .cc_1c_skills.extension_metadata import (
     ExtensionMetadataMaterializationFailureKind,
     ExtensionMetadataMaterializationResult,
 )
+from .cow_runtime_tools import prepare_cow_dump_workspace
 from .effective_configuration import ExistingExtensionInput
 from .extension_form_target import ExtensionFormTargetBinding, assert_materialized_form_binding
 from .extension_metadata_policy import ExtensionMetadataPolicyError
@@ -229,6 +230,17 @@ class ChangeModeOneCTools:
             return _extension_unavailable_dump(scope)
 
         requested = tuple(targets)
+        prepared_controls, preparation_failure = await prepare_cow_dump_workspace(
+            self._workspace,
+            requested,
+            scope,
+            controls,
+            additional_paths=(WorkspacePath("Configuration.xml"),),
+        )
+        if preparation_failure is not None:
+            return preparation_failure
+        controls = prepared_controls
+
         form_binding: ExtensionFormTargetBinding | None = None
         if len(requested) == 1 and self._extension_form_binding is not None:
             try:

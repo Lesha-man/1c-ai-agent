@@ -29,7 +29,7 @@ _Stop = tuple[OperationStatus, FailureKind, Retryability, str]
 _UTF8_BOM = b"\xef\xbb\xbf"
 
 
-def _cow_mutation_roots(target: ConfigurationTarget) -> tuple[WorkspacePath, WorkspacePath]:
+def cow_mutation_roots(target: ConfigurationTarget) -> tuple[WorkspacePath, WorkspacePath]:
     folder = metadata_object_folder(target.object_type)
     if folder is None:
         raise ValueError("workspace COW preparation cannot derive the target object root")
@@ -60,18 +60,18 @@ def _preserve_source_text_format(content: str, before: bytes) -> str:
     return ("\ufeff" if has_bom else "") + text
 
 
-class _BudgetStopped(RuntimeError):
+class CowOperationStopped(RuntimeError):
     def __init__(self, outcome: _Stop) -> None:
         super().__init__(outcome[3])
         self.outcome = outcome
 
 
 @dataclass(frozen=True, slots=True)
-class _OperationBudget:
+class CowOperationBudget:
     controls: OperationControls
 
     @classmethod
-    def start(cls, controls: OperationControls) -> _OperationBudget:
+    def start(cls, controls: OperationControls) -> CowOperationBudget:
         deadlines: list[datetime] = []
         if controls.deadline is not None:
             deadlines.append(controls.deadline.astimezone(UTC))
@@ -107,7 +107,7 @@ class _OperationBudget:
     def check(self) -> None:
         stopped = self.stop()
         if stopped is not None:
-            raise _BudgetStopped(stopped)
+            raise CowOperationStopped(stopped)
 
 
 class CopyOnWriteProductOneCTools(ProductOneCTools):
@@ -142,71 +142,87 @@ class CopyOnWriteProductOneCTools(ProductOneCTools):
         controls: OperationControls = DEFAULT_CONTROLS,
     ) -> OperationResult[tuple[SourcePath, ...]]:
         started = perf_counter()
-        budget = _OperationBudget.start(controls)
-        stopped = budget.stop()
-        if stopped is not None:
-            return _cow_prepare_failure(scope, started, *stopped)
-
-        prepare_path = getattr(self._workspace, "prepare_mutation", None)
-        prepare_root = getattr(self._workspace, "prepare_mutation_root", None)
-        if callable(prepare_root):
-            paths: list[WorkspacePath] = []
-            roots: list[WorkspacePath] = []
-            for target in targets:
-                try:
-                    root_xml, descendants = _cow_mutation_roots(target)
-                except ValueError:
-                    return _cow_prepare_failure(
-                        scope,
-                        started,
-                        OperationStatus.FAILED,
-                        FailureKind.SOURCE_VALIDATION,
-                        Retryability.NEVER,
-                        "workspace COW preparation cannot derive the target object root",
-                    )
-                if root_xml not in paths:
-                    paths.append(root_xml)
-                if descendants not in roots:
-                    roots.append(descendants)
-            try:
-                for path in paths:
-                    budget.check()
-                    if isinstance(self._workspace, CopyOnWriteFilesystemWorkspace):
-                        await asyncio.to_thread(
-                            self._workspace.prepare_mutation, path, budget.check
-                        )
-                    elif callable(prepare_path):
-                        await asyncio.to_thread(prepare_path, path)
-                    else:
-                        await asyncio.to_thread(prepare_root, path)
-                    budget.check()
-                for root in roots:
-                    budget.check()
-                    if isinstance(self._workspace, CopyOnWriteFilesystemWorkspace):
-                        await asyncio.to_thread(
-                            self._workspace.prepare_mutation_root,
-                            root,
-                            budget.check,
-                        )
-                    else:
-                        await asyncio.to_thread(prepare_root, root)
-                    budget.check()
-            except _BudgetStopped as exc:
-                return _cow_prepare_failure(scope, started, *exc.outcome)
-            except WorkspaceError:
-                return _cow_prepare_failure(
-                    scope,
-                    started,
-                    OperationStatus.FAILED,
-                    FailureKind.SOURCE_VALIDATION,
-                    Retryability.NEVER,
-                    "workspace COW preparation failed before external source dump",
-                )
-        result = await super().dump_objects(targets, scope, budget.controls)
+        prepared_controls, failure = await prepare_cow_dump_workspace(
+            self._workspace,
+            targets,
+            scope,
+            controls,
+        )
+        if failure is not None:
+            return failure
+        result = await super().dump_objects(targets, scope, prepared_controls)
         return replace(result, duration_seconds=max(0.0, perf_counter() - started))
 
 
-def _cow_prepare_failure(
+async def prepare_cow_dump_workspace(
+    workspace: object,
+    targets: Sequence[ConfigurationTarget],
+    scope: OperationScope,
+    controls: OperationControls = DEFAULT_CONTROLS,
+    *,
+    additional_paths: Sequence[WorkspacePath] = (),
+) -> tuple[OperationControls, OperationResult[tuple[SourcePath, ...]] | None]:
+    """Prepare exact COW originals before an external dump may mutate source files."""
+
+    started = perf_counter()
+    budget = CowOperationBudget.start(controls)
+    stopped = budget.stop()
+    if stopped is not None:
+        return budget.controls, cow_prepare_failure(scope, started, *stopped)
+
+    prepare_path = getattr(workspace, "prepare_mutation", None)
+    prepare_root = getattr(workspace, "prepare_mutation_root", None)
+    if not callable(prepare_root):
+        return budget.controls, None
+
+    paths = list(dict.fromkeys(additional_paths))
+    roots: list[WorkspacePath] = []
+    for target in targets:
+        try:
+            root_xml, descendants = cow_mutation_roots(target)
+        except ValueError:
+            return budget.controls, cow_prepare_failure(
+                scope,
+                started,
+                OperationStatus.FAILED,
+                FailureKind.SOURCE_VALIDATION,
+                Retryability.NEVER,
+                "workspace COW preparation cannot derive the target object root",
+            )
+        if root_xml not in paths:
+            paths.append(root_xml)
+        if descendants not in roots:
+            roots.append(descendants)
+
+    try:
+        for path in paths:
+            budget.check()
+            if isinstance(workspace, CopyOnWriteFilesystemWorkspace):
+                await asyncio.to_thread(workspace.prepare_mutation, path, budget.check)
+            elif callable(prepare_path):
+                await asyncio.to_thread(prepare_path, path, budget.check)
+            else:
+                await asyncio.to_thread(prepare_root, path, budget.check)
+            budget.check()
+        for root in roots:
+            budget.check()
+            await asyncio.to_thread(prepare_root, root, budget.check)
+            budget.check()
+    except CowOperationStopped as exc:
+        return budget.controls, cow_prepare_failure(scope, started, *exc.outcome)
+    except WorkspaceError:
+        return budget.controls, cow_prepare_failure(
+            scope,
+            started,
+            OperationStatus.FAILED,
+            FailureKind.SOURCE_VALIDATION,
+            Retryability.NEVER,
+            "workspace COW preparation failed before external source dump",
+        )
+    return budget.controls, None
+
+
+def cow_prepare_failure(
     scope: OperationScope,
     started: float,
     status: OperationStatus,
@@ -230,4 +246,8 @@ def _cow_prepare_failure(
     )
 
 
-__all__ = ["CopyOnWriteProductOneCTools"]
+__all__ = [
+    "CopyOnWriteProductOneCTools",
+    "cow_mutation_roots",
+    "prepare_cow_dump_workspace",
+]

@@ -4,6 +4,7 @@ import hashlib
 import os
 import shutil
 import stat
+from collections.abc import Callable
 from pathlib import Path
 
 from agent.change_policy import MutationTarget
@@ -206,6 +207,20 @@ class ScopedRuntimeWorkspace:
 
     def read_bytes(self, path: WorkspacePath) -> bytes:
         return self._selected().read_bytes(path)
+
+    def prepare_mutation(
+        self,
+        path: WorkspacePath,
+        check: Callable[[], None] | None = None,
+    ) -> None:
+        self._selected().prepare_mutation(path, check)
+
+    def prepare_mutation_root(
+        self,
+        root: WorkspacePath,
+        check: Callable[[], None] | None = None,
+    ) -> None:
+        self._selected().prepare_mutation_root(root, check)
 
     def write_bytes(self, path: WorkspacePath, content: bytes) -> None:
         self._selected().write_bytes(path, content)

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 from pathlib import Path
 from typing import Any, cast
 
@@ -33,6 +34,7 @@ from tools.onec import (
     Retryability,
     SourcePath,
 )
+from tools.workspace import WorkspacePath
 
 TARGET = ConfigurationTarget("Catalog", "GoldenItem")
 FORM_PATH = SourcePath("Catalogs/GoldenItem/Forms/ItemForm/Ext/Form.xml")
@@ -50,6 +52,28 @@ class FakeMaterializer:
         del args, kwargs
         self.calls += 1
         return self.result
+
+
+class WritingMaterializer(FakeMaterializer):
+    def __init__(
+        self,
+        result: ExtensionFormMaterializationResult,
+        root: Path,
+    ) -> None:
+        super().__init__(result)
+        self.root = root
+
+    async def ensure_adopted(self, *args: Any, **kwargs: Any) -> ExtensionFormMaterializationResult:
+        result = await super().ensure_adopted(*args, **kwargs)
+        configuration = self.root / "Configuration.xml"
+        object_xml = self.root / "Catalogs" / "GoldenItem.xml"
+        form = self.root.joinpath(*WorkspacePath(FORM_PATH.value).parts)
+        form.parent.mkdir(parents=True, exist_ok=True)
+        configuration.write_text("<Configuration/>", encoding="utf-8")
+        object_xml.parent.mkdir(parents=True, exist_ok=True)
+        object_xml.write_text("<Catalog/>", encoding="utf-8")
+        form.write_text("<Form><BaseForm/></Form>", encoding="utf-8")
+        return result
 
 
 class FakeExtension:
@@ -90,6 +114,7 @@ def _workspace(tmp_path: Path, *, with_form: bool) -> ExtensionScopedRuntimeWork
         base_state_root=tmp_path / "base-state",
         extension_state_root=tmp_path / "extension-state",
     )
+    workspace.create_task_baseline()
     workspace.bind_target(MutationTarget.EXTENSION)
     return workspace
 
@@ -138,15 +163,16 @@ def _tools(
     extension: FakeExtension,
     *,
     with_form: bool,
-) -> ChangeModeOneCTools:
+) -> tuple[ChangeModeOneCTools, ExtensionScopedRuntimeWorkspace]:
     workspace = _workspace(tmp_path, with_form=with_form)
-    return ChangeModeOneCTools(
+    tools = ChangeModeOneCTools(
         cast(ProductOneCTools, object()),
         cast(OneCExtensionAdapter, extension),
         workspace,
         extension_form_materializer=cast(ExtensionFormMaterializer, materializer),
         extension_form_binding=lambda target: _binding() if target == TARGET else None,
     )
+    return tools, workspace
 
 
 @pytest.mark.asyncio
@@ -162,7 +188,7 @@ async def test_first_extension_form_dump_materializes_without_designer_redump(
         )
     )
     extension = FakeExtension()
-    tools = _tools(tmp_path, materializer, extension, with_form=False)
+    tools, _workspace_ref = _tools(tmp_path, materializer, extension, with_form=False)
     scope = OperationScope.partial((ResourceRef.from_target(TARGET),))
 
     result = await tools.dump_objects((TARGET,), scope)
@@ -188,7 +214,7 @@ async def test_existing_adopted_form_uses_designer_then_revalidates_policy(
         )
     )
     extension = FakeExtension()
-    tools = _tools(tmp_path, materializer, extension, with_form=True)
+    tools, workspace = _tools(tmp_path, materializer, extension, with_form=True)
     scope = OperationScope.partial((ResourceRef.from_target(TARGET),))
 
     result = await tools.dump_objects((TARGET,), scope)
@@ -197,6 +223,48 @@ async def test_existing_adopted_form_uses_designer_then_revalidates_policy(
     assert result.value == (FORM_PATH,)
     assert materializer.calls == 2
     assert extension.dump_calls == 1
+    snapshot = workspace.create_attempt_snapshot()
+    form = workspace.extension_root.joinpath(*WorkspacePath(FORM_PATH.value).parts)
+    assert snapshot.by_path()[WorkspacePath(FORM_PATH.value)].sha256 == hashlib.sha256(
+        form.read_bytes()
+    ).hexdigest()
+
+
+@pytest.mark.asyncio
+async def test_first_extension_form_materialization_is_fully_rollbackable(
+    tmp_path: Path,
+) -> None:
+    workspace = _workspace(tmp_path, with_form=False)
+    materializer = WritingMaterializer(
+        ExtensionFormMaterializationResult(
+            OperationStatus.SUCCEEDED,
+            0.01,
+            _binding(),
+            receipt=_receipt(created=True),
+        ),
+        workspace.extension_root,
+    )
+    extension = FakeExtension()
+    tools = ChangeModeOneCTools(
+        cast(ProductOneCTools, object()),
+        cast(OneCExtensionAdapter, extension),
+        workspace,
+        extension_form_materializer=cast(ExtensionFormMaterializer, materializer),
+        extension_form_binding=lambda target: _binding() if target == TARGET else None,
+    )
+    scope = OperationScope.partial((ResourceRef.from_target(TARGET),))
+
+    result = await tools.dump_objects((TARGET,), scope)
+
+    assert result.succeeded
+    assert (workspace.extension_root / "Configuration.xml").is_file()
+    assert (workspace.extension_root / "Catalogs" / "GoldenItem.xml").is_file()
+    assert workspace.extension_root.joinpath(*WorkspacePath(FORM_PATH.value).parts).is_file()
+
+    workspace.rollback_task()
+
+    assert not (workspace.extension_root / "Configuration.xml").exists()
+    assert not (workspace.extension_root / "Catalogs").exists()
 
 
 @pytest.mark.asyncio
@@ -217,7 +285,7 @@ async def test_mutated_form_materialization_validation_failure_is_dump_failure(
         )
     )
     extension = FakeExtension()
-    tools = _tools(tmp_path, materializer, extension, with_form=False)
+    tools, _workspace_ref = _tools(tmp_path, materializer, extension, with_form=False)
     scope = OperationScope.partial((ResourceRef.from_target(TARGET),))
 
     result = await tools.dump_objects((TARGET,), scope)
