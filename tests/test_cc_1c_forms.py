@@ -329,6 +329,38 @@ async def test_adopted_extension_edit_preserves_baseform_snapshot(
 
 
 @pytest.mark.asyncio
+async def test_adopted_extension_edit_rejects_new_second_baseform(
+    tmp_path: Path,
+) -> None:
+    base = _source_root(tmp_path / "base")
+    extension = _source_root(
+        tmp_path / "extension",
+        object_xml=_ADOPTED_OBJECT_XML,
+        form_xml=_ADOPTED_FORM_XML,
+    )
+    malformed_after = _ADOPTED_FORM_WITH_REQUEST.replace(
+        "</Form>",
+        "  <BaseForm><ChildItems/></BaseForm>\n</Form>",
+    )
+    runner = ScriptedRunner(
+        mutate=lambda script, request: _replace_form(script, request, malformed_after)
+    )
+    editor = PinnedFormEditor(
+        extension,
+        _skills_root(tmp_path),
+        runner,
+        logical_base_root=base,
+    )
+
+    result = await editor.add_bound_input_field(_request())
+
+    assert result.failure is not None
+    assert result.failure.kind is FormFailureKind.SOURCE_VALIDATION
+    assert result.failure.mutation_state is MutationState.MUTATED
+    assert "invalid BaseForm structure" in result.failure.message
+
+
+@pytest.mark.asyncio
 async def test_adopted_extension_edit_rejects_baseform_snapshot_rewrite(
     tmp_path: Path,
 ) -> None:

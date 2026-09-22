@@ -917,6 +917,9 @@ def _post_edit_error(
     after: bytes,
     request: AddBoundInputFieldRequest,
 ) -> str | None:
+    identity_error = _form_identity_error(after)
+    if identity_error is not None:
+        return identity_error
     semantic_error = _verify_control(after, request)
     if semantic_error is not None:
         return semantic_error
