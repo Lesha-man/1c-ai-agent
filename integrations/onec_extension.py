@@ -12,6 +12,7 @@ from uuid import uuid4
 from tools.metadata import metadata_root_source_path
 from tools.onec import (
     DEFAULT_CONTROLS,
+    MAX_DIAGNOSTIC_RAW_CHARS,
     Capability,
     CapabilityManifest,
     CapabilityName,
@@ -36,6 +37,7 @@ from tools.onec import (
 
 from .onec_cli.process import (
     AsyncOwnedProcessRunner,
+    ProcessOutcome,
     ProcessRequest,
     ProcessRunner,
     ProcessStartupError,
@@ -404,6 +406,7 @@ class OneCExtensionAdapter:
                     "extension Designer dump did not produce an unambiguous successful result",
                     started_at,
                     evidence,
+                    diagnostics=diagnostics,
                 ),
             )
         return cast(
@@ -587,6 +590,7 @@ class OneCExtensionAdapter:
             )
 
         evidence = _evidence(run_dir, log_path, result_path)
+        diagnostics = _process_diagnostics(outcome, log_path)
         mutation_may_have_started = (
             operation
             in {
@@ -614,6 +618,7 @@ class OneCExtensionAdapter:
                 "extension operation cancelled",
                 started_at,
                 evidence=evidence,
+                diagnostics=diagnostics,
             )
         if outcome.timed_out or not outcome.termination_confirmed:
             if mutation_may_have_started:
@@ -623,6 +628,7 @@ class OneCExtensionAdapter:
                     "extension operation timed out after process start",
                     started_at,
                     evidence,
+                    diagnostics=diagnostics,
                 )
             return _failure(
                 operation,
@@ -634,6 +640,7 @@ class OneCExtensionAdapter:
                 "extension check timed out",
                 started_at,
                 evidence=evidence,
+                diagnostics=diagnostics,
             )
 
         native = _native_result(result_path)
@@ -646,6 +653,7 @@ class OneCExtensionAdapter:
                 affected_resources=_mutation_resources(operation, scope),
                 evidence=evidence,
                 diagnostics=(
+                    *diagnostics,
                     Diagnostic.bounded(
                         "onec.extension.target",
                         f"extension={self.settings.extension_name}",
@@ -660,6 +668,7 @@ class OneCExtensionAdapter:
                 "extension Designer mutation did not produce an unambiguous successful result",
                 started_at,
                 evidence,
+                diagnostics=diagnostics,
             )
         return _failure(
             operation,
@@ -671,6 +680,7 @@ class OneCExtensionAdapter:
             "Designer extension configuration check failed",
             started_at,
             evidence=evidence,
+            diagnostics=diagnostics,
         )
 
     def _arguments(
@@ -753,12 +763,68 @@ def _evidence(
     return tuple(items)
 
 
+def _read_tail_text(path: Path, max_bytes: int) -> str:
+    with path.open("rb") as handle:
+        handle.seek(0, os.SEEK_END)
+        size = handle.tell()
+        handle.seek(max(0, size - max_bytes))
+        data = handle.read(max_bytes)
+    return data.decode("utf-8", errors="replace")
+
+
+def _process_diagnostics(
+    outcome: ProcessOutcome,
+    log_path: Path,
+) -> tuple[Diagnostic, ...]:
+    diagnostics: list[Diagnostic] = []
+    if outcome.stdout:
+        diagnostics.append(
+            Diagnostic.bounded("onec.extension.stdout", "owned 1C stdout", outcome.stdout)
+        )
+    if outcome.stderr:
+        diagnostics.append(
+            Diagnostic.bounded("onec.extension.stderr", "owned 1C stderr", outcome.stderr)
+        )
+    try:
+        tail = _read_tail_text(log_path, MAX_DIAGNOSTIC_RAW_CHARS) if log_path.is_file() else ""
+    except OSError as exc:
+        diagnostics.append(
+            Diagnostic.bounded(
+                "onec.extension.out_read_failed",
+                "failed to read 1C extension /Out log",
+                str(exc),
+            )
+        )
+    else:
+        if tail:
+            diagnostics.append(
+                Diagnostic.bounded("onec.extension.out", "1C extension /Out tail", tail)
+            )
+    if outcome.exit_code not in {0, None}:
+        diagnostics.append(
+            Diagnostic.bounded(
+                "onec.extension.process_exit_nonzero",
+                f"1C extension process exited with code {outcome.exit_code}",
+            )
+        )
+    if not outcome.termination_confirmed:
+        diagnostics.append(
+            Diagnostic.bounded(
+                "onec.extension.termination_unconfirmed",
+                "owned 1C extension process termination could not be confirmed",
+            )
+        )
+    return tuple(diagnostics)
+
+
 def _unknown(
     operation: CapabilityName,
     scope: OperationScope,
     message: str,
     started_at: float,
     evidence: tuple[EvidenceRef, ...],
+    *,
+    diagnostics: tuple[Diagnostic, ...] = (),
 ) -> OperationResult[None]:
     return OperationResult(
         operation,
@@ -767,6 +833,7 @@ def _unknown(
         scope,
         affected_resources=_mutation_resources(operation, scope),
         evidence=evidence,
+        diagnostics=diagnostics,
         failure=OperationFailure(
             FailureKind.UNKNOWN_STATE,
             message,
@@ -787,6 +854,7 @@ def _failure(
     started_at: float,
     *,
     evidence: tuple[EvidenceRef, ...] = (),
+    diagnostics: tuple[Diagnostic, ...] = (),
 ) -> OperationResult[None]:
     duration = started_at if started_at == 0.0 else max(0.0, perf_counter() - started_at)
     return OperationResult(
@@ -795,6 +863,7 @@ def _failure(
         duration,
         scope,
         evidence=evidence,
+        diagnostics=diagnostics,
         failure=OperationFailure(kind, message, retryability, mutation_state),
     )
 

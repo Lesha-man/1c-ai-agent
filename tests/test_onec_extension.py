@@ -7,6 +7,7 @@ import pytest
 from integrations.onec_cli.process import ProcessOutcome, ProcessRequest
 from integrations.onec_extension import OneCExtensionAdapter, OneCExtensionSettings
 from tools.onec import (
+    MAX_DIAGNOSTIC_RAW_CHARS,
     ConfigurationTarget,
     EvidenceKind,
     MutationState,
@@ -20,8 +21,16 @@ from tools.onec import (
 
 
 class _Runner:
-    def __init__(self, outcome: ProcessOutcome) -> None:
+    def __init__(
+        self,
+        outcome: ProcessOutcome,
+        *,
+        log_text: str = "ok",
+        result_text: str = "0",
+    ) -> None:
         self.outcome = outcome
+        self.log_text = log_text
+        self.result_text = result_text
         self.requests: list[ProcessRequest] = []
 
     async def run(self, request: ProcessRequest, controls: OperationControls) -> ProcessOutcome:
@@ -29,8 +38,8 @@ class _Runner:
         self.requests.append(request)
         result_path = Path(request.arguments[request.arguments.index("/DumpResult") + 1])
         log_path = Path(request.arguments[request.arguments.index("/Out") + 1])
-        result_path.write_text("0", encoding="utf-8")
-        log_path.write_text("ok", encoding="utf-8")
+        result_path.write_text(self.result_text, encoding="utf-8")
+        log_path.write_text(self.log_text, encoding="utf-8")
         return self.outcome
 
 
@@ -69,6 +78,25 @@ async def test_extension_load_uses_typed_designer_extension_arguments(tmp_path: 
     assert "/LoadConfigFromFiles" in arguments
     assert arguments[arguments.index("-Extension") + 1] == "TaskExtension"
     assert any(item.location.endswith("onec.result") for item in result.evidence)
+
+
+@pytest.mark.asyncio
+async def test_extension_check_failure_surfaces_bounded_designer_log(tmp_path: Path) -> None:
+    runner = _Runner(
+        ProcessOutcome(True, 1, 0.1),
+        log_text=("x" * (MAX_DIAGNOSTIC_RAW_CHARS + 100)) + "\nDesigner validation detail",
+    )
+    adapter = _adapter(tmp_path, runner)
+
+    result = await adapter.check_configuration()
+
+    assert result.status is OperationStatus.FAILED
+    diagnostic = next(item for item in result.diagnostics if item.code == "onec.extension.out")
+    assert "Designer validation detail" in diagnostic.raw_excerpt
+    assert len(diagnostic.raw_excerpt) <= MAX_DIAGNOSTIC_RAW_CHARS
+    assert any(
+        item.code == "onec.extension.process_exit_nonzero" for item in result.diagnostics
+    )
 
 
 @pytest.mark.asyncio
