@@ -847,6 +847,10 @@ def _form_identity_error(form_bytes: bytes) -> str | None:
         return f"managed-form source is not valid XML: {exc}"
     if _local(root.tag) != "Form":
         return "managed-form source root must be Form"
+    base_forms = [element for element in root.iter() if _local(element.tag) == "BaseForm"]
+    direct_base_forms = [element for element in list(root) if _local(element.tag) == "BaseForm"]
+    if len(base_forms) > 1 or len(base_forms) != len(direct_base_forms):
+        return "managed-form source contains invalid BaseForm structure"
     return None
 
 
@@ -976,8 +980,6 @@ def _base_form_bytes(root: ET.Element) -> bytes | None:
     matches = [element for element in list(root) if _local(element.tag) == "BaseForm"]
     if not matches:
         return None
-    if len(matches) != 1:
-        return b"__invalid_multiple_base_forms__"
     isolated = deepcopy(matches[0])
     isolated.tail = None
     return ET.tostring(isolated, encoding="utf-8")

@@ -245,6 +245,34 @@ async def test_analysis_reports_existing_controls_through_form_info(tmp_path: Pa
 
 
 @pytest.mark.asyncio
+async def test_malformed_multiple_baseform_snapshots_fail_closed(tmp_path: Path) -> None:
+    malformed = _ADOPTED_FORM_XML.replace(
+        "</Form>",
+        "  <BaseForm><ChildItems/></BaseForm>\n</Form>",
+    )
+    base = _source_root(tmp_path / "base")
+    extension = _source_root(
+        tmp_path / "extension",
+        object_xml=_ADOPTED_OBJECT_XML,
+        form_xml=malformed,
+    )
+    runner = ScriptedRunner()
+    editor = PinnedFormEditor(
+        extension,
+        _skills_root(tmp_path),
+        runner,
+        logical_base_root=base,
+    )
+
+    result = await editor.analyze_form(_request())
+
+    assert result.failure is not None
+    assert result.failure.kind is FormFailureKind.SOURCE_VALIDATION
+    assert "invalid BaseForm structure" in result.failure.message
+    assert runner.calls == []
+
+
+@pytest.mark.asyncio
 async def test_adopted_extension_analysis_ignores_baseform_snapshot_duplicates(
     tmp_path: Path,
 ) -> None:
