@@ -21,11 +21,9 @@ try {
     & git -C $env:GITHUB_WORKSPACE fetch --no-tags --depth=1 origin $productSha
     if ($LASTEXITCODE -ne 0) { throw "Could not fetch exact product SHA." }
   }
-  $savedPreference = $ErrorActionPreference
-  $ErrorActionPreference = "Continue"
-  & git -C $env:GITHUB_WORKSPACE worktree add --detach $productRoot $productSha 2>&1 | Write-Output
+  $gitCmd = 'git -C "' + $env:GITHUB_WORKSPACE + '" worktree add --detach "' + $productRoot + '" ' + $productSha + ' >NUL 2>NUL'
+  & cmd.exe /d /s /c $gitCmd
   $worktreeExit = $LASTEXITCODE
-  $ErrorActionPreference = $savedPreference
   if ($worktreeExit -ne 0) { throw "Could not create exact product worktree." }
   $actual = (& git -C $productRoot rev-parse HEAD).Trim().ToLowerInvariant()
   if ($actual -ne $productSha) { throw "Product worktree SHA mismatch." }
