@@ -94,9 +94,7 @@ async def test_extension_check_failure_surfaces_bounded_designer_log(tmp_path: P
     diagnostic = next(item for item in result.diagnostics if item.code == "onec.extension.out")
     assert "Designer validation detail" in diagnostic.raw_excerpt
     assert len(diagnostic.raw_excerpt) <= MAX_DIAGNOSTIC_RAW_CHARS
-    assert any(
-        item.code == "onec.extension.process_exit_nonzero" for item in result.diagnostics
-    )
+    assert any(item.code == "onec.extension.process_exit_nonzero" for item in result.diagnostics)
 
 
 @pytest.mark.asyncio
@@ -158,6 +156,28 @@ async def test_extension_dump_uses_exact_targeted_designer_arguments(tmp_path: P
     list_path = Path(arguments[arguments.index("-listFile") + 1])
     assert list_path.read_text(encoding="utf-8-sig").splitlines() == ["Catalog.GoldenItem"]
     assert any(item.kind is EvidenceKind.SOURCE_DUMP for item in result.evidence)
+
+
+@pytest.mark.asyncio
+async def test_extension_dump_failure_surfaces_bounded_designer_log(tmp_path: Path) -> None:
+    runner = _Runner(
+        ProcessOutcome(True, 1, 0.1),
+        log_text="extension dump validation detail",
+        result_text="1",
+    )
+    adapter = _adapter(tmp_path, runner)
+    target = ConfigurationTarget("Catalog", "GoldenItem")
+    source = adapter.settings.source_root / "Catalogs" / "GoldenItem.xml"
+    source.parent.mkdir()
+    source.write_text("<Catalog />", encoding="utf-8")
+    scope = OperationScope.partial((ResourceRef.from_target(target),))
+
+    result = await adapter.dump_objects((target,), scope)
+
+    assert result.status is OperationStatus.UNKNOWN
+    diagnostic = next(item for item in result.diagnostics if item.code == "onec.extension.out")
+    assert diagnostic.raw_excerpt == "extension dump validation detail"
+    assert any(item.code == "onec.extension.process_exit_nonzero" for item in result.diagnostics)
 
 
 @pytest.mark.asyncio

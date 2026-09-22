@@ -301,6 +301,7 @@ class OneCExtensionAdapter:
             )
 
         evidence = _evidence(run_dir, log_path, result_path)
+        diagnostics = _process_diagnostics(outcome, log_path)
         if outcome.cancelled:
             if outcome.started:
                 return cast(
@@ -786,11 +787,7 @@ def _process_diagnostics(
             Diagnostic.bounded("onec.extension.stderr", "owned 1C stderr", outcome.stderr)
         )
     try:
-        tail = (
-            _read_tail_text(log_path, MAX_DIAGNOSTIC_RAW_CHARS)
-            if log_path.is_file()
-            else ""
-        )
+        tail = _read_tail_text(log_path, MAX_DIAGNOSTIC_RAW_CHARS) if log_path.is_file() else ""
     except OSError as exc:
         diagnostics.append(
             Diagnostic.bounded(
