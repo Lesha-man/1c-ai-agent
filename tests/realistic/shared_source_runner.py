@@ -656,6 +656,7 @@ async def _bootstrap_task_extension(
             )
         deadline.require_remaining(label)
 
+
 async def _prepare_task_environment(
     session: LocalRuntimeSession,
     config: LocalRuntimeConfig,
