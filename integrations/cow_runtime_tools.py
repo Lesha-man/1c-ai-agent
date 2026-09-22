@@ -41,6 +41,9 @@ def cow_mutation_roots(target: ConfigurationTarget) -> tuple[WorkspacePath, Work
     )
 
 
+_cow_mutation_roots = cow_mutation_roots
+
+
 def _preserve_source_text_format(content: str, before: bytes) -> str:
     """Keep source representation stable when the semantic editor returns normalized text."""
 
