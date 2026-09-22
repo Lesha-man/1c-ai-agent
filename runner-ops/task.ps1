@@ -43,7 +43,7 @@ foreach ($root in $roots) {
     }
     $result.recent_onec_logs += [pscustomobject]@{
       path = $file.FullName
-      last_write_utc = $file.LastWriteTimeUtc.ToString("o")
+      last_write_utc = $($file.LastWriteTimeUtc.ToString("o"))
       bytes = $file.Length
       diagnostic_lines = $lines
     }
