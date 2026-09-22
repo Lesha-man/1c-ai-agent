@@ -985,7 +985,7 @@ def _base_form_bytes(root: ET.Element) -> bytes | None:
         return None
     isolated = deepcopy(matches[0])
     isolated.tail = None
-    return ET.tostring(isolated, encoding="utf-8")
+    return bytes(ET.tostring(isolated, encoding="utf-8"))
 
 
 def _element_name(element: ET.Element) -> str | None:
