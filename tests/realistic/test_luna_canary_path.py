@@ -108,7 +108,9 @@ def test_managed_form_probe_is_unpaid_and_extension_first() -> None:
     assert "session.run(" not in probe
     assert "model_invocations=0" in probe
     assert "ChangeMode.EXTENSION_FIRST" in probe
-    assert "_prepare_task_extension_template" in probe
+    assert "_load_prepared_inputs" in probe
+    assert "_attest_prepared_extension_template" in probe
+    assert "_prepare_task_extension_template" not in probe
     assert "verify_task_extension_infobase" in probe
     assert "managed-form deterministic execution did not run UpdateDBCfg" in probe
     assert "managed-form Enterprise field-usability verification failed" in probe

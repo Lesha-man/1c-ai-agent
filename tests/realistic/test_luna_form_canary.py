@@ -122,7 +122,6 @@ def test_managed_form_extension_template_uses_pinned_cfe_init_without_model_secr
     assert "ONEC_PAID_MODEL_BROKER_URL" not in environment
 
 
-
 def test_managed_form_prepared_state_binds_reusable_extension_tree(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

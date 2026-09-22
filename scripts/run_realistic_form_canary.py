@@ -40,7 +40,6 @@ class PreparedFormExtensionTemplate:
     binding_identity_sha256: str
 
 
-
 def _prepare_task_extension_template(
     base_source: Path,
     skills_root: Path,
@@ -116,14 +115,13 @@ def _prepare_task_extension_template(
     return destination
 
 
-
 def _prepared_extension_template_root(prepared_state: Path) -> Path:
     return prepared_state.parent / _PREPARED_EXTENSION_CONTAINER / "extension-template"
 
 
 def _require_sha256(value: object, label: str) -> str:
     if not isinstance(value, str):
-        raise RuntimeError(f"{label} must be SHA-256 text")
+        raise TypeError(f"{label} must be SHA-256 text")
     digest = value.strip().casefold()
     if len(digest) != 64 or any(char not in "0123456789abcdef" for char in digest):
         raise RuntimeError(f"{label} must be SHA-256")
@@ -140,7 +138,7 @@ def _attest_prepared_extension_template(
 
     try:
         actual = source_tree_fingerprint(prepared.root)
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc
         raise RuntimeError(
             "prepared managed-form extension template is unsafe or unreadable"
         ) from exc
@@ -223,9 +221,7 @@ async def _prepare_reusable_extension_template(
         )
         result = await materializer.ensure_adopted(
             assessment.binding,
-            controls=OperationControls(
-                timeout_seconds=_PREMODEL_FORM_BORROW_TIMEOUT_SECONDS
-            ),
+            controls=OperationControls(timeout_seconds=_PREMODEL_FORM_BORROW_TIMEOUT_SECONDS),
         )
         if not result.succeeded or result.receipt is None:
             failure = getattr(result, "failure", None)
@@ -245,6 +241,7 @@ async def _prepare_reusable_extension_template(
         raise RuntimeError("managed-form pre-model seed restoration failed")
     assert prepared is not None
     return prepared
+
 
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
@@ -408,9 +405,7 @@ def _load_prepared_inputs(
     try:
         actual_extension_fingerprint = source_tree_fingerprint(extension_template.root)
     except Exception as exc:  # noqa: BLE001
-        raise RuntimeError(
-            "Luna managed-form prepared extension template is unavailable"
-        ) from exc
+        raise RuntimeError("Luna managed-form prepared extension template is unavailable") from exc
     if actual_extension_fingerprint != extension_template.source_fingerprint:
         raise RuntimeError("Luna managed-form prepared extension template changed")
     if any(
