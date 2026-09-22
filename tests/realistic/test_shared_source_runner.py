@@ -28,7 +28,6 @@ def _task() -> dict[str, object]:
     }
 
 
-
 @pytest.mark.asyncio
 async def test_prepared_task_extension_bootstrap_uses_recovery_adapter_in_order() -> None:
     events: list[str] = []
