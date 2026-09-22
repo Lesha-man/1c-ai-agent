@@ -364,7 +364,7 @@ class ScopedRuntimeWorkspace:
                 primary.add_note(f"other scope cleanup also failed: {type(extra).__name__}")
             raise primary
 
-    def _selected(self) -> ResumableFilesystemWorkspace:
+    def _selected(self) -> CopyOnWriteFilesystemWorkspace:
         if self._target is MutationTarget.EXTENSION:
             return self._extension
         return self._base

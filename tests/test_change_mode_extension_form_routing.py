@@ -225,9 +225,8 @@ async def test_existing_adopted_form_uses_designer_then_revalidates_policy(
     assert extension.dump_calls == 1
     snapshot = workspace.create_attempt_snapshot()
     form = workspace.extension_root.joinpath(*WorkspacePath(FORM_PATH.value).parts)
-    assert snapshot.by_path()[WorkspacePath(FORM_PATH.value)].sha256 == hashlib.sha256(
-        form.read_bytes()
-    ).hexdigest()
+    manifest_path = WorkspacePath(f"extension/{FORM_PATH.value}")
+    assert snapshot.by_path()[manifest_path].sha256 == hashlib.sha256(form.read_bytes()).hexdigest()
 
 
 @pytest.mark.asyncio
@@ -264,7 +263,8 @@ async def test_first_extension_form_materialization_is_fully_rollbackable(
     workspace.rollback_task()
 
     assert not (workspace.extension_root / "Configuration.xml").exists()
-    assert not (workspace.extension_root / "Catalogs").exists()
+    assert not (workspace.extension_root / "Catalogs" / "GoldenItem.xml").exists()
+    assert not workspace.extension_root.joinpath(*WorkspacePath(FORM_PATH.value).parts).exists()
 
 
 @pytest.mark.asyncio

@@ -167,7 +167,7 @@ class FormExecutor:
                 evidence_ids=dump_evidence,
             )
         try:
-            await workspace_read_bytes(self._workspace, form_workspace_path)
+            post_dump_bytes = await workspace_read_bytes(self._workspace, form_workspace_path)
         except WorkspaceError as exc:
             return await finish_failure(
                 self._workspace,
@@ -209,6 +209,43 @@ class FormExecutor:
             attempt_snapshot=attempt_snapshot,
             now=now,
         )
+        try:
+            snapshotted_form = await workspace_read_bytes(self._workspace, form_workspace_path)
+            snapshot_drift = await workspace_diff(
+                self._workspace,
+                attempt_snapshot,
+                max_patch_chars=MAX_DIFF_PATCH_CHARS,
+            )
+        except WorkspaceError as exc:
+            return await finish_failure(
+                self._workspace,
+                working,
+                attempt_id=attempt_id,
+                now=now,
+                reason=f"post-dump form baseline attestation failed: {exc}",
+                task_baseline=task_baseline,
+                attempt_snapshot=attempt_snapshot,
+                mutations=(),
+                rollback=True,
+                blocked=True,
+                blocker_evidence=dump_evidence,
+            )
+        post_dump_sha = hashlib.sha256(post_dump_bytes).hexdigest()
+        baseline_sha = hashlib.sha256(snapshotted_form).hexdigest()
+        if post_dump_sha != baseline_sha or not snapshot_drift.is_empty:
+            return await finish_failure(
+                self._workspace,
+                working,
+                attempt_id=attempt_id,
+                now=now,
+                reason="workspace changed while establishing the post-dump form baseline",
+                task_baseline=task_baseline,
+                attempt_snapshot=attempt_snapshot,
+                mutations=(),
+                rollback=True,
+                blocked=True,
+                blocker_evidence=dump_evidence,
+            )
 
         analysis = await self._form_tools.analyze_form(request, controls)
         working, analysis_evidence = _record_form_result(
@@ -247,8 +284,7 @@ class FormExecutor:
                 blocked=True,
                 blocker_evidence=analysis_evidence,
             )
-        snapshot_file = attempt_snapshot.by_path().get(form_workspace_path)
-        if snapshot_file is None or snapshot_file.sha256 != form_analysis.source_sha256:
+        if baseline_sha != form_analysis.source_sha256:
             return await finish_failure(
                 self._workspace,
                 working,
@@ -339,7 +375,7 @@ class FormExecutor:
                 blocker_evidence=edit_evidence,
             )
         current_sha = hashlib.sha256(current).hexdigest()
-        if snapshot_file.sha256 != receipt.before_sha256 or current_sha != receipt.after_sha256:
+        if baseline_sha != receipt.before_sha256 or current_sha != receipt.after_sha256:
             return await finish_failure(
                 self._workspace,
                 working,

@@ -115,6 +115,20 @@ class FormWorkspace(FakeWorkspace):
         self._files = {WorkspacePath("README.fixture"): b"fixture\n"}
 
 
+class NamespacedFormWorkspace(FormWorkspace):
+    def _snapshot(self) -> WorkspaceSnapshot:
+        snapshot = super()._snapshot()
+        files = tuple(
+            SnapshotFile(
+                WorkspacePath(f"extension/{item.path.value}"),
+                item.sha256,
+                item.size,
+            )
+            for item in snapshot.files
+        )
+        return WorkspaceSnapshot(snapshot.snapshot_id, snapshot.workspace_id, files)
+
+
 class FakeFormTools:
     def __init__(self, workspace: FormWorkspace, mode: str = "success") -> None:
         self.workspace = workspace
@@ -541,6 +555,29 @@ async def test_form_executor_loads_exact_form_scope_and_updates_database_once() 
         "add_bound_input_field",
         "attest_bound_input_field",
     ]
+    assert result.source_mutations[0].path == FORM
+
+
+@pytest.mark.asyncio
+async def test_form_executor_does_not_require_raw_paths_in_snapshot_manifest() -> None:
+    workspace = NamespacedFormWorkspace()
+    platform = FakePlatformTools(workspace)
+    forms = FakeFormTools(workspace)
+    state, plan = _state_and_plan()
+
+    result = await FormExecutor(
+        cast(FormTools, forms),
+        cast(OneCTools, platform),
+        cast(Workspace, workspace),
+    ).execute(
+        state,
+        plan,
+        attempt_id="form-namespaced-attempt-1",
+        now=NOW,
+    )
+
+    assert result.decision.value == "succeeded"
+    assert result.state.status is TaskStatus.VERIFYING
     assert result.source_mutations[0].path == FORM
 
 
