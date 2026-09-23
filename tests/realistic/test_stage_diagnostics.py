@@ -53,8 +53,7 @@ def test_realistic_stage_outcome_classifies_form_planner_validation_safely() -> 
             f"semantic form plan requires one exact partial-load step for {secret}"
         ): "planner-semantic-form-partial-load-step",
         (
-            "form/mixed change requires a required Enterprise acceptance criterion "
-            f"{secret}"
+            f"form/mixed change requires a required Enterprise acceptance criterion {secret}"
         ): "planner-semantic-form-enterprise-criterion",
         (
             f"form-only plan cannot pre-authorize UpdateDBCfg; actual diff policy decides {secret}"
