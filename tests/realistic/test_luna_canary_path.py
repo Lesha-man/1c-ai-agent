@@ -146,7 +146,7 @@ def test_managed_form_probe_requires_production_review_seam_before_disabling() -
     class Executor:
         pass
 
-    with pytest.raises(RuntimeError, match="production final-review seam is unavailable"):
+    with pytest.raises(TypeError, match="production final-review seam is unavailable"):
         probe._disable_paid_review_for_unpaid_probe(Executor())
 
 
