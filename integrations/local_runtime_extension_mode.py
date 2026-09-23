@@ -202,6 +202,7 @@ class LocalRuntimeSession(_base.LocalRuntimeSession):
                 ambiguous_mutation=result.ambiguous_mutation,
                 runtime_reason=result.reason,
             ).to_dict()
+            payload["changed_resources"] = [item.path.value for item in diff.stats]
         else:
             finalized = super().finalize(result)
             payload = finalized.report.to_dict()
