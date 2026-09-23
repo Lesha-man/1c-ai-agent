@@ -47,6 +47,13 @@ def _production_form_executor(orchestrator: Any) -> Any:
     return form_canary._production_form_executor(orchestrator)
 
 
+def _disable_paid_review_for_unpaid_probe(executor: Any) -> None:
+    review = getattr(executor, "_before_load_review", None)
+    if not callable(review):
+        raise RuntimeError("managed-form probe production final-review seam is unavailable")
+    executor._before_load_review = None
+
+
 def _forbid_model_calls(session: Any) -> None:
     from tests.realistic import shared_source_runner as shared
 
@@ -240,6 +247,7 @@ async def _run(args: argparse.Namespace) -> int:
 
         stage = "resolve-form-executor"
         executor = form_canary._production_form_executor(session.runner._orchestrator)
+        _disable_paid_review_for_unpaid_probe(executor)
 
         controls = deadline.operation_controls(
             config.runtime_controls.operation,

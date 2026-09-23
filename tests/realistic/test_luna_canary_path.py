@@ -110,11 +110,44 @@ def test_managed_form_probe_is_unpaid_and_extension_first() -> None:
     assert "ChangeMode.EXTENSION_FIRST" in probe
     assert "_load_prepared_inputs" in probe
     assert "_attest_prepared_extension_template" in probe
+    assert "_disable_paid_review_for_unpaid_probe(executor)" in probe
     assert "_prepare_task_extension_template" not in probe
     assert "verify_task_extension_infobase" in probe
     assert "managed-form deterministic execution did not run UpdateDBCfg" in probe
     assert "managed-form Enterprise field-usability verification failed" in probe
     assert WORKFLOW.exists()
+
+
+def test_managed_form_probe_disables_only_paid_review_seam() -> None:
+    probe = _load_module(FORM_PROBE, "realistic_form_probe_unpaid_review")
+    review_calls: list[str] = []
+
+    async def review(*_args: Any, **_kwargs: Any) -> None:
+        review_calls.append("called")
+
+    class Executor:
+        def __init__(self) -> None:
+            self._before_load_review = review
+            self.sentinel = object()
+
+    executor = Executor()
+    sentinel = executor.sentinel
+
+    probe._disable_paid_review_for_unpaid_probe(executor)
+
+    assert executor._before_load_review is None
+    assert executor.sentinel is sentinel
+    assert review_calls == []
+
+
+def test_managed_form_probe_requires_production_review_seam_before_disabling() -> None:
+    probe = _load_module(FORM_PROBE, "realistic_form_probe_review_guard")
+
+    class Executor:
+        pass
+
+    with pytest.raises(RuntimeError, match="production final-review seam is unavailable"):
+        probe._disable_paid_review_for_unpaid_probe(Executor())
 
 
 def test_managed_form_probe_resolves_executor_through_runtime_wrapper() -> None:
