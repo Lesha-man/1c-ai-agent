@@ -4,6 +4,7 @@ from pathlib import Path
 
 import pytest
 
+from integrations.onec_cli.check_profile import ConfigurationCheckProfile
 from integrations.onec_cli.process import ProcessOutcome, ProcessRequest
 from integrations.onec_extension import OneCExtensionAdapter, OneCExtensionSettings
 from tools.onec import (
@@ -78,6 +79,29 @@ async def test_extension_load_uses_typed_designer_extension_arguments(tmp_path: 
     assert "/LoadConfigFromFiles" in arguments
     assert arguments[arguments.index("-Extension") + 1] == "TaskExtension"
     assert any(item.location.endswith("onec.result") for item in result.evidence)
+
+
+@pytest.mark.asyncio
+async def test_extension_check_uses_configured_server_profile(tmp_path: Path) -> None:
+    runner = _Runner(ProcessOutcome(True, 0, 0.1))
+    base = _adapter(tmp_path, runner)
+    settings = OneCExtensionSettings(
+        base.settings.infobase_path,
+        base.settings.source_root,
+        "TaskExtension",
+        tmp_path / "evidence-server",
+        base.settings.executable,
+        disposable_test_infobase=True,
+        configuration_check_profile=ConfigurationCheckProfile.SERVER,
+    )
+    adapter = OneCExtensionAdapter(settings, runner=runner)
+
+    result = await adapter.check_configuration()
+
+    assert result.status is OperationStatus.SUCCEEDED
+    arguments = runner.requests[0].arguments
+    assert "-Server" in arguments
+    assert "-ConfigLogIntegrity" not in arguments
 
 
 @pytest.mark.asyncio

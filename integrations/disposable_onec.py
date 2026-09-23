@@ -354,6 +354,7 @@ class DisposableOneCEnvironment:
                     / extension.name,
                     executable=self.settings.onec_executable,
                     disposable_test_infobase=True,
+                    configuration_check_profile=self.settings.configuration_check_profile,
                 )
             )
             loaded = await adapter.reload_source(controls)

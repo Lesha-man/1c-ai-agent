@@ -578,6 +578,7 @@ def _extension_adapter(
             evidence_root=paths.evidence_root / "extension-cli",
             executable=executable,
             disposable_test_infobase=True,
+            configuration_check_profile=config.configuration_check_profile,
         )
     )
 

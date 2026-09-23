@@ -35,6 +35,7 @@ from tools.onec import (
     SourcePath,
 )
 
+from .onec_cli.check_profile import ConfigurationCheckProfile
 from .onec_cli.process import (
     AsyncOwnedProcessRunner,
     ProcessOutcome,
@@ -54,6 +55,7 @@ class OneCExtensionSettings:
     evidence_root: Path
     executable: Path
     disposable_test_infobase: bool = False
+    configuration_check_profile: ConfigurationCheckProfile = ConfigurationCheckProfile.STRICT
 
     def __post_init__(self) -> None:
         infobase = Path(os.path.abspath(self.infobase_path))
@@ -65,6 +67,8 @@ class OneCExtensionSettings:
             raise ValueError("extension_name must be one non-empty 1C identifier-like value")
         if not isinstance(self.disposable_test_infobase, bool):
             raise TypeError("disposable_test_infobase must be a boolean")
+        if not isinstance(self.configuration_check_profile, ConfigurationCheckProfile):
+            raise TypeError("configuration_check_profile must be a ConfigurationCheckProfile")
         if not source.is_dir():
             raise ValueError("extension source root is unavailable")
         if not executable.is_file():
@@ -701,7 +705,11 @@ class OneCExtensionAdapter:
                 "Hierarchical",
             )
         elif operation is CapabilityName.CHECK_CONFIGURATION:
-            semantic = ("/CheckConfig", *extension, "-ConfigLogIntegrity", "-Server")
+            semantic = (
+                "/CheckConfig",
+                *extension,
+                *self.settings.configuration_check_profile.arguments,
+            )
         elif operation is CapabilityName.UPDATE_DATABASE:
             semantic = ("/UpdateDBCfg", *extension)
         else:
