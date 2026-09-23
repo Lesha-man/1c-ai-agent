@@ -43,6 +43,7 @@ from ._executor_types import (
 from ._executor_validate import missing_capabilities, result_scope_safety, validate_plan_identity
 from ._executor_workspace import create_attempt_snapshot, create_task_baseline
 from ._executor_workspace import diff as workspace_diff
+from ._executor_workspace import public_diff_path as workspace_public_diff_path
 from ._executor_workspace import read_bytes as workspace_read_bytes
 from ._planner_types import Plan, PlanStepKind
 from ._planner_validate import validate_plan_semantics
@@ -100,7 +101,16 @@ class FormExecutor:
 
         request = intent.request
         form_workspace_path = form_source_path(request.target, request.form_name)
+        try:
+            form_diff_path = workspace_public_diff_path(self._workspace, form_workspace_path)
+        except WorkspaceError as exc:
+            return _blocked_before_attempt(
+                state,
+                f"managed-form public diff path resolution failed: {exc}",
+                now=now,
+            )
         form_path = SourcePath(form_workspace_path.value)
+        form_diff_source_path = SourcePath(form_diff_path.value)
         scope = OperationScope.partial((ResourceRef.from_target(request.target),))
         try:
             task_baseline = await create_task_baseline(self._workspace)
@@ -390,7 +400,7 @@ class FormExecutor:
                 blocker_evidence=edit_evidence,
             )
         changed_paths = tuple(item.path for item in current_diff.stats)
-        if changed_paths != (form_workspace_path,):
+        if changed_paths != (form_diff_path,):
             return await finish_failure(
                 self._workspace,
                 working,
@@ -414,7 +424,7 @@ class FormExecutor:
             operation_id=f"{attempt_id}:3:{request.edit_operation.value}",
             mutation=mutation,
             diff=current_diff,
-            authorized_paths=(form_path,),
+            authorized_paths=(form_diff_source_path,),
             now=now,
         )
         working = record_diff_evidence(
@@ -505,7 +515,7 @@ class FormExecutor:
                 rollback=False,
                 blocked=True,
             )
-        if tuple(item.path for item in post_check_diff.stats) != (form_workspace_path,):
+        if tuple(item.path for item in post_check_diff.stats) != (form_diff_path,):
             return await finish_failure(
                 self._workspace,
                 working,
@@ -721,7 +731,7 @@ class FormExecutor:
                 rollback=False,
                 blocked=True,
             )
-        if tuple(item.path for item in final_diff.stats) != (form_workspace_path,):
+        if tuple(item.path for item in final_diff.stats) != (form_diff_path,):
             return await finish_failure(
                 self._workspace,
                 working,
@@ -746,7 +756,7 @@ class FormExecutor:
             attempt_id=attempt_id,
             finished_at=now,
             status=AttemptStatus.SUCCEEDED,
-            changed_resources=(form_path.value,),
+            changed_resources=(form_diff_path.value,),
             tool_outcomes=current_attempt.tool_outcomes,
             diff_evidence_ids=current_attempt.diff_evidence_ids,
         )

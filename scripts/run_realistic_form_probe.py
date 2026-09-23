@@ -50,7 +50,7 @@ def _production_form_executor(orchestrator: Any) -> Any:
 def _disable_paid_review_for_unpaid_probe(executor: Any) -> None:
     review = getattr(executor, "_before_load_review", None)
     if not callable(review):
-        raise RuntimeError("managed-form probe production final-review seam is unavailable")
+        raise TypeError("managed-form probe production final-review seam is unavailable")
     executor._before_load_review = None
 
 

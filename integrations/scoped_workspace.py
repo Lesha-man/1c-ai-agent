@@ -141,6 +141,15 @@ class ScopedRuntimeWorkspace:
     def policy_fingerprint(self) -> str | None:
         return self._policy_fingerprint
 
+    def public_diff_path(self, path: WorkspacePath) -> WorkspacePath:
+        """Return the public diff identity for one logical path in the selected scope."""
+
+        if not isinstance(path, WorkspacePath):
+            raise TypeError("public diff path requires a WorkspacePath")
+        if self._target is MutationTarget.EXTENSION:
+            return WorkspacePath(f"{_EXTENSION_PREFIX}/{path.value}")
+        return path
+
     def bind_target(self, target: MutationTarget) -> None:
         if not isinstance(target, MutationTarget):
             raise TypeError("mutation target must be a MutationTarget")

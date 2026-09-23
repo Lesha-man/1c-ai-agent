@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import hashlib
 from dataclasses import replace
-from typing import cast
+from typing import Any, cast
 
 import pytest
 
@@ -61,7 +61,7 @@ from tools.onec import (
 from tools.onec import EvidenceKind as ToolEvidenceKind
 from tools.onec import EvidenceRef as ToolEvidenceRef
 from tools.onec import MutationState as ToolMutationState
-from tools.workspace import SnapshotFile, Workspace, WorkspacePath, WorkspaceSnapshot
+from tools.workspace import DiffStat, Workspace, WorkspaceDiff, WorkspacePath, WorkspaceSnapshot
 
 TARGET = ConfigurationTarget("Catalog", "GoldenItem")
 REQUEST = AddBoundInputFieldRequest(TARGET, "ItemForm", "GoldenCode", "Code")
@@ -116,17 +116,36 @@ class FormWorkspace(FakeWorkspace):
 
 
 class NamespacedFormWorkspace(FormWorkspace):
-    def _snapshot(self) -> WorkspaceSnapshot:
-        snapshot = super()._snapshot()
-        files = tuple(
-            SnapshotFile(
-                WorkspacePath(f"extension/{item.path.value}"),
-                item.sha256,
-                item.size,
-            )
-            for item in snapshot.files
+    def public_diff_path(self, path: WorkspacePath) -> WorkspacePath:
+        return WorkspacePath(f"extension/{path.value}")
+
+    def diff(
+        self,
+        snapshot: WorkspaceSnapshot,
+        *,
+        context_lines: int = 3,
+        max_patch_chars: int = 200_000,
+    ) -> WorkspaceDiff:
+        result = super().diff(
+            snapshot,
+            context_lines=context_lines,
+            max_patch_chars=max_patch_chars,
         )
-        return WorkspaceSnapshot(snapshot.snapshot_id, snapshot.workspace_id, files)
+        stats = tuple(
+            DiffStat(
+                WorkspacePath(f"extension/{item.path.value}"),
+                item.kind,
+                item.added_lines,
+                item.removed_lines,
+                item.before_size,
+                item.after_size,
+            )
+            for item in result.stats
+        )
+        patch = result.patch.replace("--- a/", "--- a/extension/").replace(
+            "+++ b/", "+++ b/extension/"
+        )
+        return WorkspaceDiff(result.base_snapshot, stats, patch, result.truncated)
 
 
 class FakeFormTools:
