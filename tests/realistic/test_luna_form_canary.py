@@ -298,6 +298,9 @@ def test_managed_form_budget_contract_is_bounded_without_paid_candidate_workflow
     assert workflow.exists()
     workflow_text = workflow.read_text(encoding="utf-8")
     assert "Run one real managed-form task with Luna" in workflow_text
+    assert "Run deterministic managed-form Enterprise probe before paid broker" not in workflow_text
+    assert "run_realistic_form_probe.py" not in workflow_text
+    assert workflow_text.count("--prepared-input $env:LUNA_CANARY_TASK_PREPARED") == 1
     assert "run-realistic-benchmark.py" not in workflow_text
 
 
