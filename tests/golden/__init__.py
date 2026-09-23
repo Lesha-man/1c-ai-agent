@@ -5,6 +5,10 @@ import sys
 from time import perf_counter
 from typing import Any
 
+_LUNA_PLANNER_ENTRYPOINTS = frozenset(
+    {"run_realistic_luna_canary.py", "run_realistic_form_canary.py"}
+)
+
 _SEMANTIC_REASON_CLASSES = (
     (("schema version", "plan_id", "plan revision", "task identity"), "plan-identity"),
     (("canonical portable form", "configuration target reference"), "resource-reference"),
@@ -111,6 +115,9 @@ _GENERAL_REASON_DETAILS = (
     ("resource mutating must be a boolean", "resource-shape"),
     ("step kind must be a planstepkind", "step-kind"),
     ("step mutates must be a boolean", "step-shape"),
+    ("mutates flag contradicts", "step-effects"),
+    ("does not accept resource kind", "resource-capability"),
+    ("native provider/mcp tool", "native-tool-reference"),
     ("discovery_step_id", "step-binding"),
     ("executable plan requires an implementation step", "missing-implementation"),
     ("expected_mutation must be an expectedmutationclass", "mutation-class"),
@@ -235,7 +242,7 @@ def _safe_diagnostic_enum_value(value: object) -> str:
 
 
 def _install_luna_planner_observer() -> None:
-    if os.path.basename(sys.argv[0]).casefold() != "run_realistic_luna_canary.py":
+    if os.path.basename(sys.argv[0]).casefold() not in _LUNA_PLANNER_ENTRYPOINTS:
         return
 
     from agent.planner import Planner

@@ -95,7 +95,7 @@ _MAX_STANDARDS_EVIDENCE_CHARS = 8 * 1024
 _MAX_STANDARDS_PREFETCH_CHARS = 4 * 1024
 _MAX_STANDARDS_PREFETCH_RESULTS = 3
 _MAX_STANDARDS_FOLLOW_UP_CALLS = 2
-_MAX_SEMANTIC_CORRECTIONS = 1
+_MAX_SEMANTIC_CORRECTIONS = 2
 
 
 class Planner:
@@ -1288,7 +1288,10 @@ def _with_semantic_validation_feedback(request: ModelRequest, reason: str) -> Mo
         "corrections, keep change_class=form and expected_mutation=configuration-change; "
         "required_capabilities must contain exactly dump_objects, load_changes, "
         "check_configuration, and run_test; use Designer and Enterprise verification and never "
-        "use update_database or write_text. Source and static verification must remain "
+        "use update_database or write_text. Re-check every implementation step mutates flag "
+        "against planner-capability-contract mutation_effect, and bind every acceptance "
+        "criterion to a verification step of exactly the same verification kind. Source and "
+        "static verification must remain "
         "non-mutating and use only no capability or check_configuration; never use load_changes, "
         "update_database, or run_test for source/static verification. "
         f"validator_feedback={payload}"

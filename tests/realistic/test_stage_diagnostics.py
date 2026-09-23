@@ -58,6 +58,15 @@ def test_realistic_stage_outcome_classifies_form_planner_validation_safely() -> 
         (
             f"form-only plan cannot pre-authorize UpdateDBCfg; actual diff policy decides {secret}"
         ): "planner-semantic-form-update-preauthorized",
+        (
+            f"step '{secret}' mutates flag contradicts semantic capability effects"
+        ): "planner-semantic-step-effects",
+        (
+            f"criterion '{secret}' lacks matching verification"
+        ): "planner-semantic-criterion-verification-missing",
+        (
+            f"verification '{secret}' kind does not match criterion 'criterion' verification kind"
+        ): "planner-semantic-criterion-verification-kind",
     }
 
     for detail, expected in cases.items():

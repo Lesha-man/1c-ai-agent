@@ -92,7 +92,7 @@ class PlanStepKind(StrEnum):
 
 @dataclass(frozen=True, slots=True)
 class PlannerBudget:
-    max_model_turns: int = 3
+    max_model_turns: int = 4
     max_follow_up_calls: int = 8
     max_follow_up_evidence_chars: int = 8192
     max_initial_evidence_segments: int = 18
