@@ -30,8 +30,14 @@ _PLANNER_SEMANTIC_REASON_CLASSES = (
     ("semantic form plan requires one exact dump-backed authoring step", "form-dump-step"),
     ("semantic form plan requires one exact partial-load step", "form-partial-load-step"),
     ("form partial-load step must depend on", "form-load-dependency"),
-    ("metadata/form change requires a required designer acceptance criterion", "form-designer-criterion"),
-    ("form/mixed change requires a required enterprise acceptance criterion", "form-enterprise-criterion"),
+    (
+        "metadata/form change requires a required designer acceptance criterion",
+        "form-designer-criterion",
+    ),
+    (
+        "form/mixed change requires a required enterprise acceptance criterion",
+        "form-enterprise-criterion",
+    ),
     ("designer verification requires semantic capability", "designer-capability"),
     ("enterprise verification requires semantic capability", "enterprise-capability"),
     ("required_capabilities", "required-capabilities"),

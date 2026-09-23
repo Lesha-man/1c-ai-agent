@@ -50,16 +50,14 @@ def test_realistic_stage_outcome_classifies_form_planner_validation_safely() -> 
     cases = {
         f"semantic form target is not canonical: {secret}": "planner-semantic-form-target-canonical",
         (
-            "semantic form plan requires one exact partial-load step "
-            f"for {secret}"
+            f"semantic form plan requires one exact partial-load step for {secret}"
         ): "planner-semantic-form-partial-load-step",
         (
             "form/mixed change requires a required Enterprise acceptance criterion "
             f"{secret}"
         ): "planner-semantic-form-enterprise-criterion",
         (
-            "form-only plan cannot pre-authorize UpdateDBCfg; actual diff policy decides "
-            f"{secret}"
+            f"form-only plan cannot pre-authorize UpdateDBCfg; actual diff policy decides {secret}"
         ): "planner-semantic-form-update-preauthorized",
     }
 
@@ -80,7 +78,7 @@ def test_realistic_stage_outcome_classifies_planner_validation_without_echoing_d
         )
     )
 
-    assert outcome == "blocked:planner-semantic-validation:model-none"
+    assert outcome == "blocked:planner-semantic-other:model-none"
     assert secret not in outcome
 
 
@@ -205,9 +203,9 @@ async def test_realistic_instrumentation_records_sanitized_planner_outcome(
         now="2026-09-23T00:00:00Z",
     )
 
-    assert telemetry.planner_outcomes == ["blocked:planner-semantic-validation:model-none"]
+    assert telemetry.planner_outcomes == ["blocked:planner-semantic-other:model-none"]
     output = capsys.readouterr().out
-    assert "stage=planner outcome=blocked:planner-semantic-validation:model-none" in output
+    assert "stage=planner outcome=blocked:planner-semantic-other:model-none" in output
     assert secret not in output
 
 
