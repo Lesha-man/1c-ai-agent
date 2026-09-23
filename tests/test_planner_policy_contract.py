@@ -43,3 +43,20 @@ def test_planner_policy_surfaces_structural_metadata_invariants() -> None:
         "check_configuration and update_database",
     ):
         assert required in policy
+
+
+def test_planner_policy_surfaces_exact_managed_form_execution_contract() -> None:
+    policy = _planner_context._SYSTEM_POLICY
+
+    for required in (
+        "exactly one evidence-backed mutating configuration-target",
+        "first dump_objects only with mutates=true",
+        "load_changes only with mutates=true",
+        "exactly two required acceptance criteria",
+        "one Designer criterion and one Enterprise criterion",
+        "exactly two verification steps",
+        "Designer uses check_configuration",
+        "Enterprise uses run_test",
+        "no source/static/database acceptance criteria",
+    ):
+        assert required in policy

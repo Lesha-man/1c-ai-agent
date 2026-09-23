@@ -95,7 +95,7 @@ _MAX_STANDARDS_EVIDENCE_CHARS = 8 * 1024
 _MAX_STANDARDS_PREFETCH_CHARS = 4 * 1024
 _MAX_STANDARDS_PREFETCH_RESULTS = 3
 _MAX_STANDARDS_FOLLOW_UP_CALLS = 2
-_MAX_SEMANTIC_CORRECTIONS = 2
+_MAX_SEMANTIC_CORRECTIONS = 1
 
 
 class Planner:
@@ -1285,15 +1285,18 @@ def _with_semantic_validation_feedback(request: ModelRequest, reason: str) -> Mo
         "load_changes, check_configuration, and update_database, with no extras or omissions; "
         "implementation uses dump_objects then load_changes, Designer verification uses "
         "check_configuration, and database verification uses update_database. For form "
-        "corrections, keep change_class=form and expected_mutation=configuration-change; "
+        "corrections, keep change_class=form and expected_mutation=configuration-change and "
+        "preserve exactly one evidence-backed mutating configuration-target. Emit exactly two "
+        "implementation steps for that same resource: first dump_objects only with mutates=true, "
+        "then load_changes only with mutates=true and depends_on containing the dump step id. "
         "required_capabilities must contain exactly dump_objects, load_changes, "
-        "check_configuration, and run_test; use Designer and Enterprise verification and never "
-        "use update_database or write_text. Re-check every implementation step mutates flag "
-        "against planner-capability-contract mutation_effect, and bind every acceptance "
-        "criterion to a verification step of exactly the same verification kind. Source and "
-        "static verification must remain "
-        "non-mutating and use only no capability or check_configuration; never use load_changes, "
-        "update_database, or run_test for source/static verification. "
+        "check_configuration, and run_test. Emit exactly two required acceptance criteria: one "
+        "Designer criterion and one Enterprise criterion. Emit exactly two verification steps: "
+        "Designer uses check_configuration and cites only the Designer criterion; Enterprise "
+        "uses run_test and cites only the Enterprise criterion. Do not add source, static, or "
+        "database acceptance criteria. Never use update_database, write_text, provider-native, "
+        "or MCP-native tools or names. Re-check every implementation step mutates flag against "
+        "planner-capability-contract mutation_effect. "
         f"validator_feedback={payload}"
     )
     segments = tuple(

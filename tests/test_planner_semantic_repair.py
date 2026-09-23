@@ -135,43 +135,13 @@ async def test_code_only_executor_incompatible_capability_gets_one_repair_turn()
 
 
 @pytest.mark.asyncio
-async def test_second_semantic_repair_can_recover_after_follow_up() -> None:
-    state = _state()
-    tools, raw = _tools()
-    invalid = _resolved_plan(state, enterprise=False)
-    model = ScriptedModel(
-        (
-            _search_step(),
-            ScriptedStep(response=_response(invalid)),
-            ScriptedStep(response=_response(invalid)),
-            ScriptedStep(response=_response(_resolved_plan(state, enterprise=True))),
-        )
-    )
-
-    result = await Planner(model, tools).plan(
-        state,
-        _bundle(state, ambiguous=True),
-        now=NOW,
-    )
-
-    assert result.decision is PlanningDecision.PLAN
-    assert result.state.status is TaskStatus.EXECUTING
-    assert result.model_turns == 4
-    assert result.follow_up_calls == 1
-    assert raw.searches == ["Resolved"]
-    assert raw.mutations == []
-    assert len(model.received_requests) == 4
-
-
-@pytest.mark.asyncio
-async def test_repeated_semantic_failure_blocks_after_two_repair_turns() -> None:
+async def test_repeated_semantic_failure_blocks_after_one_repair_turn() -> None:
     state = _state()
     tools, _ = _tools()
     invalid = _resolved_plan(state, enterprise=False)
     model = ScriptedModel(
         (
             _search_step(),
-            ScriptedStep(response=_response(invalid)),
             ScriptedStep(response=_response(invalid)),
             ScriptedStep(response=_response(invalid)),
         )
@@ -185,10 +155,10 @@ async def test_repeated_semantic_failure_blocks_after_two_repair_turns() -> None
 
     assert result.decision is PlanningDecision.BLOCKED
     assert result.state.status is TaskStatus.BLOCKED
-    assert result.model_turns == 4
+    assert result.model_turns == 3
     assert result.follow_up_calls == 1
     assert "Enterprise" in result.reason
-    assert len(model.received_requests) == 4
+    assert len(model.received_requests) == 3
 
 
 @pytest.mark.asyncio
