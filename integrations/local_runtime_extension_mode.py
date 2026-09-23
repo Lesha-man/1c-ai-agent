@@ -9,6 +9,7 @@ from agent._executor_types import SourceEdit
 from agent._orchestrator_types import OrchestrationResult
 from agent._planner_types import Plan
 from agent.change_policy import ChangeMode, MutationTarget
+from agent.form_executor import FormExecutor
 from agent.metadata_plan_executor import MetadataPlanExecutor
 from agent.orchestrator import RepairOrchestrator
 from agent.report import FinalReport, ToolReportProvenance, build_final_report, persist_final_report
@@ -498,6 +499,12 @@ def _upgrade_session(
             cast(OneCTools, tools),
             extension_workspace.metadata_mutation_workspace(),
             initial_dump_additional_paths=_extension_metadata_initial_dump_paths,
+        )
+    if extension_forms is not None and extension_workspace is not None:
+        extension_orchestrator._form_executor = FormExecutor(
+            extension_forms,
+            cast(OneCTools, tools),
+            extension_workspace.form_mutation_workspace(),
         )
     runner._orchestrator = _RoutingOrchestrator(
         base_orchestrator,

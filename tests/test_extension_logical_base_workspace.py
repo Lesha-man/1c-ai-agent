@@ -55,6 +55,30 @@ def test_reopened_extension_workspace_keeps_logical_base_reader(tmp_path: Path) 
     assert reopened.read_logical_bytes(WorkspacePath("module.bsl")) == b"base\n"
 
 
+def test_form_workspace_uses_logical_paths_while_public_diff_stays_namespaced(
+    tmp_path: Path,
+) -> None:
+    workspace, _, extension = _workspace(tmp_path)
+    workspace.create_task_baseline()
+    workspace.bind_target(MutationTarget.EXTENSION)
+    public_before = workspace.create_attempt_snapshot()
+    projected = workspace.form_mutation_workspace()
+    projected.create_task_baseline()
+    form_before = projected.create_attempt_snapshot()
+
+    path = WorkspacePath("module.bsl")
+    projected.write_bytes(path, b"form changed\n")
+
+    form_diff = projected.diff(form_before)
+    public_diff = workspace.diff(public_before)
+
+    assert tuple(item.path.value for item in form_diff.stats) == ("module.bsl",)
+    assert tuple(item.path.value for item in public_diff.stats) == ("extension/module.bsl",)
+
+    projected.rollback_attempt(form_before)
+    assert (extension / "module.bsl").read_bytes() == b"extension\n"
+
+
 def test_metadata_workspace_uses_extension_paths_but_rolls_back_full_effective_state(
     tmp_path: Path,
 ) -> None:
