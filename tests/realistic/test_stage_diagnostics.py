@@ -45,6 +45,19 @@ def test_realistic_stage_outcome_is_bounded_and_does_not_echo_reason() -> None:
     assert secret not in outcome
 
 
+def test_realistic_stage_outcome_classifies_planner_validation_without_echoing_detail() -> None:
+    secret = "PRIVATE-PLAN-VALIDATOR-DETAIL"
+    outcome = _safe_stage_outcome(
+        _result(
+            "blocked",
+            f"planner semantic validation failed: {secret}",
+        )
+    )
+
+    assert outcome == "blocked:planner-semantic-validation:model-none"
+    assert secret not in outcome
+
+
 def test_realistic_stage_outcome_classifies_pre_write_capability_block() -> None:
     outcome = _safe_stage_outcome(
         _result(
@@ -123,6 +136,53 @@ def test_realistic_enterprise_process_status_uses_only_public_status_fields() ->
 
     assert status == (True, "23", True)
     assert secret not in repr(status)
+
+
+@pytest.mark.asyncio
+async def test_realistic_instrumentation_records_sanitized_planner_outcome(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    secret = "PRIVATE-PLANNER-DETAIL"
+
+    class Planner:
+        async def plan(self, *_args: Any, **_kwargs: Any) -> Any:
+            return _result(
+                "blocked",
+                f"planner semantic validation failed: {secret}",
+            )
+
+    class Orchestrator:
+        async def run(self, *_args: Any, **_kwargs: Any) -> Any:
+            return _result("blocked", "attempt budget exhausted")
+
+    planner = Planner()
+    session = SimpleNamespace(
+        task_id="realistic-planner-diagnostic",
+        runner=SimpleNamespace(
+            _planner=planner,
+            _authoring=None,
+            _orchestrator=Orchestrator(),
+        ),
+    )
+    discovery = SimpleNamespace(
+        candidates=(),
+        snippets=(),
+        context_bytes=0,
+        estimated_context_tokens=0,
+        truncated=False,
+    )
+
+    telemetry = instrument_realistic_discovery(cast(Any, session))
+    await cast(Any, planner).plan(
+        object(),
+        discovery,
+        now="2026-09-23T00:00:00Z",
+    )
+
+    assert telemetry.planner_outcomes == ["blocked:planner-semantic-validation:model-none"]
+    output = capsys.readouterr().out
+    assert "stage=planner outcome=blocked:planner-semantic-validation:model-none" in output
+    assert secret not in output
 
 
 @pytest.mark.asyncio

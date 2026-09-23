@@ -22,6 +22,23 @@ _SAFE_STAGE_REASON_PREFIXES = (
     ("invalid initial implementation model output", "authoring-invalid-output"),
     ("initial implementation patch is outside", "authoring-path-boundary"),
     ("source patch expected_sha256 is stale or fabricated", "authoring-sha-boundary"),
+    ("planner semantic validation failed", "planner-semantic-validation"),
+    ("planner state validation failed", "planner-state-validation"),
+    (
+        "planner model-turn budget exhausted before a valid corrected plan",
+        "planner-correction-budget",
+    ),
+    ("planner model-turn budget exhausted before final decision", "planner-turn-budget"),
+    (
+        "planner semantic correction requested additional follow-up tools",
+        "planner-correction-follow-up",
+    ),
+    (
+        "planner final decision turn requested additional follow-up tools",
+        "planner-final-follow-up",
+    ),
+    ("planner source follow-up call budget exhausted", "planner-follow-up-budget"),
+    ("planner source follow-up evidence budget exhausted", "planner-evidence-budget"),
     ("required semantic capabilities are unavailable", "capability-unavailable"),
     (
         "code-only executor does not support implementation capabilities",
@@ -57,6 +74,7 @@ class DiscoveryTelemetry:
     context_bytes: int = 0
     estimated_context_tokens: int = 0
     truncated: bool = False
+    planner_outcomes: list[str] = field(default_factory=list)
     authoring_outcomes: list[str] = field(default_factory=list)
     executor_outcomes: list[str] = field(default_factory=list)
     orchestrator_outcomes: list[str] = field(default_factory=list)
@@ -141,6 +159,8 @@ def _safe_enterprise_process_status(result: Any) -> tuple[bool, str, bool]:
 
 
 def _stage_outcomes(telemetry: DiscoveryTelemetry, stage: str) -> list[str]:
+    if stage == "planner":
+        return telemetry.planner_outcomes
     if stage == "authoring":
         return telemetry.authoring_outcomes
     if stage == "executor":
@@ -273,16 +293,32 @@ def instrument_realistic_discovery(session: LocalRuntimeSession) -> DiscoveryTel
         operation_controls: OperationControls = DEFAULT_CONTROLS,
     ) -> PlanningResult:
         telemetry.record(discovery)
-        return cast(
-            PlanningResult,
-            await original(
-                state,
-                discovery,
-                now=now,
-                model_controls=model_controls,
-                operation_controls=operation_controls,
-            ),
+        try:
+            result = cast(
+                PlanningResult,
+                await original(
+                    state,
+                    discovery,
+                    now=now,
+                    model_controls=model_controls,
+                    operation_controls=operation_controls,
+                ),
+            )
+        except BaseException:
+            outcome = "raised:exception:model-none"
+            telemetry.planner_outcomes.append(outcome)
+            print(
+                f"Realistic stage result: task={task_id} stage=planner outcome={outcome}",
+                flush=True,
+            )
+            raise
+        outcome = _safe_stage_outcome(result)
+        telemetry.planner_outcomes.append(outcome)
+        print(
+            f"Realistic stage result: task={task_id} stage=planner outcome={outcome}",
+            flush=True,
         )
+        return result
 
     cast(Any, planner).plan = observed_plan
 
