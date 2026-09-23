@@ -45,6 +45,32 @@ def test_realistic_stage_outcome_is_bounded_and_does_not_echo_reason() -> None:
     assert secret not in outcome
 
 
+def test_realistic_stage_outcome_classifies_form_planner_validation_safely() -> None:
+    secret = "PRIVATE-FORM-TARGET"
+    cases = {
+        f"semantic form target is not canonical: {secret}": "planner-semantic-form-target-canonical",
+        (
+            "semantic form plan requires one exact partial-load step "
+            f"for {secret}"
+        ): "planner-semantic-form-partial-load-step",
+        (
+            "form/mixed change requires a required Enterprise acceptance criterion "
+            f"{secret}"
+        ): "planner-semantic-form-enterprise-criterion",
+        (
+            "form-only plan cannot pre-authorize UpdateDBCfg; actual diff policy decides "
+            f"{secret}"
+        ): "planner-semantic-form-update-preauthorized",
+    }
+
+    for detail, expected in cases.items():
+        outcome = _safe_stage_outcome(
+            _result("blocked", f"planner semantic validation failed: {detail}")
+        )
+        assert outcome == f"blocked:{expected}:model-none"
+        assert secret not in outcome
+
+
 def test_realistic_stage_outcome_classifies_planner_validation_without_echoing_detail() -> None:
     secret = "PRIVATE-PLAN-VALIDATOR-DETAIL"
     outcome = _safe_stage_outcome(

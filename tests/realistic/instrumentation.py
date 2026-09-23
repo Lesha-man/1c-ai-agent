@@ -16,6 +16,38 @@ from tools.workspace import WorkspacePath
 _SAFE_STAGE_TOKEN = re.compile(r"^[a-z][a-z0-9_-]{0,63}$")
 _PROCESS_EXIT = re.compile(r"(?:^|\s)exit_code=(-?[0-9]+|none)(?:\s|$)")
 _LUNA_MARKER = "[BenchmarkLunaBroken]"
+_PLANNER_SEMANTIC_REASON_CLASSES = (
+    ("semantic form intent must use a configuration-target resource", "form-resource-kind"),
+    ("semantic form target must use either", "form-target-shape"),
+    ("semantic form target object type", "form-object-type"),
+    ("semantic form target markers must be", "form-target-markers"),
+    ("invalid semantic form target", "form-target-invalid"),
+    ("semantic form target is not canonical", "form-target-canonical"),
+    ("semantic form plan requires configuration-change mutation class", "form-mutation-class"),
+    ("semantic form plan requires exactly one mutating form target", "form-target-count"),
+    ("semantic form plan cannot use generic write_text", "form-write-text"),
+    ("form-only plan cannot pre-authorize updatedbcfg", "form-update-preauthorized"),
+    ("semantic form plan requires one exact dump-backed authoring step", "form-dump-step"),
+    ("semantic form plan requires one exact partial-load step", "form-partial-load-step"),
+    ("form partial-load step must depend on", "form-load-dependency"),
+    ("metadata/form change requires a required designer acceptance criterion", "form-designer-criterion"),
+    ("form/mixed change requires a required enterprise acceptance criterion", "form-enterprise-criterion"),
+    ("designer verification requires semantic capability", "designer-capability"),
+    ("enterprise verification requires semantic capability", "enterprise-capability"),
+    ("required_capabilities", "required-capabilities"),
+    ("unknown evidence", "provenance-unknown-evidence"),
+    ("not linked to its cited discovery evidence", "provenance-unlinked-evidence"),
+    ("change_class", "change-class"),
+    ("resource kind", "resource-kind"),
+    ("resource ids must not contain duplicates", "duplicate-field"),
+    ("plan resources must be within the bounded size", "plan-bounds"),
+    ("resource discovery_step_id must reference a plan step", "step-binding"),
+    ("step kind must be a planstepkind", "step-kind"),
+    ("executable plan requires an implementation step", "missing-implementation"),
+    ("replanning must preserve existing acceptance criterion ids", "replanning-criteria"),
+)
+
+
 _SAFE_STAGE_REASON_PREFIXES = (
     ("initial authoring context unavailable", "authoring-context"),
     ("initial implementation model turn failed", "authoring-model-turn"),
@@ -106,6 +138,13 @@ def _safe_stage_reason(reason: object) -> str:
     if not isinstance(reason, str) or not reason.strip():
         return "none"
     lowered = reason.strip().casefold()
+    semantic_prefix = "planner semantic validation failed:"
+    if lowered.startswith(semantic_prefix):
+        detail = lowered[len(semantic_prefix) :].strip()
+        for marker, category in _PLANNER_SEMANTIC_REASON_CLASSES:
+            if marker in detail:
+                return f"planner-semantic-{category}"
+        return "planner-semantic-other"
     for prefix, category in _SAFE_STAGE_REASON_PREFIXES:
         if lowered.startswith(prefix):
             return category
