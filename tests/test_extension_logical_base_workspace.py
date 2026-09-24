@@ -2,9 +2,11 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from agent.change_policy import MutationTarget
 from integrations.extension_scoped_workspace import ExtensionScopedRuntimeWorkspace
-from tools.workspace import WorkspacePath
+from tools.workspace import WorkspaceError, WorkspacePath
 
 
 def _workspace(tmp_path: Path) -> tuple[ExtensionScopedRuntimeWorkspace, Path, Path]:
