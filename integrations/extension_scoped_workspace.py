@@ -20,7 +20,7 @@ from .scoped_workspace import ScopedRuntimeWorkspace, _split_snapshot
 
 
 class ExtensionMutationWorkspace:
-    """Extension-only executor view with full effective-state rollback semantics."""
+    """Extension-only executor view with immutable-base attestation and owned rollback."""
 
     def __init__(self, owner: ExtensionScopedRuntimeWorkspace) -> None:
         self._owner = owner
@@ -46,11 +46,22 @@ class ExtensionMutationWorkspace:
         return self._project(self._owner.create_task_baseline())
 
     def create_attempt_snapshot(self) -> WorkspaceSnapshot:
-        full = self._owner.create_attempt_snapshot()
+        extension = self._owner._extension.create_attempt_snapshot()
         if self._rollback_anchor is None:
-            self._owner.prepare_full_rollback(full)
-            self._rollback_anchor = full
-        return self._project(full)
+            baseline = self._owner.create_task_baseline()
+            base, _, _ = _split_snapshot(
+                baseline,
+                self._owner._base.workspace_id,
+                self._owner._extension.workspace_id,
+            )
+            if self._owner._base.quick_snapshot_matches(base) is not True:
+                raise WorkspaceError(
+                    WorkspaceErrorKind.SNAPSHOT_CORRUPT,
+                    "immutable base changed before extension mutation attempt",
+                )
+            self._owner._extension.prepare_full_rollback(extension)
+            self._rollback_anchor = self._owner._combine(base, extension)
+        return extension
 
     def read_bytes(self, path: WorkspacePath) -> bytes:
         return self._owner._extension.read_bytes(path)
@@ -86,8 +97,22 @@ class ExtensionMutationWorkspace:
                 WorkspaceErrorKind.SNAPSHOT_UNKNOWN,
                 "extension mutation rollback anchor is unavailable",
             )
-        self._owner.rollback_attempt(anchor)
-        self._rollback_anchor = None
+        base, extension, _ = _split_snapshot(
+            anchor,
+            self._owner._base.workspace_id,
+            self._owner._extension.workspace_id,
+        )
+        base_before = self._owner._base.quick_snapshot_matches(base)
+        try:
+            self._owner._extension.rollback_attempt(extension)
+        finally:
+            self._rollback_anchor = None
+        base_after = self._owner._base.quick_snapshot_matches(base)
+        if base_before is not True or base_after is not True:
+            raise WorkspaceError(
+                WorkspaceErrorKind.RESTORE_FAILED,
+                "immutable base changed during extension mutation; refusing to rewrite trusted base",
+            )
 
     def rollback_task(self) -> None:
         self._owner.rollback_task()
