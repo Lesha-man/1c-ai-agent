@@ -929,6 +929,9 @@ def _post_edit_error(
         return "form-edit rewrote extension BaseForm snapshot"
     before_named = _named_bytes(before_root)
     after_named = _named_bytes(after_root)
+    duplicate_names = _duplicate_named_elements(after_root)
+    if duplicate_names:
+        return "form-edit produced duplicate named elements: " + ", ".join(duplicate_names)
     missing = sorted(set(before_named) - set(after_named))
     if missing:
         return "form-edit removed existing named elements: " + ", ".join(missing)
@@ -943,6 +946,9 @@ def _post_edit_error(
     ]
     if unrelated:
         return "form-edit added unrelated named elements: " + ", ".join(unrelated)
+    companion_error = _companion_structure_error(after_root, request)
+    if companion_error is not None:
+        return companion_error
     if not any(name.casefold() == request.control_name.casefold() for name in added):
         return "requested field not added"
     if request.group_name is not None and not any(
@@ -962,18 +968,92 @@ def _allowed_added_element_kinds(
 ) -> dict[str, str]:
     result = {
         request.control_name.casefold(): "InputField",
-        f"{request.control_name}ContextMenu".casefold(): "ContextMenu",
-        f"{request.control_name}ExtendedTooltip".casefold(): "ExtendedTooltip",
+        f"{request.control_name}КонтекстноеМеню".casefold(): "ContextMenu",
+        f"{request.control_name}РасширеннаяПодсказка".casefold(): "ExtendedTooltip",
     }
     if request.group_name is not None:
         result.update(
             {
                 request.group_name.casefold(): "UsualGroup",
-                f"{request.group_name}ContextMenu".casefold(): "ContextMenu",
-                f"{request.group_name}ExtendedTooltip".casefold(): "ExtendedTooltip",
+                f"{request.group_name}РасширеннаяПодсказка".casefold(): "ExtendedTooltip",
             }
         )
     return result
+
+
+def _duplicate_named_elements(root: ET.Element) -> tuple[str, ...]:
+    seen: dict[str, str] = {}
+    duplicates: set[str] = set()
+    for element in _semantic_form_elements(root):
+        name = _element_name(element)
+        if name is None:
+            continue
+        key = name.casefold()
+        if key in seen:
+            duplicates.add(seen[key])
+            duplicates.add(name)
+        else:
+            seen[key] = name
+    return tuple(sorted(duplicates, key=str.casefold))
+
+
+def _companion_structure_error(
+    root: ET.Element,
+    request: AddBoundInputFieldRequest,
+) -> str | None:
+    controls = [
+        element
+        for element in _semantic_form_elements(root)
+        if _local(element.tag) == "InputField"
+        and (_element_name(element) or "").casefold() == request.control_name.casefold()
+    ]
+    if len(controls) != 1:
+        return f"managed-form edit must produce exactly one InputField named {request.control_name}"
+    error = _direct_companion_error(
+        controls[0],
+        (
+            (f"{request.control_name}КонтекстноеМеню", "ContextMenu"),
+            (f"{request.control_name}РасширеннаяПодсказка", "ExtendedTooltip"),
+        ),
+    )
+    if error is not None:
+        return error
+    if request.group_name is None:
+        return None
+    groups = [
+        element
+        for element in _semantic_form_elements(root)
+        if _local(element.tag) == "UsualGroup"
+        and (_element_name(element) or "").casefold() == request.group_name.casefold()
+    ]
+    if len(groups) != 1:
+        return f"managed-form edit must produce exactly one UsualGroup named {request.group_name}"
+    return _direct_companion_error(
+        groups[0],
+        ((f"{request.group_name}РасширеннаяПодсказка", "ExtendedTooltip"),),
+    )
+
+
+def _direct_companion_error(
+    parent: ET.Element,
+    expected: tuple[tuple[str, str], ...],
+) -> str | None:
+    direct = [
+        (_element_name(child), _local(child.tag))
+        for child in list(parent)
+        if _element_name(child) is not None
+    ]
+    for name, kind in expected:
+        matches = [
+            item
+            for item in direct
+            if item[0] is not None
+            and item[0].casefold() == name.casefold()
+            and item[1] == kind
+        ]
+        if len(matches) != 1:
+            return f"form-edit companion {name} must be one direct {kind} child"
+    return None
 
 
 def _named_kinds(root: ET.Element) -> dict[str, str]:

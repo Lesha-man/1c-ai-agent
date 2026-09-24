@@ -48,9 +48,11 @@ _FORM_WITH_REQUEST = """<?xml version="1.0" encoding="UTF-8"?>
 <Form xmlns="http://v8.1c.ru/8.3/xcf/logform">
   <ChildItems>
     <InputField name="Description" id="1"><DataPath>Объект.Description</DataPath></InputField>
-    <InputField name="Комментарий" id="2"><DataPath>Объект.Комментарий</DataPath></InputField>
-    <ContextMenu name="КомментарийContextMenu" id="3" />
-    <ExtendedTooltip name="КомментарийExtendedTooltip" id="4" />
+    <InputField name="Комментарий" id="2">
+      <DataPath>Объект.Комментарий</DataPath>
+      <ContextMenu name="КомментарийКонтекстноеМеню" id="3" />
+      <ExtendedTooltip name="КомментарийРасширеннаяПодсказка" id="4" />
+    </InputField>
   </ChildItems>
 </Form>
 """
@@ -59,11 +61,13 @@ _FORM_WITH_GROUP = """<?xml version="1.0" encoding="UTF-8"?>
   <ChildItems>
     <InputField name="Description" id="1"><DataPath>Объект.Description</DataPath></InputField>
     <UsualGroup name="КомментарийГруппа" id="2">
-      <ExtendedTooltip name="КомментарийГруппаExtendedTooltip" id="3" />
+      <ExtendedTooltip name="КомментарийГруппаРасширеннаяПодсказка" id="3" />
       <ChildItems>
-        <InputField name="Комментарий" id="4"><DataPath>Объект.Комментарий</DataPath></InputField>
-        <ContextMenu name="КомментарийContextMenu" id="5" />
-        <ExtendedTooltip name="КомментарийExtendedTooltip" id="6" />
+        <InputField name="Комментарий" id="4">
+          <DataPath>Объект.Комментарий</DataPath>
+          <ContextMenu name="КомментарийКонтекстноеМеню" id="5" />
+          <ExtendedTooltip name="КомментарийРасширеннаяПодсказка" id="6" />
+        </InputField>
       </ChildItems>
     </UsualGroup>
   </ChildItems>
@@ -74,7 +78,7 @@ _FORM_WITH_GROUP_FIELD_OUTSIDE = """<?xml version="1.0" encoding="UTF-8"?>
   <ChildItems>
     <InputField name="Description" id="1"><DataPath>Объект.Description</DataPath></InputField>
     <UsualGroup name="КомментарийГруппа" id="2">
-      <ExtendedTooltip name="КомментарийГруппаExtendedTooltip" id="3" />
+      <ExtendedTooltip name="КомментарийГруппаРасширеннаяПодсказка" id="3" />
     </UsualGroup>
     <InputField name="Комментарий" id="4"><DataPath>Объект.Комментарий</DataPath></InputField>
   </ChildItems>
@@ -615,8 +619,8 @@ async def test_unrelated_form_tree_addition_is_rejected(tmp_path: Path) -> None:
 @pytest.mark.asyncio
 async def test_prefixed_unrelated_control_is_rejected(tmp_path: Path) -> None:
     prefixed_unrelated = _FORM_WITH_REQUEST.replace(
-        '    <ExtendedTooltip name="КомментарийExtendedTooltip" id="4" />',
-        '    <ExtendedTooltip name="КомментарийExtendedTooltip" id="4" />\n'
+        "    </InputField>",
+        "    </InputField>\n"
         '    <Button name="КомментарийUnexpected" id="9" />',
     )
     runner = ScriptedRunner(
@@ -635,8 +639,8 @@ async def test_prefixed_unrelated_control_is_rejected(tmp_path: Path) -> None:
 @pytest.mark.asyncio
 async def test_prefixed_unrelated_group_element_is_rejected(tmp_path: Path) -> None:
     prefixed_unrelated = _FORM_WITH_GROUP.replace(
-        '      <ExtendedTooltip name="КомментарийГруппаExtendedTooltip" id="3" />',
-        '      <ExtendedTooltip name="КомментарийГруппаExtendedTooltip" id="3" />\n'
+        '      <ExtendedTooltip name="КомментарийГруппаРасширеннаяПодсказка" id="3" />',
+        '      <ExtendedTooltip name="КомментарийГруппаРасширеннаяПодсказка" id="3" />\n'
         '      <Button name="КомментарийГруппаUnexpected" id="9" />',
     )
     runner = ScriptedRunner(
@@ -655,11 +659,53 @@ async def test_prefixed_unrelated_group_element_is_rejected(tmp_path: Path) -> N
 @pytest.mark.asyncio
 async def test_allowed_companion_name_with_wrong_kind_is_rejected(tmp_path: Path) -> None:
     wrong_kind = _FORM_WITH_REQUEST.replace(
-        '<ContextMenu name="КомментарийContextMenu" id="3" />',
-        '<Button name="КомментарийContextMenu" id="3" />',
+        '<ContextMenu name="КомментарийКонтекстноеМеню" id="3" />',
+        '<Button name="КомментарийКонтекстноеМеню" id="3" />',
     )
     runner = ScriptedRunner(
         mutate=lambda script, request: _replace_form(script, request, wrong_kind)
+    )
+    editor = PinnedFormEditor(_source_root(tmp_path), _skills_root(tmp_path), runner)
+
+    result = await editor.add_bound_input_field(_request())
+
+    assert result.failure is not None
+    assert result.failure.kind is FormFailureKind.SOURCE_VALIDATION
+    assert result.failure.mutation_state is MutationState.MUTATED
+    assert "КомментарийКонтекстноеМеню" in result.failure.message
+
+
+@pytest.mark.asyncio
+async def test_valid_companion_moved_outside_control_is_rejected(tmp_path: Path) -> None:
+    moved = _FORM_WITH_REQUEST.replace(
+        '      <ContextMenu name="КомментарийКонтекстноеМеню" id="3" />\n',
+        "",
+    ).replace(
+        "    </InputField>",
+        "    </InputField>\n"
+        '    <ContextMenu name="КомментарийКонтекстноеМеню" id="3" />',
+    )
+    runner = ScriptedRunner(
+        mutate=lambda script, request: _replace_form(script, request, moved)
+    )
+    editor = PinnedFormEditor(_source_root(tmp_path), _skills_root(tmp_path), runner)
+
+    result = await editor.add_bound_input_field(_request())
+
+    assert result.failure is not None
+    assert result.failure.kind is FormFailureKind.SOURCE_VALIDATION
+    assert result.failure.mutation_state is MutationState.MUTATED
+    assert "direct ContextMenu child" in result.failure.message
+
+
+@pytest.mark.asyncio
+async def test_legacy_english_companion_name_is_rejected(tmp_path: Path) -> None:
+    wrong_name = _FORM_WITH_REQUEST.replace(
+        "КомментарийКонтекстноеМеню",
+        "КомментарийContextMenu",
+    )
+    runner = ScriptedRunner(
+        mutate=lambda script, request: _replace_form(script, request, wrong_name)
     )
     editor = PinnedFormEditor(_source_root(tmp_path), _skills_root(tmp_path), runner)
 
