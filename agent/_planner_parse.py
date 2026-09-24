@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Mapping
+from dataclasses import replace
 from typing import Any, cast
 
 from tools.acceptance import AcceptanceScenario, AcceptanceStepKind
@@ -141,6 +142,7 @@ def parse_planning_output(
         allow_required_source_static=False,
     )
     form_intent = validate_form_plan(plan)
+    plan = _canonicalize_form_acceptance_plan(plan, form_intent)
     _validate_model_acceptance_contract(
         plan,
         state=state,
@@ -155,6 +157,48 @@ def parse_planning_output(
     if ambiguous:
         _validate_ambiguity_resolution(plan, discovery, follow_up_evidence)
     return decision, reason, plan
+
+
+def _canonicalize_form_acceptance_scenario(
+    form_intent: FormPlanIntent,
+    scenario: AcceptanceScenario,
+) -> AcceptanceScenario:
+    expected_object = form_intent.request.target.reference
+    accepted_aliases = frozenset((form_intent.evidence_reference, form_intent.reference))
+    steps = tuple(
+        replace(step, target=expected_object)
+        if step.kind is AcceptanceStepKind.OPEN_OBJECT_CREATE_FORM
+        and step.target in accepted_aliases
+        else step
+        for step in scenario.steps
+    )
+    if steps == scenario.steps:
+        return scenario
+    return replace(scenario, steps=steps)
+
+
+def _canonicalize_form_acceptance_plan(
+    plan: Plan,
+    form_intent: FormPlanIntent | None,
+) -> Plan:
+    if form_intent is None:
+        return plan
+    changed = False
+    verifications = []
+    for verification in plan.verification_steps:
+        if not isinstance(verification, PlannedEnterpriseVerification):
+            verifications.append(verification)
+            continue
+        scenario = verification.acceptance
+        assert scenario is not None
+        canonical = _canonicalize_form_acceptance_scenario(form_intent, scenario)
+        if canonical is not scenario:
+            verification = replace(verification, acceptance=canonical)
+            changed = True
+        verifications.append(verification)
+    if not changed:
+        return plan
+    return replace(plan, verification_steps=tuple(verifications))
 
 
 def _validate_model_acceptance_contract(

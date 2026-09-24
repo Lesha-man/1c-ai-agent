@@ -8,7 +8,10 @@ import pytest
 
 from agent._planner_context import _SYSTEM_POLICY
 from agent._planner_decode import _validate_provenance
-from agent._planner_parse import _validate_form_acceptance_binding
+from agent._planner_parse import (
+    _canonicalize_form_acceptance_scenario,
+    _validate_form_acceptance_binding,
+)
 from agent._planner_types import (
     ExpectedMutationClass,
     PlanChangeClass,
@@ -195,6 +198,35 @@ def _browser_form_scenario(
         preconditions=("Disposable TEST contains the validated managed form.",),
         mutation_mode=AcceptanceMutationMode.MAY_COMMIT,
     )
+
+
+def test_form_browser_acceptance_canonicalizes_exact_form_aliases() -> None:
+    intent = parse_form_resource(_resource(_valid_reference()))
+
+    for alias in (intent.evidence_reference, intent.reference):
+        canonical = _canonicalize_form_acceptance_scenario(
+            intent,
+            _browser_form_scenario(object_target=alias),
+        )
+
+        open_step = next(
+            step
+            for step in canonical.steps
+            if step.kind is AcceptanceStepKind.OPEN_OBJECT_CREATE_FORM
+        )
+        assert open_step.target == "Catalog.GoldenItem"
+        _validate_form_acceptance_binding(intent, canonical)
+
+
+def test_form_browser_acceptance_does_not_canonicalize_different_object() -> None:
+    intent = parse_form_resource(_resource(_valid_reference()))
+    scenario = _browser_form_scenario(object_target="Catalog.Other")
+
+    canonical = _canonicalize_form_acceptance_scenario(intent, scenario)
+
+    assert canonical is scenario
+    with pytest.raises(PlannerValidationError, match="object target must match"):
+        _validate_form_acceptance_binding(intent, canonical)
 
 
 def test_form_browser_acceptance_binds_exact_object_and_control_identity() -> None:
