@@ -1047,9 +1047,7 @@ def _direct_companion_error(
         matches = [
             item
             for item in direct
-            if item[0] is not None
-            and item[0].casefold() == name.casefold()
-            and item[1] == kind
+            if item[0] is not None and item[0].casefold() == name.casefold() and item[1] == kind
         ]
         if len(matches) != 1:
             return f"form-edit companion {name} must be one direct {kind} child"
