@@ -67,6 +67,15 @@ def test_realistic_stage_outcome_classifies_form_planner_validation_safely() -> 
         (
             f"verification '{secret}' kind does not match criterion 'criterion' verification kind"
         ): "planner-semantic-criterion-verification-kind",
+        (
+            f"managed-form acceptance object target must match the validated form intent {secret}"
+        ): "planner-semantic-form-acceptance-object",
+        (
+            f"managed-form acceptance must assert the validated changed control identity {secret}"
+        ): "planner-semantic-form-acceptance-assert",
+        (
+            f"acceptance expected value '{secret}' is not grounded in the user goal"
+        ): "planner-semantic-acceptance-expected-grounding",
     }
 
     for detail, expected in cases.items():

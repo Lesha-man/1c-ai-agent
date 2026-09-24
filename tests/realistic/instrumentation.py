@@ -56,6 +56,41 @@ _PLANNER_SEMANTIC_REASON_CLASSES = (
     ("step kind must be a planstepkind", "step-kind"),
     ("executable plan requires an implementation step", "missing-implementation"),
     ("replanning must preserve existing acceptance criterion ids", "replanning-criteria"),
+    (
+        "model-planned enterprise verification requires structured acceptance",
+        "acceptance-structured",
+    ),
+    (
+        "model-planned acceptance requires explicit disposable test preconditions",
+        "acceptance-preconditions",
+    ),
+    (
+        "model-planned acceptance requires at least one independent semantic assertion",
+        "acceptance-assertion-missing",
+    ),
+    (
+        "managed-form acceptance must open the validated target object form",
+        "form-acceptance-open",
+    ),
+    (
+        "managed-form acceptance object target must match the validated form intent",
+        "form-acceptance-object",
+    ),
+    (
+        "managed-form field interaction requires the current validated target form context",
+        "form-acceptance-context",
+    ),
+    (
+        "managed-form field input target must match the validated changed control identity",
+        "form-acceptance-input",
+    ),
+    (
+        "managed-form acceptance must assert the validated changed control identity",
+        "form-acceptance-assert",
+    ),
+    ("acceptance object target", "acceptance-object-grounding"),
+    ("acceptance target", "acceptance-target-grounding"),
+    ("acceptance expected value", "acceptance-expected-grounding"),
 )
 
 

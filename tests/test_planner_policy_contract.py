@@ -58,5 +58,8 @@ def test_planner_policy_surfaces_exact_managed_form_execution_contract() -> None
         "Designer uses check_configuration",
         "Enterprise uses run_test",
         "no source/static/database acceptance criteria",
+        "derive the parent object target <type>.<object>",
+        "include assert-field-usable targeting exactly <control>",
+        "do not navigate away before the field assertion",
     ):
         assert required in policy

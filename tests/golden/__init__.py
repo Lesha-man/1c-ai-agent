@@ -45,6 +45,19 @@ _SEMANTIC_REASON_CLASSES = (
         ("implementation tautology", "executable repository verification kind"),
         "criterion-quality",
     ),
+    (
+        (
+            "managed-form acceptance",
+            "managed-form field",
+            "model-planned acceptance",
+            "model-planned enterprise verification requires structured acceptance",
+            "structured acceptance",
+            "acceptance object target",
+            "acceptance target",
+            "acceptance expected value",
+        ),
+        "form-acceptance",
+    ),
 )
 
 _METADATA_REASON_DETAILS = (
@@ -85,6 +98,54 @@ _METADATA_REASON_DETAILS = (
     ("metadata plan request must be a typed addattributerequest", "metadata-request-type"),
     ("unsupported metadata plan operation", "metadata-operation"),
 )
+
+_FORM_ACCEPTANCE_REASON_DETAILS = (
+    (
+        "model-planned enterprise verification requires structured acceptance",
+        "acceptance-structured",
+    ),
+    (
+        "model-planned acceptance requires explicit disposable test preconditions",
+        "acceptance-preconditions",
+    ),
+    (
+        "model-planned acceptance requires at least one independent semantic assertion",
+        "acceptance-assertion-missing",
+    ),
+    (
+        "managed-form acceptance must open the validated target object form",
+        "form-acceptance-open",
+    ),
+    (
+        "managed-form acceptance object target must match the validated form intent",
+        "form-acceptance-object",
+    ),
+    (
+        "managed-form field interaction requires the current validated target form context",
+        "form-acceptance-context",
+    ),
+    (
+        "managed-form field input target must match the validated changed control identity",
+        "form-acceptance-input",
+    ),
+    (
+        "managed-form acceptance must assert the validated changed control identity",
+        "form-acceptance-assert",
+    ),
+    (
+        "acceptance object target",
+        "acceptance-object-grounding",
+    ),
+    (
+        "acceptance target",
+        "acceptance-target-grounding",
+    ),
+    (
+        "acceptance expected value",
+        "acceptance-expected-grounding",
+    ),
+)
+
 
 _VERIFICATION_REASON_DETAILS = (
     ("lacks matching verification", "criterion-verification-missing"),
@@ -221,6 +282,9 @@ def _planner_reason_detail_class(reason: object) -> str:
     if "not linked to its cited discovery evidence" in detail:
         return "provenance-unlinked-evidence"
     for marker, label in _METADATA_REASON_DETAILS:
+        if marker in detail:
+            return label
+    for marker, label in _FORM_ACCEPTANCE_REASON_DETAILS:
         if marker in detail:
             return label
     for marker, label in _VERIFICATION_REASON_DETAILS:
