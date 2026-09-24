@@ -101,6 +101,10 @@ _METADATA_REASON_DETAILS = (
 
 _FORM_ACCEPTANCE_REASON_DETAILS = (
     (
+        "planned enterprise verification requires structured acceptance",
+        "acceptance-structured",
+    ),
+    (
         "model-planned enterprise verification requires structured acceptance",
         "acceptance-structured",
     ),

@@ -33,3 +33,14 @@ def test_final_plan_schema_exposes_only_runtime_executable_verification_kinds() 
 
     assert verification_kind.enum_values == expected
     assert criterion_kind.enum_values == expected
+
+
+def test_enterprise_acceptance_schema_describes_conditional_requirement() -> None:
+    root = planner_output_schema()
+    plan = _property(root, "plan")
+    verifications = _property(plan, "verification_steps")
+    assert verifications.items is not None
+    acceptance = _property(verifications.items, "acceptance")
+
+    assert "Required when verification kind is enterprise" in acceptance.description
+    assert "omit for designer/database" in acceptance.description

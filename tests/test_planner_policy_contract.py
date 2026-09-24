@@ -60,6 +60,10 @@ def test_planner_policy_surfaces_exact_managed_form_execution_contract() -> None
         "no source/static/database acceptance criteria",
         "derive the parent object target <type>.<object>",
         "include assert-field-usable targeting exactly <control>",
+        '"acceptance" object with exactly `name`, `preconditions`, `steps`, and',
+        '"kind":"open-object-create-form"',
+        '"kind":"assert-field-usable"',
+        "never emit those placeholder literals",
         "do not navigate away before the field assertion",
     ):
         assert required in policy

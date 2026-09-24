@@ -24,6 +24,15 @@ def test_luna_metadata_reason_details_are_value_free_and_specific() -> None:
         assert _planner_reason_detail_class(_semantic(reason)) == expected
 
 
+def test_luna_form_reason_details_classify_missing_structured_acceptance() -> None:
+    assert (
+        _planner_reason_detail_class(
+            _semantic("planned Enterprise verification requires structured acceptance")
+        )
+        == "acceptance-structured"
+    )
+
+
 def test_luna_form_canary_installs_safe_planner_observer() -> None:
     assert "run_realistic_form_canary.py" in _LUNA_PLANNER_ENTRYPOINTS
 
