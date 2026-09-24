@@ -260,30 +260,34 @@ class ChangeModeOneCTools:
                 preexisting_extensions=self._preexisting_extensions,
                 controls=controls,
             )
-            if not materialized_form.succeeded:
-                return _form_materialization_failure(materialized_form, scope)
-            form_receipt = materialized_form.receipt
-            assert form_receipt is not None
-            try:
-                assert_materialized_form_binding(
-                    form_binding,
-                    base_representation_sha256=form_receipt.representation.base_representation_sha256,
-                    base_form_uuid=form_receipt.representation.base_form_uuid,
-                )
-            except (ValueError, TypeError) as exc:
-                return _form_materialization_binding_failure(materialized_form, scope, str(exc))
             try:
                 materialization_diff = self._workspace.diff(
                     materialization_snapshot,
                     max_patch_chars=1,
                 )
             except WorkspaceError:
+                if materialized_form.succeeded:
+                    form_receipt = materialized_form.receipt
+                    assert form_receipt is not None
+                    reported_mutated = form_receipt.created
+                else:
+                    failure = materialized_form.failure
+                    assert failure is not None
+                    reported_mutated = failure.mutation_state is not MutationState.NOT_MUTATED
                 return _form_materialization_diff_failure(
                     materialized_form,
                     scope,
                     "cannot attest managed-form adoption diff",
-                    mutated=form_receipt.created,
+                    mutated=reported_mutated,
                 )
+            if not materialized_form.succeeded:
+                return _form_materialization_failure(
+                    materialized_form,
+                    scope,
+                    observed_mutated=not materialization_diff.is_empty,
+                )
+            form_receipt = materialized_form.receipt
+            assert form_receipt is not None
             materialization_error = _form_materialization_diff_error(
                 form_binding,
                 materialized_form,
@@ -294,6 +298,19 @@ class ChangeModeOneCTools:
                     materialized_form,
                     scope,
                     materialization_error,
+                    mutated=not materialization_diff.is_empty,
+                )
+            try:
+                assert_materialized_form_binding(
+                    form_binding,
+                    base_representation_sha256=form_receipt.representation.base_representation_sha256,
+                    base_form_uuid=form_receipt.representation.base_form_uuid,
+                )
+            except (ValueError, TypeError) as exc:
+                return _form_materialization_diff_failure(
+                    materialized_form,
+                    scope,
+                    str(exc),
                     mutated=not materialization_diff.is_empty,
                 )
             form_path = SourcePath(_form_source_path(form_binding))
@@ -378,20 +395,7 @@ class ChangeModeOneCTools:
                 preexisting_extensions=self._preexisting_extensions,
                 controls=controls,
             )
-            if not post_dump.succeeded:
-                return _form_materialization_failure(post_dump, scope)
-            post_dump_receipt = post_dump.receipt
-            assert post_dump_receipt is not None
-            try:
-                assert_materialized_form_binding(
-                    form_binding,
-                    base_representation_sha256=(
-                        post_dump_receipt.representation.base_representation_sha256
-                    ),
-                    base_form_uuid=post_dump_receipt.representation.base_form_uuid,
-                )
-            except (ValueError, TypeError) as exc:
-                return _form_materialization_binding_failure(post_dump, scope, str(exc))
+            authoritative_dump_mutated = not authoritative_dump_diff.is_empty
             try:
                 post_dump_diff = self._workspace.diff(
                     post_dump_snapshot,
@@ -402,8 +406,23 @@ class ChangeModeOneCTools:
                     post_dump,
                     scope,
                     "cannot attest managed-form post-dump revalidation diff",
-                    mutated=post_dump_receipt.created,
+                    mutated=True,
+                    additional_duration_seconds=(
+                        dumped.duration_seconds + materialized_form.duration_seconds
+                    ),
                 )
+            post_dump_mutated = authoritative_dump_mutated or not post_dump_diff.is_empty
+            if not post_dump.succeeded:
+                return _form_materialization_failure(
+                    post_dump,
+                    scope,
+                    observed_mutated=post_dump_mutated,
+                    additional_duration_seconds=(
+                        dumped.duration_seconds + materialized_form.duration_seconds
+                    ),
+                )
+            post_dump_receipt = post_dump.receipt
+            assert post_dump_receipt is not None
             post_dump_error = _form_materialization_diff_error(
                 form_binding,
                 post_dump,
@@ -414,7 +433,28 @@ class ChangeModeOneCTools:
                     post_dump,
                     scope,
                     post_dump_error,
-                    mutated=not post_dump_diff.is_empty,
+                    mutated=post_dump_mutated,
+                    additional_duration_seconds=(
+                        dumped.duration_seconds + materialized_form.duration_seconds
+                    ),
+                )
+            try:
+                assert_materialized_form_binding(
+                    form_binding,
+                    base_representation_sha256=(
+                        post_dump_receipt.representation.base_representation_sha256
+                    ),
+                    base_form_uuid=post_dump_receipt.representation.base_form_uuid,
+                )
+            except (ValueError, TypeError) as exc:
+                return _form_materialization_diff_failure(
+                    post_dump,
+                    scope,
+                    str(exc),
+                    mutated=post_dump_mutated,
+                    additional_duration_seconds=(
+                        dumped.duration_seconds + materialized_form.duration_seconds
+                    ),
                 )
             if post_dump_receipt.created:
                 return _form_materialization_diff_failure(
@@ -422,11 +462,18 @@ class ChangeModeOneCTools:
                     scope,
                     "authoritative managed-form dump unexpectedly required re-adoption",
                     mutated=True,
+                    additional_duration_seconds=(
+                        dumped.duration_seconds + materialized_form.duration_seconds
+                    ),
                 )
             return OperationResult(
                 CapabilityName.DUMP_OBJECTS,
                 dumped.status,
-                dumped.duration_seconds + materialized_form.duration_seconds,
+                (
+                    dumped.duration_seconds
+                    + materialized_form.duration_seconds
+                    + post_dump.duration_seconds
+                ),
                 scope,
                 value=(form_path,),
                 affected_resources=dumped.affected_resources,
@@ -659,6 +706,9 @@ def _form_materialization_diff_failure(
 def _form_materialization_failure(
     result: ExtensionFormMaterializationResult,
     scope: OperationScope,
+    *,
+    observed_mutated: bool = False,
+    additional_duration_seconds: float = 0.0,
 ) -> OperationResult[tuple[SourcePath, ...]]:
     failure = result.failure
     assert failure is not None
@@ -671,50 +721,32 @@ def _form_materialization_failure(
         ExtensionFormMaterializationFailureKind.CANCELLED: FailureKind.CANCELLED,
         ExtensionFormMaterializationFailureKind.UNKNOWN_STATE: FailureKind.UNKNOWN_STATE,
     }[failure.kind]
+    state = failure.mutation_state
+    retryability = failure.retryability
     status = result.status
-    if failure.mutation_state is MutationState.MUTATED and kind in {
+    if state is not MutationState.UNKNOWN and observed_mutated:
+        state = MutationState.MUTATED
+        retryability = Retryability.AFTER_RECONCILIATION
+    if state is MutationState.MUTATED and kind in {
         FailureKind.INVALID_INPUT,
         FailureKind.SOURCE_VALIDATION,
+        FailureKind.TOOL_STARTUP,
         FailureKind.CANCELLED,
     }:
         kind = FailureKind.DUMP
         status = OperationStatus.FAILED
-    affected = scope.resources if failure.mutation_state is MutationState.MUTATED else ()
+    affected = scope.resources if state is MutationState.MUTATED else ()
     return OperationResult(
         CapabilityName.DUMP_OBJECTS,
         status,
-        result.duration_seconds,
+        result.duration_seconds + additional_duration_seconds,
         scope,
         affected_resources=affected,
         diagnostics=result.diagnostics,
         failure=OperationFailure(
             kind,
             failure.message,
-            failure.retryability,
-            failure.mutation_state,
-        ),
-    )
-
-
-def _form_materialization_binding_failure(
-    result: ExtensionFormMaterializationResult,
-    scope: OperationScope,
-    message: str,
-) -> OperationResult[tuple[SourcePath, ...]]:
-    receipt = result.receipt
-    mutated = receipt is not None and receipt.created
-    state = MutationState.MUTATED if mutated else MutationState.NOT_MUTATED
-    return OperationResult(
-        CapabilityName.DUMP_OBJECTS,
-        OperationStatus.FAILED,
-        result.duration_seconds,
-        scope,
-        affected_resources=scope.resources if mutated else (),
-        diagnostics=result.diagnostics,
-        failure=OperationFailure(
-            FailureKind.DUMP if mutated else FailureKind.SOURCE_VALIDATION,
-            message[:4096] or "extension form materialization binding mismatch",
-            Retryability.AFTER_RECONCILIATION if mutated else Retryability.NEVER,
+            retryability,
             state,
         ),
     )

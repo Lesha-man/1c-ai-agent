@@ -334,6 +334,113 @@ async def test_post_dump_revalidation_must_be_read_only(tmp_path: Path) -> None:
 
 
 @pytest.mark.asyncio
+async def test_failed_materializer_mutation_is_observed_from_workspace(tmp_path: Path) -> None:
+    workspace = _workspace(tmp_path, with_form=False)
+
+    class MutatingFailureMaterializer(FakeMaterializer):
+        async def ensure_adopted(
+            self,
+            *args: Any,
+            **kwargs: Any,
+        ) -> ExtensionFormMaterializationResult:
+            result = await super().ensure_adopted(*args, **kwargs)
+            unrelated = workspace.extension_root / "Unrelated.xml"
+            unrelated.write_text("changed", encoding="utf-8")
+            return result
+
+    materializer = MutatingFailureMaterializer(
+        ExtensionFormMaterializationResult(
+            OperationStatus.FAILED,
+            0.01,
+            _binding(),
+            failure=ExtensionFormMaterializationFailure(
+                ExtensionFormMaterializationFailureKind.SOURCE_VALIDATION,
+                "reported validation failure",
+                Retryability.NEVER,
+                MutationState.NOT_MUTATED,
+            ),
+        )
+    )
+    extension = FakeExtension()
+    tools = ChangeModeOneCTools(
+        cast(ProductOneCTools, object()),
+        cast(OneCExtensionAdapter, extension),
+        workspace,
+        extension_form_materializer=cast(ExtensionFormMaterializer, materializer),
+        extension_form_binding=lambda target: _binding() if target == TARGET else None,
+    )
+    scope = OperationScope.partial((ResourceRef.from_target(TARGET),))
+
+    result = await tools.dump_objects((TARGET,), scope)
+
+    assert result.status is OperationStatus.FAILED
+    assert result.failure is not None
+    assert result.failure.kind is FailureKind.DUMP
+    assert result.failure.mutation_state is MutationState.MUTATED
+    assert result.failure.retryability is Retryability.AFTER_RECONCILIATION
+    assert result.affected_resources == scope.resources
+    assert extension.dump_calls == 0
+
+
+@pytest.mark.asyncio
+async def test_post_dump_failure_preserves_prior_dump_mutation(tmp_path: Path) -> None:
+    workspace = _workspace(tmp_path, with_form=True)
+    first = ExtensionFormMaterializationResult(
+        OperationStatus.SUCCEEDED,
+        0.01,
+        _binding(),
+        receipt=_receipt(created=False),
+    )
+    second = ExtensionFormMaterializationResult(
+        OperationStatus.FAILED,
+        0.02,
+        _binding(),
+        failure=ExtensionFormMaterializationFailure(
+            ExtensionFormMaterializationFailureKind.SOURCE_VALIDATION,
+            "post-dump validation failed",
+            Retryability.NEVER,
+            MutationState.NOT_MUTATED,
+        ),
+    )
+
+    class SequencedMaterializer(FakeMaterializer):
+        async def ensure_adopted(
+            self,
+            *args: Any,
+            **kwargs: Any,
+        ) -> ExtensionFormMaterializationResult:
+            del args, kwargs
+            self.calls += 1
+            return first if self.calls == 1 else second
+
+    def mutate() -> None:
+        form = workspace.extension_root.joinpath(*WorkspacePath(FORM_PATH.value).parts)
+        form.write_text("<Form><BaseForm>dumped</BaseForm></Form>", encoding="utf-8")
+
+    materializer = SequencedMaterializer(first)
+    extension = FakeExtension(mutate)
+    tools = ChangeModeOneCTools(
+        cast(ProductOneCTools, object()),
+        cast(OneCExtensionAdapter, extension),
+        workspace,
+        extension_form_materializer=cast(ExtensionFormMaterializer, materializer),
+        extension_form_binding=lambda target: _binding() if target == TARGET else None,
+    )
+    scope = OperationScope.partial((ResourceRef.from_target(TARGET),))
+
+    result = await tools.dump_objects((TARGET,), scope)
+
+    assert result.status is OperationStatus.FAILED
+    assert result.failure is not None
+    assert result.failure.kind is FailureKind.DUMP
+    assert result.failure.mutation_state is MutationState.MUTATED
+    assert result.failure.retryability is Retryability.AFTER_RECONCILIATION
+    assert result.affected_resources == scope.resources
+    assert materializer.calls == 2
+    assert extension.dump_calls == 1
+
+
+@pytest.mark.asyncio
 async def test_created_form_receipt_without_workspace_mutation_is_rejected(
     tmp_path: Path,
 ) -> None:
