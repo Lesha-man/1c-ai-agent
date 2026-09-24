@@ -4,9 +4,10 @@ Issue #34 is a separate post-Alpha benchmark. It does not change the Golden pack
 Golden thresholds, or Product Alpha release semantics.
 
 The broad paid realistic benchmark remains disabled and its previously enabled workflow is
-retained only as inert repository test data. PR #230 temporarily restores the separate
-single-task `Realistic Luna Canary` as an exact-head merge gate for the managed-form
-extension-first path; it does not reactivate the multi-task benchmark.
+retained only as inert repository test data. The separate single-task
+`Realistic Luna Canary` is enabled automatically for same-repository pull requests selected by
+the 1C smoke workflow and runs as an exact-head gate for the managed-form extension-first path;
+it does not reactivate the multi-task benchmark.
 
 ## Source and trust boundary
 
@@ -153,9 +154,10 @@ not dispatchable from GitHub Actions; restoring it requires an explicit reposito
 The broad paid realistic benchmark and `/realistic-paid` command entrypoint remain disabled.
 The previously enabled multi-task workflow is retained at
 `tests/realistic/data/realistic-benchmark-enabled.yml` as inert test data. Separately,
-`.github/workflows/realistic-luna-canary.yml` is restored for PR #230 only and runs one
-managed-form task with GPT-5.6 Luna through `extension-first`; the task-owned extension is
-loaded into disposable TEST while the prepared base source is required to remain unchanged.
+`.github/workflows/realistic-luna-canary.yml` runs one managed-form task automatically for
+same-repository pull requests covered by the 1C smoke workflow. It uses GPT-5.6 Luna through
+`extension-first`; the task-owned extension is loaded into disposable TEST while the prepared
+base source is required to remain unchanged.
 
 The retained contract requires, if it is deliberately restored in a future change:
 
@@ -167,9 +169,10 @@ The retained contract requires, if it is deliberately restored in a future chang
 
 The retained trusted loopback-broker design owns the actual provider keys and enforces the
 transport budget independently of candidate bookkeeping. Candidate code receives broker tokens,
-not provider credentials. The retained contract pins the acceptance run to
-`gpt-5.6-terra` with `reasoning_effort=high` at the broker boundary.
+not provider credentials. The single-task canary pins the acceptance run to
+`gpt-5.6-luna` with `reasoning_effort=low` at the broker boundary.
 
-For PR #230, ordinary final Python/1C gates and the single managed-form Luna canary must all
-pass on the exact candidate HEAD before merge. The broader five-task realistic scoring harness
-remains disabled. Golden remains untouched regardless of realistic results.
+For same-repository pull requests covered by the 1C smoke workflow, the ordinary final
+Python/1C gates and the single managed-form Luna canary must all pass on the exact candidate HEAD
+before merge. The broader five-task realistic scoring harness remains disabled. Golden remains
+untouched regardless of realistic results.

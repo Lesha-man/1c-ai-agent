@@ -279,6 +279,17 @@ def test_onec_workflow_cancels_only_stale_same_pr_runs_and_serializes_real_onec_
     assert "cancel-in-progress: false" in smoke
     assert "group: onec-runner-${{ github.repository }}" in luna
     assert "cancel-in-progress: false" in luna
+    assert "github.event.pull_request.number == 230" not in smoke
+    assert (
+        smoke.count("github.event.pull_request.head.repo.full_name == github.repository") >= 2
+    )
+    exact_head = "${{ github.event.pull_request.head.sha || github.sha }}"
+    assert f"ref: {exact_head}" in smoke
+    assert f"EXPECTED_SHA: {exact_head}" in smoke
+    assert "persist-credentials: false" in smoke
+    assert "git rev-parse HEAD" in smoke
+    assert "1C smoke checkout does not match the expected exact commit." in smoke
+    assert "product_sha: ${{ github.event.pull_request.head.sha }}" in smoke
 
 
 def test_changed_file_reader_accepts_powershell_utf8_bom(tmp_path: Path) -> None:
