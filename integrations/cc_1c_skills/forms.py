@@ -955,13 +955,18 @@ def _post_edit_error(
         name.casefold() == request.group_name.casefold() for name in added
     ):
         return "requested group not added"
-    before_has_root_child_items = any(
-        _local(child.tag) == "ChildItems" for child in list(before_root)
-    )
+    before_root_child_items = [
+        child for child in list(before_root) if _local(child.tag) == "ChildItems"
+    ]
+    after_root_child_items = [
+        child for child in list(after_root) if _local(child.tag) == "ChildItems"
+    ]
+    if not before_root_child_items and len(after_root_child_items) != 1:
+        return "form-edit must create exactly one root ChildItems container"
     if _normalized_form_tree(before_root) != _normalized_form_tree(
         after_root,
         removed_names=frozenset(name.casefold() for name in added),
-        drop_empty_root_child_items=not before_has_root_child_items,
+        drop_empty_root_child_items=not before_root_child_items,
     ):
         return "form-edit changed managed-form structure outside requested additions"
     return None

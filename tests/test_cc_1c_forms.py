@@ -641,6 +641,43 @@ async def test_edit_accepts_new_root_childitems_used_only_for_requested_control(
 
 
 @pytest.mark.asyncio
+async def test_edit_rejects_duplicate_new_root_childitems(tmp_path: Path) -> None:
+    before = """<?xml version="1.0" encoding="UTF-8"?>
+<Form xmlns="http://v8.1c.ru/8.3/xcf/logform">
+  <AutoCommandBar name="ФормаКоманднаяПанель" id="-1"/>
+</Form>
+"""
+    after = """<?xml version="1.0" encoding="UTF-8"?>
+<Form xmlns="http://v8.1c.ru/8.3/xcf/logform">
+  <AutoCommandBar name="ФормаКоманднаяПанель" id="-1"/>
+  <ChildItems>
+    <InputField name="Комментарий" id="1000000">
+      <DataPath>Объект.Комментарий</DataPath>
+      <ContextMenu name="КомментарийКонтекстноеМеню" id="1000001"/>
+      <ExtendedTooltip name="КомментарийРасширеннаяПодсказка" id="1000002"/>
+    </InputField>
+  </ChildItems>
+  <ChildItems/>
+</Form>
+"""
+    runner = ScriptedRunner(
+        mutate=lambda script, request: _replace_form(script, request, after)
+    )
+    editor = PinnedFormEditor(
+        _source_root(tmp_path, form_xml=before),
+        _skills_root(tmp_path),
+        runner,
+    )
+
+    result = await editor.add_bound_input_field(_request())
+
+    assert result.failure is not None
+    assert result.failure.kind is FormFailureKind.SOURCE_VALIDATION
+    assert result.failure.mutation_state is MutationState.MUTATED
+    assert "exactly one root ChildItems" in result.failure.message
+
+
+@pytest.mark.asyncio
 async def test_unrelated_form_tree_addition_is_rejected(tmp_path: Path) -> None:
     runner = ScriptedRunner(
         mutate=lambda script, request: _replace_form(script, request, _FORM_WITH_UNRELATED)
