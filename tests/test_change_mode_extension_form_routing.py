@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 from pathlib import Path
+from collections.abc import Callable
 from typing import Any, cast
 
 import pytest
@@ -79,8 +80,9 @@ class WritingMaterializer(FakeMaterializer):
 
 
 class FakeExtension:
-    def __init__(self) -> None:
+    def __init__(self, mutate: Callable[[], None] | None = None) -> None:
         self.dump_calls = 0
+        self.mutate = mutate
 
     async def dump_objects(
         self,
@@ -91,6 +93,8 @@ class FakeExtension:
         del controls
         self.dump_calls += 1
         assert tuple(targets) == (TARGET,)
+        if self.mutate is not None:
+            self.mutate()
         return OperationResult(
             CapabilityName.DUMP_OBJECTS,
             OperationStatus.SUCCEEDED,
@@ -237,6 +241,44 @@ async def test_existing_adopted_form_uses_designer_then_revalidates_policy(
     form = workspace.extension_root.joinpath(*WorkspacePath(FORM_PATH.value).parts)
     manifest_path = WorkspacePath(f"extension/{FORM_PATH.value}")
     assert snapshot.by_path()[manifest_path].sha256 == hashlib.sha256(form.read_bytes()).hexdigest()
+
+
+@pytest.mark.asyncio
+async def test_existing_form_dump_rejects_unrelated_extension_churn(tmp_path: Path) -> None:
+    materializer = FakeMaterializer(
+        ExtensionFormMaterializationResult(
+            OperationStatus.SUCCEEDED,
+            0.01,
+            _binding(),
+            receipt=_receipt(created=False),
+        )
+    )
+    workspace = _workspace(tmp_path, with_form=True)
+
+    def mutate() -> None:
+        unrelated = workspace.extension_root / "Catalogs" / "GoldenItem" / "Forms" / "Unrelated.xml"
+        unrelated.write_text("<Form/>", encoding="utf-8")
+
+    extension = FakeExtension(mutate)
+    tools = ChangeModeOneCTools(
+        cast(ProductOneCTools, object()),
+        cast(OneCExtensionAdapter, extension),
+        workspace,
+        extension_form_materializer=cast(ExtensionFormMaterializer, materializer),
+        extension_form_binding=lambda target: _binding() if target == TARGET else None,
+    )
+    scope = OperationScope.partial((ResourceRef.from_target(TARGET),))
+
+    result = await tools.dump_objects((TARGET,), scope)
+
+    assert result.status is OperationStatus.FAILED
+    assert result.failure is not None
+    assert result.failure.kind is FailureKind.DUMP
+    assert result.failure.mutation_state is MutationState.MUTATED
+    assert result.failure.retryability is Retryability.AFTER_RECONCILIATION
+    assert "Unrelated.xml" in result.failure.message
+    assert materializer.calls == 1
+    assert extension.dump_calls == 1
 
 
 @pytest.mark.asyncio

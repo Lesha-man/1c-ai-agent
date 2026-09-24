@@ -332,6 +332,31 @@ class ChangeModeOneCTools:
             if not dumped.succeeded:
                 return dumped
             try:
+                authoritative_dump_diff = self._workspace.diff(
+                    materialization_snapshot,
+                    max_patch_chars=1,
+                )
+            except WorkspaceError:
+                return _form_materialization_diff_failure(
+                    materialized_form,
+                    scope,
+                    "cannot attest authoritative managed-form dump diff",
+                    mutated=True,
+                    additional_duration_seconds=dumped.duration_seconds,
+                )
+            dump_diff_error = _form_authoritative_dump_diff_error(
+                form_binding,
+                authoritative_dump_diff,
+            )
+            if dump_diff_error is not None:
+                return _form_materialization_diff_failure(
+                    materialized_form,
+                    scope,
+                    dump_diff_error,
+                    mutated=not authoritative_dump_diff.is_empty,
+                    additional_duration_seconds=dumped.duration_seconds,
+                )
+            try:
                 self._workspace.read_bytes(WorkspacePath(form_path.value))
             except WorkspaceError:
                 return _extension_metadata_input_failure(
@@ -537,18 +562,35 @@ def _form_materialization_diff_error(
     return None
 
 
+def _form_authoritative_dump_diff_error(
+    binding: ExtensionFormTargetBinding,
+    diff: WorkspaceDiff,
+) -> str | None:
+    deleted = [item.path.value for item in diff.stats if item.kind is ChangeKind.DELETED]
+    if deleted:
+        return "authoritative managed-form dump deleted source paths: " + ", ".join(deleted)
+    allowed = _form_materialization_allowed_paths(binding)
+    unrelated = [item.path.value for item in diff.stats if item.path not in allowed]
+    if unrelated:
+        return "authoritative managed-form dump changed unrelated source paths: " + ", ".join(
+            unrelated
+        )
+    return None
+
+
 def _form_materialization_diff_failure(
     result: ExtensionFormMaterializationResult,
     scope: OperationScope,
     message: str,
     *,
     mutated: bool,
+    additional_duration_seconds: float = 0.0,
 ) -> OperationResult[tuple[SourcePath, ...]]:
     state = MutationState.MUTATED if mutated else MutationState.NOT_MUTATED
     return OperationResult(
         CapabilityName.DUMP_OBJECTS,
         OperationStatus.FAILED,
-        result.duration_seconds,
+        result.duration_seconds + additional_duration_seconds,
         scope,
         affected_resources=scope.resources if mutated else (),
         diagnostics=result.diagnostics,
