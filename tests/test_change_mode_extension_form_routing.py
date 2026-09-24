@@ -1,8 +1,8 @@
 from __future__ import annotations
 
 import hashlib
-from pathlib import Path
 from collections.abc import Callable
+from pathlib import Path
 from typing import Any, cast
 
 import pytest
@@ -256,7 +256,13 @@ async def test_existing_form_dump_rejects_unrelated_extension_churn(tmp_path: Pa
     workspace = _workspace(tmp_path, with_form=True)
 
     def mutate() -> None:
-        unrelated = workspace.extension_root / "Catalogs" / "GoldenItem" / "Forms" / "Unrelated.xml"
+        unrelated = (
+            workspace.extension_root
+            / "Catalogs"
+            / "GoldenItem"
+            / "Forms"
+            / "Unrelated.xml"
+        )
         unrelated.write_text("<Form/>", encoding="utf-8")
 
     extension = FakeExtension(mutate)
