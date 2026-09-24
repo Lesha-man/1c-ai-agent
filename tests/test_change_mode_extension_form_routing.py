@@ -67,11 +67,13 @@ class WritingMaterializer(FakeMaterializer):
         result = await super().ensure_adopted(*args, **kwargs)
         configuration = self.root / "Configuration.xml"
         object_xml = self.root / "Catalogs" / "GoldenItem.xml"
+        form_metadata = self.root / "Catalogs" / "GoldenItem" / "Forms" / "ItemForm.xml"
         form = self.root.joinpath(*WorkspacePath(FORM_PATH.value).parts)
         form.parent.mkdir(parents=True, exist_ok=True)
         configuration.write_text("<Configuration/>", encoding="utf-8")
         object_xml.parent.mkdir(parents=True, exist_ok=True)
         object_xml.write_text("<Catalog/>", encoding="utf-8")
+        form_metadata.write_text("<Form/>", encoding="utf-8")
         form.write_text("<Form><BaseForm/></Form>", encoding="utf-8")
         return result
 
@@ -179,16 +181,24 @@ def _tools(
 async def test_first_extension_form_dump_materializes_without_designer_redump(
     tmp_path: Path,
 ) -> None:
-    materializer = FakeMaterializer(
+    workspace = _workspace(tmp_path, with_form=False)
+    materializer = WritingMaterializer(
         ExtensionFormMaterializationResult(
             OperationStatus.SUCCEEDED,
             0.01,
             _binding(),
             receipt=_receipt(created=True),
-        )
+        ),
+        workspace.extension_root,
     )
     extension = FakeExtension()
-    tools, _workspace_ref = _tools(tmp_path, materializer, extension, with_form=False)
+    tools = ChangeModeOneCTools(
+        cast(ProductOneCTools, object()),
+        cast(OneCExtensionAdapter, extension),
+        workspace,
+        extension_form_materializer=cast(ExtensionFormMaterializer, materializer),
+        extension_form_binding=lambda target: _binding() if target == TARGET else None,
+    )
     scope = OperationScope.partial((ResourceRef.from_target(TARGET),))
 
     result = await tools.dump_objects((TARGET,), scope)
@@ -227,6 +237,79 @@ async def test_existing_adopted_form_uses_designer_then_revalidates_policy(
     form = workspace.extension_root.joinpath(*WorkspacePath(FORM_PATH.value).parts)
     manifest_path = WorkspacePath(f"extension/{FORM_PATH.value}")
     assert snapshot.by_path()[manifest_path].sha256 == hashlib.sha256(form.read_bytes()).hexdigest()
+
+
+@pytest.mark.asyncio
+async def test_created_form_receipt_without_workspace_mutation_is_rejected(
+    tmp_path: Path,
+) -> None:
+    materializer = FakeMaterializer(
+        ExtensionFormMaterializationResult(
+            OperationStatus.SUCCEEDED,
+            0.01,
+            _binding(),
+            receipt=_receipt(created=True),
+        )
+    )
+    extension = FakeExtension()
+    tools, _workspace_ref = _tools(tmp_path, materializer, extension, with_form=False)
+    scope = OperationScope.partial((ResourceRef.from_target(TARGET),))
+
+    result = await tools.dump_objects((TARGET,), scope)
+
+    assert result.status is OperationStatus.FAILED
+    assert result.failure is not None
+    assert result.failure.kind is FailureKind.SOURCE_VALIDATION
+    assert result.failure.mutation_state is MutationState.NOT_MUTATED
+    assert "without a workspace diff" in result.failure.message
+    assert extension.dump_calls == 0
+
+
+@pytest.mark.asyncio
+async def test_form_materialization_rejects_unrelated_extension_churn(
+    tmp_path: Path,
+) -> None:
+    workspace = _workspace(tmp_path, with_form=False)
+
+    class UnrelatedWritingMaterializer(WritingMaterializer):
+        async def ensure_adopted(
+            self,
+            *args: Any,
+            **kwargs: Any,
+        ) -> ExtensionFormMaterializationResult:
+            result = await super().ensure_adopted(*args, **kwargs)
+            unrelated = self.root / "Catalogs" / "GoldenItem" / "Forms" / "Unrelated.xml"
+            unrelated.write_text("<Form/>", encoding="utf-8")
+            return result
+
+    materializer = UnrelatedWritingMaterializer(
+        ExtensionFormMaterializationResult(
+            OperationStatus.SUCCEEDED,
+            0.01,
+            _binding(),
+            receipt=_receipt(created=True),
+        ),
+        workspace.extension_root,
+    )
+    extension = FakeExtension()
+    tools = ChangeModeOneCTools(
+        cast(ProductOneCTools, object()),
+        cast(OneCExtensionAdapter, extension),
+        workspace,
+        extension_form_materializer=cast(ExtensionFormMaterializer, materializer),
+        extension_form_binding=lambda target: _binding() if target == TARGET else None,
+    )
+    scope = OperationScope.partial((ResourceRef.from_target(TARGET),))
+
+    result = await tools.dump_objects((TARGET,), scope)
+
+    assert result.status is OperationStatus.FAILED
+    assert result.failure is not None
+    assert result.failure.kind is FailureKind.DUMP
+    assert result.failure.mutation_state is MutationState.MUTATED
+    assert result.failure.retryability is Retryability.AFTER_RECONCILIATION
+    assert "Unrelated.xml" in result.failure.message
+    assert extension.dump_calls == 0
 
 
 @pytest.mark.asyncio

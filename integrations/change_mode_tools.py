@@ -39,7 +39,7 @@ from tools.runtime_diagnostics import (
     ReadOnlyQueryRequest,
     ReadOnlyQueryResult,
 )
-from tools.workspace import WorkspaceError, WorkspacePath
+from tools.workspace import ChangeKind, WorkspaceDiff, WorkspaceError, WorkspacePath
 
 from .cc_1c_skills.extension_forms import (
     ExtensionFormMaterializationFailureKind,
@@ -248,6 +248,13 @@ class ChangeModeOneCTools:
             except (ValueError, TypeError) as exc:
                 return _extension_metadata_input_failure(scope, str(exc))
         if form_binding is not None and self._extension_form_materializer is not None:
+            try:
+                materialization_snapshot = self._workspace.create_attempt_snapshot()
+            except WorkspaceError:
+                return _extension_metadata_input_failure(
+                    scope,
+                    "cannot snapshot task extension before managed-form adoption",
+                )
             materialized_form = await self._extension_form_materializer.ensure_adopted(
                 form_binding,
                 preexisting_extensions=self._preexisting_extensions,
@@ -265,6 +272,30 @@ class ChangeModeOneCTools:
                 )
             except (ValueError, TypeError) as exc:
                 return _form_materialization_binding_failure(materialized_form, scope, str(exc))
+            try:
+                materialization_diff = self._workspace.diff(
+                    materialization_snapshot,
+                    max_patch_chars=1,
+                )
+            except WorkspaceError:
+                return _form_materialization_diff_failure(
+                    materialized_form,
+                    scope,
+                    "cannot attest managed-form adoption diff",
+                    mutated=form_receipt.created,
+                )
+            materialization_error = _form_materialization_diff_error(
+                form_binding,
+                materialized_form,
+                materialization_diff,
+            )
+            if materialization_error is not None:
+                return _form_materialization_diff_failure(
+                    materialized_form,
+                    scope,
+                    materialization_error,
+                    mutated=not materialization_diff.is_empty,
+                )
             form_path = SourcePath(_form_source_path(form_binding))
             if form_receipt.created:
                 return OperationResult(
@@ -461,6 +492,73 @@ def _extension_unavailable_dump(
 def _form_source_path(binding: ExtensionFormTargetBinding) -> str:
     directory = "Catalogs" if binding.target.object_type == "Catalog" else "Documents"
     return f"{directory}/{binding.target.name}/Forms/{binding.form_name}/Ext/Form.xml"
+
+
+def _form_materialization_allowed_paths(
+    binding: ExtensionFormTargetBinding,
+) -> frozenset[WorkspacePath]:
+    directory = "Catalogs" if binding.target.object_type == "Catalog" else "Documents"
+    object_root = f"extension/{directory}/{binding.target.name}"
+    form_root = f"{object_root}/Forms/{binding.form_name}"
+    return frozenset(
+        {
+            WorkspacePath("extension/Configuration.xml"),
+            WorkspacePath(f"{object_root}.xml"),
+            WorkspacePath(f"{form_root}.xml"),
+            WorkspacePath(f"{form_root}/Ext/Form.xml"),
+        }
+    )
+
+
+def _form_materialization_diff_error(
+    binding: ExtensionFormTargetBinding,
+    result: ExtensionFormMaterializationResult,
+    diff: WorkspaceDiff,
+) -> str | None:
+    receipt = result.receipt
+    assert receipt is not None
+    changed = tuple(item.path for item in diff.stats)
+    if not receipt.created:
+        if changed:
+            return "managed-form adoption reported no mutation but changed the workspace"
+        return None
+    if not changed:
+        return "managed-form adoption reported creation without a workspace diff"
+    required_form = WorkspacePath(f"extension/{_form_source_path(binding)}")
+    if required_form not in changed:
+        return "managed-form adoption did not materialize the requested Form.xml"
+    deleted = [item.path.value for item in diff.stats if item.kind is ChangeKind.DELETED]
+    if deleted:
+        return "managed-form adoption deleted source paths: " + ", ".join(deleted)
+    allowed = _form_materialization_allowed_paths(binding)
+    unrelated = [path.value for path in changed if path not in allowed]
+    if unrelated:
+        return "managed-form adoption changed unrelated source paths: " + ", ".join(unrelated)
+    return None
+
+
+def _form_materialization_diff_failure(
+    result: ExtensionFormMaterializationResult,
+    scope: OperationScope,
+    message: str,
+    *,
+    mutated: bool,
+) -> OperationResult[tuple[SourcePath, ...]]:
+    state = MutationState.MUTATED if mutated else MutationState.NOT_MUTATED
+    return OperationResult(
+        CapabilityName.DUMP_OBJECTS,
+        OperationStatus.FAILED,
+        result.duration_seconds,
+        scope,
+        affected_resources=scope.resources if mutated else (),
+        diagnostics=result.diagnostics,
+        failure=OperationFailure(
+            FailureKind.DUMP if mutated else FailureKind.SOURCE_VALIDATION,
+            message[:4096],
+            Retryability.AFTER_RECONCILIATION if mutated else Retryability.NEVER,
+            state,
+        ),
+    )
 
 
 def _form_materialization_failure(
