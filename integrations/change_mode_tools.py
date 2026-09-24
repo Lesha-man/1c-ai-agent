@@ -363,6 +363,16 @@ class ChangeModeOneCTools:
                     scope,
                     "authoritative extension dump did not reproduce the bound managed form",
                 )
+            try:
+                post_dump_snapshot = self._workspace.create_attempt_snapshot()
+            except WorkspaceError:
+                return _form_materialization_diff_failure(
+                    materialized_form,
+                    scope,
+                    "cannot snapshot authoritative managed form before revalidation",
+                    mutated=not authoritative_dump_diff.is_empty,
+                    additional_duration_seconds=dumped.duration_seconds,
+                )
             post_dump = await self._extension_form_materializer.ensure_adopted(
                 form_binding,
                 preexisting_extensions=self._preexisting_extensions,
@@ -370,6 +380,49 @@ class ChangeModeOneCTools:
             )
             if not post_dump.succeeded:
                 return _form_materialization_failure(post_dump, scope)
+            post_dump_receipt = post_dump.receipt
+            assert post_dump_receipt is not None
+            try:
+                assert_materialized_form_binding(
+                    form_binding,
+                    base_representation_sha256=(
+                        post_dump_receipt.representation.base_representation_sha256
+                    ),
+                    base_form_uuid=post_dump_receipt.representation.base_form_uuid,
+                )
+            except (ValueError, TypeError) as exc:
+                return _form_materialization_binding_failure(post_dump, scope, str(exc))
+            try:
+                post_dump_diff = self._workspace.diff(
+                    post_dump_snapshot,
+                    max_patch_chars=1,
+                )
+            except WorkspaceError:
+                return _form_materialization_diff_failure(
+                    post_dump,
+                    scope,
+                    "cannot attest managed-form post-dump revalidation diff",
+                    mutated=post_dump_receipt.created,
+                )
+            post_dump_error = _form_materialization_diff_error(
+                form_binding,
+                post_dump,
+                post_dump_diff,
+            )
+            if post_dump_error is not None:
+                return _form_materialization_diff_failure(
+                    post_dump,
+                    scope,
+                    post_dump_error,
+                    mutated=not post_dump_diff.is_empty,
+                )
+            if post_dump_receipt.created:
+                return _form_materialization_diff_failure(
+                    post_dump,
+                    scope,
+                    "authoritative managed-form dump unexpectedly required re-adoption",
+                    mutated=True,
+                )
             return OperationResult(
                 CapabilityName.DUMP_OBJECTS,
                 dumped.status,

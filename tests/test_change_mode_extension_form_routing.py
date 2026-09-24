@@ -288,6 +288,52 @@ async def test_existing_form_dump_rejects_unrelated_extension_churn(tmp_path: Pa
 
 
 @pytest.mark.asyncio
+async def test_post_dump_revalidation_must_be_read_only(tmp_path: Path) -> None:
+    workspace = _workspace(tmp_path, with_form=True)
+
+    class MutatingSecondValidation(FakeMaterializer):
+        async def ensure_adopted(
+            self,
+            *args: Any,
+            **kwargs: Any,
+        ) -> ExtensionFormMaterializationResult:
+            result = await super().ensure_adopted(*args, **kwargs)
+            if self.calls == 2:
+                unrelated = workspace.extension_root / "Unrelated.xml"
+                unrelated.write_text("changed", encoding="utf-8")
+            return result
+
+    materializer = MutatingSecondValidation(
+        ExtensionFormMaterializationResult(
+            OperationStatus.SUCCEEDED,
+            0.01,
+            _binding(),
+            receipt=_receipt(created=False),
+        )
+    )
+    extension = FakeExtension()
+    tools = ChangeModeOneCTools(
+        cast(ProductOneCTools, object()),
+        cast(OneCExtensionAdapter, extension),
+        workspace,
+        extension_form_materializer=cast(ExtensionFormMaterializer, materializer),
+        extension_form_binding=lambda target: _binding() if target == TARGET else None,
+    )
+    scope = OperationScope.partial((ResourceRef.from_target(TARGET),))
+
+    result = await tools.dump_objects((TARGET,), scope)
+
+    assert result.status is OperationStatus.FAILED
+    assert result.failure is not None
+    assert result.failure.kind is FailureKind.DUMP
+    assert result.failure.mutation_state is MutationState.MUTATED
+    assert result.failure.retryability is Retryability.AFTER_RECONCILIATION
+    assert "reported no mutation" in result.failure.message
+    assert materializer.calls == 2
+    assert extension.dump_calls == 1
+
+
+@pytest.mark.asyncio
 async def test_created_form_receipt_without_workspace_mutation_is_rejected(
     tmp_path: Path,
 ) -> None:
