@@ -936,20 +936,13 @@ def _post_edit_error(
     if changed:
         return "form-edit rewrote existing named elements: " + ", ".join(changed)
     added = sorted(set(after_named) - set(before_named))
-    allowed_names = {
-        request.control_name.casefold(),
-        f"{request.control_name}ContextMenu".casefold(),
-        f"{request.control_name}ExtendedTooltip".casefold(),
-    }
-    if request.group_name is not None:
-        allowed_names.update(
-            {
-                request.group_name.casefold(),
-                f"{request.group_name}ContextMenu".casefold(),
-                f"{request.group_name}ExtendedTooltip".casefold(),
-            }
-        )
-    unrelated = [name for name in added if name.casefold() not in allowed_names]
+    allowed_kinds = _allowed_added_element_kinds(request)
+    after_kinds = _named_kinds(after_root)
+    unrelated = [
+        name
+        for name in added
+        if allowed_kinds.get(name.casefold()) != after_kinds.get(name)
+    ]
     if unrelated:
         return "form-edit added unrelated named elements: " + ", ".join(unrelated)
     if not any(name.casefold() == request.control_name.casefold() for name in added):
@@ -958,7 +951,66 @@ def _post_edit_error(
         name.casefold() == request.group_name.casefold() for name in added
     ):
         return "requested group not added"
+    if _normalized_form_tree(before_root) != _normalized_form_tree(
+        after_root,
+        removed_names=frozenset(name.casefold() for name in added),
+    ):
+        return "form-edit changed managed-form structure outside requested additions"
     return None
+
+
+def _allowed_added_element_kinds(
+    request: AddBoundInputFieldRequest,
+) -> dict[str, str]:
+    result = {
+        request.control_name.casefold(): "InputField",
+        f"{request.control_name}ContextMenu".casefold(): "ContextMenu",
+        f"{request.control_name}ExtendedTooltip".casefold(): "ExtendedTooltip",
+    }
+    if request.group_name is not None:
+        result.update(
+            {
+                request.group_name.casefold(): "UsualGroup",
+                f"{request.group_name}ContextMenu".casefold(): "ContextMenu",
+                f"{request.group_name}ExtendedTooltip".casefold(): "ExtendedTooltip",
+            }
+        )
+    return result
+
+
+def _named_kinds(root: ET.Element) -> dict[str, str]:
+    result: dict[str, str] = {}
+    for element in _semantic_form_elements(root):
+        name = _element_name(element)
+        kind = _local(element.tag)
+        if name is None or kind in {"Form", "ChildItems"}:
+            continue
+        result[name] = kind
+    return result
+
+
+def _normalized_form_tree(
+    root: ET.Element,
+    *,
+    removed_names: frozenset[str] = frozenset(),
+) -> bytes:
+    normalized = deepcopy(root)
+
+    def prune(parent: ET.Element) -> None:
+        for child in list(parent):
+            name = _element_name(child)
+            if name is not None and name.casefold() in removed_names:
+                parent.remove(child)
+                continue
+            prune(child)
+
+    prune(normalized)
+    for element in normalized.iter():
+        if element.text is not None and not element.text.strip():
+            element.text = None
+        if element.tail is not None and not element.tail.strip():
+            element.tail = None
+    return ET.tostring(normalized, encoding="utf-8")
 
 
 def _named_bytes(root: ET.Element) -> dict[str, bytes]:

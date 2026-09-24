@@ -653,6 +653,46 @@ async def test_prefixed_unrelated_group_element_is_rejected(tmp_path: Path) -> N
 
 
 @pytest.mark.asyncio
+async def test_allowed_companion_name_with_wrong_kind_is_rejected(tmp_path: Path) -> None:
+    wrong_kind = _FORM_WITH_REQUEST.replace(
+        '<ContextMenu name="КомментарийContextMenu" id="3" />',
+        '<Button name="КомментарийContextMenu" id="3" />',
+    )
+    runner = ScriptedRunner(
+        mutate=lambda script, request: _replace_form(script, request, wrong_kind)
+    )
+    editor = PinnedFormEditor(_source_root(tmp_path), _skills_root(tmp_path), runner)
+
+    result = await editor.add_bound_input_field(_request())
+
+    assert result.failure is not None
+    assert result.failure.kind is FormFailureKind.SOURCE_VALIDATION
+    assert result.failure.mutation_state is MutationState.MUTATED
+    assert "КомментарийContextMenu" in result.failure.message
+
+
+@pytest.mark.asyncio
+async def test_unnamed_structural_churn_outside_requested_control_is_rejected(
+    tmp_path: Path,
+) -> None:
+    structural_churn = _FORM_WITH_REQUEST.replace(
+        "  <ChildItems>",
+        "  <AutoFillCheck>True</AutoFillCheck>\n  <ChildItems>",
+    )
+    runner = ScriptedRunner(
+        mutate=lambda script, request: _replace_form(script, request, structural_churn)
+    )
+    editor = PinnedFormEditor(_source_root(tmp_path), _skills_root(tmp_path), runner)
+
+    result = await editor.add_bound_input_field(_request())
+
+    assert result.failure is not None
+    assert result.failure.kind is FormFailureKind.SOURCE_VALIDATION
+    assert result.failure.mutation_state is MutationState.MUTATED
+    assert "structure outside requested additions" in result.failure.message
+
+
+@pytest.mark.asyncio
 async def test_validation_failure_preserves_known_mutated_state(tmp_path: Path) -> None:
     def outcome(script: str, _request: ProcessRequest) -> ProcessOutcome:
         if script == "form-validate":
