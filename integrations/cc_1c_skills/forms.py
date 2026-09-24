@@ -955,9 +955,13 @@ def _post_edit_error(
         name.casefold() == request.group_name.casefold() for name in added
     ):
         return "requested group not added"
+    before_has_root_child_items = any(
+        _local(child.tag) == "ChildItems" for child in list(before_root)
+    )
     if _normalized_form_tree(before_root) != _normalized_form_tree(
         after_root,
         removed_names=frozenset(name.casefold() for name in added),
+        drop_empty_root_child_items=not before_has_root_child_items,
     ):
         return "form-edit changed managed-form structure outside requested additions"
     return None
@@ -1069,6 +1073,7 @@ def _normalized_form_tree(
     root: ET.Element,
     *,
     removed_names: frozenset[str] = frozenset(),
+    drop_empty_root_child_items: bool = False,
 ) -> bytes:
     normalized = deepcopy(root)
 
@@ -1081,6 +1086,15 @@ def _normalized_form_tree(
             prune(child)
 
     prune(normalized)
+    if drop_empty_root_child_items:
+        for child in list(normalized):
+            if (
+                _local(child.tag) == "ChildItems"
+                and not child.attrib
+                and len(child) == 0
+                and (child.text is None or not child.text.strip())
+            ):
+                normalized.remove(child)
     for element in normalized.iter():
         if element.text is not None and not element.text.strip():
             element.text = None

@@ -109,7 +109,11 @@ _ADOPTED_FORM_WITH_REQUEST = """<?xml version="1.0" encoding="UTF-8"?>
 <Form xmlns="http://v8.1c.ru/8.3/xcf/logform">
   <ChildItems>
     <InputField name="Description" id="1"><DataPath>Объект.Description</DataPath></InputField>
-    <InputField name="Комментарий" id="2"><DataPath>Объект.Комментарий</DataPath></InputField>
+    <InputField name="Комментарий" id="2">
+      <DataPath>Объект.Комментарий</DataPath>
+      <ContextMenu name="КомментарийКонтекстноеМеню" id="3" />
+      <ExtendedTooltip name="КомментарийРасширеннаяПодсказка" id="4" />
+    </InputField>
   </ChildItems>
   <BaseForm>
     <ChildItems>
@@ -602,6 +606,41 @@ async def test_group_edit_rejects_field_outside_requested_group(tmp_path: Path) 
 
 
 @pytest.mark.asyncio
+async def test_edit_accepts_new_root_childitems_used_only_for_requested_control(
+    tmp_path: Path,
+) -> None:
+    before = """<?xml version="1.0" encoding="UTF-8"?>
+<Form xmlns="http://v8.1c.ru/8.3/xcf/logform">
+  <AutoCommandBar name="ФормаКоманднаяПанель" id="-1"/>
+</Form>
+"""
+    after = """<?xml version="1.0" encoding="UTF-8"?>
+<Form xmlns="http://v8.1c.ru/8.3/xcf/logform">
+  <AutoCommandBar name="ФормаКоманднаяПанель" id="-1"/>
+  <ChildItems>
+    <InputField name="Комментарий" id="1000000">
+      <DataPath>Объект.Комментарий</DataPath>
+      <ContextMenu name="КомментарийКонтекстноеМеню" id="1000001"/>
+      <ExtendedTooltip name="КомментарийРасширеннаяПодсказка" id="1000002"/>
+    </InputField>
+  </ChildItems>
+</Form>
+"""
+    runner = ScriptedRunner(
+        mutate=lambda script, request: _replace_form(script, request, after)
+    )
+    editor = PinnedFormEditor(
+        _source_root(tmp_path, form_xml=before),
+        _skills_root(tmp_path),
+        runner,
+    )
+
+    result = await editor.add_bound_input_field(_request())
+
+    assert result.succeeded and result.receipt is not None
+
+
+@pytest.mark.asyncio
 async def test_unrelated_form_tree_addition_is_rejected(tmp_path: Path) -> None:
     runner = ScriptedRunner(
         mutate=lambda script, request: _replace_form(script, request, _FORM_WITH_UNRELATED)
@@ -620,8 +659,7 @@ async def test_unrelated_form_tree_addition_is_rejected(tmp_path: Path) -> None:
 async def test_prefixed_unrelated_control_is_rejected(tmp_path: Path) -> None:
     prefixed_unrelated = _FORM_WITH_REQUEST.replace(
         "    </InputField>",
-        "    </InputField>\n"
-        '    <Button name="КомментарийUnexpected" id="9" />',
+        '    </InputField>\n    <Button name="КомментарийUnexpected" id="9" />',
     )
     runner = ScriptedRunner(
         mutate=lambda script, request: _replace_form(script, request, prefixed_unrelated)
@@ -682,12 +720,9 @@ async def test_valid_companion_moved_outside_control_is_rejected(tmp_path: Path)
         "",
     ).replace(
         "    </InputField>",
-        "    </InputField>\n"
-        '    <ContextMenu name="КомментарийКонтекстноеМеню" id="3" />',
+        '    </InputField>\n    <ContextMenu name="КомментарийКонтекстноеМеню" id="3" />',
     )
-    runner = ScriptedRunner(
-        mutate=lambda script, request: _replace_form(script, request, moved)
-    )
+    runner = ScriptedRunner(mutate=lambda script, request: _replace_form(script, request, moved))
     editor = PinnedFormEditor(_source_root(tmp_path), _skills_root(tmp_path), runner)
 
     result = await editor.add_bound_input_field(_request())
@@ -813,7 +848,10 @@ async def test_standard_catalog_description_binding_is_supported(tmp_path: Path)
                 "</ChildItems>",
                 (
                     '<InputField name="НовоеНаименование" id="7">'
-                    "<DataPath>Объект.Description</DataPath></InputField></ChildItems>"
+                    "<DataPath>Объект.Description</DataPath>"
+                    '<ContextMenu name="НовоеНаименованиеКонтекстноеМеню" id="8"/>'
+                    '<ExtendedTooltip name="НовоеНаименованиеРасширеннаяПодсказка" id="9"/>'
+                    "</InputField></ChildItems>"
                 ),
             ),
         )
