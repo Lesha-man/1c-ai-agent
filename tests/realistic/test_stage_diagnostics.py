@@ -350,6 +350,58 @@ async def test_realistic_instrumentation_observes_nested_routing_form_executor(
 
 
 @pytest.mark.asyncio
+async def test_realistic_instrumentation_observes_wrapped_routing_form_executor(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    class Planner:
+        async def plan(self, *_args: Any, **_kwargs: Any) -> Any:
+            raise AssertionError("planner is not exercised by this diagnostic regression")
+
+    class Executor:
+        async def execute(self, *_args: Any, **_kwargs: Any) -> Any:
+            return _result(
+                "blocked",
+                "form attempt requires executing TaskState",
+            )
+
+    class Routing:
+        def __init__(self) -> None:
+            self._base = SimpleNamespace()
+            self._extension = SimpleNamespace(_form_executor=Executor())
+
+        async def run(self, *_args: Any, **_kwargs: Any) -> Any:
+            return _result(
+                "blocked",
+                "form attempt requires executing TaskState",
+            )
+
+    class Wrapper:
+        def __init__(self, inner: Any) -> None:
+            self._inner = inner
+
+        async def run(self, *_args: Any, **_kwargs: Any) -> Any:
+            return await self._inner.run(*_args, **_kwargs)
+
+    routing = Routing()
+    wrapped = Wrapper(Wrapper(routing))
+    session = SimpleNamespace(
+        task_id="realistic-wrapped-routing-form-diagnostic",
+        runner=SimpleNamespace(
+            _planner=Planner(),
+            _authoring=None,
+            _orchestrator=wrapped,
+        ),
+    )
+
+    telemetry = instrument_realistic_discovery(cast(Any, session))
+    await cast(Any, routing._extension._form_executor).execute()
+
+    assert telemetry.executor_outcomes == ["blocked:form-state:model-none"]
+    output = capsys.readouterr().out
+    assert "stage=executor outcome=blocked:form-state:model-none" in output
+
+
+@pytest.mark.asyncio
 async def test_realistic_stage_instrumentation_never_blocks_missing_private_executor(
     capsys: pytest.CaptureFixture[str],
 ) -> None:

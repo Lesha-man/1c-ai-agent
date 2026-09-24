@@ -315,21 +315,29 @@ def _instrument_stage_method(
 
 
 def _runtime_executor_candidates(orchestrator: Any) -> tuple[Any, ...]:
-    owners = [orchestrator]
-    for attribute in ("_base", "_extension"):
-        nested = getattr(orchestrator, attribute, None)
-        if nested is not None:
-            owners.append(nested)
-
+    pending = [orchestrator]
+    owners_seen: set[int] = set()
     executors: list[Any] = []
-    seen: set[int] = set()
-    for owner in owners:
+    executors_seen: set[int] = set()
+
+    while pending:
+        owner = pending.pop()
+        if owner is None or id(owner) in owners_seen:
+            continue
+        owners_seen.add(id(owner))
+
         for attribute in ("_executor", "_metadata_executor", "_form_executor"):
             executor = getattr(owner, attribute, None)
-            if executor is None or id(executor) in seen:
+            if executor is None or id(executor) in executors_seen:
                 continue
-            seen.add(id(executor))
+            executors_seen.add(id(executor))
             executors.append(executor)
+
+        for attribute in ("_base", "_inner", "_extension"):
+            nested = getattr(owner, attribute, None)
+            if nested is not None:
+                pending.append(nested)
+
     return tuple(executors)
 
 
