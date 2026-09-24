@@ -626,9 +626,7 @@ async def test_edit_accepts_new_root_childitems_used_only_for_requested_control(
   </ChildItems>
 </Form>
 """
-    runner = ScriptedRunner(
-        mutate=lambda script, request: _replace_form(script, request, after)
-    )
+    runner = ScriptedRunner(mutate=lambda script, request: _replace_form(script, request, after))
     editor = PinnedFormEditor(
         _source_root(tmp_path, form_xml=before),
         _skills_root(tmp_path),
@@ -660,9 +658,7 @@ async def test_edit_rejects_duplicate_new_root_childitems(tmp_path: Path) -> Non
   <ChildItems/>
 </Form>
 """
-    runner = ScriptedRunner(
-        mutate=lambda script, request: _replace_form(script, request, after)
-    )
+    runner = ScriptedRunner(mutate=lambda script, request: _replace_form(script, request, after))
     editor = PinnedFormEditor(
         _source_root(tmp_path, form_xml=before),
         _skills_root(tmp_path),
