@@ -939,9 +939,7 @@ def _post_edit_error(
     allowed_kinds = _allowed_added_element_kinds(request)
     after_kinds = _named_kinds(after_root)
     unrelated = [
-        name
-        for name in added
-        if allowed_kinds.get(name.casefold()) != after_kinds.get(name)
+        name for name in added if allowed_kinds.get(name.casefold()) != after_kinds.get(name)
     ]
     if unrelated:
         return "form-edit added unrelated named elements: " + ", ".join(unrelated)
@@ -1010,7 +1008,7 @@ def _normalized_form_tree(
             element.text = None
         if element.tail is not None and not element.tail.strip():
             element.tail = None
-    return ET.tostring(normalized, encoding="utf-8")
+    return bytes(ET.tostring(normalized, encoding="utf-8"))
 
 
 def _named_bytes(root: ET.Element) -> dict[str, bytes]:
