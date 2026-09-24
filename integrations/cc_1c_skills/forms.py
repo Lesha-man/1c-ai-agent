@@ -936,14 +936,20 @@ def _post_edit_error(
     if changed:
         return "form-edit rewrote existing named elements: " + ", ".join(changed)
     added = sorted(set(after_named) - set(before_named))
-    allowed_prefixes = {request.control_name.casefold()}
+    allowed_names = {
+        request.control_name.casefold(),
+        f"{request.control_name}ContextMenu".casefold(),
+        f"{request.control_name}ExtendedTooltip".casefold(),
+    }
     if request.group_name is not None:
-        allowed_prefixes.add(request.group_name.casefold())
-    unrelated = [
-        name
-        for name in added
-        if not any(name.casefold().startswith(prefix) for prefix in allowed_prefixes)
-    ]
+        allowed_names.update(
+            {
+                request.group_name.casefold(),
+                f"{request.group_name}ContextMenu".casefold(),
+                f"{request.group_name}ExtendedTooltip".casefold(),
+            }
+        )
+    unrelated = [name for name in added if name.casefold() not in allowed_names]
     if unrelated:
         return "form-edit added unrelated named elements: " + ", ".join(unrelated)
     if not any(name.casefold() == request.control_name.casefold() for name in added):

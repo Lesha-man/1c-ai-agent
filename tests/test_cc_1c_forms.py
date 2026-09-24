@@ -613,6 +613,46 @@ async def test_unrelated_form_tree_addition_is_rejected(tmp_path: Path) -> None:
 
 
 @pytest.mark.asyncio
+async def test_prefixed_unrelated_control_is_rejected(tmp_path: Path) -> None:
+    prefixed_unrelated = _FORM_WITH_REQUEST.replace(
+        '    <ExtendedTooltip name="КомментарийExtendedTooltip" id="4" />',
+        '    <ExtendedTooltip name="КомментарийExtendedTooltip" id="4" />\n'
+        '    <Button name="КомментарийUnexpected" id="9" />',
+    )
+    runner = ScriptedRunner(
+        mutate=lambda script, request: _replace_form(script, request, prefixed_unrelated)
+    )
+    editor = PinnedFormEditor(_source_root(tmp_path), _skills_root(tmp_path), runner)
+
+    result = await editor.add_bound_input_field(_request())
+
+    assert result.failure is not None
+    assert result.failure.kind is FormFailureKind.SOURCE_VALIDATION
+    assert result.failure.mutation_state is MutationState.MUTATED
+    assert "КомментарийUnexpected" in result.failure.message
+
+
+@pytest.mark.asyncio
+async def test_prefixed_unrelated_group_element_is_rejected(tmp_path: Path) -> None:
+    prefixed_unrelated = _FORM_WITH_GROUP.replace(
+        '      <ExtendedTooltip name="КомментарийГруппаExtendedTooltip" id="3" />',
+        '      <ExtendedTooltip name="КомментарийГруппаExtendedTooltip" id="3" />\n'
+        '      <Button name="КомментарийГруппаUnexpected" id="9" />',
+    )
+    runner = ScriptedRunner(
+        mutate=lambda script, request: _replace_form(script, request, prefixed_unrelated)
+    )
+    editor = PinnedFormEditor(_source_root(tmp_path), _skills_root(tmp_path), runner)
+
+    result = await editor.add_bound_input_group(_request(group_name="КомментарийГруппа"))
+
+    assert result.failure is not None
+    assert result.failure.kind is FormFailureKind.SOURCE_VALIDATION
+    assert result.failure.mutation_state is MutationState.MUTATED
+    assert "КомментарийГруппаUnexpected" in result.failure.message
+
+
+@pytest.mark.asyncio
 async def test_validation_failure_preserves_known_mutated_state(tmp_path: Path) -> None:
     def outcome(script: str, _request: ProcessRequest) -> ProcessOutcome:
         if script == "form-validate":
