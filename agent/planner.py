@@ -1300,12 +1300,12 @@ def _with_semantic_validation_feedback(request: ModelRequest, reason: str) -> Mo
         "context, and assert-field-usable on exactly that control. The Enterprise verification "
         "object itself must include acceptance with exactly name, preconditions, steps, and "
         "screenshot_on_failure. Use this shape: "
-        "{\"name\":\"Verify managed-form field\","
-        "\"preconditions\":[\"Disposable TEST is available.\"],"
-        "\"steps\":[{\"step_id\":\"open\","
-        "\"kind\":\"open-object-create-form\",\"target\":\"<type>.<object>\"},"
-        "{\"step_id\":\"field\",\"kind\":\"assert-field-usable\","
-        "\"target\":\"<control>\"}],\"screenshot_on_failure\":true}. "
+        '{"name":"Verify managed-form field",'
+        '"preconditions":["Disposable TEST is available."],'
+        '"steps":[{"step_id":"open",'
+        '"kind":"open-object-create-form","target":"<type>.<object>"},'
+        '{"step_id":"field","kind":"assert-field-usable",'
+        '"target":"<control>"}],"screenshot_on_failure":true}. '
         "Replace the placeholders with exact validated values. Never use the full form "
         "resource reference as the object or field target. If set-field-value is used, target the "
         "same exact control and use only an independently grounded expected value. Do not add "
