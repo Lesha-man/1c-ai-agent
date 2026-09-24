@@ -86,6 +86,19 @@ def test_realistic_stage_outcome_classifies_form_planner_validation_safely() -> 
         assert secret not in outcome
 
 
+def test_realistic_stage_outcome_classifies_executor_semantic_validation_safely() -> None:
+    secret = "PRIVATE-STEP-ID"
+    outcome = _safe_stage_outcome(
+        _result(
+            "blocked",
+            f"step '{secret}' mutates flag contradicts semantic capability effects",
+        )
+    )
+
+    assert outcome == "blocked:executor-semantic-step-effects:model-none"
+    assert secret not in outcome
+
+
 def test_realistic_stage_outcome_classifies_planner_validation_without_echoing_detail() -> None:
     secret = "PRIVATE-PLAN-VALIDATOR-DETAIL"
     outcome = _safe_stage_outcome(
@@ -284,6 +297,56 @@ async def test_realistic_instrumentation_records_authoring_executor_and_orchestr
     assert "stage=executor" in output
     assert "stage=orchestrator" in output
     assert "hidden detail" not in output
+
+
+@pytest.mark.asyncio
+async def test_realistic_instrumentation_observes_nested_routing_form_executor(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    secret = "PRIVATE-STEP-ID"
+
+    class Planner:
+        async def plan(self, *_args: Any, **_kwargs: Any) -> Any:
+            raise AssertionError("planner is not exercised by this diagnostic regression")
+
+    class Executor:
+        async def execute(self, *_args: Any, **_kwargs: Any) -> Any:
+            return _result(
+                "blocked",
+                f"step '{secret}' mutates flag contradicts semantic capability effects",
+            )
+
+    class Routing:
+        def __init__(self) -> None:
+            self._base = SimpleNamespace()
+            self._extension = SimpleNamespace(_form_executor=Executor())
+
+        async def run(self, *_args: Any, **_kwargs: Any) -> Any:
+            return _result(
+                "blocked",
+                f"step '{secret}' mutates flag contradicts semantic capability effects",
+            )
+
+    routing = Routing()
+    session = SimpleNamespace(
+        task_id="realistic-routing-form-diagnostic",
+        runner=SimpleNamespace(
+            _planner=Planner(),
+            _authoring=None,
+            _orchestrator=routing,
+        ),
+    )
+
+    telemetry = instrument_realistic_discovery(cast(Any, session))
+    await cast(Any, routing._extension._form_executor).execute()
+    await cast(Any, routing).run()
+
+    expected = "blocked:executor-semantic-step-effects:model-none"
+    assert telemetry.executor_outcomes == [expected]
+    assert telemetry.orchestrator_outcomes == [expected]
+    output = capsys.readouterr().out
+    assert "stage=executor outcome=" + expected in output
+    assert secret not in output
 
 
 @pytest.mark.asyncio

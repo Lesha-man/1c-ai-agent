@@ -131,6 +131,24 @@ _SAFE_STAGE_REASON_PREFIXES = (
     ("first-attempt source edits", "executor-edit-contract"),
     ("workspace baseline failed", "workspace-baseline"),
     ("attempt metadata is invalid", "attempt-metadata"),
+    ("form attempt requires executing taskstate", "form-state"),
+    ("executor requires a durable current plan revision", "executor-plan-revision"),
+    ("executor plan is not the current taskstate plan", "executor-plan-current"),
+    (
+        "executor plan criteria contracts do not match current taskstate criteria",
+        "executor-plan-criteria",
+    ),
+    (
+        "current durable plan revision lacks one canonical executable-plan digest",
+        "executor-plan-digest-missing",
+    ),
+    (
+        "supplied executable plan does not match the durable plan revision digest",
+        "executor-plan-digest-mismatch",
+    ),
+    ("form executor requires a semantic form plan", "form-plan"),
+    ("form executor cannot run unresolved discovery steps", "form-unresolved-discovery"),
+    ("form operation ", "form-operation"),
     ("execution received a plan with unresolved discovery steps", "unresolved-discovery"),
     ("unsupported code-only implementation capability", "implementation-capability"),
     ("code-only attempt reached verification", "load-missing"),
@@ -191,6 +209,9 @@ def _safe_stage_reason(reason: object) -> str:
             if marker in detail:
                 return f"planner-semantic-{category}"
         return "planner-semantic-other"
+    for marker, category in _PLANNER_SEMANTIC_REASON_CLASSES:
+        if marker in lowered:
+            return f"executor-semantic-{category}"
     for prefix, category in _SAFE_STAGE_REASON_PREFIXES:
         if lowered.startswith(prefix):
             return category
@@ -291,6 +312,25 @@ def _instrument_stage_method(
         return result
 
     setattr(owner, attribute, observed)
+
+
+def _runtime_executor_candidates(orchestrator: Any) -> tuple[Any, ...]:
+    owners = [orchestrator]
+    for attribute in ("_base", "_extension"):
+        nested = getattr(orchestrator, attribute, None)
+        if nested is not None:
+            owners.append(nested)
+
+    executors: list[Any] = []
+    seen: set[int] = set()
+    for owner in owners:
+        for attribute in ("_executor", "_metadata_executor", "_form_executor"):
+            executor = getattr(owner, attribute, None)
+            if executor is None or id(executor) in seen:
+                continue
+            seen.add(id(executor))
+            executors.append(executor)
+    return tuple(executors)
 
 
 def _instrument_write_proposal(
@@ -409,7 +449,7 @@ def instrument_realistic_discovery(session: LocalRuntimeSession) -> DiscoveryTel
 
     authoring = getattr(session.runner, "_authoring", None)
     orchestrator = getattr(session.runner, "_orchestrator", None)
-    executor = getattr(orchestrator, "_executor", None)
+    executors = _runtime_executor_candidates(orchestrator)
     _instrument_stage_method(
         telemetry,
         authoring,
@@ -417,13 +457,20 @@ def instrument_realistic_discovery(session: LocalRuntimeSession) -> DiscoveryTel
         "authoring",
         task_id=task_id,
     )
-    _instrument_stage_method(
-        telemetry,
-        executor,
-        "execute",
-        "executor",
-        task_id=task_id,
-    )
+    if executors:
+        for executor in executors:
+            _instrument_stage_method(
+                telemetry,
+                executor,
+                "execute",
+                "executor",
+                task_id=task_id,
+            )
+    else:
+        print(
+            f"Realistic stage instrumentation: task={task_id} stage=executor unavailable",
+            flush=True,
+        )
     _instrument_stage_method(
         telemetry,
         orchestrator,
