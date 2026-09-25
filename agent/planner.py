@@ -1481,7 +1481,11 @@ def _form_semantic_correction_context(
         return None
     if not all((object_type, object_name, form_name, control_name)):
         return None
+    if object_type not in {"Catalog", "Document"}:
+        return None
     parent_form = f"{object_type}.{object_name}.Form.{form_name}"
+    directory = "Catalogs" if object_type == "Catalog" else "Documents"
+    parent_form_path = f"{directory}/{object_name}/Forms/{form_name}/Ext/Form.xml"
     evidence_ids = mutating[0].get("evidence_ids")
     if not isinstance(evidence_ids, list):
         return None
@@ -1492,7 +1496,12 @@ def _form_semantic_correction_context(
     for snippet in discovery.snippets[: budget.max_initial_evidence_segments]:
         if snippet.snippet_id not in cited:
             continue
-        if snippet.target is not None and snippet.target.reference == parent_form:
+        if (
+            snippet.target is not None
+            and snippet.target.reference == parent_form
+            or snippet.source_path is not None
+            and snippet.source_path.value == parent_form_path
+        ):
             authorized = True
             break
     if not authorized:
