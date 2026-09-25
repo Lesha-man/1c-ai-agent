@@ -284,6 +284,7 @@ def test_managed_form_canary_rejects_tampered_semantic_reference() -> None:
 
 def test_managed_form_budget_contract_is_bounded_without_paid_candidate_workflow() -> None:
     required_turns = PlannerBudget().max_model_turns + MAX_REVIEW_FOLLOW_UP_CALLS + 1
+    assert FORM_CANARY_SECONDS == 1320.0
     assert FORM_CANARY_MAX_MODEL_TURNS >= required_turns
     assert FORM_CANARY_MAX_INPUT_TOKENS >= (
         FORM_CANARY_MAX_MODEL_TURNS * CANARY_INPUT_ALLOWANCE_PER_CALL
@@ -301,6 +302,7 @@ def test_managed_form_budget_contract_is_bounded_without_paid_candidate_workflow
     assert "Run deterministic managed-form Enterprise probe before paid broker" not in workflow_text
     assert "& python .\\scripts\\run_realistic_form_probe.py" not in workflow_text
     assert workflow_text.count("--prepared-input $env:LUNA_CANARY_TASK_PREPARED") == 1
+    assert '$env:PAID_PROXY_MAX_LIFETIME_SECONDS = "1320"' in workflow_text
     assert "run-realistic-benchmark.py" not in workflow_text
 
 

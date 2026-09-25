@@ -391,6 +391,7 @@ async def _run(args: argparse.Namespace) -> int:
     close_error: str | None = None
     rollback_error: str | None = None
     cleanup_error: str | None = None
+    bootstrap_cache_error: str | None = None
     try:
         _mark_stage("create-session")
         session = create_new_local_session(
@@ -455,6 +456,25 @@ async def _run(args: argparse.Namespace) -> int:
                 await session.close()
             except Exception as exc:  # noqa: BLE001
                 close_error = type(exc).__name__
+            if (
+                close_error is None
+                and enterprise_result is not None
+                and enterprise_result.succeeded
+            ):
+                try:
+                    from tests.realistic import shared_source_runner as shared
+
+                    exported = shared._export_luna_enterprise_bootstrap(
+                        session.environment.settings.run_root
+                    )
+                    if not exported:
+                        raise RuntimeError("completed Enterprise probe had no reusable bootstrap")
+                    print(
+                        "Luna Enterprise bootstrap cache: state=exported-before-paid-model",
+                        flush=True,
+                    )
+                except Exception as exc:  # noqa: BLE001
+                    bootstrap_cache_error = type(exc).__name__
             try:
                 if session.environment.settings.run_root.exists():
                     session.environment.cleanup()
@@ -527,6 +547,7 @@ async def _run(args: argparse.Namespace) -> int:
         ("close_error", close_error),
         ("rollback_error", rollback_error),
         ("cleanup_error", cleanup_error),
+        ("bootstrap_cache_error", bootstrap_cache_error),
     ):
         if value is not None:
             print(f"Luna native dump probe {label}={value}", flush=True)
@@ -540,6 +561,7 @@ async def _run(args: argparse.Namespace) -> int:
         and close_error is None
         and rollback_error is None
         and cleanup_error is None
+        and bootstrap_cache_error is None
     )
     if ready:
         _mark_stage("source-search-prebuild")

@@ -228,6 +228,9 @@ def test_native_dump_probe_remains_unpaid_inside_restored_luna_gate() -> None:
     assert '_mark_stage("enterprise-web-client")' in script
     assert "enterprise.run_test(CODE_ONLY_SMOKE_SCENARIO_ID, controls)" in script
     assert "and enterprise_result.succeeded" in script
+    assert "shared._export_luna_enterprise_bootstrap(" in script
+    assert "state=exported-before-paid-model" in script
+    assert "bootstrap_cache_error is None" in script
     assert '_mark_stage("source-search-prebuild")' in script
     assert "warm_realistic_source_search" in script
     assert "stage={_CURRENT_STAGE}" in script
