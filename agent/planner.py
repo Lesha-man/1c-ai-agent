@@ -159,6 +159,7 @@ class Planner:
         known_documentation_locators: set[str] = set()
         semantic_corrections = 0
         semantic_validation_feedback: str | None = None
+        semantic_validation_form_context: dict[str, str] | None = None
         finalize_reason: str | None = None
         manifest = self._tools.capabilities()
         metadata_manifest = (
@@ -382,6 +383,7 @@ class Planner:
                     request = _with_semantic_validation_feedback(
                         request,
                         semantic_validation_feedback,
+                        form_context=semantic_validation_form_context,
                     )
             except ModelContractError as exc:
                 return self._blocked_result(
@@ -1051,6 +1053,11 @@ class Planner:
                 ):
                     semantic_corrections += 1
                     semantic_validation_feedback = str(exc)
+                    semantic_validation_form_context = _form_semantic_correction_context(
+                        payload,
+                        discovery,
+                        self._budget,
+                    )
                     continue
                 if graceful and turn >= self._budget.max_model_turns:
                     return self._resource_limit_result(
@@ -1268,12 +1275,30 @@ class Planner:
         )
 
 
-def _with_semantic_validation_feedback(request: ModelRequest, reason: str) -> ModelRequest:
+def _with_semantic_validation_feedback(
+    request: ModelRequest,
+    reason: str,
+    *,
+    form_context: dict[str, str] | None = None,
+) -> ModelRequest:
+    feedback_data: dict[str, object] = {"validation_error": bound_reason(reason)}
+    if form_context is not None:
+        feedback_data["validated_form_context"] = form_context
     payload = json.dumps(
-        {"validation_error": bound_reason(reason)},
+        feedback_data,
         ensure_ascii=False,
         sort_keys=True,
         separators=(",", ":"),
+    )
+    form_instruction = (
+        ""
+        if form_context is None
+        else (
+            " For this form correction, validated_form_context is repository-derived from the "
+            "single cited managed-form resource. Copy object_target exactly into the "
+            "open-object-create-form target and control_target exactly into the "
+            "assert-field-usable target; do not derive aliases or translate either value."
+        )
     )
     instruction = (
         "\n\nRepository semantic validator feedback for the previous final output. "
@@ -1312,7 +1337,7 @@ def _with_semantic_validation_feedback(request: ModelRequest, reason: str) -> Mo
         "source, static, or database acceptance criteria. Never use update_database, write_text, "
         "provider-native, or MCP-native tools or names. Re-check every implementation step "
         "mutates flag against planner-capability-contract mutation_effect. "
-        f"validator_feedback={payload}"
+        f"{form_instruction} validator_feedback={payload}"
     )
     segments = tuple(
         replace(segment, content=segment.content + instruction)
@@ -1397,23 +1422,23 @@ def _direct_metadata_repair_has_initial_resource_evidence(
     )
 
 
-def _form_repair_has_initial_resource_evidence(
+def _form_semantic_correction_context(
     payload: str,
     discovery: DiscoveryBundle,
     budget: PlannerBudget,
-) -> bool:
+) -> dict[str, str] | None:
     try:
         decoded = json.loads(payload)
     except json.JSONDecodeError:
-        return False
+        return None
     if not isinstance(decoded, dict):
-        return False
+        return None
     plan = decoded.get("plan")
     if not isinstance(plan, dict) or plan.get("change_class") != PlanChangeClass.FORM.value:
-        return False
+        return None
     resources = plan.get("resources")
     if not isinstance(resources, list):
-        return False
+        return None
     mutating = [
         resource
         for resource in resources
@@ -1422,38 +1447,70 @@ def _form_repair_has_initial_resource_evidence(
         and resource.get("kind") == PlannedResourceKind.CONFIGURATION_TARGET.value
     ]
     if len(mutating) != 1:
-        return False
+        return None
     reference = mutating[0].get("reference")
     if not isinstance(reference, str):
-        return False
+        return None
     parts = reference.split(".")
-    field_reference = (
+    if (
         len(parts) == 8
         and parts[2] == "Form"
         and parts[4] == "InputField"
         and parts[6] == "Attribute"
-    )
-    grouped_reference = (
+    ):
+        object_type, object_name, form_name, control_name = (
+            parts[0],
+            parts[1],
+            parts[3],
+            parts[5],
+        )
+    elif (
         len(parts) == 10
         and parts[2] == "Form"
         and parts[4] == "Group"
         and parts[6] == "InputField"
         and parts[8] == "Attribute"
-    )
-    if not (field_reference or grouped_reference):
-        return False
+    ):
+        object_type, object_name, form_name, control_name = (
+            parts[0],
+            parts[1],
+            parts[3],
+            parts[7],
+        )
+    else:
+        return None
+    if not all((object_type, object_name, form_name, control_name)):
+        return None
+    parent_form = f"{object_type}.{object_name}.Form.{form_name}"
     evidence_ids = mutating[0].get("evidence_ids")
     if not isinstance(evidence_ids, list):
-        return False
-    visible_evidence = {
-        snippet.snippet_id
-        for snippet in discovery.snippets[: budget.max_initial_evidence_segments]
-        if snippet.source_path is not None or snippet.target is not None
+        return None
+    cited = {item for item in evidence_ids if isinstance(item, str)}
+    if not cited:
+        return None
+    authorized = False
+    for snippet in discovery.snippets[: budget.max_initial_evidence_segments]:
+        if snippet.snippet_id not in cited:
+            continue
+        if snippet.target is not None and snippet.target.reference == parent_form:
+            authorized = True
+            break
+    if not authorized:
+        return None
+    return {
+        "semantic_reference": reference,
+        "form_target": parent_form,
+        "object_target": f"{object_type}.{object_name}",
+        "control_target": control_name,
     }
-    return any(
-        isinstance(evidence_id, str) and evidence_id in visible_evidence
-        for evidence_id in evidence_ids
-    )
+
+
+def _form_repair_has_initial_resource_evidence(
+    payload: str,
+    discovery: DiscoveryBundle,
+    budget: PlannerBudget,
+) -> bool:
+    return _form_semantic_correction_context(payload, discovery, budget) is not None
 
 
 def _append_documentation_evidence(
