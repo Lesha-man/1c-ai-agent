@@ -302,7 +302,7 @@ def test_managed_form_budget_contract_is_bounded_without_paid_candidate_workflow
     assert "Run deterministic managed-form Enterprise probe before paid broker" not in workflow_text
     assert "& python .\\scripts\\run_realistic_form_probe.py" not in workflow_text
     assert workflow_text.count("--prepared-input $env:LUNA_CANARY_TASK_PREPARED") == 1
-    assert '$env:PAID_PROXY_MAX_LIFETIME_SECONDS = "1320"' in workflow_text
+    assert '$env:PAID_PROXY_MAX_LIFETIME_SECONDS = "1380"' in workflow_text
     assert "run-realistic-benchmark.py" not in workflow_text
 
 
