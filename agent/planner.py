@@ -310,7 +310,6 @@ class Planner:
                     turn=1,
                     budget=self._budget,
                     metadata_manifest=metadata_manifest,
-                    correction_form_context=semantic_validation_form_context,
                 )
                 call = validated_prefetch_intent(validation_request, prefetch_call)
                 tool_signature = (call.name, call.arguments_json)
@@ -1011,6 +1010,7 @@ class Planner:
                     follow_up_evidence=follow_up_evidence,
                     follow_up_content=follow_up_content,
                     metadata_manifest=metadata_manifest,
+                    correction_form_context=semantic_validation_form_context,
                 )
             except PlannerUnsupportedError as exc:
                 return self._non_plan_result(
