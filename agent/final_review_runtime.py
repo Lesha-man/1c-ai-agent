@@ -1473,11 +1473,7 @@ def build_final_review_candidate(
             "diff-context-bound",
         )
     )
-    if (
-        compact_form_diff
-        and compact_form_path is not None
-        and compact_form_module_path is not None
-    ):
+    if compact_form_diff and compact_form_path is not None and compact_form_module_path is not None:
         evidence.append(
             _evidence(
                 "final-review-form-adoption",

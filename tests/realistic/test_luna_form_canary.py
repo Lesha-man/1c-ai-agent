@@ -419,8 +419,10 @@ def test_compact_form_adoption_evidence_binds_scope_to_materializer() -> None:
         "changed": True,
         "semantically_empty_if_changed": True,
     }
-    assert form_path not in payload["changed_scaffold_paths"]
-    assert module_path in payload["changed_scaffold_paths"]
+    scaffold = payload["changed_scaffold_paths"]
+    assert isinstance(scaffold, list)
+    assert form_path not in scaffold
+    assert module_path in scaffold
     assert payload["materializer"] == [
         {
             "evidence_id": materializer.evidence_id,
