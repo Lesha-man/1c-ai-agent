@@ -236,8 +236,7 @@ async def test_existing_adopted_form_uses_designer_then_revalidates_policy(
     assert result.succeeded
     assert result.value == (FORM_PATH,)
     assert any(
-        item.evidence_id == "extension-form-materializer:" + "1" * 16
-        for item in result.evidence
+        item.evidence_id == "extension-form-materializer:" + "1" * 16 for item in result.evidence
     )
     assert materializer.calls == 2
     assert extension.dump_calls == 1

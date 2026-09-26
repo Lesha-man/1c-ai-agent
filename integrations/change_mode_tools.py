@@ -611,10 +611,7 @@ def _form_materializer_evidence(
     return EvidenceRef(
         f"extension-form-materializer:{script.script_sha256[:16]}",
         EvidenceKind.OTHER,
-        (
-            f"{receipt.provenance.repository}@{receipt.provenance.revision}:"
-            f"{script.script_path}"
-        ),
+        (f"{receipt.provenance.repository}@{receipt.provenance.revision}:{script.script_path}"),
         script.script_sha256,
         "text/x-powershell",
     )
