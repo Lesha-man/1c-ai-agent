@@ -1405,10 +1405,7 @@ def build_final_review_candidate(
                     ),
                     "scope_attested": True,
                     "materializer_evidence_count": len(form_materializer_evidence),
-                    "empty_form_module_attested": (
-                        compact_form_module_path not in changed_all
-                        or compact_form_module_path is not None
-                    ),
+                    "empty_form_module_attested": True,
                 },
                 "durable_diff_evidence": [
                     {

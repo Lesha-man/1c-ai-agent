@@ -53,12 +53,12 @@ from .cc_1c_skills.extension_metadata import (
 from .cow_runtime_tools import prepare_cow_dump_workspace
 from .effective_configuration import ExistingExtensionInput
 from .extension_form_target import ExtensionFormTargetBinding, assert_materialized_form_binding
-from .form_extension_policy import is_semantically_empty_form_module
 from .extension_metadata_policy import ExtensionMetadataPolicyError
 from .extension_metadata_target import (
     ExtensionMetadataTargetBinding,
     assert_materialized_target_binding,
 )
+from .form_extension_policy import is_semantically_empty_form_module
 from .onec_extension import OneCExtensionAdapter
 from .runtime_tools import ProductOneCTools
 from .scoped_workspace import ScopedRuntimeWorkspace
