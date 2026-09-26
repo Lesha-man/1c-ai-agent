@@ -76,6 +76,9 @@ class WritingMaterializer(FakeMaterializer):
         object_xml.write_text("<Catalog/>", encoding="utf-8")
         form_metadata.write_text("<Form/>", encoding="utf-8")
         form.write_text("<Form><BaseForm/></Form>", encoding="utf-8")
+        module = form.parent / "Form" / "Module.bsl"
+        module.parent.mkdir(parents=True, exist_ok=True)
+        module.write_bytes(b"\xef\xbb\xbf")
         return result
 
 
@@ -212,6 +215,52 @@ async def test_first_extension_form_dump_materializes_without_designer_redump(
     assert result.affected_resources == scope.resources
     assert any(item.code == "extension.form.materialized" for item in result.diagnostics)
     assert materializer.calls == 1
+    assert extension.dump_calls == 0
+
+
+@pytest.mark.asyncio
+async def test_created_form_rejects_non_empty_adoption_module(tmp_path: Path) -> None:
+    workspace = _workspace(tmp_path, with_form=False)
+
+    class NonEmptyModuleMaterializer(WritingMaterializer):
+        async def ensure_adopted(
+            self,
+            *args: Any,
+            **kwargs: Any,
+        ) -> ExtensionFormMaterializationResult:
+            result = await super().ensure_adopted(*args, **kwargs)
+            form = self.root.joinpath(*WorkspacePath(FORM_PATH.value).parts)
+            module = form.parent / "Form" / "Module.bsl"
+            module.write_text("Procedure Unsafe()\nEndProcedure", encoding="utf-8")
+            return result
+
+    materializer = NonEmptyModuleMaterializer(
+        ExtensionFormMaterializationResult(
+            OperationStatus.SUCCEEDED,
+            0.01,
+            _binding(),
+            receipt=_receipt(created=True),
+        ),
+        workspace.extension_root,
+    )
+    extension = FakeExtension()
+    tools = ChangeModeOneCTools(
+        cast(ProductOneCTools, object()),
+        cast(OneCExtensionAdapter, extension),
+        workspace,
+        extension_form_materializer=cast(ExtensionFormMaterializer, materializer),
+        extension_form_binding=lambda target: _binding() if target == TARGET else None,
+    )
+    scope = OperationScope.partial((ResourceRef.from_target(TARGET),))
+
+    result = await tools.dump_objects((TARGET,), scope)
+
+    assert result.status is OperationStatus.FAILED
+    assert result.failure is not None
+    assert result.failure.kind is FailureKind.DUMP
+    assert result.failure.mutation_state is MutationState.MUTATED
+    assert result.failure.retryability is Retryability.AFTER_RECONCILIATION
+    assert "non-empty form Module.bsl" in result.failure.message
     assert extension.dump_calls == 0
 
 

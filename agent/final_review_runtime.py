@@ -7,6 +7,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from typing import Protocol, runtime_checkable
 
+from integrations.form_extension_policy import is_semantically_empty_form_module
 from tools.metadata import metadata_root_source_path
 from tools.model import ModelControls, ModelGateway
 from tools.onec import DEFAULT_CONTROLS, CapabilityName, OperationControls
@@ -1204,10 +1205,27 @@ def _read_resource_excerpt(
         return None
 
 
+def _review_form_module_is_empty(
+    workspace: Workspace,
+    resource: str,
+    mutation_target: str,
+) -> bool:
+    path = resource
+    if mutation_target == "extension" and resource.startswith("extension/"):
+        path = resource.removeprefix("extension/")
+    else:
+        return False
+    try:
+        raw = workspace.read_bytes(WorkspacePath(path))
+    except (ValueError, WorkspaceError):
+        return False
+    return is_semantically_empty_form_module(raw)
+
+
 def _compact_form_review_scope(
     plan: Plan,
     mutation_target: str,
-) -> tuple[frozenset[str], str] | None:
+) -> tuple[frozenset[str], str, str] | None:
     if plan.change_class is not PlanChangeClass.FORM or mutation_target != "extension":
         return None
     mutating = tuple(item for item in plan.resources if item.mutating)
@@ -1222,6 +1240,7 @@ def _compact_form_review_scope(
     object_root = f"extension/{directory}/{request.target.name}"
     form_root = f"{object_root}/Forms/{request.form_name}"
     form_path = f"{form_root}/Ext/Form.xml"
+    module_path = f"{form_root}/Ext/Form/Module.bsl"
     return (
         frozenset(
             {
@@ -1229,9 +1248,11 @@ def _compact_form_review_scope(
                 f"{object_root}.xml",
                 f"{form_root}.xml",
                 form_path,
+                module_path,
             }
         ),
         form_path,
+        module_path,
     )
 
 
@@ -1259,13 +1280,24 @@ def build_final_review_candidate(
     compact_form_scope = _compact_form_review_scope(plan, mutation_target)
     compact_form_diff = False
     compact_form_path: str | None = None
+    compact_form_module_path: str | None = None
     form_materializer_evidence = tuple(
         item for item in state.evidence if "extension-form-materializer:" in item.evidence_id
     )
     if compact_form_scope is not None and not task_diff.truncated and form_materializer_evidence:
-        allowed_form_paths, compact_form_path = compact_form_scope
-        compact_form_diff = compact_form_path in changed_all and set(changed_all).issubset(
-            allowed_form_paths
+        allowed_form_paths, compact_form_path, compact_form_module_path = compact_form_scope
+        module_is_safe = (
+            compact_form_module_path not in changed_all
+            or _review_form_module_is_empty(
+                workspace,
+                compact_form_module_path,
+                mutation_target,
+            )
+        )
+        compact_form_diff = (
+            compact_form_path in changed_all
+            and set(changed_all).issubset(allowed_form_paths)
+            and module_is_safe
         )
 
     truncation: list[str] = []
@@ -1373,6 +1405,10 @@ def build_final_review_candidate(
                     ),
                     "scope_attested": True,
                     "materializer_evidence_count": len(form_materializer_evidence),
+                    "empty_form_module_attested": (
+                        compact_form_module_path not in changed_all
+                        or compact_form_module_path is not None
+                    ),
                 },
                 "durable_diff_evidence": [
                     {

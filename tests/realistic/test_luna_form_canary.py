@@ -19,6 +19,7 @@ from agent.final_review_runtime import (
 from agent.planner import PlanChangeClass
 from agent.state import TaskState
 from integrations.effective_configuration import source_tree_fingerprint
+from integrations.form_extension_policy import is_semantically_empty_form_module
 from scripts.run_realistic_form_canary import (
     FORM_CANARY_MAX_INPUT_TOKENS,
     FORM_CANARY_MAX_MODEL_TURNS,
@@ -369,16 +370,27 @@ def test_form_review_compaction_is_exactly_bounded_to_target_extension() -> None
     compact = _compact_form_review_scope(plan, "extension")
 
     assert compact is not None
-    allowed, form_path = compact
+    allowed, form_path, module_path = compact
     assert form_path == "extension/Catalogs/GoldenItem/Forms/ObjectForm/Ext/Form.xml"
+    assert module_path == "extension/Catalogs/GoldenItem/Forms/ObjectForm/Ext/Form/Module.bsl"
     assert allowed == {
         "extension/Configuration.xml",
         "extension/Catalogs/GoldenItem.xml",
         "extension/Catalogs/GoldenItem/Forms/ObjectForm.xml",
         form_path,
+        module_path,
     }
     assert "extension/Unrelated.xml" not in allowed
     assert _compact_form_review_scope(plan, "base_configuration") is None
+
+
+def test_adoption_form_module_must_be_semantically_empty() -> None:
+    assert is_semantically_empty_form_module(b"")
+    assert is_semantically_empty_form_module(b"\xef\xbb\xbf\r\n \t")
+    assert not is_semantically_empty_form_module(
+        "Procedure Unsafe()\nEndProcedure".encode()
+    )
+    assert not is_semantically_empty_form_module(b"\xff")
 
 
 def test_final_review_path_shapes_redact_private_object_and_form_names() -> None:
@@ -447,6 +459,7 @@ def test_compact_form_review_policy_keeps_exact_hash_contract() -> None:
     assert '"workspace_diff_truncated"' in runtime_text
     assert '"representation_scope"' in runtime_text
     assert '"materializer_evidence_count"' in runtime_text
+    assert '"empty_form_module_attested"' in runtime_text
     assert "set(changed_all).issubset(" in runtime_text
     assert "allowed_form_paths" in runtime_text
     assert "extension-form-materializer:" in runtime_text

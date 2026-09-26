@@ -378,6 +378,14 @@ def _registered_forms(raw: bytes, object_kind: str) -> frozenset[str]:
     return frozenset(result)
 
 
+def is_semantically_empty_form_module(raw: bytes) -> bool:
+    try:
+        text = raw.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        return False
+    return not text.strip()
+
+
 def _validate_form_document(raw: bytes, *, require_base_form: bool, label: str) -> None:
     root = _xml(raw, label)
     if _local_name(root.tag) != "Form":

@@ -53,6 +53,7 @@ from .cc_1c_skills.extension_metadata import (
 from .cow_runtime_tools import prepare_cow_dump_workspace
 from .effective_configuration import ExistingExtensionInput
 from .extension_form_target import ExtensionFormTargetBinding, assert_materialized_form_binding
+from .form_extension_policy import is_semantically_empty_form_module
 from .extension_metadata_policy import ExtensionMetadataPolicyError
 from .extension_metadata_target import (
     ExtensionMetadataTargetBinding,
@@ -294,6 +295,13 @@ class ChangeModeOneCTools:
                 materialized_form,
                 materialization_diff,
             )
+            if materialization_error is None:
+                materialization_error = _changed_form_module_error(
+                    self._workspace,
+                    form_binding,
+                    materialization_diff,
+                    label="managed-form adoption",
+                )
             if materialization_error is not None:
                 return _form_materialization_diff_failure(
                     materialized_form,
@@ -355,6 +363,13 @@ class ChangeModeOneCTools:
                 form_binding,
                 authoritative_dump_diff,
             )
+            if dump_diff_error is None:
+                dump_diff_error = _changed_form_module_error(
+                    self._workspace,
+                    form_binding,
+                    authoritative_dump_diff,
+                    label="authoritative managed-form dump",
+                )
             if dump_diff_error is not None:
                 return _form_materialization_diff_failure(
                     materialized_form,
@@ -634,8 +649,32 @@ def _form_materialization_allowed_paths(
             WorkspacePath(f"{object_root}.xml"),
             WorkspacePath(f"{form_root}.xml"),
             WorkspacePath(f"{form_root}/Ext/Form.xml"),
+            WorkspacePath(f"{form_root}/Ext/Form/Module.bsl"),
         }
     )
+
+
+def _changed_form_module_error(
+    workspace: ScopedRuntimeWorkspace,
+    binding: ExtensionFormTargetBinding,
+    diff: WorkspaceDiff,
+    *,
+    label: str,
+) -> str | None:
+    directory = "Catalogs" if binding.target.object_type == "Catalog" else "Documents"
+    relative = WorkspacePath(
+        f"{directory}/{binding.target.name}/Forms/{binding.form_name}/Ext/Form/Module.bsl"
+    )
+    public = WorkspacePath(f"extension/{relative.value}")
+    if all(item.path != public for item in diff.stats):
+        return None
+    try:
+        raw = workspace.read_bytes(relative)
+    except WorkspaceError:
+        return f"{label} changed the form Module.bsl but its bytes are unavailable"
+    if not is_semantically_empty_form_module(raw):
+        return f"{label} changed a non-empty form Module.bsl"
+    return None
 
 
 def _form_materialization_diff_error(
