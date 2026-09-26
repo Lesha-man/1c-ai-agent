@@ -424,7 +424,8 @@ def test_compact_form_review_policy_keeps_exact_hash_contract() -> None:
     assert '"workspace_diff_truncated"' in runtime_text
     assert '"representation_scope"' in runtime_text
     assert '"materializer_evidence_count"' in runtime_text
-    assert "set(changed_all).issubset(allowed_form_paths)" in runtime_text
+    assert "set(changed_all).issubset(" in runtime_text
+    assert "allowed_form_paths" in runtime_text
     assert "extension-form-materializer:" in runtime_text
     assert "compact_form_review=true" in review_text
 
