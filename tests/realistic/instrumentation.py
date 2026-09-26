@@ -251,9 +251,9 @@ def _safe_review_path_shape(resource: object) -> str:
         return f"{scope}/Configuration.xml"
     if len(parts) > start + 1 and parts[start] in {"Catalogs", "Documents"}:
         safe = list(parts[start:])
-        safe[1] = "<object>"
+        safe[1] = "<object>.xml" if safe[1].casefold().endswith(".xml") else "<object>"
         if len(safe) > 3 and safe[2] == "Forms":
-            safe[3] = "<form>"
+            safe[3] = "<form>.xml" if safe[3].casefold().endswith(".xml") else "<form>"
         return "/".join((scope, *safe))
     suffix = Path(parts[-1]).suffix.casefold() if parts else ""
     kind = {".xml": "other-xml", ".bsl": "other-bsl"}.get(suffix, "other")
