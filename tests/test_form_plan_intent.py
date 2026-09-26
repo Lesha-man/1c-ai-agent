@@ -10,6 +10,7 @@ import pytest
 from agent._planner_context import _SYSTEM_POLICY
 from agent._planner_decode import _validate_provenance
 from agent._planner_parse import (
+    _canonicalize_corrected_form_plan_payload,
     _canonicalize_form_acceptance_scenario,
     _validate_form_acceptance_binding,
 )
@@ -485,6 +486,45 @@ def test_form_semantic_correction_requires_visible_initial_form_evidence() -> No
         )
         == context
     )
+
+
+def test_corrected_form_payload_is_bound_to_validated_form_context() -> None:
+    raw = json.loads(_form_correction_payload())["plan"]
+    raw["change_class"] = "metadata"
+    raw["expected_mutation"] = "unknown"
+    context = {
+        "semantic_reference": _valid_reference(),
+        "form_target": "Catalog.GoldenItem.Form.ItemForm",
+        "object_target": "Catalog.GoldenItem",
+        "control_target": "GoldenCode",
+    }
+
+    corrected = _canonicalize_corrected_form_plan_payload(raw, context)
+
+    assert corrected is not raw
+    assert corrected["change_class"] == "form"
+    assert corrected["expected_mutation"] == "configuration-change"
+    assert corrected["resources"] == raw["resources"]
+
+
+def test_corrected_form_payload_canonicalization_fails_closed_outside_exact_scope() -> None:
+    raw = json.loads(_form_correction_payload())["plan"]
+    raw["change_class"] = "metadata"
+    raw["expected_mutation"] = "unknown"
+    context = {
+        "semantic_reference": _valid_reference(),
+        "form_target": "Catalog.GoldenItem.Form.ItemForm",
+        "object_target": "Catalog.GoldenItem",
+        "control_target": "GoldenCode",
+    }
+
+    wrong_resource = json.loads(json.dumps(raw))
+    wrong_resource["resources"][0]["reference"] = _group_reference()
+    assert _canonicalize_corrected_form_plan_payload(wrong_resource, context) is wrong_resource
+
+    metadata = json.loads(json.dumps(raw))
+    metadata["metadata_requests"] = [{"operation": "add_attribute"}]
+    assert _canonicalize_corrected_form_plan_payload(metadata, context) is metadata
 
 
 def test_form_semantic_correction_context_survives_malformed_follow_up() -> None:
