@@ -38,6 +38,7 @@ from agent.form_intent import (
 from agent.planner import (
     _form_repair_has_initial_resource_evidence,
     _form_semantic_correction_context,
+    _preserve_form_semantic_correction_context,
 )
 from tools.acceptance import (
     AcceptanceMutationMode,
@@ -484,6 +485,20 @@ def test_form_semantic_correction_requires_visible_initial_form_evidence() -> No
         )
         == context
     )
+
+
+def test_form_semantic_correction_context_survives_malformed_follow_up() -> None:
+    current = {
+        "semantic_reference": _valid_reference(),
+        "form_target": "Catalog.GoldenItem.Form.ItemForm",
+        "object_target": "Catalog.GoldenItem",
+        "control_target": "GoldenCode",
+    }
+
+    assert _preserve_form_semantic_correction_context(current, None) == current
+
+    replacement = {**current, "control_target": "OtherControl"}
+    assert _preserve_form_semantic_correction_context(current, replacement) == replacement
 
 
 def test_group_semantic_form_reference_round_trips_to_typed_request() -> None:

@@ -1053,10 +1053,13 @@ class Planner:
                 ):
                     semantic_corrections += 1
                     semantic_validation_feedback = str(exc)
-                    semantic_validation_form_context = _form_semantic_correction_context(
-                        payload,
-                        discovery,
-                        self._budget,
+                    semantic_validation_form_context = _preserve_form_semantic_correction_context(
+                        semantic_validation_form_context,
+                        _form_semantic_correction_context(
+                            payload,
+                            discovery,
+                            self._budget,
+                        ),
                     )
                     continue
                 if graceful and turn >= self._budget.max_model_turns:
@@ -1420,6 +1423,13 @@ def _direct_metadata_repair_has_initial_resource_evidence(
         snippet.source_path is not None or snippet.target is not None
         for snippet in discovery.snippets[: budget.max_initial_evidence_segments]
     )
+
+
+def _preserve_form_semantic_correction_context(
+    current: dict[str, str] | None,
+    candidate: dict[str, str] | None,
+) -> dict[str, str] | None:
+    return current if candidate is None else candidate
 
 
 def _form_semantic_correction_context(

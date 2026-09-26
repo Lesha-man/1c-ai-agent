@@ -33,6 +33,15 @@ def test_luna_form_reason_details_classify_missing_structured_acceptance() -> No
     )
 
 
+def test_luna_form_reason_details_classify_missing_validated_form_intent() -> None:
+    assert (
+        _planner_reason_detail_class(
+            _semantic("model-planned field input currently requires validated managed-form intent")
+        )
+        == "form-intent-missing"
+    )
+
+
 def test_luna_form_canary_installs_safe_planner_observer() -> None:
     assert "run_realistic_form_canary.py" in _LUNA_PLANNER_ENTRYPOINTS
 

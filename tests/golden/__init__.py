@@ -117,6 +117,10 @@ _FORM_ACCEPTANCE_REASON_DETAILS = (
         "acceptance-assertion-missing",
     ),
     (
+        "model-planned field input currently requires validated managed-form intent",
+        "form-intent-missing",
+    ),
+    (
         "managed-form acceptance must open the validated target object form",
         "form-acceptance-open",
     ),
