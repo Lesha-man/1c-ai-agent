@@ -1256,6 +1256,37 @@ def _compact_form_review_scope(
     )
 
 
+def _compact_form_adoption_payload(
+    changed_resources: tuple[str, ...],
+    form_path: str,
+    module_path: str,
+    materializer_evidence: tuple[EvidenceRef, ...],
+) -> dict[str, object]:
+    scaffold = sorted(path for path in changed_resources if path != form_path)
+    return {
+        "logical_form_path": form_path,
+        "changed_scaffold_paths": scaffold,
+        "all_changed_paths_within_attested_scope": True,
+        "base_configuration_unchanged": all(
+            path.startswith("extension/") for path in changed_resources
+        ),
+        "form_module": {
+            "path": module_path,
+            "changed": module_path in changed_resources,
+            "semantically_empty_if_changed": True,
+        },
+        "materializer": [
+            {
+                "evidence_id": item.evidence_id,
+                "source": item.source,
+                "artifact_ref": item.artifact_ref,
+                "summary_sha256": hashlib.sha256(item.summary.encode()).hexdigest(),
+            }
+            for item in materializer_evidence
+        ],
+    }
+
+
 def build_final_review_candidate(
     state: TaskState,
     plan: Plan,
@@ -1442,6 +1473,27 @@ def build_final_review_candidate(
             "diff-context-bound",
         )
     )
+    if (
+        compact_form_diff
+        and compact_form_path is not None
+        and compact_form_module_path is not None
+    ):
+        evidence.append(
+            _evidence(
+                "final-review-form-adoption",
+                FinalReviewEvidenceKind.METADATA,
+                _compact_form_adoption_payload(
+                    changed_all,
+                    compact_form_path,
+                    compact_form_module_path,
+                    form_materializer_evidence,
+                ),
+                "repository-owned extension-form adoption scope + pinned materializer provenance",
+                5_000,
+                truncation,
+                "form-adoption-context-bound",
+            )
+        )
     evidence.append(
         _evidence(
             "final-review-verification",

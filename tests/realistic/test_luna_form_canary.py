@@ -13,11 +13,12 @@ import pytest
 from agent._final_review_documentation import MAX_REVIEW_FOLLOW_UP_CALLS
 from agent._planner_types import PlannerBudget
 from agent.final_review_runtime import (
+    _compact_form_adoption_payload,
     _compact_form_review_scope,
     _select_review_supporting_evidence,
 )
 from agent.planner import PlanChangeClass
-from agent.state import TaskState
+from agent.state import EvidenceKind, EvidenceRef, TaskState
 from integrations.effective_configuration import source_tree_fingerprint
 from integrations.form_extension_policy import is_semantically_empty_form_module
 from scripts.run_realistic_form_canary import (
@@ -382,6 +383,52 @@ def test_form_review_compaction_is_exactly_bounded_to_target_extension() -> None
     }
     assert "extension/Unrelated.xml" not in allowed
     assert _compact_form_review_scope(plan, "base_configuration") is None
+
+
+def test_compact_form_adoption_evidence_binds_scope_to_materializer() -> None:
+    form_path = "extension/Catalogs/GoldenItem/Forms/ObjectForm/Ext/Form.xml"
+    module_path = "extension/Catalogs/GoldenItem/Forms/ObjectForm/Ext/Form/Module.bsl"
+    materializer = EvidenceRef(
+        "attempt:dump:native:1:extension-form-materializer:abcdef",
+        EvidenceKind.IMPLEMENTATION,
+        "OneCTools.dump_objects",
+        NOW,
+        "other evidence from dump_objects; sha256=" + "a" * 64,
+        artifact_ref="Nikolay-Shirokov/cc-1c-skills@revision:scripts/cfe-borrow.ps1",
+        attempt_id="attempt",
+        operation_id="dump",
+    )
+
+    payload = _compact_form_adoption_payload(
+        (
+            "extension/Configuration.xml",
+            "extension/Catalogs/GoldenItem.xml",
+            "extension/Catalogs/GoldenItem/Forms/ObjectForm.xml",
+            form_path,
+            module_path,
+        ),
+        form_path,
+        module_path,
+        (materializer,),
+    )
+
+    assert payload["logical_form_path"] == form_path
+    assert payload["base_configuration_unchanged"] is True
+    assert payload["form_module"] == {
+        "path": module_path,
+        "changed": True,
+        "semantically_empty_if_changed": True,
+    }
+    assert form_path not in payload["changed_scaffold_paths"]
+    assert module_path in payload["changed_scaffold_paths"]
+    assert payload["materializer"] == [
+        {
+            "evidence_id": materializer.evidence_id,
+            "source": materializer.source,
+            "artifact_ref": materializer.artifact_ref,
+            "summary_sha256": hashlib.sha256(materializer.summary.encode()).hexdigest(),
+        }
+    ]
 
 
 def test_adoption_form_module_must_be_semantically_empty() -> None:
