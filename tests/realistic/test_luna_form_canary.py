@@ -35,7 +35,7 @@ from scripts.run_realistic_luna_canary import (
     CANARY_OUTPUT_ALLOWANCE_PER_CALL,
 )
 from tests.realistic import luna_form_task
-from tests.realistic.instrumentation import _safe_stage_reason
+from tests.realistic.instrumentation import _safe_final_review_reason, _safe_stage_reason
 from tests.realistic.luna_form_task import (
     FORM_CANARY_CONTROL,
     FORM_CANARY_SECONDS,
@@ -295,6 +295,35 @@ def test_final_review_keeps_current_form_tool_receipt_as_bounded_support() -> No
     assert "unrelated-diff" not in selected_ids
 
 
+def test_final_review_keeps_extension_form_materializer_provenance() -> None:
+    _, plan = build_form_plan(_task(), now=NOW)
+    state = cast(
+        TaskState,
+        SimpleNamespace(
+            evidence=(
+                SimpleNamespace(
+                    evidence_id="form-evidence",
+                    source="agent.discovery.source",
+                ),
+                SimpleNamespace(
+                    evidence_id=(
+                        "attempt:dump:native:1:"
+                        "extension-form-materializer:0123456789abcdef"
+                    ),
+                    source="OneCTools.dump_objects",
+                ),
+            ),
+            plan_revisions=(),
+        ),
+    )
+
+    selected, cited_truncated = _select_review_supporting_evidence(state, plan)
+    selected_ids = {item.evidence_id for item in selected}
+
+    assert cited_truncated is False
+    assert any("extension-form-materializer:" in item for item in selected_ids)
+
+
 def test_form_review_compaction_is_exactly_bounded_to_target_extension() -> None:
     _, plan = build_form_plan(_task(), now=NOW)
 
@@ -317,6 +346,11 @@ def test_final_review_block_reason_is_classified_without_model_text() -> None:
     reason = "failure_signature=" + "a" * 64 + "; final_review=model-specific blocked explanation"
 
     assert _safe_stage_reason(reason) == "final-review-blocked"
+    assert _safe_final_review_reason("The adoption scaffold lacks materializer evidence.") in {
+        "materializer",
+        "adoption",
+        "evidence-gap",
+    }
 
 
 def test_final_review_keeps_cited_support_overflow_fail_closed() -> None:
@@ -353,7 +387,10 @@ def test_compact_form_review_policy_keeps_exact_hash_contract() -> None:
     assert '"compact_form_review": True' in runtime_text
     assert '"patch_sha256"' in runtime_text
     assert '"workspace_diff_truncated"' in runtime_text
+    assert '"representation_scope"' in runtime_text
+    assert '"materializer_evidence_count"' in runtime_text
     assert "set(changed_all).issubset(allowed_form_paths)" in runtime_text
+    assert "extension-form-materializer:" in runtime_text
     assert "compact_form_review=true" in review_text
 
 

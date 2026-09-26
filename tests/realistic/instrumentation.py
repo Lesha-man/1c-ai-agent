@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import re
 from dataclasses import dataclass, field
 from typing import Any, cast
@@ -176,6 +177,8 @@ class DiscoveryTelemetry:
     orchestrator_outcomes: list[str] = field(default_factory=list)
     write_proposal_outcomes: list[str] = field(default_factory=list)
     enterprise_backend_outcomes: list[str] = field(default_factory=list)
+    final_review_candidates: list[str] = field(default_factory=list)
+    final_review_outcomes: list[str] = field(default_factory=list)
 
     def record(self, discovery: DiscoveryBundle) -> None:
         self.planner_calls += 1
@@ -232,6 +235,38 @@ def _safe_stage_reason(reason: object) -> str:
         return "final-review-blocked"
     for prefix, category in _SAFE_STAGE_REASON_PREFIXES:
         if lowered.startswith(prefix):
+            return category
+    digest = hashlib.sha256(reason.encode("utf-8", errors="replace")).hexdigest()[:12]
+    return f"other-{digest}"
+
+
+def _safe_final_review_reason(reason: object) -> str:
+    if not isinstance(reason, str) or not reason.strip():
+        return "none"
+    lowered = reason.strip().casefold()
+    markers = (
+        ("truncat", "truncated-context"),
+        ("materializer", "materializer"),
+        ("adopt", "adoption"),
+        ("scaffold", "adoption"),
+        ("unrelated", "change-surface"),
+        ("change-surface", "change-surface"),
+        ("changed resource", "change-surface"),
+        ("evidence", "evidence-gap"),
+        ("insufficient", "evidence-gap"),
+        ("missing", "evidence-gap"),
+        ("documentation", "documentation"),
+        ("standard", "documentation"),
+        ("verification", "verification"),
+        ("runtime", "verification"),
+        ("load", "verification"),
+        ("designer", "verification"),
+        ("form", "form-semantics"),
+        ("control", "form-semantics"),
+        ("attribute", "form-semantics"),
+    )
+    for marker, category in markers:
+        if marker in lowered:
             return category
     digest = hashlib.sha256(reason.encode("utf-8", errors="replace")).hexdigest()[:12]
     return f"other-{digest}"
@@ -357,6 +392,99 @@ def _runtime_executor_candidates(orchestrator: Any) -> tuple[Any, ...]:
                 pending.append(nested)
 
     return tuple(executors)
+
+
+def _runtime_reviewers(orchestrator: Any) -> tuple[Any, ...]:
+    pending = [orchestrator]
+    owners_seen: set[int] = set()
+    reviewers: list[Any] = []
+    reviewers_seen: set[int] = set()
+
+    while pending:
+        owner = pending.pop()
+        if owner is None or id(owner) in owners_seen:
+            continue
+        owners_seen.add(id(owner))
+        verifier = getattr(owner, "_verifier", None)
+        gate = getattr(verifier, "_gate", None)
+        reviewer = getattr(gate, "_reviewer", None)
+        if reviewer is not None and id(reviewer) not in reviewers_seen:
+            reviewers_seen.add(id(reviewer))
+            reviewers.append(reviewer)
+        for attribute in ("_base", "_inner", "_extension"):
+            nested = getattr(owner, attribute, None)
+            if nested is not None:
+                pending.append(nested)
+
+    return tuple(reviewers)
+
+
+def _instrument_final_review(
+    telemetry: DiscoveryTelemetry,
+    orchestrator: Any,
+    *,
+    task_id: str,
+) -> None:
+    reviewers = _runtime_reviewers(orchestrator)
+    if not reviewers:
+        print(
+            f"Realistic final review instrumentation: task={task_id} unavailable",
+            flush=True,
+        )
+        return
+
+    for reviewer in reviewers:
+        original = getattr(reviewer, "review", None)
+        if not callable(original):
+            continue
+
+        async def observed(
+            candidate: Any,
+            *args: Any,
+            _original: Any = original,
+            **kwargs: Any,
+        ) -> Any:
+            compact = False
+            for evidence in getattr(candidate, "evidence", ()):
+                if getattr(evidence, "evidence_id", None) != "final-review-diff":
+                    continue
+                try:
+                    payload = json.loads(getattr(evidence, "content", ""))
+                except (TypeError, json.JSONDecodeError):
+                    break
+                compact = payload.get("compact_form_review") is True
+                break
+            reasons = tuple(getattr(candidate, "truncation_reasons", ()))
+            safe_reasons = ",".join(
+                reason
+                for reason in reasons
+                if isinstance(reason, str) and _SAFE_STAGE_TOKEN.fullmatch(reason)
+            )
+            candidate_outcome = (
+                f"truncated={str(bool(getattr(candidate, 'truncated', False))).lower()};"
+                f"reasons={safe_reasons or 'none'};"
+                f"compact={str(compact).lower()};"
+                f"evidence={len(getattr(candidate, 'evidence', ()))};"
+                f"changed={len(getattr(candidate, 'changed_resources', ()))}"
+            )
+            telemetry.final_review_candidates.append(candidate_outcome)
+            print(
+                f"Realistic final review candidate: task={task_id} {candidate_outcome}",
+                flush=True,
+            )
+            invocation = await _original(candidate, *args, **kwargs)
+            review_result = getattr(invocation, "result", None)
+            decision = _safe_stage_token(getattr(review_result, "decision", None))
+            reason_class = _safe_final_review_reason(getattr(review_result, "reason", None))
+            outcome = f"{decision}:{reason_class}"
+            telemetry.final_review_outcomes.append(outcome)
+            print(
+                f"Realistic final review result: task={task_id} outcome={outcome}",
+                flush=True,
+            )
+            return invocation
+
+        setattr(reviewer, "review", observed)
 
 
 def _instrument_write_proposal(
@@ -504,6 +632,7 @@ def instrument_realistic_discovery(session: LocalRuntimeSession) -> DiscoveryTel
         "orchestrator",
         task_id=task_id,
     )
+    _instrument_final_review(telemetry, orchestrator, task_id=task_id)
     _instrument_write_proposal(telemetry, session, task_id=task_id)
     _instrument_enterprise_backend(telemetry, session, task_id=task_id)
     return telemetry

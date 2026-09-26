@@ -23,7 +23,6 @@ from tools.workspace import (
 from ._executor_ops import BeforeLoadReviewResult
 from ._planner_identity import canonical_plan_digest
 from ._planner_types import Plan, PlanChangeClass, PlannerValidationError
-from .form_intent import parse_form_resource
 from .final_review import (
     MAX_FINAL_REVIEW_CONTEXT_CHARS,
     MAX_FINAL_REVIEW_EVIDENCE,
@@ -38,6 +37,7 @@ from .final_review import (
     build_final_review_request,
     parse_final_review_output,
 )
+from .form_intent import parse_form_resource
 from .plan_codec import plan_to_dict
 from .state import (
     MAX_EVIDENCE_SUMMARY_CHARS,
@@ -1144,14 +1144,22 @@ def _prepare_final_review_candidate(
     )
 
 
+def _is_review_supporting_evidence(item: EvidenceRef, plan: Plan) -> bool:
+    lowered = item.source.casefold()
+    if any(marker in lowered for marker in _RELEVANT_EVIDENCE_MARKERS):
+        return True
+    return (
+        plan.change_class is PlanChangeClass.FORM
+        and "extension-form-materializer:" in item.evidence_id
+    )
+
+
 def _select_review_supporting_evidence(
     state: TaskState,
     plan: Plan,
 ) -> tuple[tuple[EvidenceRef, ...], bool]:
     relevant = tuple(
-        item
-        for item in state.evidence
-        if any(marker in item.source.casefold() for marker in _RELEVANT_EVIDENCE_MARKERS)
+        item for item in state.evidence if _is_review_supporting_evidence(item, plan)
     )
     cited_ids = set(plan.provenance_ids)
     for resource in plan.resources:
@@ -1246,10 +1254,19 @@ def build_final_review_candidate(
     compact_form_scope = _compact_form_review_scope(plan, mutation_target)
     compact_form_diff = False
     compact_form_path: str | None = None
-    if compact_form_scope is not None and not task_diff.truncated:
+    form_materializer_evidence = tuple(
+        item
+        for item in state.evidence
+        if "extension-form-materializer:" in item.evidence_id
+    )
+    if (
+        compact_form_scope is not None
+        and not task_diff.truncated
+        and form_materializer_evidence
+    ):
         allowed_form_paths, compact_form_path = compact_form_scope
-        compact_form_diff = (
-            compact_form_path in changed_all and set(changed_all).issubset(allowed_form_paths)
+        compact_form_diff = compact_form_path in changed_all and set(changed_all).issubset(
+            allowed_form_paths
         )
 
     truncation: list[str] = []
@@ -1350,6 +1367,14 @@ def build_final_review_candidate(
                 "compact_form_review": True,
                 "patch_embedded": False,
                 "patch_chars": len(task_diff.patch),
+                "representation_scope": {
+                    "logical_form_path": compact_form_path,
+                    "adoption_scaffold_paths": sorted(
+                        set(allowed_form_paths) - {compact_form_path}
+                    ),
+                    "scope_attested": True,
+                    "materializer_evidence_count": len(form_materializer_evidence),
+                },
                 "durable_diff_evidence": [
                     {
                         "evidence_id": item.evidence_id,
@@ -1916,7 +1941,11 @@ def _supporting_kind(source: str) -> FinalReviewEvidenceKind:
         return FinalReviewEvidenceKind.DOCUMENTATION
     if "standard" in lowered or "v8std" in lowered:
         return FinalReviewEvidenceKind.STANDARDS
-    if "metadata" in lowered or "formtools." in lowered:
+    if (
+        "metadata" in lowered
+        or "formtools." in lowered
+        or lowered == "onectools.dump_objects"
+    ):
         return FinalReviewEvidenceKind.METADATA
     return FinalReviewEvidenceKind.DISCOVERY
 
