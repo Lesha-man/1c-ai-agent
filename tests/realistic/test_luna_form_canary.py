@@ -346,9 +346,9 @@ def test_compact_form_review_policy_keeps_exact_hash_contract() -> None:
     runtime_text = (
         Path(__file__).resolve().parents[2] / "agent" / "final_review_runtime.py"
     ).read_text(encoding="utf-8")
-    review_text = (
-        Path(__file__).resolve().parents[2] / "agent" / "final_review.py"
-    ).read_text(encoding="utf-8")
+    review_text = (Path(__file__).resolve().parents[2] / "agent" / "final_review.py").read_text(
+        encoding="utf-8"
+    )
 
     assert '"compact_form_review": True' in runtime_text
     assert '"patch_sha256"' in runtime_text
