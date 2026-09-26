@@ -35,7 +35,11 @@ from scripts.run_realistic_luna_canary import (
     CANARY_OUTPUT_ALLOWANCE_PER_CALL,
 )
 from tests.realistic import luna_form_task
-from tests.realistic.instrumentation import _safe_final_review_reason, _safe_stage_reason
+from tests.realistic.instrumentation import (
+    _safe_final_review_reason,
+    _safe_review_path_shapes,
+    _safe_stage_reason,
+)
 from tests.realistic.luna_form_task import (
     FORM_CANARY_CONTROL,
     FORM_CANARY_SECONDS,
@@ -375,6 +379,25 @@ def test_form_review_compaction_is_exactly_bounded_to_target_extension() -> None
     }
     assert "extension/Unrelated.xml" not in allowed
     assert _compact_form_review_scope(plan, "base_configuration") is None
+
+
+def test_final_review_path_shapes_redact_private_object_and_form_names() -> None:
+    shapes = _safe_review_path_shapes(
+        (
+            "extension/Configuration.xml",
+            "extension/Catalogs/PrivateCustomer/Forms/SecretCard/Ext/Form.xml",
+            "extension/Catalogs/PrivateCustomer/Forms/SecretCard/Ext/Module.bsl",
+            "base_configuration/Catalogs/PrivateCustomer.xml",
+            "extension/PrivateRoot.xml",
+        )
+    )
+
+    assert "PrivateCustomer" not in shapes
+    assert "SecretCard" not in shapes
+    assert "extension/Catalogs/<object>/Forms/<form>/Ext/Form.xml" in shapes
+    assert "extension/Catalogs/<object>/Forms/<form>/Ext/Module.bsl" in shapes
+    assert "base_configuration/Catalogs/<object>.xml" in shapes
+    assert "extension/<other-xml>" in shapes
 
 
 def test_final_review_block_reason_is_classified_without_model_text() -> None:

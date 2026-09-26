@@ -4,6 +4,7 @@ import hashlib
 import json
 import re
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, cast
 
 from agent._planner_types import PlanningResult
@@ -240,6 +241,32 @@ def _safe_stage_reason(reason: object) -> str:
     return f"other-{digest}"
 
 
+def _safe_review_path_shape(resource: object) -> str:
+    if not isinstance(resource, str) or not resource.strip():
+        return "unknown"
+    parts = resource.replace("\\", "/").split("/")
+    scope = parts[0] if parts and parts[0] in {"extension", "base_configuration"} else "workspace"
+    start = 1 if scope != "workspace" else 0
+    if len(parts) == start + 1 and parts[start] == "Configuration.xml":
+        return f"{scope}/Configuration.xml"
+    if len(parts) > start + 1 and parts[start] in {"Catalogs", "Documents"}:
+        safe = list(parts[start:])
+        safe[1] = "<object>"
+        if len(safe) > 3 and safe[2] == "Forms":
+            safe[3] = "<form>"
+        return "/".join((scope, *safe))
+    suffix = Path(parts[-1]).suffix.casefold() if parts else ""
+    kind = {".xml": "other-xml", ".bsl": "other-bsl"}.get(suffix, "other")
+    return f"{scope}/<{kind}>"
+
+
+def _safe_review_path_shapes(resources: object) -> str:
+    if not isinstance(resources, tuple):
+        return "unknown"
+    shapes = sorted({_safe_review_path_shape(item) for item in resources})
+    return ",".join(shapes[:12]) if shapes else "none"
+
+
 def _safe_final_review_reason(reason: object) -> str:
     if not isinstance(reason, str) or not reason.strip():
         return "none"
@@ -460,12 +487,14 @@ def _instrument_final_review(
                 for reason in reasons
                 if isinstance(reason, str) and _SAFE_STAGE_TOKEN.fullmatch(reason)
             )
+            changed_resources = getattr(candidate, "changed_resources", ())
             candidate_outcome = (
                 f"truncated={str(bool(getattr(candidate, 'truncated', False))).lower()};"
                 f"reasons={safe_reasons or 'none'};"
                 f"compact={str(compact).lower()};"
                 f"evidence={len(getattr(candidate, 'evidence', ()))};"
-                f"changed={len(getattr(candidate, 'changed_resources', ()))}"
+                f"changed={len(changed_resources)};"
+                f"path_shapes={_safe_review_path_shapes(changed_resources)}"
             )
             telemetry.final_review_candidates.append(candidate_outcome)
             print(
