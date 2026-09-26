@@ -307,8 +307,7 @@ def test_final_review_keeps_extension_form_materializer_provenance() -> None:
                 ),
                 SimpleNamespace(
                     evidence_id=(
-                        "attempt:dump:native:1:"
-                        "extension-form-materializer:0123456789abcdef"
+                        "attempt:dump:native:1:extension-form-materializer:0123456789abcdef"
                     ),
                     source="OneCTools.dump_objects",
                 ),
