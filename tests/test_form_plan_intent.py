@@ -476,11 +476,14 @@ def test_form_semantic_correction_requires_visible_initial_form_evidence() -> No
         discovery,
         snippets=(replace(discovery.snippets[0], target=None),),
     )
-    assert _form_semantic_correction_context(
-        _form_correction_payload(),
-        source_only,
-        budget,
-    ) == context
+    assert (
+        _form_semantic_correction_context(
+            _form_correction_payload(),
+            source_only,
+            budget,
+        )
+        == context
+    )
 
 
 def test_group_semantic_form_reference_round_trips_to_typed_request() -> None:
