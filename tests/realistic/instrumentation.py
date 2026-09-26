@@ -212,6 +212,24 @@ def _safe_stage_reason(reason: object) -> str:
     for marker, category in _PLANNER_SEMANTIC_REASON_CLASSES:
         if marker in lowered:
             return f"executor-semantic-{category}"
+    if lowered.startswith("failure_signature=") and "; final_review=" in lowered:
+        final_review = lowered.split("; final_review=", 1)[1]
+        if final_review.startswith("adversarial review candidate changed"):
+            return "final-review-stale"
+        if final_review.startswith("adversarial review context unavailable"):
+            return "final-review-context"
+        if final_review.startswith("adversarial development review"):
+            return "final-review-precondition"
+        if final_review.startswith("adversarial review round budget exhausted"):
+            return "final-review-budget"
+        if final_review.startswith(
+            (
+                "final review model did not return usable structured output",
+                "invalid final review output",
+            )
+        ):
+            return "final-review-model-output"
+        return "final-review-blocked"
     for prefix, category in _SAFE_STAGE_REASON_PREFIXES:
         if lowered.startswith(prefix):
             return category

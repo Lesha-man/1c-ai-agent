@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from types import SimpleNamespace
 from typing import Any
 
@@ -453,35 +454,23 @@ def test_form_semantic_correction_requires_visible_initial_form_evidence() -> No
 
     unrelated = _form_discovery()
     unrelated_snippet = unrelated.snippets[0]
-    unrelated = DiscoveryBundle(
-        unrelated.schema_version,
-        unrelated.goal,
-        unrelated.queries,
-        unrelated.candidates,
-        (
-            DiscoverySnippet(
-                unrelated_snippet.snippet_id,
-                unrelated_snippet.source_kind,
-                unrelated_snippet.content,
-                unrelated_snippet.provenance,
-                unrelated_snippet.summary,
-                unrelated_snippet.source_path,
-                ConfigurationTarget("Catalog", "Other", ("Form", "ItemForm")),
+    unrelated = replace(
+        unrelated,
+        snippets=(
+            replace(
+                unrelated_snippet,
+                target=ConfigurationTarget("Catalog", "Other", ("Form", "ItemForm")),
             ),
         ),
-        unrelated.unresolved_questions,
-        unrelated.inspections,
-        unrelated.dependencies,
-        unrelated.total_chars,
-        unrelated.max_candidates,
-        unrelated.truncated,
-        unrelated.diagnostics,
     )
-    assert _form_semantic_correction_context(
-        _form_correction_payload(),
-        unrelated,
-        budget,
-    ) is None
+    assert (
+        _form_semantic_correction_context(
+            _form_correction_payload(),
+            unrelated,
+            budget,
+        )
+        is None
+    )
 
 
 def test_group_semantic_form_reference_round_trips_to_typed_request() -> None:

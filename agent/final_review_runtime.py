@@ -75,7 +75,13 @@ _EXPENSIVE_CAPABILITIES = frozenset(
         "run_test",
     }
 )
-_RELEVANT_EVIDENCE_MARKERS = ("discovery", "documentation", "metadata", "skill")
+_RELEVANT_EVIDENCE_MARKERS = (
+    "discovery",
+    "documentation",
+    "metadata",
+    "skill",
+    "formtools.",
+)
 _SCOPED_WORKSPACE_PREFIX = "scoped-v1."
 
 
@@ -1846,7 +1852,7 @@ def _supporting_kind(source: str) -> FinalReviewEvidenceKind:
         return FinalReviewEvidenceKind.DOCUMENTATION
     if "standard" in lowered or "v8std" in lowered:
         return FinalReviewEvidenceKind.STANDARDS
-    if "metadata" in lowered:
+    if "metadata" in lowered or "formtools." in lowered:
         return FinalReviewEvidenceKind.METADATA
     return FinalReviewEvidenceKind.DISCOVERY
 

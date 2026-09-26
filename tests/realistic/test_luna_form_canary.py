@@ -32,6 +32,7 @@ from scripts.run_realistic_luna_canary import (
     CANARY_OUTPUT_ALLOWANCE_PER_CALL,
 )
 from tests.realistic import luna_form_task
+from tests.realistic.instrumentation import _safe_stage_reason
 from tests.realistic.luna_form_task import (
     FORM_CANARY_CONTROL,
     FORM_CANARY_SECONDS,
@@ -257,6 +258,46 @@ def test_final_review_ignores_omitted_uncited_supporting_history() -> None:
     assert len(selected) == 8
     assert any(item.evidence_id == "form-evidence" for item in selected)
     assert all(item.evidence_id != "historical-0" for item in selected)
+
+
+def test_final_review_keeps_current_form_tool_receipt_as_bounded_support() -> None:
+    _, plan = build_form_plan(_task(), now=NOW)
+    state = cast(
+        TaskState,
+        SimpleNamespace(
+            evidence=(
+                SimpleNamespace(
+                    evidence_id="form-evidence",
+                    source="agent.discovery.source",
+                ),
+                SimpleNamespace(
+                    evidence_id="form-edit-receipt",
+                    source="FormTools.add_bound_input_field",
+                ),
+                SimpleNamespace(
+                    evidence_id="unrelated-diff",
+                    source="workspace.diff",
+                ),
+            ),
+            plan_revisions=(),
+        ),
+    )
+
+    selected, cited_truncated = _select_review_supporting_evidence(state, plan)
+    selected_ids = {item.evidence_id for item in selected}
+
+    assert cited_truncated is False
+    assert "form-evidence" in selected_ids
+    assert "form-edit-receipt" in selected_ids
+    assert "unrelated-diff" not in selected_ids
+
+
+def test_final_review_block_reason_is_classified_without_model_text() -> None:
+    reason = (
+        "failure_signature=" + "a" * 64 + "; final_review=model-specific blocked explanation"
+    )
+
+    assert _safe_stage_reason(reason) == "final-review-blocked"
 
 
 def test_final_review_keeps_cited_support_overflow_fail_closed() -> None:
