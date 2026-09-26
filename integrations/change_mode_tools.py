@@ -43,6 +43,7 @@ from tools.workspace import ChangeKind, WorkspaceDiff, WorkspaceError, Workspace
 
 from .cc_1c_skills.extension_forms import (
     ExtensionFormMaterializationFailureKind,
+    ExtensionFormMaterializationReceipt,
     ExtensionFormMaterializationResult,
 )
 from .cc_1c_skills.extension_metadata import (
@@ -322,18 +323,7 @@ class ChangeModeOneCTools:
                     scope,
                     value=(form_path,),
                     affected_resources=scope.resources,
-                    evidence=(
-                        EvidenceRef(
-                            f"extension-form-materializer:{form_receipt.provenance.scripts[0].script_sha256[:16]}",
-                            EvidenceKind.OTHER,
-                            (
-                                f"{form_receipt.provenance.repository}@{form_receipt.provenance.revision}:"
-                                f"{form_receipt.provenance.scripts[0].script_path}"
-                            ),
-                            form_receipt.provenance.scripts[0].script_sha256,
-                            "text/x-powershell",
-                        ),
-                    ),
+                    evidence=(_form_materializer_evidence(form_receipt),),
                     diagnostics=(
                         *materialized_form.diagnostics,
                         Diagnostic.bounded(
@@ -477,7 +467,7 @@ class ChangeModeOneCTools:
                 scope,
                 value=(form_path,),
                 affected_resources=dumped.affected_resources,
-                evidence=(*dumped.evidence,),
+                evidence=(*dumped.evidence, _form_materializer_evidence(form_receipt)),
                 diagnostics=(*materialized_form.diagnostics, *dumped.diagnostics),
             )
 
@@ -611,6 +601,22 @@ def _extension_unavailable_dump(
             Retryability.NEVER,
             MutationState.NOT_MUTATED,
         ),
+    )
+
+
+def _form_materializer_evidence(
+    receipt: ExtensionFormMaterializationReceipt,
+) -> EvidenceRef:
+    script = receipt.provenance.scripts[0]
+    return EvidenceRef(
+        f"extension-form-materializer:{script.script_sha256[:16]}",
+        EvidenceKind.OTHER,
+        (
+            f"{receipt.provenance.repository}@{receipt.provenance.revision}:"
+            f"{script.script_path}"
+        ),
+        script.script_sha256,
+        "text/x-powershell",
     )
 
 
