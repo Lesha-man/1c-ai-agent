@@ -1158,9 +1158,7 @@ def _select_review_supporting_evidence(
     state: TaskState,
     plan: Plan,
 ) -> tuple[tuple[EvidenceRef, ...], bool]:
-    relevant = tuple(
-        item for item in state.evidence if _is_review_supporting_evidence(item, plan)
-    )
+    relevant = tuple(item for item in state.evidence if _is_review_supporting_evidence(item, plan))
     cited_ids = set(plan.provenance_ids)
     for resource in plan.resources:
         cited_ids.update(resource.evidence_ids)
@@ -1181,9 +1179,7 @@ def _select_review_supporting_evidence(
         return required[-_MAX_REVIEW_RELEVANT_EVIDENCE:], True
 
     required_evidence_ids = {item.evidence_id for item in required}
-    supplemental = tuple(
-        item for item in relevant if item.evidence_id not in required_evidence_ids
-    )
+    supplemental = tuple(item for item in relevant if item.evidence_id not in required_evidence_ids)
     remaining = _MAX_REVIEW_RELEVANT_EVIDENCE - len(required)
     if remaining <= 0:
         return required, False
@@ -1264,15 +1260,9 @@ def build_final_review_candidate(
     compact_form_diff = False
     compact_form_path: str | None = None
     form_materializer_evidence = tuple(
-        item
-        for item in state.evidence
-        if "extension-form-materializer:" in item.evidence_id
+        item for item in state.evidence if "extension-form-materializer:" in item.evidence_id
     )
-    if (
-        compact_form_scope is not None
-        and not task_diff.truncated
-        and form_materializer_evidence
-    ):
+    if compact_form_scope is not None and not task_diff.truncated and form_materializer_evidence:
         allowed_form_paths, compact_form_path = compact_form_scope
         compact_form_diff = compact_form_path in changed_all and set(changed_all).issubset(
             allowed_form_paths
@@ -1950,11 +1940,7 @@ def _supporting_kind(source: str) -> FinalReviewEvidenceKind:
         return FinalReviewEvidenceKind.DOCUMENTATION
     if "standard" in lowered or "v8std" in lowered:
         return FinalReviewEvidenceKind.STANDARDS
-    if (
-        "metadata" in lowered
-        or "formtools." in lowered
-        or lowered == "onectools.dump_objects"
-    ):
+    if "metadata" in lowered or "formtools." in lowered or lowered == "onectools.dump_objects":
         return FinalReviewEvidenceKind.METADATA
     return FinalReviewEvidenceKind.DISCOVERY
 
