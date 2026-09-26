@@ -484,7 +484,7 @@ def _instrument_final_review(
             )
             return invocation
 
-        setattr(reviewer, "review", observed)
+        reviewer.review = observed
 
 
 def _instrument_write_proposal(
