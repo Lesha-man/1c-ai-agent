@@ -293,9 +293,7 @@ def test_final_review_keeps_current_form_tool_receipt_as_bounded_support() -> No
 
 
 def test_final_review_block_reason_is_classified_without_model_text() -> None:
-    reason = (
-        "failure_signature=" + "a" * 64 + "; final_review=model-specific blocked explanation"
-    )
+    reason = "failure_signature=" + "a" * 64 + "; final_review=model-specific blocked explanation"
 
     assert _safe_stage_reason(reason) == "final-review-blocked"
 

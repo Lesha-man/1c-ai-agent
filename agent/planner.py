@@ -1496,12 +1496,12 @@ def _form_semantic_correction_context(
     for snippet in discovery.snippets[: budget.max_initial_evidence_segments]:
         if snippet.snippet_id not in cited:
             continue
-        if (
-            snippet.target is not None
-            and snippet.target.reference == parent_form
-            or snippet.source_path is not None
-            and snippet.source_path.value == parent_form_path
-        ):
+        has_locator = snippet.target is not None or snippet.source_path is not None
+        target_matches = snippet.target is None or snippet.target.reference == parent_form
+        source_matches = (
+            snippet.source_path is None or snippet.source_path.value == parent_form_path
+        )
+        if has_locator and target_matches and source_matches:
             authorized = True
             break
     if not authorized:
