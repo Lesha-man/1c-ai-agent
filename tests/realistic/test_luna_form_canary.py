@@ -387,7 +387,7 @@ def test_form_review_compaction_is_exactly_bounded_to_target_extension() -> None
 def test_adoption_form_module_must_be_semantically_empty() -> None:
     assert is_semantically_empty_form_module(b"")
     assert is_semantically_empty_form_module(b"\xef\xbb\xbf\r\n \t")
-    assert not is_semantically_empty_form_module("Procedure Unsafe()\nEndProcedure".encode())
+    assert not is_semantically_empty_form_module(b"Procedure Unsafe()\nEndProcedure")
     assert not is_semantically_empty_form_module(b"\xff")
 
 
