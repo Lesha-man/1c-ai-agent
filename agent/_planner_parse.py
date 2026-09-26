@@ -133,7 +133,7 @@ def parse_planning_output(
         )
 
     plan = decode_plan(
-        cast(dict[str, Any], raw_plan),
+        raw_plan,
         state=state,
         discovery=discovery,
         available_capabilities=available_capabilities,
