@@ -12,7 +12,10 @@ import pytest
 
 from agent._final_review_documentation import MAX_REVIEW_FOLLOW_UP_CALLS
 from agent._planner_types import PlannerBudget
-from agent.final_review_runtime import _select_review_supporting_evidence
+from agent.final_review_runtime import (
+    _compact_form_review_scope,
+    _select_review_supporting_evidence,
+)
 from agent.planner import PlanChangeClass
 from agent.state import TaskState
 from integrations.effective_configuration import source_tree_fingerprint
@@ -292,6 +295,24 @@ def test_final_review_keeps_current_form_tool_receipt_as_bounded_support() -> No
     assert "unrelated-diff" not in selected_ids
 
 
+def test_form_review_compaction_is_exactly_bounded_to_target_extension() -> None:
+    _, plan = build_form_plan(_task(), now=NOW)
+
+    compact = _compact_form_review_scope(plan, "extension")
+
+    assert compact is not None
+    allowed, form_path = compact
+    assert form_path == "extension/Catalogs/GoldenItem/Forms/ObjectForm/Ext/Form.xml"
+    assert allowed == {
+        "extension/Configuration.xml",
+        "extension/Catalogs/GoldenItem.xml",
+        "extension/Catalogs/GoldenItem/Forms/ObjectForm.xml",
+        form_path,
+    }
+    assert "extension/Unrelated.xml" not in allowed
+    assert _compact_form_review_scope(plan, "base_configuration") is None
+
+
 def test_final_review_block_reason_is_classified_without_model_text() -> None:
     reason = "failure_signature=" + "a" * 64 + "; final_review=model-specific blocked explanation"
 
@@ -319,6 +340,21 @@ def test_managed_form_canary_rejects_tampered_semantic_reference() -> None:
 
     with pytest.raises(ValueError, match="resource reference"):
         form_request_from_task(task)
+
+
+def test_compact_form_review_policy_keeps_exact_hash_contract() -> None:
+    runtime_text = (
+        Path(__file__).resolve().parents[2] / "agent" / "final_review_runtime.py"
+    ).read_text(encoding="utf-8")
+    review_text = (
+        Path(__file__).resolve().parents[2] / "agent" / "final_review.py"
+    ).read_text(encoding="utf-8")
+
+    assert '"compact_form_review": True' in runtime_text
+    assert '"patch_sha256"' in runtime_text
+    assert '"workspace_diff_truncated"' in runtime_text
+    assert "set(changed_all).issubset(allowed_form_paths)" in runtime_text
+    assert "compact_form_review=true" in review_text
 
 
 def test_managed_form_budget_contract_is_bounded_without_paid_candidate_workflow() -> None:

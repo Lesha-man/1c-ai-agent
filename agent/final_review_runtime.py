@@ -22,7 +22,8 @@ from tools.workspace import (
 
 from ._executor_ops import BeforeLoadReviewResult
 from ._planner_identity import canonical_plan_digest
-from ._planner_types import Plan
+from ._planner_types import Plan, PlanChangeClass, PlannerValidationError
+from .form_intent import parse_form_resource
 from .final_review import (
     MAX_FINAL_REVIEW_CONTEXT_CHARS,
     MAX_FINAL_REVIEW_EVIDENCE,
@@ -1190,6 +1191,37 @@ def _read_resource_excerpt(
         return None
 
 
+def _compact_form_review_scope(
+    plan: Plan,
+    mutation_target: str,
+) -> tuple[frozenset[str], str] | None:
+    if plan.change_class is not PlanChangeClass.FORM or mutation_target != "extension":
+        return None
+    mutating = tuple(item for item in plan.resources if item.mutating)
+    if len(mutating) != 1:
+        return None
+    try:
+        intent = parse_form_resource(mutating[0])
+    except PlannerValidationError:
+        return None
+    request = intent.request
+    directory = "Catalogs" if request.target.object_type == "Catalog" else "Documents"
+    object_root = f"extension/{directory}/{request.target.name}"
+    form_root = f"{object_root}/Forms/{request.form_name}"
+    form_path = f"{form_root}/Ext/Form.xml"
+    return (
+        frozenset(
+            {
+                "extension/Configuration.xml",
+                f"{object_root}.xml",
+                f"{form_root}.xml",
+                form_path,
+            }
+        ),
+        form_path,
+    )
+
+
 def build_final_review_candidate(
     state: TaskState,
     plan: Plan,
@@ -1210,6 +1242,15 @@ def build_final_review_candidate(
     changed_all = tuple(item.path.value for item in task_diff.stats)
     if not changed_all:
         raise FinalReviewError("verified candidate has no cumulative task diff")
+
+    compact_form_scope = _compact_form_review_scope(plan, mutation_target)
+    compact_form_diff = False
+    compact_form_path: str | None = None
+    if compact_form_scope is not None and not task_diff.truncated:
+        allowed_form_paths, compact_form_path = compact_form_scope
+        compact_form_diff = (
+            compact_form_path in changed_all and set(changed_all).issubset(allowed_form_paths)
+        )
 
     truncation: list[str] = []
     changed = changed_all[:MAX_FINAL_REVIEW_RESOURCES]
@@ -1275,37 +1316,54 @@ def build_final_review_candidate(
                     "current_size": current_file.size,
                 }
             )
-            excerpt = _read_resource_excerpt(workspace, resource, mutation_target)
-            if excerpt is not None:
-                snapshot["current_excerpt"] = excerpt
+            if not compact_form_diff or resource == compact_form_path:
+                excerpt = _read_resource_excerpt(workspace, resource, mutation_target)
+                if excerpt is not None:
+                    snapshot["current_excerpt"] = excerpt
         snapshots.append(snapshot)
 
     durable_diffs = [item for item in state.evidence if item.source == "workspace.diff"]
     diff_items = durable_diffs[-6:]
     if len(diff_items) < len(durable_diffs):
         truncation.append("diff-history-bound")
-    evidence.append(
-        _evidence(
-            "final-review-diff",
-            FinalReviewEvidenceKind.DIFF,
+    diff_payload: dict[str, object] = {
+        "base_snapshot": task_diff.base_snapshot.value,
+        "current_snapshot": current_snapshot.snapshot_id.value,
+        "patch_sha256": hashlib.sha256(task_diff.patch.encode()).hexdigest(),
+        "workspace_diff_truncated": task_diff.truncated,
+        "stats": [
             {
-                "base_snapshot": task_diff.base_snapshot.value,
-                "current_snapshot": current_snapshot.snapshot_id.value,
-                "patch_sha256": hashlib.sha256(task_diff.patch.encode()).hexdigest(),
-                "patch": task_diff.patch,
-                "workspace_diff_truncated": task_diff.truncated,
-                "stats": [
+                "path": item.path.value,
+                "kind": item.kind.value,
+                "added_lines": item.added_lines,
+                "removed_lines": item.removed_lines,
+                "before_size": item.before_size,
+                "after_size": item.after_size,
+            }
+            for item in task_diff.stats
+        ],
+        "current_resources": snapshots,
+    }
+    if compact_form_diff:
+        diff_payload.update(
+            {
+                "compact_form_review": True,
+                "patch_embedded": False,
+                "patch_chars": len(task_diff.patch),
+                "durable_diff_evidence": [
                     {
-                        "path": item.path.value,
-                        "kind": item.kind.value,
-                        "added_lines": item.added_lines,
-                        "removed_lines": item.removed_lines,
-                        "before_size": item.before_size,
-                        "after_size": item.after_size,
+                        "evidence_id": item.evidence_id,
+                        "artifact_ref": item.artifact_ref,
+                        "summary_sha256": hashlib.sha256(item.summary.encode()).hexdigest(),
                     }
-                    for item in task_diff.stats
+                    for item in diff_items
                 ],
-                "current_resources": snapshots,
+            }
+        )
+    else:
+        diff_payload.update(
+            {
+                "patch": task_diff.patch,
                 "durable_diff_evidence": [
                     {
                         "evidence_id": item.evidence_id,
@@ -1314,7 +1372,13 @@ def build_final_review_candidate(
                     }
                     for item in diff_items
                 ],
-            },
+            }
+        )
+    evidence.append(
+        _evidence(
+            "final-review-diff",
+            FinalReviewEvidenceKind.DIFF,
+            diff_payload,
             f"workspace.diff(task-baseline={task_diff.base_snapshot.value})",
             MAX_FINAL_REVIEW_EVIDENCE_CHARS,
             truncation,
