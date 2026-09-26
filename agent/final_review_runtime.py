@@ -1169,16 +1169,25 @@ def _select_review_supporting_evidence(
         if revision.plan_id == plan.plan_id and revision.revision == plan.revision:
             cited_ids.update(revision.evidence_ids)
 
-    cited = tuple(item for item in relevant if item.evidence_id in cited_ids)
-    if len(cited) > _MAX_REVIEW_RELEVANT_EVIDENCE:
-        return cited[-_MAX_REVIEW_RELEVANT_EVIDENCE:], True
+    required_ids = set(cited_ids)
+    if plan.change_class is PlanChangeClass.FORM:
+        required_ids.update(
+            item.evidence_id
+            for item in relevant
+            if "extension-form-materializer:" in item.evidence_id
+        )
+    required = tuple(item for item in relevant if item.evidence_id in required_ids)
+    if len(required) > _MAX_REVIEW_RELEVANT_EVIDENCE:
+        return required[-_MAX_REVIEW_RELEVANT_EVIDENCE:], True
 
-    cited_evidence_ids = {item.evidence_id for item in cited}
-    supplemental = tuple(item for item in relevant if item.evidence_id not in cited_evidence_ids)
-    remaining = _MAX_REVIEW_RELEVANT_EVIDENCE - len(cited)
+    required_evidence_ids = {item.evidence_id for item in required}
+    supplemental = tuple(
+        item for item in relevant if item.evidence_id not in required_evidence_ids
+    )
+    remaining = _MAX_REVIEW_RELEVANT_EVIDENCE - len(required)
     if remaining <= 0:
-        return cited, False
-    return (*cited, *supplemental[-remaining:]), False
+        return required, False
+    return (*required, *supplemental[-remaining:]), False
 
 
 def _read_resource_excerpt(

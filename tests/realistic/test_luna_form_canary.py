@@ -324,6 +324,42 @@ def test_final_review_keeps_extension_form_materializer_provenance() -> None:
     assert any("extension-form-materializer:" in item for item in selected_ids)
 
 
+def test_final_review_materializer_provenance_survives_supplemental_overflow() -> None:
+    _, plan = build_form_plan(_task(), now=NOW)
+    evidence = [
+        SimpleNamespace(
+            evidence_id="form-evidence",
+            source="agent.discovery.source",
+        ),
+        SimpleNamespace(
+            evidence_id="attempt:dump:native:1:extension-form-materializer:0123456789abcdef",
+            source="OneCTools.dump_objects",
+        ),
+    ]
+    evidence.extend(
+        SimpleNamespace(
+            evidence_id=f"form-tool-{index}",
+            source="FormTools.attest_bound_input_field",
+        )
+        for index in range(12)
+    )
+    state = cast(
+        TaskState,
+        SimpleNamespace(
+            evidence=tuple(evidence),
+            plan_revisions=(),
+        ),
+    )
+
+    selected, cited_truncated = _select_review_supporting_evidence(state, plan)
+    selected_ids = {item.evidence_id for item in selected}
+
+    assert cited_truncated is False
+    assert "form-evidence" in selected_ids
+    assert any("extension-form-materializer:" in item for item in selected_ids)
+    assert len(selected) == 8
+
+
 def test_form_review_compaction_is_exactly_bounded_to_target_extension() -> None:
     _, plan = build_form_plan(_task(), now=NOW)
 
