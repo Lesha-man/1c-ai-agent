@@ -100,8 +100,10 @@ FINAL_REVIEW_DOCUMENTATION_OUTPUT_SCHEMA = JsonSchema(
 
 def final_review_documentation_output_schema(
     candidate: FinalReviewCandidate,
+    *,
+    allow_blocked: bool = True,
 ) -> JsonSchema:
-    base = final_review_output_schema(candidate)
+    base = final_review_output_schema(candidate, allow_blocked=allow_blocked)
     return JsonSchema(
         JsonType.OBJECT,
         properties=tuple(

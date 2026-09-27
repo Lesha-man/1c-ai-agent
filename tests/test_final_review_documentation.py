@@ -343,8 +343,11 @@ def _candidate() -> FinalReviewCandidate:
     )
 
 
-def test_documentation_review_schema_excludes_model_blocked_for_complete_candidate() -> None:
-    schema = final_review_documentation_output_schema(_candidate()).to_json_schema()
+def test_documentation_review_schema_requires_follow_up_before_model_blocked() -> None:
+    schema = final_review_documentation_output_schema(
+        _candidate(),
+        allow_blocked=False,
+    ).to_json_schema()
 
     assert schema["properties"]["decision"]["enum"] == [
         "pass",

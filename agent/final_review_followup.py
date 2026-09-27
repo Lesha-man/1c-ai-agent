@@ -83,6 +83,9 @@ class ReadOnlyFinalReviewer(FinalReviewer):
                 base_request = build_final_review_request(
                     current,
                     round_number=round_number,
+                    allow_model_blocked=(
+                        current.truncated or follow_up_calls > 0 or not self._schemas
+                    ),
                 )
                 request = replace(
                     base_request,

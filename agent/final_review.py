@@ -352,12 +352,18 @@ Return pass only for the exact candidate_fingerprint supplied in the current con
 """
 
 
-def final_review_output_schema(candidate: FinalReviewCandidate) -> JsonSchema:
+def final_review_output_schema(
+    candidate: FinalReviewCandidate,
+    *,
+    allow_blocked: bool = True,
+) -> JsonSchema:
     if not isinstance(candidate, FinalReviewCandidate):
         raise TypeError("final-review candidate must be FinalReviewCandidate")
+    if not isinstance(allow_blocked, bool):
+        raise TypeError("final-review allow_blocked must be boolean")
     allowed_decisions = (
         tuple(item.value for item in FinalReviewDecision)
-        if candidate.truncated
+        if allow_blocked or candidate.truncated
         else (
             FinalReviewDecision.PASS.value,
             FinalReviewDecision.FINDINGS.value,
@@ -389,6 +395,7 @@ def build_final_review_request(
     candidate: FinalReviewCandidate,
     *,
     round_number: int,
+    allow_model_blocked: bool = True,
 ) -> ModelRequest:
     if not isinstance(candidate, FinalReviewCandidate):
         raise TypeError("final-review candidate must be FinalReviewCandidate")
@@ -448,7 +455,10 @@ def build_final_review_request(
     return ModelRequest(
         request_id=f"final-review-{candidate.fingerprint[:16]}-{round_number}",
         segments=tuple(segments),
-        output_schema=final_review_output_schema(candidate),
+        output_schema=final_review_output_schema(
+            candidate,
+            allow_blocked=allow_model_blocked,
+        ),
         budget=ContextBudget(
             max_total_chars=60_000,
             max_segment_chars=12_000,
@@ -500,10 +510,6 @@ def parse_final_review_output(
         reason=_string(raw, "reason"),
         findings=tuple(findings),
     )
-    if result.decision is FinalReviewDecision.BLOCKED and not candidate.truncated:
-        raise FinalReviewError(
-            "complete final-review candidate requires pass or actionable findings"
-        )
     return result
 
 

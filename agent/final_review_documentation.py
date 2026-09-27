@@ -195,7 +195,10 @@ class DocumentationFinalReviewer(ReadOnlyFinalReviewer):
                     base_request,
                     segments=review_segments(base_request.segments),
                     tools=schemas,
-                    output_schema=final_review_documentation_output_schema(current),
+                    output_schema=final_review_documentation_output_schema(
+                        current,
+                        allow_blocked=current.truncated or follow_up_calls > 0,
+                    ),
                     budget=replace(
                         base_request.budget,
                         max_total_chars=65_536,
