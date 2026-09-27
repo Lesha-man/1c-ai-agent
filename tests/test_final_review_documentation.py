@@ -2,11 +2,13 @@ from __future__ import annotations
 
 import hashlib
 import json
+from collections.abc import Mapping
 from types import SimpleNamespace
 from typing import Any, cast
 
 import pytest
 
+from agent._final_review_documentation import final_review_documentation_output_schema
 from agent._planner_documentation import (
     PlannerDocumentationRequest,
     documentation_follow_up_evidence,
@@ -21,7 +23,6 @@ from agent.final_review import (
     FinalReviewEvidence,
     FinalReviewEvidenceKind,
 )
-from agent._final_review_documentation import final_review_documentation_output_schema
 from agent.final_review_documentation import DocumentationFinalReviewer
 from agent.final_review_runtime import FinalReviewAcceptanceVerifier
 from agent.knowledge_context import KnowledgeTelemetry
@@ -348,12 +349,12 @@ def test_documentation_review_schema_requires_follow_up_before_model_blocked() -
         _candidate(),
         allow_blocked=False,
     ).to_json_schema()
+    properties = schema["properties"]
+    assert isinstance(properties, Mapping)
+    decision = properties["decision"]
+    assert isinstance(decision, Mapping)
 
-    assert schema["properties"]["decision"]["enum"] == [
-        "pass",
-        "findings",
-        "documentation",
-    ]
+    assert decision["enum"] == ["pass", "findings", "documentation"]
 
 
 @pytest.mark.asyncio

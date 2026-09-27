@@ -19,8 +19,6 @@ from tools.onec_standards import (
 )
 
 from ._final_review_documentation import (
-    FINAL_REVIEW_DOCUMENTATION_OUTPUT_SCHEMA,
-    final_review_documentation_output_schema,
     MAX_ONE_REVIEW_FOLLOW_UP_CHARS,
     MAX_REVIEW_FOLLOW_UP_CALLS,
     MAX_REVIEW_FOLLOW_UP_CHARS,
@@ -29,6 +27,7 @@ from ._final_review_documentation import (
     append_documentation_evidence,
     context_chars,
     documentation_signature,
+    final_review_documentation_output_schema,
     parse_documentation_request,
     restore_documentation_evidence,
     review_segments,

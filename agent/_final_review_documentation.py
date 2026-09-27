@@ -98,6 +98,7 @@ FINAL_REVIEW_DOCUMENTATION_OUTPUT_SCHEMA = JsonSchema(
     max_properties=5,
 )
 
+
 def final_review_documentation_output_schema(
     candidate: FinalReviewCandidate,
     *,
@@ -113,7 +114,11 @@ def final_review_documentation_output_schema(
                     JsonSchema(
                         JsonType.STRING,
                         enum_values=(
-                            *(value for value in item.schema.enum_values if isinstance(value, str)),
+                            *(
+                                value
+                                for value in item.schema.enum_values
+                                if isinstance(value, str)
+                            ),
                             DOCUMENTATION_DECISION,
                         ),
                         max_length=16,
@@ -413,7 +418,6 @@ __all__ = [
     "DOCUMENTATION_DECISION",
     "DOCUMENTATION_POLICY",
     "FINAL_REVIEW_DOCUMENTATION_OUTPUT_SCHEMA",
-    "final_review_documentation_output_schema",
     "MAX_ONE_REVIEW_FOLLOW_UP_CHARS",
     "MAX_REVIEW_FOLLOW_UP_CALLS",
     "MAX_REVIEW_FOLLOW_UP_CHARS",
@@ -422,6 +426,7 @@ __all__ = [
     "append_documentation_evidence",
     "context_chars",
     "documentation_signature",
+    "final_review_documentation_output_schema",
     "parse_documentation_request",
     "restore_documentation_evidence",
     "review_segments",

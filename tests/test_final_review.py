@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Mapping
 from dataclasses import replace
 
 import pytest
@@ -120,7 +121,11 @@ def test_complete_candidate_model_schema_can_require_action_or_evidence_follow_u
     )
     assert request.output_schema is not None
     schema = request.output_schema.to_json_schema()
-    assert schema["properties"]["decision"]["enum"] == ["pass", "findings"]
+    properties = schema["properties"]
+    assert isinstance(properties, Mapping)
+    decision = properties["decision"]
+    assert isinstance(decision, Mapping)
+    assert decision["enum"] == ["pass", "findings"]
 
     truncated = replace(
         candidate,
@@ -134,11 +139,11 @@ def test_complete_candidate_model_schema_can_require_action_or_evidence_follow_u
     )
     assert truncated_request.output_schema is not None
     truncated_schema = truncated_request.output_schema.to_json_schema()
-    assert truncated_schema["properties"]["decision"]["enum"] == [
-        "pass",
-        "findings",
-        "blocked",
-    ]
+    truncated_properties = truncated_schema["properties"]
+    assert isinstance(truncated_properties, Mapping)
+    truncated_decision = truncated_properties["decision"]
+    assert isinstance(truncated_decision, Mapping)
+    assert truncated_decision["enum"] == ["pass", "findings", "blocked"]
 
 
 def test_long_task_id_does_not_overflow_model_request_id() -> None:
