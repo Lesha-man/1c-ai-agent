@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 
 import pytest
 
@@ -107,6 +108,29 @@ def test_request_is_bound_to_current_fingerprint_and_contains_no_mutating_tools(
     assert payload["candidate_fingerprint"] == candidate.fingerprint
     assert payload["changed_resources"] == list(candidate.changed_resources)
     assert any("adversarial correctness reviewer" in item.content for item in request.segments)
+
+
+def test_complete_candidate_model_schema_excludes_blocked_decision() -> None:
+    candidate = _candidate()
+
+    request = build_final_review_request(candidate, round_number=1)
+    assert request.output_schema is not None
+    schema = request.output_schema.to_json_schema()
+    assert schema["properties"]["decision"]["enum"] == ["pass", "findings"]
+
+    truncated = replace(
+        candidate,
+        truncated=True,
+        truncation_reasons=("fixture-truncated",),
+    )
+    truncated_request = build_final_review_request(truncated, round_number=1)
+    assert truncated_request.output_schema is not None
+    truncated_schema = truncated_request.output_schema.to_json_schema()
+    assert truncated_schema["properties"]["decision"]["enum"] == [
+        "pass",
+        "findings",
+        "blocked",
+    ]
 
 
 def test_long_task_id_does_not_overflow_model_request_id() -> None:
@@ -251,6 +275,42 @@ def test_blocked_review_cannot_smuggle_actionable_findings() -> None:
             _payload(candidate, decision="blocked", findings=[finding]),
             candidate,
         )
+
+
+def test_complete_candidate_rejects_model_authored_blocked_verdict() -> None:
+    candidate = _candidate()
+
+    with pytest.raises(
+        FinalReviewError,
+        match="complete final-review candidate requires pass or actionable findings",
+    ):
+        parse_final_review_output(
+            _payload(
+                candidate,
+                decision="blocked",
+                reason="Model declined a complete candidate.",
+            ),
+            candidate,
+        )
+
+
+def test_truncated_candidate_accepts_model_authored_blocked_verdict() -> None:
+    candidate = replace(
+        _candidate(),
+        truncated=True,
+        truncation_reasons=("fixture-truncated",),
+    )
+
+    result = parse_final_review_output(
+        _payload(
+            candidate,
+            decision="blocked",
+            reason="Bounded context is incomplete.",
+        ),
+        candidate,
+    )
+
+    assert result.decision is FinalReviewDecision.BLOCKED
 
 
 def test_final_review_accepts_long_external_evidence_identity_without_widening_finding_id() -> None:

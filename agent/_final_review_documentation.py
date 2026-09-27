@@ -35,6 +35,7 @@ from .final_review import (
     FinalReviewError,
     FinalReviewEvidence,
     FinalReviewEvidenceKind,
+    final_review_output_schema,
 )
 
 MAX_REVIEW_FOLLOW_UP_CALLS = 2
@@ -96,6 +97,42 @@ FINAL_REVIEW_DOCUMENTATION_OUTPUT_SCHEMA = JsonSchema(
     ),
     max_properties=5,
 )
+
+def final_review_documentation_output_schema(
+    candidate: FinalReviewCandidate,
+) -> JsonSchema:
+    base = final_review_output_schema(candidate)
+    return JsonSchema(
+        JsonType.OBJECT,
+        properties=tuple(
+            JsonProperty(
+                item.name,
+                (
+                    JsonSchema(
+                        JsonType.STRING,
+                        enum_values=(
+                            *(value for value in item.schema.enum_values if isinstance(value, str)),
+                            DOCUMENTATION_DECISION,
+                        ),
+                        max_length=16,
+                    )
+                    if item.name == "decision"
+                    else item.schema
+                ),
+                required=item.required,
+            )
+            for item in base.properties
+        )
+        + (
+            JsonProperty(
+                "documentation_request",
+                _DOCUMENTATION_REQUEST_SCHEMA,
+                required=False,
+            ),
+        ),
+        max_properties=5,
+    )
+
 
 DocumentationSupplier = Callable[[], PlannerDocumentationPort | None]
 OperationControlsSupplier = Callable[[ModelControls], OperationControls]
@@ -374,6 +411,7 @@ __all__ = [
     "DOCUMENTATION_DECISION",
     "DOCUMENTATION_POLICY",
     "FINAL_REVIEW_DOCUMENTATION_OUTPUT_SCHEMA",
+    "final_review_documentation_output_schema",
     "MAX_ONE_REVIEW_FOLLOW_UP_CHARS",
     "MAX_REVIEW_FOLLOW_UP_CALLS",
     "MAX_REVIEW_FOLLOW_UP_CHARS",

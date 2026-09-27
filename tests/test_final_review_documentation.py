@@ -21,6 +21,7 @@ from agent.final_review import (
     FinalReviewEvidence,
     FinalReviewEvidenceKind,
 )
+from agent._final_review_documentation import final_review_documentation_output_schema
 from agent.final_review_documentation import DocumentationFinalReviewer
 from agent.final_review_runtime import FinalReviewAcceptanceVerifier
 from agent.knowledge_context import KnowledgeTelemetry
@@ -340,6 +341,16 @@ def _candidate() -> FinalReviewCandidate:
             ),
         ),
     )
+
+
+def test_documentation_review_schema_excludes_model_blocked_for_complete_candidate() -> None:
+    schema = final_review_documentation_output_schema(_candidate()).to_json_schema()
+
+    assert schema["properties"]["decision"]["enum"] == [
+        "pass",
+        "findings",
+        "documentation",
+    ]
 
 
 @pytest.mark.asyncio

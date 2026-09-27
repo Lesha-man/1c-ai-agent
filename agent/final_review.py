@@ -352,6 +352,39 @@ Return pass only for the exact candidate_fingerprint supplied in the current con
 """
 
 
+def final_review_output_schema(candidate: FinalReviewCandidate) -> JsonSchema:
+    if not isinstance(candidate, FinalReviewCandidate):
+        raise TypeError("final-review candidate must be FinalReviewCandidate")
+    allowed_decisions = (
+        tuple(item.value for item in FinalReviewDecision)
+        if candidate.truncated
+        else (
+            FinalReviewDecision.PASS.value,
+            FinalReviewDecision.FINDINGS.value,
+        )
+    )
+    return JsonSchema(
+        JsonType.OBJECT,
+        properties=tuple(
+            JsonProperty(
+                item.name,
+                (
+                    JsonSchema(
+                        JsonType.STRING,
+                        enum_values=allowed_decisions,
+                        max_length=16,
+                    )
+                    if item.name == "decision"
+                    else item.schema
+                ),
+                required=item.required,
+            )
+            for item in FINAL_REVIEW_OUTPUT_SCHEMA.properties
+        ),
+        max_properties=4,
+    )
+
+
 def build_final_review_request(
     candidate: FinalReviewCandidate,
     *,
@@ -415,7 +448,7 @@ def build_final_review_request(
     return ModelRequest(
         request_id=f"final-review-{candidate.fingerprint[:16]}-{round_number}",
         segments=tuple(segments),
-        output_schema=FINAL_REVIEW_OUTPUT_SCHEMA,
+        output_schema=final_review_output_schema(candidate),
         budget=ContextBudget(
             max_total_chars=60_000,
             max_segment_chars=12_000,
@@ -461,12 +494,17 @@ def parse_final_review_output(
                 f"final-review finding references evidence outside visible context: {unknown}"
             )
         findings.append(finding)
-    return FinalReviewResult(
+    result = FinalReviewResult(
         decision=FinalReviewDecision(_string(raw, "decision")),
         candidate_fingerprint=fingerprint,
         reason=_string(raw, "reason"),
         findings=tuple(findings),
     )
+    if result.decision is FinalReviewDecision.BLOCKED and not candidate.truncated:
+        raise FinalReviewError(
+            "complete final-review candidate requires pass or actionable findings"
+        )
+    return result
 
 
 def _string(value: dict[str, object], name: str) -> str:
@@ -523,5 +561,6 @@ __all__ = [
     "FinalReviewResult",
     "FinalReviewSeverity",
     "build_final_review_request",
+    "final_review_output_schema",
     "parse_final_review_output",
 ]
