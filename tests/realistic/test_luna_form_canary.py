@@ -460,9 +460,7 @@ def test_final_review_path_shapes_redact_private_object_and_form_names() -> None
 
 
 def test_final_review_turn_observer_emits_only_safe_shape() -> None:
-    source = (Path(__file__).resolve().parent / "instrumentation.py").read_text(
-        encoding="utf-8"
-    )
+    source = (Path(__file__).resolve().parent / "instrumentation.py").read_text(encoding="utf-8")
 
     assert "Realistic final review turn:" in source
     observer_source = source[
