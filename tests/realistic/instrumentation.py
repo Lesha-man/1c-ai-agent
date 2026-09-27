@@ -473,10 +473,7 @@ class _FinalReviewModelObserver:
             tool_calls = tuple(getattr(result, "tool_calls", ()))
             if tool_calls:
                 names = sorted(
-                    {
-                        _safe_stage_token(getattr(call, "name", None))
-                        for call in tool_calls
-                    }
+                    {_safe_stage_token(getattr(call, "name", None)) for call in tool_calls}
                 )
                 outcome = "tools:" + ",".join(names[:3])
             else:
