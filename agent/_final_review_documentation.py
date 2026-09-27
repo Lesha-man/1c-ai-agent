@@ -114,11 +114,7 @@ def final_review_documentation_output_schema(
                     JsonSchema(
                         JsonType.STRING,
                         enum_values=(
-                            *(
-                                value
-                                for value in item.schema.enum_values
-                                if isinstance(value, str)
-                            ),
+                            *(value for value in item.schema.enum_values if isinstance(value, str)),
                             DOCUMENTATION_DECISION,
                         ),
                         max_length=16,
