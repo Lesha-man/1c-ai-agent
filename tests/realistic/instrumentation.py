@@ -179,6 +179,7 @@ class DiscoveryTelemetry:
     write_proposal_outcomes: list[str] = field(default_factory=list)
     enterprise_backend_outcomes: list[str] = field(default_factory=list)
     final_review_candidates: list[str] = field(default_factory=list)
+    final_review_turns: list[str] = field(default_factory=list)
     final_review_outcomes: list[str] = field(default_factory=list)
 
     def record(self, discovery: DiscoveryBundle) -> None:
@@ -452,6 +453,53 @@ def _runtime_reviewers(orchestrator: Any) -> tuple[Any, ...]:
     return tuple(reviewers)
 
 
+class _FinalReviewModelObserver:
+    def __init__(self, inner: Any, telemetry: DiscoveryTelemetry, task_id: str) -> None:
+        self._inner = inner
+        self._telemetry = telemetry
+        self._task_id = task_id
+
+    async def invoke(
+        self,
+        request: Any,
+        controls: Any = DEFAULT_MODEL_CONTROLS,
+    ) -> Any:
+        result = await self._inner.invoke(request, controls)
+        if not bool(getattr(result, "succeeded", False)):
+            failure = getattr(result, "failure", None)
+            kind = _safe_stage_token(getattr(failure, "kind", None))
+            outcome = f"failed:{kind}"
+        else:
+            tool_calls = tuple(getattr(result, "tool_calls", ()))
+            if tool_calls:
+                names = sorted(
+                    {
+                        _safe_stage_token(getattr(call, "name", None))
+                        for call in tool_calls
+                    }
+                )
+                outcome = "tools:" + ",".join(names[:3])
+            else:
+                payload = getattr(result, "structured_output_json", None)
+                decision = "other"
+                if isinstance(payload, str):
+                    try:
+                        decoded = json.loads(payload)
+                    except json.JSONDecodeError:
+                        decoded = None
+                    if isinstance(decoded, dict):
+                        value = decoded.get("decision")
+                        if isinstance(value, str) and _SAFE_STAGE_TOKEN.fullmatch(value):
+                            decision = value
+                outcome = f"decision:{decision}"
+        self._telemetry.final_review_turns.append(outcome)
+        print(
+            f"Realistic final review turn: task={self._task_id} outcome={outcome}",
+            flush=True,
+        )
+        return result
+
+
 def _instrument_final_review(
     telemetry: DiscoveryTelemetry,
     orchestrator: Any,
@@ -470,6 +518,9 @@ def _instrument_final_review(
         original = getattr(reviewer, "review", None)
         if not callable(original):
             continue
+        model = getattr(reviewer, "_model", None)
+        if model is not None and not isinstance(model, _FinalReviewModelObserver):
+            reviewer._model = _FinalReviewModelObserver(model, telemetry, task_id)
 
         async def observed(
             candidate: Any,

@@ -459,6 +459,17 @@ def test_final_review_path_shapes_redact_private_object_and_form_names() -> None
     assert "extension/<other-xml>" in shapes
 
 
+def test_final_review_turn_observer_emits_only_safe_shape() -> None:
+    source = (
+        Path(__file__).resolve().parents[1] / "instrumentation.py"
+    ).read_text(encoding="utf-8")
+
+    assert "Realistic final review turn:" in source
+    assert "arguments_json" not in source[source.index("class _FinalReviewModelObserver"):source.index("def _instrument_final_review")]
+    assert "structured_output_json" in source
+    assert 'decoded.get("decision")' in source
+
+
 def test_final_review_block_reason_is_classified_without_model_text() -> None:
     reason = "failure_signature=" + "a" * 64 + "; final_review=model-specific blocked explanation"
 
