@@ -43,6 +43,7 @@ from ._executor_types import (
 from ._executor_validate import missing_capabilities, result_scope_safety, validate_plan_identity
 from ._executor_workspace import create_attempt_snapshot, create_task_baseline
 from ._executor_workspace import diff as workspace_diff
+from ._executor_workspace import public_diff_path as workspace_public_diff_path
 from ._executor_workspace import read_bytes as workspace_read_bytes
 from ._planner_types import Plan, PlanStepKind
 from ._planner_validate import validate_plan_semantics
@@ -100,7 +101,16 @@ class FormExecutor:
 
         request = intent.request
         form_workspace_path = form_source_path(request.target, request.form_name)
+        try:
+            form_diff_path = workspace_public_diff_path(self._workspace, form_workspace_path)
+        except WorkspaceError as exc:
+            return _blocked_before_attempt(
+                state,
+                f"managed-form public diff path resolution failed: {exc}",
+                now=now,
+            )
         form_path = SourcePath(form_workspace_path.value)
+        form_diff_source_path = SourcePath(form_diff_path.value)
         scope = OperationScope.partial((ResourceRef.from_target(request.target),))
         try:
             task_baseline = await create_task_baseline(self._workspace)
@@ -167,7 +177,7 @@ class FormExecutor:
                 evidence_ids=dump_evidence,
             )
         try:
-            await workspace_read_bytes(self._workspace, form_workspace_path)
+            post_dump_bytes = await workspace_read_bytes(self._workspace, form_workspace_path)
         except WorkspaceError as exc:
             return await finish_failure(
                 self._workspace,
@@ -209,6 +219,43 @@ class FormExecutor:
             attempt_snapshot=attempt_snapshot,
             now=now,
         )
+        try:
+            snapshotted_form = await workspace_read_bytes(self._workspace, form_workspace_path)
+            snapshot_drift = await workspace_diff(
+                self._workspace,
+                attempt_snapshot,
+                max_patch_chars=MAX_DIFF_PATCH_CHARS,
+            )
+        except WorkspaceError as exc:
+            return await finish_failure(
+                self._workspace,
+                working,
+                attempt_id=attempt_id,
+                now=now,
+                reason=f"post-dump form baseline attestation failed: {exc}",
+                task_baseline=task_baseline,
+                attempt_snapshot=attempt_snapshot,
+                mutations=(),
+                rollback=True,
+                blocked=True,
+                blocker_evidence=dump_evidence,
+            )
+        post_dump_sha = hashlib.sha256(post_dump_bytes).hexdigest()
+        baseline_sha = hashlib.sha256(snapshotted_form).hexdigest()
+        if post_dump_sha != baseline_sha or not snapshot_drift.is_empty:
+            return await finish_failure(
+                self._workspace,
+                working,
+                attempt_id=attempt_id,
+                now=now,
+                reason="workspace changed while establishing the post-dump form baseline",
+                task_baseline=task_baseline,
+                attempt_snapshot=attempt_snapshot,
+                mutations=(),
+                rollback=True,
+                blocked=True,
+                blocker_evidence=dump_evidence,
+            )
 
         analysis = await self._form_tools.analyze_form(request, controls)
         working, analysis_evidence = _record_form_result(
@@ -247,8 +294,7 @@ class FormExecutor:
                 blocked=True,
                 blocker_evidence=analysis_evidence,
             )
-        snapshot_file = attempt_snapshot.by_path().get(form_workspace_path)
-        if snapshot_file is None or snapshot_file.sha256 != form_analysis.source_sha256:
+        if baseline_sha != form_analysis.source_sha256:
             return await finish_failure(
                 self._workspace,
                 working,
@@ -263,12 +309,17 @@ class FormExecutor:
                 blocker_evidence=analysis_evidence,
             )
 
-        edit = await self._form_tools.add_bound_input_field(request, controls)
+        edit = (
+            await self._form_tools.add_bound_input_group(request, controls)
+            if request.group_name is not None
+            else await self._form_tools.add_bound_input_field(request, controls)
+        )
+        edit_operation_id = f"{attempt_id}:3:{request.edit_operation.value}"
         working, edit_evidence = _record_form_result(
             working,
             edit,
             attempt_id=attempt_id,
-            operation_id=f"{attempt_id}:3:add_bound_input_field",
+            operation_id=edit_operation_id,
             now=now,
         )
         if not edit.succeeded:
@@ -295,6 +346,7 @@ class FormExecutor:
             or receipt.form_name != request.form_name
             or receipt.control_name != request.control_name
             or receipt.data_path != request.data_path
+            or receipt.group_name != request.group_name
             or receipt.source_path != form_workspace_path
         ):
             return await finish_failure(
@@ -333,7 +385,7 @@ class FormExecutor:
                 blocker_evidence=edit_evidence,
             )
         current_sha = hashlib.sha256(current).hexdigest()
-        if snapshot_file.sha256 != receipt.before_sha256 or current_sha != receipt.after_sha256:
+        if baseline_sha != receipt.before_sha256 or current_sha != receipt.after_sha256:
             return await finish_failure(
                 self._workspace,
                 working,
@@ -348,7 +400,7 @@ class FormExecutor:
                 blocker_evidence=edit_evidence,
             )
         changed_paths = tuple(item.path for item in current_diff.stats)
-        if changed_paths != (form_workspace_path,):
+        if changed_paths != (form_diff_path,):
             return await finish_failure(
                 self._workspace,
                 working,
@@ -369,10 +421,10 @@ class FormExecutor:
         working = record_source_mutation_evidence(
             working,
             attempt_id=attempt_id,
-            operation_id=f"{attempt_id}:3:add_bound_input_field",
+            operation_id=f"{attempt_id}:3:{request.edit_operation.value}",
             mutation=mutation,
             diff=current_diff,
-            authorized_paths=(form_path,),
+            authorized_paths=(form_diff_source_path,),
             now=now,
         )
         working = record_diff_evidence(
@@ -463,7 +515,7 @@ class FormExecutor:
                 rollback=False,
                 blocked=True,
             )
-        if tuple(item.path for item in post_check_diff.stats) != (form_workspace_path,):
+        if tuple(item.path for item in post_check_diff.stats) != (form_diff_path,):
             return await finish_failure(
                 self._workspace,
                 working,
@@ -641,6 +693,7 @@ class FormExecutor:
             or proof.form_name != request.form_name
             or proof.control_name != request.control_name
             or proof.data_path != request.data_path
+            or proof.group_name != request.group_name
             or proof.source_path != form_workspace_path
             or proof.source_sha256 != receipt.after_sha256
             or proof.tool_attestation != receipt.provenance.attestation_id
@@ -678,7 +731,7 @@ class FormExecutor:
                 rollback=False,
                 blocked=True,
             )
-        if tuple(item.path for item in final_diff.stats) != (form_workspace_path,):
+        if tuple(item.path for item in final_diff.stats) != (form_diff_path,):
             return await finish_failure(
                 self._workspace,
                 working,
@@ -703,7 +756,7 @@ class FormExecutor:
             attempt_id=attempt_id,
             finished_at=now,
             status=AttemptStatus.SUCCEEDED,
-            changed_resources=(form_path.value,),
+            changed_resources=(form_diff_path.value,),
             tool_outcomes=current_attempt.tool_outcomes,
             diff_evidence_ids=current_attempt.diff_evidence_ids,
         )
@@ -748,7 +801,12 @@ def _validate_preflight(
             "required semantic capabilities are unavailable: " + "; ".join(missing)
         )
     form_manifest = form_tools.capabilities()
-    for operation in FormOperationName:
+    required_form_operations = (
+        FormOperationName.ANALYZE_FORM,
+        intent.request.edit_operation,
+        FormOperationName.ATTEST_BOUND_INPUT_FIELD,
+    )
+    for operation in required_form_operations:
         capability = form_manifest.get(operation)
         if capability is None or not capability.available:
             reason = (
@@ -788,6 +846,7 @@ def _record_form_result(
             f"; source={result.receipt.source_path.value}; "
             f"before={result.receipt.before_sha256}; after={result.receipt.after_sha256}; "
             f"control={result.receipt.control_name}; data_path={result.receipt.data_path}; "
+            f"group={result.receipt.group_name}; "
             f"tool={result.receipt.provenance.attestation_id}"
         )
         artifact_ref = f"workspace-path:{result.receipt.source_path.value}"
@@ -797,6 +856,7 @@ def _record_form_result(
             f"sha256={result.attestation.source_sha256}; "
             f"control={result.attestation.control_name}; "
             f"data_path={result.attestation.data_path}; "
+            f"group={result.attestation.group_name}; "
             f"tool={result.attestation.tool_attestation}"
         )
         artifact_ref = f"workspace-path:{result.attestation.source_path.value}"

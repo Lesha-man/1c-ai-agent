@@ -3,10 +3,11 @@
 Issue #34 is a separate post-Alpha benchmark. It does not change the Golden pack,
 Golden thresholds, or Product Alpha release semantics.
 
-The paid GitHub Actions entrypoints are currently disabled. The full previously enabled
-workflow is retained only as inert repository test data so its trust/budget contract can
-continue to be regression-tested offline. Re-enabling paid execution requires a separate,
-explicit repository change after owner authorization.
+The broad paid realistic benchmark remains disabled and its previously enabled workflow is
+retained only as inert repository test data. The separate single-task
+`Realistic Luna Canary` is enabled automatically for same-repository pull requests selected by
+the 1C smoke workflow and runs as an exact-head gate for the managed-form extension-first path;
+it does not reactivate the multi-task benchmark.
 
 ## Source and trust boundary
 
@@ -148,12 +149,15 @@ and run URL. This avoids making PR-comment permission a prerequisite for local e
 coding agents discover the run from the already-known candidate SHA. Paid execution is currently
 not dispatchable from GitHub Actions; restoring it requires an explicit repository change.
 
-## Paid execution (currently disabled)
+## Paid execution
 
-There is no active paid realistic workflow under `.github/workflows` and no `/realistic-paid`
-command entrypoint. The previously enabled protected workflow is retained byte-for-byte at
-`tests/realistic/data/realistic-benchmark-enabled.yml` as inert test data. GitHub Actions does not
-load workflows from that location.
+The broad paid realistic benchmark and `/realistic-paid` command entrypoint remain disabled.
+The previously enabled multi-task workflow is retained at
+`tests/realistic/data/realistic-benchmark-enabled.yml` as inert test data. Separately,
+`.github/workflows/realistic-luna-canary.yml` runs one managed-form task automatically for
+same-repository pull requests covered by the 1C smoke workflow. It uses GPT-5.6 Luna through
+`extension-first`; the task-owned extension is loaded into disposable TEST while the prepared
+base source is required to remain unchanged.
 
 The retained contract requires, if it is deliberately restored in a future change:
 
@@ -165,11 +169,10 @@ The retained contract requires, if it is deliberately restored in a future chang
 
 The retained trusted loopback-broker design owns the actual provider keys and enforces the
 transport budget independently of candidate bookkeeping. Candidate code receives broker tokens,
-not provider credentials. The retained contract pins the acceptance run to
-`gpt-5.6-terra` with `reasoning_effort=high` at the broker boundary.
+not provider credentials. The single-task canary pins the acceptance run to
+`gpt-5.6-luna` with `reasoning_effort=low` at the broker boundary.
 
-For the revised Issue #34 merge scope, ordinary final Python/1C gates remain exact-HEAD.
-The already recorded paid managed-form proof is historical evidence and is not a reason to
-reactivate or repeat paid canaries. The broader five-task realistic scoring harness remains in the
-repository, but there is currently no paid GitHub Actions entrypoint that can invoke it. Golden
-remains untouched regardless of realistic results.
+For same-repository pull requests covered by the 1C smoke workflow, the ordinary final
+Python/1C gates and the single managed-form Luna canary must all pass on the exact candidate HEAD
+before merge. The broader five-task realistic scoring harness remains disabled. Golden remains
+untouched regardless of realistic results.

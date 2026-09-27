@@ -80,7 +80,11 @@ The smoke test creates a brand-new temporary file infobase with the installed pl
 
 There is currently one runner process, so Python and real 1C jobs share runner capacity and execute one job at a time on that machine.
 
-Real 1C jobs additionally use a repository-level `concurrency` group with `cancel-in-progress: false` so destructive integration jobs are explicitly serialized.
+Real 1C jobs use two concurrency layers. The workflow-level group is scoped to the PR/ref and
+cancels only stale runs from that same PR. The actual Luna/1C jobs additionally acquire the
+repository-wide `onec-runner-${{ github.repository }}` group with
+`cancel-in-progress: false`, shared with runner maintenance. This keeps destructive integration
+work serialized without allowing a newer commit in an unrelated PR to cancel an active 1C run.
 
 A queued CI job does not prevent coding agents from working on independent ready Issues, but agents should expect Python and 1C checks to queue behind each other until additional runner capacity is introduced.
 

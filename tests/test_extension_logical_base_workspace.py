@@ -2,9 +2,11 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from agent.change_policy import MutationTarget
 from integrations.extension_scoped_workspace import ExtensionScopedRuntimeWorkspace
-from tools.workspace import WorkspacePath
+from tools.workspace import WorkspaceError, WorkspacePath
 
 
 def _workspace(tmp_path: Path) -> tuple[ExtensionScopedRuntimeWorkspace, Path, Path]:
@@ -55,7 +57,51 @@ def test_reopened_extension_workspace_keeps_logical_base_reader(tmp_path: Path) 
     assert reopened.read_logical_bytes(WorkspacePath("module.bsl")) == b"base\n"
 
 
-def test_metadata_workspace_uses_extension_paths_but_rolls_back_full_effective_state(
+def test_form_workspace_uses_logical_paths_while_public_diff_stays_namespaced(
+    tmp_path: Path,
+) -> None:
+    workspace, _, extension = _workspace(tmp_path)
+    workspace.create_task_baseline()
+    workspace.bind_target(MutationTarget.EXTENSION)
+    public_before = workspace.create_attempt_snapshot()
+    projected = workspace.form_mutation_workspace()
+    projected.create_task_baseline()
+    form_before = projected.create_attempt_snapshot()
+
+    path = WorkspacePath("module.bsl")
+    projected.write_bytes(path, b"form changed\n")
+
+    form_diff = projected.diff(form_before)
+    public_diff = workspace.diff(public_before)
+
+    assert tuple(item.path.value for item in form_diff.stats) == ("module.bsl",)
+    assert tuple(item.path.value for item in public_diff.stats) == ("extension/module.bsl",)
+
+    projected.rollback_attempt(form_before)
+    assert (extension / "module.bsl").read_bytes() == b"extension\n"
+
+
+def test_extension_attempt_does_not_materialize_immutable_base_for_rollback(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    workspace, _, _ = _workspace(tmp_path)
+    workspace.create_task_baseline()
+    workspace.bind_target(MutationTarget.EXTENSION)
+    projected = workspace.form_mutation_workspace()
+    projected.create_task_baseline()
+
+    def forbidden(_snapshot: object) -> None:
+        raise AssertionError("immutable base must not be prepared for extension rollback")
+
+    monkeypatch.setattr(workspace._base, "prepare_full_rollback", forbidden)
+
+    snapshot = projected.create_attempt_snapshot()
+
+    assert snapshot.workspace_id == projected.workspace_id
+
+
+def test_metadata_workspace_restores_extension_but_fails_closed_on_immutable_base_drift(
     tmp_path: Path,
 ) -> None:
     workspace, base, extension = _workspace(tmp_path)
@@ -79,9 +125,11 @@ def test_metadata_workspace_uses_extension_paths_but_rolls_back_full_effective_s
     edit_diff = projected.diff(materialized)
     assert tuple(item.path.value for item in edit_diff.stats) == ("Catalogs/GoldenItem.xml",)
 
-    projected.rollback_attempt(materialized)
+    with pytest.raises(WorkspaceError, match="immutable base changed during extension mutation"):
+        projected.rollback_attempt(materialized)
+
     assert not (extension / "Configuration.xml").exists()
     assert not (extension / "Catalogs" / "GoldenItem.xml").exists()
-    assert not (base / "unexpected-base.txt").exists()
+    assert (base / "unexpected-base.txt").read_bytes() == b"unexpected\n"
     assert (extension / "module.bsl").read_bytes() == b"extension\n"
     assert (base / "module.bsl").read_bytes() == b"base\n"

@@ -11,6 +11,7 @@ from integrations.disposable_onec import (
     DisposableOneCSettings,
 )
 from integrations.effective_configuration import ExistingExtensionInput
+from integrations.onec_cli.check_profile import ConfigurationCheckProfile
 from integrations.onec_cli.process import ProcessOutcome, ProcessRequest
 from integrations.onec_extension import OneCExtensionSettings
 from tools.onec import (
@@ -198,6 +199,37 @@ def _settings(
         tmp_path / "evidence",
         extensions,
     )
+
+
+@pytest.mark.asyncio
+async def test_existing_extension_restore_inherits_base_check_profile(tmp_path: Path) -> None:
+    alpha = _extension(tmp_path / "private-alpha", "Alpha", "alpha")
+    captured: list[ConfigurationCheckProfile] = []
+    settings = _settings(tmp_path, (alpha,))
+    settings = DisposableOneCSettings(
+        settings.onec_executable,
+        settings.source_root,
+        settings.run_root,
+        settings.evidence_root,
+        settings.preexisting_extensions,
+        configuration_check_profile=ConfigurationCheckProfile.SERVER,
+    )
+
+    def extension_factory(item: OneCExtensionSettings) -> _ExtensionRestorer:
+        captured.append(item.configuration_check_profile)
+        return _ExtensionRestorer(item, [])
+
+    environment = DisposableOneCEnvironment(
+        settings,
+        runner=_Runner(),
+        cli_factory=lambda _settings: _Updater(),
+        extension_factory=extension_factory,
+    )
+
+    await environment.ensure(OperationControls(timeout_seconds=30))
+
+    assert captured == [ConfigurationCheckProfile.SERVER]
+    environment.cleanup()
 
 
 @pytest.mark.asyncio

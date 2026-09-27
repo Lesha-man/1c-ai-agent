@@ -6,6 +6,7 @@ on:
     paths:
       - ".github/workflows/onec-smoke.yml"
       - ".github/workflows/realistic-benchmark.yml"
+      - ".github/workflows/realistic-luna-canary.yml"
       - ".github/workflows/realistic-preflight.yml"
       - "integrations/disposable_onec.py"
       - "integrations/enterprise/**"
@@ -29,6 +30,7 @@ on:
     paths:
       - ".github/workflows/onec-smoke.yml"
       - ".github/workflows/realistic-benchmark.yml"
+      - ".github/workflows/realistic-luna-canary.yml"
       - ".github/workflows/realistic-preflight.yml"
       - "integrations/disposable_onec.py"
       - "integrations/enterprise/**"
@@ -55,17 +57,54 @@ permissions:
   pull-requests: read
 
 concurrency:
-  group: onec-integration-${{ github.repository }}
+  group: onec-smoke-${{ github.repository }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  realistic-luna-canary:
+    if: >-
+      github.event_name == 'pull_request' &&
+      github.event.pull_request.head.repo.full_name == github.repository
+    uses: ./.github/workflows/realistic-luna-canary.yml
+    with:
+      product_sha: ${{ github.event.pull_request.head.sha }}
+    secrets: inherit
+
   platform-smoke:
+    needs: realistic-luna-canary
+    if: >-
+      always() &&
+      (github.event_name != 'pull_request' ||
+       github.event.pull_request.head.repo.full_name == github.repository) &&
+      (needs.realistic-luna-canary.result == 'success' ||
+       needs.realistic-luna-canary.result == 'skipped')
+    concurrency:
+      group: onec-runner-${{ github.repository }}
+      cancel-in-progress: false
     runs-on: [self-hosted, Windows, X64, onec, integration]
     timeout-minutes: 30
     env:
       ONEC_BIN: 'C:\Program Files\1cv8\8.3.27.1644\bin'
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+
+      - name: Attest exact 1C checkout
+        shell: powershell
+        env:
+          EXPECTED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $actual = (& git rev-parse HEAD).Trim().ToLowerInvariant()
+          if ($LASTEXITCODE -ne 0 -or $actual -notmatch '^[0-9a-f]{40}$') {
+              throw "1C smoke checkout HEAD is unavailable."
+          }
+          $expected = $env:EXPECTED_SHA.Trim().ToLowerInvariant()
+          if ($actual -ne $expected) {
+              throw "1C smoke checkout does not match the expected exact commit."
+          }
 
       - name: Prepare diagnostics directory
         shell: powershell

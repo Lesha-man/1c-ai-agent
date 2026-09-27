@@ -22,6 +22,7 @@ from tools.workspace import WorkspacePath
 class FormOperationName(StrEnum):
     ANALYZE_FORM = "analyze_form"
     ADD_BOUND_INPUT_FIELD = "add_bound_input_field"
+    ADD_BOUND_INPUT_GROUP = "add_bound_input_group"
     ATTEST_BOUND_INPUT_FIELD = "attest_bound_input_field"
 
 
@@ -54,6 +55,7 @@ class AddBoundInputFieldRequest:
     attribute_name: str
     parent: str | None = None
     after: str | None = None
+    group_name: str | None = None
 
     def __post_init__(self) -> None:
         if self.target.child_path:
@@ -65,13 +67,25 @@ class AddBoundInputFieldRequest:
         ):
             if not _is_identifier(text):
                 raise ValueError(f"{label} must be a portable 1C identifier")
-        for label, optional_text in (("parent", self.parent), ("after", self.after)):
+        for label, optional_text in (
+            ("parent", self.parent),
+            ("after", self.after),
+            ("group_name", self.group_name),
+        ):
             if optional_text is not None and not _is_identifier(optional_text):
                 raise ValueError(f"{label} must be a portable 1C identifier when present")
 
     @property
     def data_path(self) -> str:
         return f"Объект.{self.attribute_name}"
+
+    @property
+    def edit_operation(self) -> FormOperationName:
+        return (
+            FormOperationName.ADD_BOUND_INPUT_GROUP
+            if self.group_name is not None
+            else FormOperationName.ADD_BOUND_INPUT_FIELD
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -173,6 +187,7 @@ class FormEditReceipt:
     before_sha256: str
     after_sha256: str
     provenance: FormToolProvenance
+    group_name: str | None = None
 
     def __post_init__(self) -> None:
         _validate_sha256(self.before_sha256, "before_sha256")
@@ -192,6 +207,7 @@ class FormAttestation:
     source_path: WorkspacePath
     source_sha256: str
     tool_attestation: str
+    group_name: str | None = None
 
     def __post_init__(self) -> None:
         _validate_sha256(self.source_sha256, "form attestation source_sha256")
@@ -238,7 +254,7 @@ class FormEditResult:
     def __post_init__(self) -> None:
         _validate_result(
             self.operation,
-            FormOperationName.ADD_BOUND_INPUT_FIELD,
+            self.request.edit_operation,
             self.status,
             self.duration_seconds,
             self.receipt,
@@ -322,6 +338,12 @@ class FormTools(Protocol):
         controls: OperationControls = DEFAULT_CONTROLS,
     ) -> FormEditResult: ...
 
+    async def add_bound_input_group(
+        self,
+        request: AddBoundInputFieldRequest,
+        controls: OperationControls = DEFAULT_CONTROLS,
+    ) -> FormEditResult: ...
+
     async def attest_bound_input_field(
         self,
         request: AddBoundInputFieldRequest,
@@ -330,9 +352,7 @@ class FormTools(Protocol):
 
 
 def managed_form_test_scenario_id(request: AddBoundInputFieldRequest) -> TestScenarioId:
-    target = ConfigurationTarget(
-        request.target.object_type,
-        request.target.name,
+    child_path = (
         (
             "Form",
             request.form_name,
@@ -340,7 +360,23 @@ def managed_form_test_scenario_id(request: AddBoundInputFieldRequest) -> TestSce
             request.control_name,
             "Attribute",
             request.attribute_name,
-        ),
+        )
+        if request.group_name is None
+        else (
+            "Form",
+            request.form_name,
+            "Group",
+            request.group_name,
+            "InputField",
+            request.control_name,
+            "Attribute",
+            request.attribute_name,
+        )
+    )
+    target = ConfigurationTarget(
+        request.target.object_type,
+        request.target.name,
+        child_path,
     )
     return TestScenarioId(f"{_MANAGED_FORM_SCENARIO_PREFIX}{target.reference}")
 
@@ -353,12 +389,41 @@ def parse_managed_form_test_scenario(
         return None
     reference = value.removeprefix(_MANAGED_FORM_SCENARIO_PREFIX)
     segments = reference.split(".")
-    if len(segments) != 8:
-        return None
-    object_type, name, form_marker, form_name, control_marker, control_name, attr_marker, attr = (
-        segments
-    )
-    if form_marker != "Form" or control_marker != "InputField" or attr_marker != "Attribute":
+    group_name: str | None = None
+    if len(segments) == 8:
+        (
+            object_type,
+            name,
+            form_marker,
+            form_name,
+            control_marker,
+            control_name,
+            attr_marker,
+            attr,
+        ) = segments
+        if form_marker != "Form" or control_marker != "InputField" or attr_marker != "Attribute":
+            return None
+    elif len(segments) == 10:
+        (
+            object_type,
+            name,
+            form_marker,
+            form_name,
+            group_marker,
+            group_name,
+            control_marker,
+            control_name,
+            attr_marker,
+            attr,
+        ) = segments
+        if (
+            form_marker != "Form"
+            or group_marker != "Group"
+            or control_marker != "InputField"
+            or attr_marker != "Attribute"
+        ):
+            return None
+    else:
         return None
     try:
         request = AddBoundInputFieldRequest(
@@ -366,6 +431,7 @@ def parse_managed_form_test_scenario(
             form_name,
             control_name,
             attr,
+            group_name=group_name,
         )
     except ValueError:
         return None

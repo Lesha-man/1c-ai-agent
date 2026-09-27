@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Mapping
+from dataclasses import replace
 from typing import Any, cast
 
 from tools.acceptance import AcceptanceScenario, AcceptanceStepKind
@@ -91,6 +92,7 @@ def parse_planning_output(
     follow_up_content: Mapping[str, str] | None = None,
     initial_evidence_ids: frozenset[str] | None = None,
     metadata_manifest: MetadataCapabilityManifest | None = None,
+    correction_form_context: Mapping[str, str] | None = None,
 ) -> tuple[PlanningDecision, str, Plan | None]:
     canonical = planner_parse_schema().validate_json(
         payload,
@@ -118,6 +120,10 @@ def parse_planning_output(
         return decision, reason, None
     if raw_plan is None:
         raise PlannerValidationError("plan decision requires plan payload")
+    raw_plan = _canonicalize_corrected_form_plan_payload(
+        cast(dict[str, Any], raw_plan),
+        correction_form_context,
+    )
 
     ambiguous = _has_unresolved_ambiguity(discovery)
     if ambiguous and not follow_up_evidence:
@@ -127,7 +133,7 @@ def parse_planning_output(
         )
 
     plan = decode_plan(
-        cast(dict[str, Any], raw_plan),
+        raw_plan,
         state=state,
         discovery=discovery,
         available_capabilities=available_capabilities,
@@ -141,6 +147,7 @@ def parse_planning_output(
         allow_required_source_static=False,
     )
     form_intent = validate_form_plan(plan)
+    plan = _canonicalize_form_acceptance_plan(plan, form_intent)
     _validate_model_acceptance_contract(
         plan,
         state=state,
@@ -155,6 +162,84 @@ def parse_planning_output(
     if ambiguous:
         _validate_ambiguity_resolution(plan, discovery, follow_up_evidence)
     return decision, reason, plan
+
+
+def _canonicalize_corrected_form_plan_payload(
+    raw_plan: dict[str, Any],
+    form_context: Mapping[str, str] | None,
+) -> dict[str, Any]:
+    if form_context is None:
+        return raw_plan
+    semantic_reference = form_context.get("semantic_reference")
+    if not semantic_reference:
+        return raw_plan
+    resources = raw_plan.get("resources")
+    if not isinstance(resources, list):
+        return raw_plan
+    matching = [
+        item
+        for item in resources
+        if isinstance(item, dict)
+        and item.get("mutating") is True
+        and item.get("kind") == PlannedResourceKind.CONFIGURATION_TARGET.value
+        and item.get("reference") == semantic_reference
+    ]
+    if len(matching) != 1:
+        return raw_plan
+    metadata_requests = raw_plan.get("metadata_requests", [])
+    if metadata_requests not in ([], None):
+        return raw_plan
+    if (
+        raw_plan.get("change_class") == PlanChangeClass.FORM.value
+        and raw_plan.get("expected_mutation") == "configuration-change"
+    ):
+        return raw_plan
+    canonical = dict(raw_plan)
+    canonical["change_class"] = PlanChangeClass.FORM.value
+    canonical["expected_mutation"] = "configuration-change"
+    return canonical
+
+
+def _canonicalize_form_acceptance_scenario(
+    form_intent: FormPlanIntent,
+    scenario: AcceptanceScenario,
+) -> AcceptanceScenario:
+    expected_object = form_intent.request.target.reference
+    accepted_aliases = frozenset((form_intent.evidence_reference, form_intent.reference))
+    steps = tuple(
+        replace(step, target=expected_object)
+        if step.kind is AcceptanceStepKind.OPEN_OBJECT_CREATE_FORM
+        and step.target in accepted_aliases
+        else step
+        for step in scenario.steps
+    )
+    if steps == scenario.steps:
+        return scenario
+    return replace(scenario, steps=steps)
+
+
+def _canonicalize_form_acceptance_plan(
+    plan: Plan,
+    form_intent: FormPlanIntent | None,
+) -> Plan:
+    if form_intent is None:
+        return plan
+    changed = False
+    verifications = []
+    for verification in plan.verification_steps:
+        if not isinstance(verification, PlannedEnterpriseVerification):
+            verifications.append(verification)
+            continue
+        scenario = verification.acceptance
+        assert scenario is not None
+        canonical = _canonicalize_form_acceptance_scenario(form_intent, scenario)
+        if canonical is not scenario:
+            verification = replace(verification, acceptance=canonical)
+            changed = True
+        verifications.append(verification)
+    if not changed:
+        return plan
+    return replace(plan, verification_steps=tuple(verifications))
 
 
 def _validate_model_acceptance_contract(

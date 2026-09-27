@@ -18,6 +18,7 @@ from ._planner_types import (
 _SUPPORTED_FORM_OBJECT_TYPES = frozenset({"Catalog", "Document"})
 _FORM_MARKER = "Form"
 _CONTROL_MARKER = "InputField"
+_GROUP_MARKER = "Group"
 _ATTRIBUTE_MARKER = "Attribute"
 
 
@@ -36,9 +37,7 @@ def semantic_form_reference(request: AddBoundInputFieldRequest) -> str:
     target = request.target
     if target.child_path:
         raise PlannerValidationError("form intent requires a top-level metadata object target")
-    return ConfigurationTarget(
-        target.object_type,
-        target.name,
+    child_path = (
         (
             _FORM_MARKER,
             request.form_name,
@@ -46,8 +45,20 @@ def semantic_form_reference(request: AddBoundInputFieldRequest) -> str:
             request.control_name,
             _ATTRIBUTE_MARKER,
             request.attribute_name,
-        ),
-    ).reference
+        )
+        if request.group_name is None
+        else (
+            _FORM_MARKER,
+            request.form_name,
+            _GROUP_MARKER,
+            request.group_name,
+            _CONTROL_MARKER,
+            request.control_name,
+            _ATTRIBUTE_MARKER,
+            request.attribute_name,
+        )
+    )
+    return ConfigurationTarget(target.object_type, target.name, child_path).reference
 
 
 def parse_form_resource(resource: PlannedResource) -> FormPlanIntent:
@@ -56,32 +67,57 @@ def parse_form_resource(resource: PlannedResource) -> FormPlanIntent:
             "semantic form intent must use a configuration-target resource"
         )
     segments = resource.reference.split(".")
-    if len(segments) != 8:
-        raise PlannerValidationError(
-            "semantic form target must use "
-            "<type>.<object>.Form.<form>.InputField.<control>.Attribute.<attribute>"
+    group_name: str | None = None
+    if len(segments) == 8:
+        (
+            object_type,
+            object_name,
+            form_marker,
+            form_name,
+            control_marker,
+            control_name,
+            attribute_marker,
+            attribute_name,
+        ) = segments
+        markers_valid = (
+            form_marker == _FORM_MARKER
+            and control_marker == _CONTROL_MARKER
+            and attribute_marker == _ATTRIBUTE_MARKER
         )
-    (
-        object_type,
-        object_name,
-        form_marker,
-        form_name,
-        control_marker,
-        control_name,
-        attribute_marker,
-        attribute_name,
-    ) = segments
+    elif len(segments) == 10:
+        (
+            object_type,
+            object_name,
+            form_marker,
+            form_name,
+            group_marker,
+            group_name,
+            control_marker,
+            control_name,
+            attribute_marker,
+            attribute_name,
+        ) = segments
+        markers_valid = (
+            form_marker == _FORM_MARKER
+            and group_marker == _GROUP_MARKER
+            and control_marker == _CONTROL_MARKER
+            and attribute_marker == _ATTRIBUTE_MARKER
+        )
+    else:
+        raise PlannerValidationError(
+            "semantic form target must use either "
+            "<type>.<object>.Form.<form>.InputField.<control>.Attribute.<attribute> "
+            "or <type>.<object>.Form.<form>.Group.<group>.InputField.<control>."
+            "Attribute.<attribute>"
+        )
     if object_type not in _SUPPORTED_FORM_OBJECT_TYPES:
         raise PlannerValidationError(
             f"semantic form target object type {object_type!r} is unsupported"
         )
-    if (
-        form_marker != _FORM_MARKER
-        or control_marker != _CONTROL_MARKER
-        or attribute_marker != _ATTRIBUTE_MARKER
-    ):
+    if not markers_valid:
         raise PlannerValidationError(
-            "semantic form target markers must be Form/InputField/Attribute"
+            "semantic form target markers must be Form/InputField/Attribute "
+            "or Form/Group/InputField/Attribute"
         )
     try:
         request = AddBoundInputFieldRequest(
@@ -89,6 +125,7 @@ def parse_form_resource(resource: PlannedResource) -> FormPlanIntent:
             form_name,
             control_name,
             attribute_name,
+            group_name=group_name,
         )
     except ValueError as exc:
         raise PlannerValidationError(f"invalid semantic form target: {exc}") from exc

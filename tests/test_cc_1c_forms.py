@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from collections.abc import Callable
 from pathlib import Path
 
@@ -24,6 +25,18 @@ _OBJECT_XML = """<?xml version="1.0" encoding="UTF-8"?>
   </Catalog>
 </MetaDataObject>
 """
+_ADOPTED_OBJECT_XML = """<?xml version="1.0" encoding="UTF-8"?>
+<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses">
+  <Catalog>
+    <Properties>
+      <ObjectBelonging>Adopted</ObjectBelonging>
+      <Name>GoldenItem</Name>
+      <ExtendedConfigurationObject>11111111-1111-4111-8111-111111111111</ExtendedConfigurationObject>
+    </Properties>
+    <ChildObjects/>
+  </Catalog>
+</MetaDataObject>
+"""
 _FORM_XML = """<?xml version="1.0" encoding="UTF-8"?>
 <Form xmlns="http://v8.1c.ru/8.3/xcf/logform">
   <ChildItems>
@@ -35,9 +48,39 @@ _FORM_WITH_REQUEST = """<?xml version="1.0" encoding="UTF-8"?>
 <Form xmlns="http://v8.1c.ru/8.3/xcf/logform">
   <ChildItems>
     <InputField name="Description" id="1"><DataPath>Объект.Description</DataPath></InputField>
-    <InputField name="Комментарий" id="2"><DataPath>Объект.Комментарий</DataPath></InputField>
-    <ContextMenu name="КомментарийContextMenu" id="3" />
-    <ExtendedTooltip name="КомментарийExtendedTooltip" id="4" />
+    <InputField name="Комментарий" id="2">
+      <DataPath>Объект.Комментарий</DataPath>
+      <ContextMenu name="КомментарийКонтекстноеМеню" id="3" />
+      <ExtendedTooltip name="КомментарийРасширеннаяПодсказка" id="4" />
+    </InputField>
+  </ChildItems>
+</Form>
+"""
+_FORM_WITH_GROUP = """<?xml version="1.0" encoding="UTF-8"?>
+<Form xmlns="http://v8.1c.ru/8.3/xcf/logform">
+  <ChildItems>
+    <InputField name="Description" id="1"><DataPath>Объект.Description</DataPath></InputField>
+    <UsualGroup name="КомментарийГруппа" id="2">
+      <ExtendedTooltip name="КомментарийГруппаРасширеннаяПодсказка" id="3" />
+      <ChildItems>
+        <InputField name="Комментарий" id="4">
+          <DataPath>Объект.Комментарий</DataPath>
+          <ContextMenu name="КомментарийКонтекстноеМеню" id="5" />
+          <ExtendedTooltip name="КомментарийРасширеннаяПодсказка" id="6" />
+        </InputField>
+      </ChildItems>
+    </UsualGroup>
+  </ChildItems>
+</Form>
+"""
+_FORM_WITH_GROUP_FIELD_OUTSIDE = """<?xml version="1.0" encoding="UTF-8"?>
+<Form xmlns="http://v8.1c.ru/8.3/xcf/logform">
+  <ChildItems>
+    <InputField name="Description" id="1"><DataPath>Объект.Description</DataPath></InputField>
+    <UsualGroup name="КомментарийГруппа" id="2">
+      <ExtendedTooltip name="КомментарийГруппаРасширеннаяПодсказка" id="3" />
+    </UsualGroup>
+    <InputField name="Комментарий" id="4"><DataPath>Объект.Комментарий</DataPath></InputField>
   </ChildItems>
 </Form>
 """
@@ -48,6 +91,35 @@ _FORM_WITH_UNRELATED = """<?xml version="1.0" encoding="UTF-8"?>
     <InputField name="Комментарий" id="2"><DataPath>Объект.Комментарий</DataPath></InputField>
     <Button name="UnrelatedButton" id="9" />
   </ChildItems>
+</Form>
+"""
+_ADOPTED_FORM_XML = """<?xml version="1.0" encoding="UTF-8"?>
+<Form xmlns="http://v8.1c.ru/8.3/xcf/logform">
+  <ChildItems>
+    <InputField name="Description" id="1"><DataPath>Объект.Description</DataPath></InputField>
+  </ChildItems>
+  <BaseForm>
+    <ChildItems>
+      <InputField name="Description" id="1"><DataPath>Объект.Description</DataPath></InputField>
+    </ChildItems>
+  </BaseForm>
+</Form>
+"""
+_ADOPTED_FORM_WITH_REQUEST = """<?xml version="1.0" encoding="UTF-8"?>
+<Form xmlns="http://v8.1c.ru/8.3/xcf/logform">
+  <ChildItems>
+    <InputField name="Description" id="1"><DataPath>Объект.Description</DataPath></InputField>
+    <InputField name="Комментарий" id="2">
+      <DataPath>Объект.Комментарий</DataPath>
+      <ContextMenu name="КомментарийКонтекстноеМеню" id="3" />
+      <ExtendedTooltip name="КомментарийРасширеннаяПодсказка" id="4" />
+    </InputField>
+  </ChildItems>
+  <BaseForm>
+    <ChildItems>
+      <InputField name="Description" id="1"><DataPath>Объект.Description</DataPath></InputField>
+    </ChildItems>
+  </BaseForm>
 </Form>
 """
 
@@ -93,6 +165,7 @@ def _request(
     control_name: str = "Комментарий",
     attribute_name: str = "Комментарий",
     parent: str | None = None,
+    group_name: str | None = None,
 ) -> AddBoundInputFieldRequest:
     return AddBoundInputFieldRequest(
         ConfigurationTarget("Catalog", "GoldenItem"),
@@ -100,6 +173,7 @@ def _request(
         control_name,
         attribute_name,
         parent,
+        group_name=group_name,
     )
 
 
@@ -179,6 +253,247 @@ async def test_analysis_reports_existing_controls_through_form_info(tmp_path: Pa
 
 
 @pytest.mark.asyncio
+async def test_malformed_multiple_baseform_snapshots_fail_closed(tmp_path: Path) -> None:
+    malformed = _ADOPTED_FORM_XML.replace(
+        "</Form>",
+        "  <BaseForm><ChildItems/></BaseForm>\n</Form>",
+    )
+    base = _source_root(tmp_path / "base")
+    extension = _source_root(
+        tmp_path / "extension",
+        object_xml=_ADOPTED_OBJECT_XML,
+        form_xml=malformed,
+    )
+    runner = ScriptedRunner()
+    editor = PinnedFormEditor(
+        extension,
+        _skills_root(tmp_path),
+        runner,
+        logical_base_root=base,
+    )
+
+    result = await editor.analyze_form(_request())
+
+    assert result.failure is not None
+    assert result.failure.kind is FormFailureKind.SOURCE_VALIDATION
+    assert "invalid BaseForm structure" in result.failure.message
+    assert runner.calls == []
+
+
+@pytest.mark.asyncio
+async def test_adopted_extension_analysis_ignores_baseform_snapshot_duplicates(
+    tmp_path: Path,
+) -> None:
+    base = _source_root(tmp_path / "base")
+    extension = _source_root(
+        tmp_path / "extension",
+        object_xml=_ADOPTED_OBJECT_XML,
+        form_xml=_ADOPTED_FORM_XML,
+    )
+    runner = ScriptedRunner()
+    editor = PinnedFormEditor(
+        extension,
+        _skills_root(tmp_path),
+        runner,
+        logical_base_root=base,
+    )
+
+    result = await editor.analyze_form(_request())
+
+    assert result.succeeded and result.analysis is not None
+    assert [(item.name, item.kind) for item in result.analysis.controls] == [
+        ("Description", "InputField")
+    ]
+    assert [name for name, _ in runner.calls] == ["form-info"]
+
+
+@pytest.mark.asyncio
+async def test_adopted_extension_edit_preserves_baseform_snapshot(
+    tmp_path: Path,
+) -> None:
+    base = _source_root(tmp_path / "base")
+    extension = _source_root(
+        tmp_path / "extension",
+        object_xml=_ADOPTED_OBJECT_XML,
+        form_xml=_ADOPTED_FORM_XML,
+    )
+    runner = ScriptedRunner(
+        mutate=lambda script, request: _replace_form(
+            script,
+            request,
+            _ADOPTED_FORM_WITH_REQUEST,
+        )
+    )
+    editor = PinnedFormEditor(
+        extension,
+        _skills_root(tmp_path),
+        runner,
+        logical_base_root=base,
+    )
+
+    result = await editor.add_bound_input_field(_request())
+
+    assert result.succeeded and result.receipt is not None
+
+
+@pytest.mark.asyncio
+async def test_adopted_extension_edit_rejects_new_second_baseform(
+    tmp_path: Path,
+) -> None:
+    base = _source_root(tmp_path / "base")
+    extension = _source_root(
+        tmp_path / "extension",
+        object_xml=_ADOPTED_OBJECT_XML,
+        form_xml=_ADOPTED_FORM_XML,
+    )
+    malformed_after = _ADOPTED_FORM_WITH_REQUEST.replace(
+        "</Form>",
+        "  <BaseForm><ChildItems/></BaseForm>\n</Form>",
+    )
+    runner = ScriptedRunner(
+        mutate=lambda script, request: _replace_form(script, request, malformed_after)
+    )
+    editor = PinnedFormEditor(
+        extension,
+        _skills_root(tmp_path),
+        runner,
+        logical_base_root=base,
+    )
+
+    result = await editor.add_bound_input_field(_request())
+
+    assert result.failure is not None
+    assert result.failure.kind is FormFailureKind.SOURCE_VALIDATION
+    assert result.failure.mutation_state is MutationState.MUTATED
+    assert "invalid BaseForm structure" in result.failure.message
+
+
+@pytest.mark.asyncio
+async def test_adopted_extension_edit_rejects_baseform_snapshot_rewrite(
+    tmp_path: Path,
+) -> None:
+    base = _source_root(tmp_path / "base")
+    extension = _source_root(
+        tmp_path / "extension",
+        object_xml=_ADOPTED_OBJECT_XML,
+        form_xml=_ADOPTED_FORM_XML,
+    )
+    changed_base = _ADOPTED_FORM_WITH_REQUEST.replace(
+        '<InputField name="Description" id="1"><DataPath>Объект.Description</DataPath></InputField>\n'
+        "    </ChildItems>\n  </BaseForm>",
+        '<InputField name="ChangedBase" id="1"><DataPath>Объект.Description</DataPath></InputField>\n'
+        "    </ChildItems>\n  </BaseForm>",
+    )
+    runner = ScriptedRunner(
+        mutate=lambda script, request: _replace_form(script, request, changed_base)
+    )
+    editor = PinnedFormEditor(
+        extension,
+        _skills_root(tmp_path),
+        runner,
+        logical_base_root=base,
+    )
+
+    result = await editor.add_bound_input_field(_request())
+
+    assert result.failure is not None
+    assert result.failure.kind is FormFailureKind.SOURCE_VALIDATION
+    assert result.failure.mutation_state is MutationState.MUTATED
+    assert "BaseForm snapshot" in result.failure.message
+
+
+@pytest.mark.asyncio
+async def test_adopted_extension_uses_logical_base_for_default_form_and_binding(
+    tmp_path: Path,
+) -> None:
+    base = _source_root(tmp_path / "base")
+    extension = _source_root(
+        tmp_path / "extension",
+        object_xml=_ADOPTED_OBJECT_XML,
+    )
+    runner = ScriptedRunner(
+        mutate=lambda script, request: _replace_form(script, request, _FORM_WITH_REQUEST)
+    )
+    editor = PinnedFormEditor(
+        extension,
+        _skills_root(tmp_path),
+        runner,
+        logical_base_root=base,
+    )
+
+    result = await editor.add_bound_input_field(_request())
+
+    assert result.succeeded
+    assert result.receipt is not None
+    assert [name for name, _ in runner.calls] == [
+        "form-info",
+        "form-edit",
+        "form-validate",
+        "form-info",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_adopted_extension_fails_closed_when_logical_base_default_form_disagrees(
+    tmp_path: Path,
+) -> None:
+    base_object = _OBJECT_XML.replace(
+        "<DefaultObjectForm>Catalog.GoldenItem.Form.ObjectForm</DefaultObjectForm>",
+        "<DefaultObjectForm>Catalog.GoldenItem.Form.OtherForm</DefaultObjectForm>",
+    )
+    base = _source_root(tmp_path / "base", object_xml=base_object)
+    extension = _source_root(
+        tmp_path / "extension",
+        object_xml=_ADOPTED_OBJECT_XML,
+    )
+    runner = ScriptedRunner()
+    editor = PinnedFormEditor(
+        extension,
+        _skills_root(tmp_path),
+        runner,
+        logical_base_root=base,
+    )
+
+    result = await editor.add_bound_input_field(_request())
+
+    assert result.failure is not None
+    assert result.failure.kind is FormFailureKind.INVALID_REQUEST
+    assert "default object form" in result.failure.message
+    assert runner.calls == []
+
+
+@pytest.mark.asyncio
+async def test_duplicate_control_inside_active_form_part_still_fails_closed(
+    tmp_path: Path,
+) -> None:
+    duplicate_active = _ADOPTED_FORM_XML.replace(
+        "  </ChildItems>\n  <BaseForm>",
+        '    <InputField name="Description" id="9"><DataPath>Объект.Description</DataPath></InputField>\n'
+        "  </ChildItems>\n  <BaseForm>",
+    )
+    base = _source_root(tmp_path / "base")
+    extension = _source_root(
+        tmp_path / "extension",
+        object_xml=_ADOPTED_OBJECT_XML,
+        form_xml=duplicate_active,
+    )
+    runner = ScriptedRunner()
+    editor = PinnedFormEditor(
+        extension,
+        _skills_root(tmp_path),
+        runner,
+        logical_base_root=base,
+    )
+
+    result = await editor.analyze_form(_request())
+
+    assert result.failure is not None
+    assert result.failure.kind is FormFailureKind.SOURCE_VALIDATION
+    assert "duplicate named element: Description" in result.failure.message
+    assert runner.calls == []
+
+
+@pytest.mark.asyncio
 async def test_missing_binding_and_duplicate_control_fail_before_edit(tmp_path: Path) -> None:
     missing_runner = ScriptedRunner()
     missing = PinnedFormEditor(
@@ -239,6 +554,126 @@ async def test_success_runs_info_edit_validate_info_and_attests_binding(tmp_path
 
 
 @pytest.mark.asyncio
+async def test_group_edit_uses_typed_group_payload_and_attests_nested_field(tmp_path: Path) -> None:
+    captured: dict[str, object] = {}
+
+    def mutate(script: str, request: ProcessRequest) -> None:
+        if script != "form-edit":
+            return
+        json_path = Path(request.arguments[request.arguments.index("-JsonPath") + 1])
+        captured.update(json.loads(json_path.read_text(encoding="utf-8")))
+        _replace_form(script, request, _FORM_WITH_GROUP)
+
+    runner = ScriptedRunner(mutate=mutate)
+    editor = PinnedFormEditor(_source_root(tmp_path), _skills_root(tmp_path), runner)
+    request = _request(group_name="КомментарийГруппа")
+
+    result = await editor.add_bound_input_group(request)
+
+    assert result.succeeded and result.receipt is not None
+    assert result.operation is FormOperationName.ADD_BOUND_INPUT_GROUP
+    assert result.receipt.group_name == "КомментарийГруппа"
+    assert captured == {
+        "elements": [
+            {
+                "group": "КомментарийГруппа",
+                "children": [{"input": "Комментарий", "path": "Объект.Комментарий"}],
+            }
+        ]
+    }
+
+    attested = await editor.attest_bound_input_field(request)
+    assert attested.succeeded and attested.attestation is not None
+    assert attested.attestation.group_name == "КомментарийГруппа"
+
+
+@pytest.mark.asyncio
+async def test_group_edit_rejects_field_outside_requested_group(tmp_path: Path) -> None:
+    runner = ScriptedRunner(
+        mutate=lambda script, request: _replace_form(
+            script,
+            request,
+            _FORM_WITH_GROUP_FIELD_OUTSIDE,
+        )
+    )
+    editor = PinnedFormEditor(_source_root(tmp_path), _skills_root(tmp_path), runner)
+
+    result = await editor.add_bound_input_group(_request(group_name="КомментарийГруппа"))
+
+    assert result.failure is not None
+    assert result.failure.kind is FormFailureKind.SOURCE_VALIDATION
+    assert "not nested inside" in result.failure.message
+
+
+@pytest.mark.asyncio
+async def test_edit_accepts_new_root_childitems_used_only_for_requested_control(
+    tmp_path: Path,
+) -> None:
+    before = """<?xml version="1.0" encoding="UTF-8"?>
+<Form xmlns="http://v8.1c.ru/8.3/xcf/logform">
+  <AutoCommandBar name="ФормаКоманднаяПанель" id="-1"/>
+</Form>
+"""
+    after = """<?xml version="1.0" encoding="UTF-8"?>
+<Form xmlns="http://v8.1c.ru/8.3/xcf/logform">
+  <AutoCommandBar name="ФормаКоманднаяПанель" id="-1"/>
+  <ChildItems>
+    <InputField name="Комментарий" id="1000000">
+      <DataPath>Объект.Комментарий</DataPath>
+      <ContextMenu name="КомментарийКонтекстноеМеню" id="1000001"/>
+      <ExtendedTooltip name="КомментарийРасширеннаяПодсказка" id="1000002"/>
+    </InputField>
+  </ChildItems>
+</Form>
+"""
+    runner = ScriptedRunner(mutate=lambda script, request: _replace_form(script, request, after))
+    editor = PinnedFormEditor(
+        _source_root(tmp_path, form_xml=before),
+        _skills_root(tmp_path),
+        runner,
+    )
+
+    result = await editor.add_bound_input_field(_request())
+
+    assert result.succeeded and result.receipt is not None
+
+
+@pytest.mark.asyncio
+async def test_edit_rejects_duplicate_new_root_childitems(tmp_path: Path) -> None:
+    before = """<?xml version="1.0" encoding="UTF-8"?>
+<Form xmlns="http://v8.1c.ru/8.3/xcf/logform">
+  <AutoCommandBar name="ФормаКоманднаяПанель" id="-1"/>
+</Form>
+"""
+    after = """<?xml version="1.0" encoding="UTF-8"?>
+<Form xmlns="http://v8.1c.ru/8.3/xcf/logform">
+  <AutoCommandBar name="ФормаКоманднаяПанель" id="-1"/>
+  <ChildItems>
+    <InputField name="Комментарий" id="1000000">
+      <DataPath>Объект.Комментарий</DataPath>
+      <ContextMenu name="КомментарийКонтекстноеМеню" id="1000001"/>
+      <ExtendedTooltip name="КомментарийРасширеннаяПодсказка" id="1000002"/>
+    </InputField>
+  </ChildItems>
+  <ChildItems/>
+</Form>
+"""
+    runner = ScriptedRunner(mutate=lambda script, request: _replace_form(script, request, after))
+    editor = PinnedFormEditor(
+        _source_root(tmp_path, form_xml=before),
+        _skills_root(tmp_path),
+        runner,
+    )
+
+    result = await editor.add_bound_input_field(_request())
+
+    assert result.failure is not None
+    assert result.failure.kind is FormFailureKind.SOURCE_VALIDATION
+    assert result.failure.mutation_state is MutationState.MUTATED
+    assert "exactly one root ChildItems" in result.failure.message
+
+
+@pytest.mark.asyncio
 async def test_unrelated_form_tree_addition_is_rejected(tmp_path: Path) -> None:
     runner = ScriptedRunner(
         mutate=lambda script, request: _replace_form(script, request, _FORM_WITH_UNRELATED)
@@ -251,6 +686,124 @@ async def test_unrelated_form_tree_addition_is_rejected(tmp_path: Path) -> None:
     assert result.failure.kind is FormFailureKind.SOURCE_VALIDATION
     assert result.failure.mutation_state is MutationState.MUTATED
     assert "unrelated" in result.failure.message
+
+
+@pytest.mark.asyncio
+async def test_prefixed_unrelated_control_is_rejected(tmp_path: Path) -> None:
+    prefixed_unrelated = _FORM_WITH_REQUEST.replace(
+        "    </InputField>",
+        '    </InputField>\n    <Button name="КомментарийUnexpected" id="9" />',
+    )
+    runner = ScriptedRunner(
+        mutate=lambda script, request: _replace_form(script, request, prefixed_unrelated)
+    )
+    editor = PinnedFormEditor(_source_root(tmp_path), _skills_root(tmp_path), runner)
+
+    result = await editor.add_bound_input_field(_request())
+
+    assert result.failure is not None
+    assert result.failure.kind is FormFailureKind.SOURCE_VALIDATION
+    assert result.failure.mutation_state is MutationState.MUTATED
+    assert "КомментарийUnexpected" in result.failure.message
+
+
+@pytest.mark.asyncio
+async def test_prefixed_unrelated_group_element_is_rejected(tmp_path: Path) -> None:
+    prefixed_unrelated = _FORM_WITH_GROUP.replace(
+        '      <ExtendedTooltip name="КомментарийГруппаРасширеннаяПодсказка" id="3" />',
+        '      <ExtendedTooltip name="КомментарийГруппаРасширеннаяПодсказка" id="3" />\n'
+        '      <Button name="КомментарийГруппаUnexpected" id="9" />',
+    )
+    runner = ScriptedRunner(
+        mutate=lambda script, request: _replace_form(script, request, prefixed_unrelated)
+    )
+    editor = PinnedFormEditor(_source_root(tmp_path), _skills_root(tmp_path), runner)
+
+    result = await editor.add_bound_input_group(_request(group_name="КомментарийГруппа"))
+
+    assert result.failure is not None
+    assert result.failure.kind is FormFailureKind.SOURCE_VALIDATION
+    assert result.failure.mutation_state is MutationState.MUTATED
+    assert "КомментарийГруппаUnexpected" in result.failure.message
+
+
+@pytest.mark.asyncio
+async def test_allowed_companion_name_with_wrong_kind_is_rejected(tmp_path: Path) -> None:
+    wrong_kind = _FORM_WITH_REQUEST.replace(
+        '<ContextMenu name="КомментарийКонтекстноеМеню" id="3" />',
+        '<Button name="КомментарийКонтекстноеМеню" id="3" />',
+    )
+    runner = ScriptedRunner(
+        mutate=lambda script, request: _replace_form(script, request, wrong_kind)
+    )
+    editor = PinnedFormEditor(_source_root(tmp_path), _skills_root(tmp_path), runner)
+
+    result = await editor.add_bound_input_field(_request())
+
+    assert result.failure is not None
+    assert result.failure.kind is FormFailureKind.SOURCE_VALIDATION
+    assert result.failure.mutation_state is MutationState.MUTATED
+    assert "КомментарийКонтекстноеМеню" in result.failure.message
+
+
+@pytest.mark.asyncio
+async def test_valid_companion_moved_outside_control_is_rejected(tmp_path: Path) -> None:
+    moved = _FORM_WITH_REQUEST.replace(
+        '      <ContextMenu name="КомментарийКонтекстноеМеню" id="3" />\n',
+        "",
+    ).replace(
+        "    </InputField>",
+        '    </InputField>\n    <ContextMenu name="КомментарийКонтекстноеМеню" id="3" />',
+    )
+    runner = ScriptedRunner(mutate=lambda script, request: _replace_form(script, request, moved))
+    editor = PinnedFormEditor(_source_root(tmp_path), _skills_root(tmp_path), runner)
+
+    result = await editor.add_bound_input_field(_request())
+
+    assert result.failure is not None
+    assert result.failure.kind is FormFailureKind.SOURCE_VALIDATION
+    assert result.failure.mutation_state is MutationState.MUTATED
+    assert "direct ContextMenu child" in result.failure.message
+
+
+@pytest.mark.asyncio
+async def test_legacy_english_companion_name_is_rejected(tmp_path: Path) -> None:
+    wrong_name = _FORM_WITH_REQUEST.replace(
+        "КомментарийКонтекстноеМеню",
+        "КомментарийContextMenu",
+    )
+    runner = ScriptedRunner(
+        mutate=lambda script, request: _replace_form(script, request, wrong_name)
+    )
+    editor = PinnedFormEditor(_source_root(tmp_path), _skills_root(tmp_path), runner)
+
+    result = await editor.add_bound_input_field(_request())
+
+    assert result.failure is not None
+    assert result.failure.kind is FormFailureKind.SOURCE_VALIDATION
+    assert result.failure.mutation_state is MutationState.MUTATED
+    assert "КомментарийContextMenu" in result.failure.message
+
+
+@pytest.mark.asyncio
+async def test_unnamed_structural_churn_outside_requested_control_is_rejected(
+    tmp_path: Path,
+) -> None:
+    structural_churn = _FORM_WITH_REQUEST.replace(
+        "  <ChildItems>",
+        "  <AutoFillCheck>True</AutoFillCheck>\n  <ChildItems>",
+    )
+    runner = ScriptedRunner(
+        mutate=lambda script, request: _replace_form(script, request, structural_churn)
+    )
+    editor = PinnedFormEditor(_source_root(tmp_path), _skills_root(tmp_path), runner)
+
+    result = await editor.add_bound_input_field(_request())
+
+    assert result.failure is not None
+    assert result.failure.kind is FormFailureKind.SOURCE_VALIDATION
+    assert result.failure.mutation_state is MutationState.MUTATED
+    assert "structure outside requested additions" in result.failure.message
 
 
 @pytest.mark.asyncio
@@ -328,7 +881,10 @@ async def test_standard_catalog_description_binding_is_supported(tmp_path: Path)
                 "</ChildItems>",
                 (
                     '<InputField name="НовоеНаименование" id="7">'
-                    "<DataPath>Объект.Description</DataPath></InputField></ChildItems>"
+                    "<DataPath>Объект.Description</DataPath>"
+                    '<ContextMenu name="НовоеНаименованиеКонтекстноеМеню" id="8"/>'
+                    '<ExtendedTooltip name="НовоеНаименованиеРасширеннаяПодсказка" id="9"/>'
+                    "</InputField></ChildItems>"
                 ),
             ),
         )

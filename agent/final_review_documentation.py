@@ -19,7 +19,6 @@ from tools.onec_standards import (
 )
 
 from ._final_review_documentation import (
-    FINAL_REVIEW_DOCUMENTATION_OUTPUT_SCHEMA,
     MAX_ONE_REVIEW_FOLLOW_UP_CHARS,
     MAX_REVIEW_FOLLOW_UP_CALLS,
     MAX_REVIEW_FOLLOW_UP_CHARS,
@@ -28,6 +27,7 @@ from ._final_review_documentation import (
     append_documentation_evidence,
     context_chars,
     documentation_signature,
+    final_review_documentation_output_schema,
     parse_documentation_request,
     restore_documentation_evidence,
     review_segments,
@@ -194,7 +194,10 @@ class DocumentationFinalReviewer(ReadOnlyFinalReviewer):
                     base_request,
                     segments=review_segments(base_request.segments),
                     tools=schemas,
-                    output_schema=FINAL_REVIEW_DOCUMENTATION_OUTPUT_SCHEMA,
+                    output_schema=final_review_documentation_output_schema(
+                        current,
+                        allow_blocked=current.truncated or follow_up_calls > 0,
+                    ),
                     budget=replace(
                         base_request.budget,
                         max_total_chars=65_536,

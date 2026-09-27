@@ -19,8 +19,8 @@ from .metadata_inspection import inspect_metadata_source
 from .scoped_workspace import ScopedRuntimeWorkspace, _split_snapshot
 
 
-class ExtensionMetadataMutationWorkspace:
-    """Extension-only executor view with full effective-state rollback semantics."""
+class ExtensionMutationWorkspace:
+    """Extension-only executor view with immutable-base attestation and owned rollback."""
 
     def __init__(self, owner: ExtensionScopedRuntimeWorkspace) -> None:
         self._owner = owner
@@ -46,10 +46,22 @@ class ExtensionMetadataMutationWorkspace:
         return self._project(self._owner.create_task_baseline())
 
     def create_attempt_snapshot(self) -> WorkspaceSnapshot:
-        full = self._owner.create_attempt_snapshot()
+        extension = self._owner._extension.create_attempt_snapshot()
         if self._rollback_anchor is None:
-            self._rollback_anchor = full
-        return self._project(full)
+            baseline = self._owner.create_task_baseline()
+            base, _, _ = _split_snapshot(
+                baseline,
+                self._owner._base.workspace_id,
+                self._owner._extension.workspace_id,
+            )
+            if self._owner._base.quick_snapshot_matches(base) is not True:
+                raise WorkspaceError(
+                    WorkspaceErrorKind.SNAPSHOT_CORRUPT,
+                    "immutable base changed before extension mutation attempt",
+                )
+            self._owner._extension.prepare_full_rollback(extension)
+            self._rollback_anchor = self._owner._combine(base, extension)
+        return extension
 
     def read_bytes(self, path: WorkspacePath) -> bytes:
         return self._owner._extension.read_bytes(path)
@@ -77,16 +89,30 @@ class ExtensionMetadataMutationWorkspace:
         if snapshot.workspace_id != self.workspace_id:
             raise WorkspaceError(
                 WorkspaceErrorKind.SNAPSHOT_UNKNOWN,
-                "extension metadata rollback snapshot belongs to another workspace",
+                "extension mutation rollback snapshot belongs to another workspace",
             )
         anchor = self._rollback_anchor
         if anchor is None:
             raise WorkspaceError(
                 WorkspaceErrorKind.SNAPSHOT_UNKNOWN,
-                "extension metadata rollback anchor is unavailable",
+                "extension mutation rollback anchor is unavailable",
             )
-        self._owner.rollback_attempt(anchor)
-        self._rollback_anchor = None
+        base, extension, _ = _split_snapshot(
+            anchor,
+            self._owner._base.workspace_id,
+            self._owner._extension.workspace_id,
+        )
+        base_before = self._owner._base.quick_snapshot_matches(base)
+        try:
+            self._owner._extension.rollback_attempt(extension)
+        finally:
+            self._rollback_anchor = None
+        base_after = self._owner._base.quick_snapshot_matches(base)
+        if base_before is not True or base_after is not True:
+            raise WorkspaceError(
+                WorkspaceErrorKind.RESTORE_FAILED,
+                "immutable base changed during extension mutation; refusing to rewrite trusted base",
+            )
 
     def rollback_task(self) -> None:
         self._owner.rollback_task()
@@ -150,12 +176,24 @@ class ExtensionScopedRuntimeWorkspace(ScopedRuntimeWorkspace):
                     ) from cause
             raise
 
-    def metadata_mutation_workspace(self) -> ExtensionMetadataMutationWorkspace:
+    def metadata_mutation_workspace(self) -> ExtensionMutationWorkspace:
         current = getattr(self, "_metadata_mutation_workspace", None)
         if current is None:
-            current = ExtensionMetadataMutationWorkspace(self)
+            current = ExtensionMutationWorkspace(self)
             self._metadata_mutation_workspace = current
         return current
 
+    def form_mutation_workspace(self) -> ExtensionMutationWorkspace:
+        """Expose the same logical extension paths to the managed-form executor."""
 
-__all__ = ["ExtensionMetadataMutationWorkspace", "ExtensionScopedRuntimeWorkspace"]
+        return self.metadata_mutation_workspace()
+
+
+ExtensionMetadataMutationWorkspace = ExtensionMutationWorkspace
+
+
+__all__ = [
+    "ExtensionMetadataMutationWorkspace",
+    "ExtensionMutationWorkspace",
+    "ExtensionScopedRuntimeWorkspace",
+]

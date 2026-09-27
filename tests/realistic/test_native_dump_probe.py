@@ -8,6 +8,7 @@ import pytest
 
 from scripts.run_realistic_native_dump_probe import (
     _private_cf_revision,
+    _safe_disposable_failure_signature,
     _safe_dump_classification,
     _safe_enterprise_classification,
 )
@@ -21,6 +22,38 @@ ENTERPRISE_LIFECYCLE = ROOT / "integrations" / "enterprise" / "_cc1c_lifecycle.p
 
 def _diagnostic(code: str, message: str, raw_excerpt: str = "") -> SimpleNamespace:
     return SimpleNamespace(code=code, message=message, raw_excerpt=raw_excerpt)
+
+
+@pytest.mark.parametrize(
+    ("message", "expected"),
+    [
+        (
+            "fresh disposable 1C baseline failed authoritative CheckConfig",
+            "clone-baseline-check-failed",
+        ),
+        (
+            "1C bootstrap phase disable-support failed (process=1, native=1)",
+            "clone-bootstrap-failed",
+        ),
+        (
+            "pre-existing extension 'PrivateName' failed authoritative load",
+            "clone-preexisting-extension",
+        ),
+    ],
+)
+def test_native_dump_probe_sanitizes_disposable_clone_failures(
+    message: str,
+    expected: str,
+) -> None:
+    assert _safe_disposable_failure_signature(RuntimeError(message)) == expected
+
+
+def test_native_dump_probe_cleanup_does_not_overwrite_failure_stage() -> None:
+    script = SCRIPT.read_text(encoding="utf-8")
+
+    assert '_mark_stage("cleanup")' not in script
+    assert "phase=cleanup state=started" in script
+    assert "failure_signature={_safe_disposable_failure_signature(exc)}" in script
 
 
 def test_private_cf_revision_is_content_addressed(
@@ -183,10 +216,10 @@ def test_enterprise_cleanup_retries_only_the_exact_owned_apache_path() -> None:
     assert "apache-stop-timeout" in lifecycle
 
 
-def test_native_dump_probe_remains_unpaid_without_candidate_secret_workflow() -> None:
+def test_native_dump_probe_remains_unpaid_inside_restored_luna_gate() -> None:
     script = SCRIPT.read_text(encoding="utf-8")
 
-    assert not WORKFLOW.exists()
+    assert WORKFLOW.exists()
     assert "session.run(" not in script
     assert "unused-native-dump-probe-key" in script
     assert "rollback_task" in script
@@ -195,6 +228,9 @@ def test_native_dump_probe_remains_unpaid_without_candidate_secret_workflow() ->
     assert '_mark_stage("enterprise-web-client")' in script
     assert "enterprise.run_test(CODE_ONLY_SMOKE_SCENARIO_ID, controls)" in script
     assert "and enterprise_result.succeeded" in script
+    assert "shared._export_luna_enterprise_bootstrap(" in script
+    assert "state=exported-before-paid-model" in script
+    assert "bootstrap_cache_error is None" in script
     assert '_mark_stage("source-search-prebuild")' in script
     assert "warm_realistic_source_search" in script
     assert "stage={_CURRENT_STAGE}" in script

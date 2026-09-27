@@ -11,7 +11,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: onec-integration-${{ github.repository }}
+  group: onec-runner-${{ github.repository }}
   cancel-in-progress: false
 
 jobs:

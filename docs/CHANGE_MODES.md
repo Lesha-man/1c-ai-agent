@@ -38,12 +38,22 @@ FormModule this includes the ordinary base parent/form identities, adopted task-
 and form UUID mappings, registered form identity, an existing managed `BaseForm` representation,
 and an already existing task-owned `Module.bsl`; the model does not invent adoption XML or UUIDs.
 A pre-existing extension that owns the same effective module or form representation blocks
-automatic precedence and cannot authorize direct fallback. Server-only common modules, catalog or
-document object/manager modules, arbitrary BSL paths, metadata/form-structural/mixed/new-object
-changes, and base-dump plans remain explicitly unsupported by this default policy. Planner/model
-confidence cannot expand this set. Missing certified extension paths may be treated as unsupported;
-filesystem, containment, link/reparse, corruption and other I/O errors fail closed and cannot
-authorize direct fallback.
+automatic precedence and cannot authorize direct fallback. In addition to the certified code-only
+module classes, task-owned extensions now support a bounded managed-form structural subset for
+Catalog/Document forms over already-existing metadata: (1) add one root InputField bound to an
+existing object attribute and (2) add one new UsualGroup containing one bound InputField. The
+repository resolves/adopts the exact base form through pinned tooling, stores the authoritative
+base/form identity, rejects competing pre-existing form layers, and verifies the generated form
+tree semantically. Extension-form authoring reads existing-attribute binding and explicit
+DefaultObjectForm authority from the immutable logical-base metadata rather than assuming the
+adopted parent repeats those base properties. The model never authors raw Form.xml, adoption UUIDs,
+parent links, selectors,
+or arbitrary layout trees. Server-only common modules, catalog/document object or manager modules,
+arbitrary BSL paths, broader metadata/form/mixed/new-object changes, arbitrary existing-control
+property rewrites, complex nesting, and base-dump mutation plans remain unsupported by this default
+policy. Planner/model confidence cannot expand this set. Missing certified extension paths may be
+treated as unsupported; filesystem, containment, link/reparse, corruption and other I/O errors fail
+closed and cannot authorize direct fallback.
 
 Example new local config:
 
@@ -94,10 +104,10 @@ the current clone is then loaded over that same extension identity. Other pre-ex
 remain read-only conflict evidence and are never filtered unless their immutable snapshot identity
 exactly matches the trusted selected layer.
 
-The first selected-existing implementation intentionally permits only repository-certified #94
-code-only BSL mutations. Structural metadata/form plans remain blocked for this target until they
-are explicitly wired and covered as selected-existing capabilities, even if a separate generic
-task-extension capability exists.
+The selected-existing implementation intentionally permits only repository-certified #94
+code-only BSL mutations. Structural metadata/form plans remain blocked for a customer-owned
+selected-existing target: the #96 managed-form structural capability applies only to a separate
+task-owned extension and never silently edits the selected customer extension.
 
 Apply-back remains #98's explicit verified-candidate/approval action. Its normal same-name collision
 guard remains fail-closed for generic task extensions; replacement of a captured existing extension
@@ -174,9 +184,12 @@ module scenario proves that Enterprise resolves the authored managed-client inte
 The FormModule scenario prepares the managed base form and adopted task-owned form representation
 through pinned reviewed 1C tooling before the task baseline, binds the exact FormModule through
 production policy, changes only its BSL, then proves the effective form behavior changes in
-Enterprise. Both paths dump/check the loaded extension as applicable and verify the base source tree
-remains byte-for-byte unchanged. A successful Designer load/check/update or source dump alone is
-not treated as proof of the behavior change.
+Enterprise. The structural managed-form scenario starts from the authoritative base form, adopts it
+into a task-owned extension through pinned cfe-borrow, proves the unmodified adopted form fails the
+semantic browser assertion, then applies both supported typed structural operations and requires a
+fresh browser PASS with editable/readable values. It also verifies the base source tree remains
+byte-for-byte unchanged. A successful Designer load/check/update, generated XML, or source dump alone
+is never treated as proof of the user-visible behavior.
 
 This does not disable endpoint protection, kill unrelated 1C processes, or turn a successful file
 write/load exit code into completion without authoritative verification evidence.

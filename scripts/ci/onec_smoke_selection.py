@@ -22,7 +22,7 @@ _FORM_CANARY = (
 )
 _EXTENSION_FORM_CANARY = (
     "tests/integration/test_extension_form_module_onec_integration.py::"
-    "test_realistic_form_module_extension_task_executes_without_mutating_base_source"
+    "test_extension_form_structural_edits_fail_then_repair_in_real_onec"
 )
 _EXTENSION_STATE_CANARY = (
     "tests/integration/test_infobase_extension_state_onec_integration.py::"
@@ -45,6 +45,7 @@ _PAID_COPY_CANARY = "tests/integration/test_paid_copy_optimizations.py"
 _WORKFLOW_POLICY_PATHS = frozenset(
     {
         ".github/workflows/realistic-benchmark.yml",
+        ".github/workflows/realistic-luna-canary.yml",
         ".github/workflows/realistic-preflight.yml",
         "docs/REALISTIC_BENCHMARK.md",
         "tests/realistic/test_local_runner_policy.py",
@@ -61,6 +62,7 @@ _WORKFLOW_POLICY_PATHS = frozenset(
 _WORKFLOW_ENTRYPOINTS = frozenset(
     {
         ".github/workflows/realistic-benchmark.yml",
+        ".github/workflows/realistic-luna-canary.yml",
         ".github/workflows/realistic-preflight.yml",
     }
 )

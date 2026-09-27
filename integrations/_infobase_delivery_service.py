@@ -808,13 +808,16 @@ def build_delivery_candidate(
     acceptance = _required_acceptance_evidence(state)
     baseline = workspace.create_task_baseline()
     if isinstance(workspace, ScopedRuntimeWorkspace):
-        task_diff, scopes = workspace.diff_with_scope_summary(
-            baseline, max_patch_chars=_MAX_PATCH_CHARS
-        )
         inactive_target = (
             MutationTarget.EXTENSION
             if mutation_target is MutationTarget.BASE_CONFIGURATION
             else MutationTarget.BASE_CONFIGURATION
+        )
+        inactive_match = workspace.scope_snapshot_matches(baseline, inactive_target)
+        if inactive_match is False:
+            raise InfobaseDeliveryError("delivery diff contains changes outside selected target")
+        task_diff, scopes = workspace.diff_with_scope_summary(
+            baseline, max_patch_chars=_MAX_PATCH_CHARS
         )
         inactive = scopes.get(inactive_target.value)
         if not isinstance(inactive, dict) or inactive.get("changed_files") != 0:

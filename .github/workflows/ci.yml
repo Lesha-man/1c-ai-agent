@@ -19,6 +19,20 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+
+      - name: Attest exact checkout
+        shell: powershell
+        env:
+          EXPECTED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $actual = (git rev-parse HEAD).Trim().ToLowerInvariant()
+          $expected = $env:EXPECTED_SHA.Trim().ToLowerInvariant()
+          if ($actual -ne $expected) {
+              throw "Python CI checkout does not match the expected exact commit."
+          }
 
       - name: Prepare diagnostics directory
         shell: powershell

@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Mapping
+from dataclasses import replace
 
 import pytest
 
@@ -107,6 +109,41 @@ def test_request_is_bound_to_current_fingerprint_and_contains_no_mutating_tools(
     assert payload["candidate_fingerprint"] == candidate.fingerprint
     assert payload["changed_resources"] == list(candidate.changed_resources)
     assert any("adversarial correctness reviewer" in item.content for item in request.segments)
+
+
+def test_complete_candidate_model_schema_can_require_action_or_evidence_follow_up() -> None:
+    candidate = _candidate()
+
+    request = build_final_review_request(
+        candidate,
+        round_number=1,
+        allow_model_blocked=False,
+    )
+    assert request.output_schema is not None
+    schema = request.output_schema.to_json_schema()
+    properties = schema["properties"]
+    assert isinstance(properties, Mapping)
+    decision = properties["decision"]
+    assert isinstance(decision, Mapping)
+    assert decision["enum"] == ["pass", "findings"]
+
+    truncated = replace(
+        candidate,
+        truncated=True,
+        truncation_reasons=("fixture-truncated",),
+    )
+    truncated_request = build_final_review_request(
+        truncated,
+        round_number=1,
+        allow_model_blocked=False,
+    )
+    assert truncated_request.output_schema is not None
+    truncated_schema = truncated_request.output_schema.to_json_schema()
+    truncated_properties = truncated_schema["properties"]
+    assert isinstance(truncated_properties, Mapping)
+    truncated_decision = truncated_properties["decision"]
+    assert isinstance(truncated_decision, Mapping)
+    assert truncated_decision["enum"] == ["pass", "findings", "blocked"]
 
 
 def test_long_task_id_does_not_overflow_model_request_id() -> None:

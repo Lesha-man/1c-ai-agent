@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from types import SimpleNamespace
 from typing import Any
 
@@ -8,7 +9,11 @@ import pytest
 
 from agent._planner_context import _SYSTEM_POLICY
 from agent._planner_decode import _validate_provenance
-from agent._planner_parse import _validate_form_acceptance_binding
+from agent._planner_parse import (
+    _canonicalize_corrected_form_plan_payload,
+    _canonicalize_form_acceptance_scenario,
+    _validate_form_acceptance_binding,
+)
 from agent._planner_types import (
     ExpectedMutationClass,
     PlanChangeClass,
@@ -31,7 +36,11 @@ from agent.form_intent import (
     semantic_form_reference,
     validate_form_plan,
 )
-from agent.planner import _form_repair_has_initial_resource_evidence
+from agent.planner import (
+    _form_repair_has_initial_resource_evidence,
+    _form_semantic_correction_context,
+    _preserve_form_semantic_correction_context,
+)
 from tools.acceptance import (
     AcceptanceMutationMode,
     AcceptanceScenario,
@@ -64,6 +73,18 @@ def _valid_reference() -> str:
             "ItemForm",
             "GoldenCode",
             "Code",
+        )
+    )
+
+
+def _group_reference() -> str:
+    return semantic_form_reference(
+        AddBoundInputFieldRequest(
+            ConfigurationTarget("Catalog", "GoldenItem"),
+            "ItemForm",
+            "GoldenGroupedCode",
+            "Code",
+            group_name="GoldenGroup",
         )
     )
 
@@ -183,6 +204,35 @@ def _browser_form_scenario(
         preconditions=("Disposable TEST contains the validated managed form.",),
         mutation_mode=AcceptanceMutationMode.MAY_COMMIT,
     )
+
+
+def test_form_browser_acceptance_canonicalizes_exact_form_aliases() -> None:
+    intent = parse_form_resource(_resource(_valid_reference()))
+
+    for alias in (intent.evidence_reference, intent.reference):
+        canonical = _canonicalize_form_acceptance_scenario(
+            intent,
+            _browser_form_scenario(object_target=alias),
+        )
+
+        open_step = next(
+            step
+            for step in canonical.steps
+            if step.kind is AcceptanceStepKind.OPEN_OBJECT_CREATE_FORM
+        )
+        assert open_step.target == "Catalog.GoldenItem"
+        _validate_form_acceptance_binding(intent, canonical)
+
+
+def test_form_browser_acceptance_does_not_canonicalize_different_object() -> None:
+    intent = parse_form_resource(_resource(_valid_reference()))
+    scenario = _browser_form_scenario(object_target="Catalog.Other")
+
+    canonical = _canonicalize_form_acceptance_scenario(intent, scenario)
+
+    assert canonical is scenario
+    with pytest.raises(PlannerValidationError, match="object target must match"):
+        _validate_form_acceptance_binding(intent, canonical)
 
 
 def test_form_browser_acceptance_binds_exact_object_and_control_identity() -> None:
@@ -345,8 +395,12 @@ def test_managed_form_navigation_invalidates_field_interaction_context() -> None
 
 def test_planner_policy_exposes_semantic_form_encoding_and_safety_rules() -> None:
     reference_syntax = "<type>.<object>.Form.<form>.InputField.<control>.Attribute.<attribute>"
+    group_syntax = (
+        "<type>.<object>.Form.<form>.Group.<group>.InputField.<control>.Attribute.<attribute>"
+    )
 
     assert reference_syntax in _SYSTEM_POLICY
+    assert group_syntax in _SYSTEM_POLICY
     assert "change_class=form" in _SYSTEM_POLICY
     assert "expected_mutation=configuration-change" in _SYSTEM_POLICY
     assert "never use generic write_text for Form.xml" in _SYSTEM_POLICY
@@ -386,6 +440,124 @@ def test_form_semantic_correction_requires_visible_initial_form_evidence() -> No
         json.dumps(raw),
         discovery,
         budget,
+    )
+
+    context = _form_semantic_correction_context(
+        _form_correction_payload(),
+        discovery,
+        budget,
+    )
+    assert context == {
+        "semantic_reference": _valid_reference(),
+        "form_target": "Catalog.GoldenItem.Form.ItemForm",
+        "object_target": "Catalog.GoldenItem",
+        "control_target": "GoldenCode",
+    }
+
+    unrelated = _form_discovery()
+    unrelated_snippet = unrelated.snippets[0]
+    unrelated = replace(
+        unrelated,
+        snippets=(
+            replace(
+                unrelated_snippet,
+                target=ConfigurationTarget("Catalog", "Other", ("Form", "ItemForm")),
+            ),
+        ),
+    )
+    assert (
+        _form_semantic_correction_context(
+            _form_correction_payload(),
+            unrelated,
+            budget,
+        )
+        is None
+    )
+
+    source_only = replace(
+        discovery,
+        snippets=(replace(discovery.snippets[0], target=None),),
+    )
+    assert (
+        _form_semantic_correction_context(
+            _form_correction_payload(),
+            source_only,
+            budget,
+        )
+        == context
+    )
+
+
+def test_corrected_form_payload_is_bound_to_validated_form_context() -> None:
+    raw = json.loads(_form_correction_payload())["plan"]
+    raw["change_class"] = "metadata"
+    raw["expected_mutation"] = "unknown"
+    context = {
+        "semantic_reference": _valid_reference(),
+        "form_target": "Catalog.GoldenItem.Form.ItemForm",
+        "object_target": "Catalog.GoldenItem",
+        "control_target": "GoldenCode",
+    }
+
+    corrected = _canonicalize_corrected_form_plan_payload(raw, context)
+
+    assert corrected is not raw
+    assert corrected["change_class"] == "form"
+    assert corrected["expected_mutation"] == "configuration-change"
+    assert corrected["resources"] == raw["resources"]
+
+
+def test_corrected_form_payload_canonicalization_fails_closed_outside_exact_scope() -> None:
+    raw = json.loads(_form_correction_payload())["plan"]
+    raw["change_class"] = "metadata"
+    raw["expected_mutation"] = "unknown"
+    context = {
+        "semantic_reference": _valid_reference(),
+        "form_target": "Catalog.GoldenItem.Form.ItemForm",
+        "object_target": "Catalog.GoldenItem",
+        "control_target": "GoldenCode",
+    }
+
+    wrong_resource = json.loads(json.dumps(raw))
+    wrong_resource["resources"][0]["reference"] = _group_reference()
+    assert _canonicalize_corrected_form_plan_payload(wrong_resource, context) is wrong_resource
+
+    metadata = json.loads(json.dumps(raw))
+    metadata["metadata_requests"] = [{"operation": "add_attribute"}]
+    assert _canonicalize_corrected_form_plan_payload(metadata, context) is metadata
+
+
+def test_form_semantic_correction_context_survives_malformed_follow_up() -> None:
+    current = {
+        "semantic_reference": _valid_reference(),
+        "form_target": "Catalog.GoldenItem.Form.ItemForm",
+        "object_target": "Catalog.GoldenItem",
+        "control_target": "GoldenCode",
+    }
+
+    assert _preserve_form_semantic_correction_context(current, None) == current
+
+    replacement = {**current, "control_target": "OtherControl"}
+    assert _preserve_form_semantic_correction_context(current, replacement) == replacement
+
+
+def test_group_semantic_form_reference_round_trips_to_typed_request() -> None:
+    intent = parse_form_resource(_resource(_group_reference()))
+
+    assert intent.evidence_reference == "Catalog.GoldenItem.Form.ItemForm"
+    assert intent.request.target == ConfigurationTarget("Catalog", "GoldenItem")
+    assert intent.request.form_name == "ItemForm"
+    assert intent.request.group_name == "GoldenGroup"
+    assert intent.request.control_name == "GoldenGroupedCode"
+    assert intent.request.attribute_name == "Code"
+    assert intent.request.edit_operation.value == "add_bound_input_group"
+
+    payload = json.loads(_form_correction_payload())
+    payload["plan"]["resources"][0]["reference"] = _group_reference()
+    assert _form_repair_has_initial_resource_evidence(
+        json.dumps(payload),
+        _form_discovery(),
+        PlannerBudget(),
     )
 
 

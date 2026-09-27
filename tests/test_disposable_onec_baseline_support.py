@@ -13,6 +13,7 @@ from integrations.disposable_onec import (
     DisposableOneCError,
     DisposableOneCSettings,
 )
+from integrations.onec_cli import ConfigurationCheckProfile, OneCCliSettings
 from integrations.onec_cli.process import ProcessOutcome, ProcessRequest
 from tests.test_disposable_onec import _Updater
 from tools.onec import OperationControls
@@ -85,6 +86,39 @@ async def test_baseline_clone_disables_support_before_ready(tmp_path: Path) -> N
     )
     assert (baseline / "1Cv8.1CD").read_bytes() == b"trusted-baseline"
     assert (environment.infobase_path / "1Cv8.1CD").read_bytes() == b"trusted-baseline"
+
+
+@pytest.mark.asyncio
+async def test_baseline_clone_uses_configured_check_profile(tmp_path: Path) -> None:
+    base = _settings(tmp_path)
+    settings = DisposableOneCSettings(
+        base.onec_executable,
+        base.source_root,
+        base.run_root,
+        base.evidence_root,
+        configuration_check_profile=ConfigurationCheckProfile.SERVER,
+    )
+    baseline = _baseline(tmp_path)
+    captured: list[OneCCliSettings] = []
+
+    def cli_factory(cli_settings: OneCCliSettings) -> _Updater:
+        captured.append(cli_settings)
+        return _Updater()
+
+    environment = DisposableOneCEnvironment(
+        settings,
+        runner=_Runner(),
+        cli_factory=cli_factory,
+    )
+
+    created = await environment.clone_from_baseline(
+        baseline,
+        OperationControls(timeout_seconds=30),
+    )
+
+    assert created is True
+    assert len(captured) == 1
+    assert captured[0].configuration_check_profile is ConfigurationCheckProfile.SERVER
 
 
 @pytest.mark.asyncio

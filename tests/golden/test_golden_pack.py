@@ -119,6 +119,23 @@ def test_standard_validator_and_materializer_enforce_documentation_extension(
     assert not destination.exists()
 
 
+def test_form_task_mutation_scope_is_extension_only() -> None:
+    task = _task("form-simple-control")
+
+    validate_mutation_paths(
+        task,
+        [
+            "extension/Catalogs/GoldenItem.xml",
+            "extension/Catalogs/GoldenItem/Forms/ItemForm/Ext/Form.xml",
+        ],
+    )
+    with pytest.raises(GoldenPackError, match="outside|forbidden"):
+        validate_mutation_paths(
+            task,
+            ["base_configuration/Catalogs/GoldenItem/Forms/ItemForm/Ext/Form.xml"],
+        )
+
+
 def test_mutation_guard_rejects_oracle_and_unrelated_paths() -> None:
     task = _task("code-business-rule")
 

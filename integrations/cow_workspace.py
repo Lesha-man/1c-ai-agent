@@ -28,6 +28,7 @@ _SCHEMA = 1
 _GENERATION_PREFIX = ".onec-cow-generation-"
 _MAP_PREFIX = ".onec-cow-map-"
 _PREP_PREFIX = ".onec-cow-prep-"
+_FULL_PREP_PREFIX = ".onec-cow-prepared-all-"
 _MANIFEST_PATH = WorkspacePath(".onec-cow-generation-manifest")
 
 
@@ -168,6 +169,32 @@ class CopyOnWriteFilesystemWorkspace(ResumableFilesystemWorkspace):
         guard()
         self._write_prepared(base, "root", root)
         self._prepared_roots(base).add(root)
+
+    def prepare_full_rollback(
+        self,
+        snapshot: WorkspaceSnapshot,
+        check: Callable[[], None] | None = None,
+    ) -> None:
+        """Materialize one exact snapshot before an operation that owns full-tree rollback."""
+
+        guard = check or (lambda: None)
+        target = self._require_snapshot(snapshot)
+        state = self._generation_state(target)
+        if state is None:
+            return
+        shape, lazy = state
+        guard()
+        if self._scan_generation(guard) != shape:
+            raise self._error("workspace changed before full rollback preparation")
+        for path, identity in _ordered(shape):
+            guard()
+            if path in lazy:
+                self._materialize(target, path, identity, guard)
+        guard()
+        if self._scan_generation(guard) != shape:
+            raise self._error("workspace changed during full rollback preparation")
+        marker = _full_prepared_bytes(target.snapshot_id)
+        self._write_immutable_marker(_FULL_PREP_PREFIX + target.snapshot_id.value, marker)
 
     def _materialize(
         self,
@@ -340,6 +367,9 @@ class CopyOnWriteFilesystemWorkspace(ResumableFilesystemWorkspace):
         )
 
     def _durably_prepared(self, snapshot: WorkspaceSnapshot, path: WorkspacePath) -> bool:
+        full_marker = self._read_marker(_FULL_PREP_PREFIX + snapshot.snapshot_id.value)
+        if full_marker == _full_prepared_bytes(snapshot.snapshot_id):
+            return True
         if self._prepared_marker(snapshot, "path", path):
             return True
         parts = path.parts
@@ -625,6 +655,10 @@ def _valid_record(value: object) -> bool:
         and all(isinstance(item, int) and not isinstance(item, bool) for item in value[1:6])
         and isinstance(value[6], bool)
     )
+
+
+def _full_prepared_bytes(snapshot: SnapshotId) -> bytes:
+    return f"prepared-all-v1\t{snapshot.value}\n".encode()
 
 
 def _prepared_name(snapshot: SnapshotId, kind: str, path: WorkspacePath) -> str:

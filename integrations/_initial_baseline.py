@@ -18,6 +18,7 @@ from tools.workspace import (
     WorkspaceSnapshot,
 )
 
+from .cow_workspace import CopyOnWriteFilesystemWorkspace
 from .resumable_workspace import ResumableFilesystemWorkspace
 
 _EXACT_SCAN_WORKERS = 16
@@ -99,9 +100,9 @@ def _capture_scoped(workspace: object, probe: _StopProbe) -> WorkspaceSnapshot:
         raise TypeError("controlled initial baseline requires a resumable or scoped workspace")
 
     probe.check()
-    base_snapshot = _capture_resumable(base, probe)
+    base_snapshot = _capture_scoped_child(base, probe)
     probe.check()
-    extension_snapshot = _capture_resumable(extension, probe)
+    extension_snapshot = _capture_scoped_child(extension, probe)
     probe.check()
     combined = combine(base_snapshot, extension_snapshot)
     if not isinstance(combined, WorkspaceSnapshot):
@@ -111,6 +112,16 @@ def _capture_scoped(workspace: object, probe: _StopProbe) -> WorkspaceSnapshot:
         )
     vars(workspace)["_task_baseline"] = combined
     return combined
+
+
+def _capture_scoped_child(
+    workspace: ResumableFilesystemWorkspace,
+    probe: _StopProbe,
+) -> WorkspaceSnapshot:
+    if isinstance(workspace, CopyOnWriteFilesystemWorkspace):
+        probe.check()
+        return workspace.create_lazy_task_baseline(probe.check)
+    return _capture_resumable(workspace, probe)
 
 
 def _capture_resumable(

@@ -89,10 +89,18 @@ class PinnedFormEditor:
         runner: ProcessRunner,
         *,
         powershell_executable: Path = Path("powershell.exe"),
+        logical_base_root: Path | None = None,
     ) -> None:
         self._root = Path(os.path.abspath(os.fspath(source_root)))
         if not self._root.is_dir():
             raise ValueError("form source_root must be an existing directory")
+        self._logical_base_root = (
+            None
+            if logical_base_root is None
+            else Path(os.path.abspath(os.fspath(logical_base_root)))
+        )
+        if self._logical_base_root is not None and not self._logical_base_root.is_dir():
+            raise ValueError("form logical_base_root must be an existing directory")
         self._runner = runner
         self._powershell = powershell_executable
         catalog = SkillCatalog(materialized_skills)
@@ -262,6 +270,15 @@ class PinnedFormEditor:
                 FormFailureKind.DUPLICATE_CONTROL,
                 f"managed-form control already exists: {request.control_name}",
             )
+        if request.group_name is not None and any(
+            item.name.casefold() == request.group_name.casefold() for item in parsed
+        ):
+            return _edit_failure(
+                request,
+                started,
+                FormFailureKind.DUPLICATE_CONTROL,
+                f"managed-form group already exists: {request.group_name}",
+            )
         if controls.cancellation is not None and controls.cancellation.is_cancelled:
             return _edit_failure(
                 request,
@@ -297,16 +314,21 @@ class PinnedFormEditor:
         form_path = self._path(form_source_path(request.target, request.form_name))
         with tempfile.TemporaryDirectory(prefix="onec-ai-form-edit-") as temporary:
             change_path = Path(temporary) / "change.json"
+            field = {
+                "input": request.control_name,
+                "path": request.data_path,
+            }
+            element = (
+                field
+                if request.group_name is None
+                else {
+                    "group": request.group_name,
+                    "children": [field],
+                }
+            )
             change_path.write_text(
                 json.dumps(
-                    {
-                        "elements": [
-                            {
-                                "input": request.control_name,
-                                "path": request.data_path,
-                            }
-                        ]
-                    },
+                    {"elements": [element]},
                     ensure_ascii=False,
                     separators=(",", ":"),
                 ),
@@ -444,7 +466,7 @@ class PinnedFormEditor:
                 diagnostics=tuple(diagnostics),
             )
         return FormEditResult(
-            FormOperationName.ADD_BOUND_INPUT_FIELD,
+            request.edit_operation,
             OperationStatus.SUCCEEDED,
             _duration(started),
             request,
@@ -457,9 +479,25 @@ class PinnedFormEditor:
                 before_sha,
                 after_sha,
                 self._provenance,
+                request.group_name,
             ),
             diagnostics=tuple(diagnostics),
         )
+
+    async def add_bound_input_group(
+        self,
+        request: AddBoundInputFieldRequest,
+        controls: OperationControls = DEFAULT_CONTROLS,
+    ) -> FormEditResult:
+        if request.group_name is None:
+            started = perf_counter()
+            return _edit_failure(
+                request,
+                started,
+                FormFailureKind.INVALID_REQUEST,
+                "group form edit requires group_name",
+            )
+        return await self.add_bound_input_field(request, controls)
 
     async def attest_bound_input_field(
         self,
@@ -551,6 +589,7 @@ class PinnedFormEditor:
                 form_source_path(request.target, request.form_name),
                 hashlib.sha256(final_bytes).hexdigest(),
                 self._provenance.attestation_id,
+                request.group_name,
             ),
             diagnostics=tuple(diagnostics),
         )
@@ -598,21 +637,45 @@ class PinnedFormEditor:
                     Retryability.NEVER,
                 )
             form_bytes = form_path.read_bytes()
-            object_bytes = object_path.read_bytes()
+            source_object_bytes = object_path.read_bytes()
+            authoritative_object_bytes = source_object_bytes
+            if self._logical_base_root is not None:
+                logical_object_path = self._path_under(
+                    self._logical_base_root,
+                    object_relative,
+                )
+                if not logical_object_path.is_file():
+                    return FormFailure(
+                        FormFailureKind.SOURCE_VALIDATION,
+                        "logical-base metadata object source is unavailable: "
+                        + object_relative.value,
+                        Retryability.NEVER,
+                    )
+                authoritative_object_bytes = logical_object_path.read_bytes()
         except (OSError, ValueError) as exc:
             return FormFailure(
                 FormFailureKind.SOURCE_VALIDATION,
                 f"managed-form source cannot be read safely: {exc}",
                 Retryability.NEVER,
             )
-        identity_error = _object_identity_error(object_bytes, request)
+        identity_error = _object_identity_error(source_object_bytes, request)
         if identity_error is not None:
             return FormFailure(
                 FormFailureKind.SOURCE_VALIDATION,
                 identity_error,
                 Retryability.NEVER,
             )
-        default_form_error = _default_object_form_error(object_bytes, request)
+        authoritative_identity_error = _object_identity_error(
+            authoritative_object_bytes,
+            request,
+        )
+        if authoritative_identity_error is not None:
+            return FormFailure(
+                FormFailureKind.SOURCE_VALIDATION,
+                "logical-base metadata identity is invalid: " + authoritative_identity_error,
+                Retryability.NEVER,
+            )
+        default_form_error = _default_object_form_error(authoritative_object_bytes, request)
         if default_form_error is not None:
             return FormFailure(
                 FormFailureKind.INVALID_REQUEST,
@@ -626,15 +689,19 @@ class PinnedFormEditor:
                 form_error,
                 Retryability.NEVER,
             )
-        return form_bytes, object_bytes
+        return form_bytes, authoritative_object_bytes
 
     def _path(self, relative: WorkspacePath) -> Path:
-        root = self._root.resolve(strict=True)
-        target = root.joinpath(*relative.parts)
+        return self._path_under(self._root, relative)
+
+    @staticmethod
+    def _path_under(root: Path, relative: WorkspacePath) -> Path:
+        resolved_root = root.resolve(strict=True)
+        target = resolved_root.joinpath(*relative.parts)
         resolved = target.resolve(strict=False)
-        if resolved != root and root not in resolved.parents:
+        if resolved != resolved_root and resolved_root not in resolved.parents:
             raise ValueError("managed-form source path escapes configured source root")
-        current = root
+        current = resolved_root
         for part in relative.parts:
             current = current / part
             if current.exists() and current.is_symlink():
@@ -780,6 +847,10 @@ def _form_identity_error(form_bytes: bytes) -> str | None:
         return f"managed-form source is not valid XML: {exc}"
     if _local(root.tag) != "Form":
         return "managed-form source root must be Form"
+    base_forms = [element for element in root.iter() if _local(element.tag) == "BaseForm"]
+    direct_base_forms = [element for element in list(root) if _local(element.tag) == "BaseForm"]
+    if len(base_forms) > 1 or len(base_forms) != len(direct_base_forms):
+        return "managed-form source contains invalid BaseForm structure"
     return None
 
 
@@ -787,7 +858,7 @@ def _controls(form_bytes: bytes) -> tuple[FormControl, ...] | FormFailure:
     root = ET.fromstring(form_bytes)
     result: list[FormControl] = []
     seen: set[str] = set()
-    for element in root.iter():
+    for element in _semantic_form_elements(root):
         name = _element_name(element)
         kind = _local(element.tag)
         if name is None or kind not in _UI_CONTROL_KINDS:
@@ -814,7 +885,7 @@ def _verify_control(
         return f"managed-form source is not valid XML: {exc}"
     matches = [
         element
-        for element in root.iter()
+        for element in _semantic_form_elements(root)
         if _local(element.tag) == "InputField"
         and (_element_name(element) or "").casefold() == request.control_name.casefold()
     ]
@@ -823,6 +894,21 @@ def _verify_control(
     actual = _child_text(matches[0], "DataPath")
     if actual != request.data_path:
         return f"managed-form InputField binds to {actual!r}, expected {request.data_path!r}"
+    if request.group_name is None:
+        return None
+    groups = [
+        element
+        for element in _semantic_form_elements(root)
+        if _local(element.tag) == "UsualGroup"
+        and (_element_name(element) or "").casefold() == request.group_name.casefold()
+    ]
+    if len(groups) != 1:
+        return f"managed-form edit must produce exactly one UsualGroup named {request.group_name}"
+    if not any(element is matches[0] for element in groups[0].iter()):
+        return (
+            f"managed-form InputField {request.control_name} is not nested inside "
+            f"UsualGroup {request.group_name}"
+        )
     return None
 
 
@@ -831,11 +917,21 @@ def _post_edit_error(
     after: bytes,
     request: AddBoundInputFieldRequest,
 ) -> str | None:
+    identity_error = _form_identity_error(after)
+    if identity_error is not None:
+        return identity_error
     semantic_error = _verify_control(after, request)
     if semantic_error is not None:
         return semantic_error
-    before_named = _named_bytes(ET.fromstring(before))
-    after_named = _named_bytes(ET.fromstring(after))
+    before_root = ET.fromstring(before)
+    after_root = ET.fromstring(after)
+    if _base_form_bytes(before_root) != _base_form_bytes(after_root):
+        return "form-edit rewrote extension BaseForm snapshot"
+    before_named = _named_bytes(before_root)
+    after_named = _named_bytes(after_root)
+    duplicate_names = _duplicate_named_elements(after_root)
+    if duplicate_names:
+        return "form-edit produced duplicate named elements: " + ", ".join(duplicate_names)
     missing = sorted(set(before_named) - set(after_named))
     if missing:
         return "form-edit removed existing named elements: " + ", ".join(missing)
@@ -843,18 +939,178 @@ def _post_edit_error(
     if changed:
         return "form-edit rewrote existing named elements: " + ", ".join(changed)
     added = sorted(set(after_named) - set(before_named))
-    wanted = request.control_name.casefold()
-    unrelated = [name for name in added if not name.casefold().startswith(wanted)]
+    allowed_kinds = _allowed_added_element_kinds(request)
+    after_kinds = _named_kinds(after_root)
+    unrelated = [
+        name for name in added if allowed_kinds.get(name.casefold()) != after_kinds.get(name)
+    ]
     if unrelated:
         return "form-edit added unrelated named elements: " + ", ".join(unrelated)
-    if not any(name.casefold() == wanted for name in added):
+    companion_error = _companion_structure_error(after_root, request)
+    if companion_error is not None:
+        return companion_error
+    if not any(name.casefold() == request.control_name.casefold() for name in added):
         return "requested field not added"
+    if request.group_name is not None and not any(
+        name.casefold() == request.group_name.casefold() for name in added
+    ):
+        return "requested group not added"
+    before_root_child_items = [
+        child for child in list(before_root) if _local(child.tag) == "ChildItems"
+    ]
+    after_root_child_items = [
+        child for child in list(after_root) if _local(child.tag) == "ChildItems"
+    ]
+    if not before_root_child_items and len(after_root_child_items) != 1:
+        return "form-edit must create exactly one root ChildItems container"
+    if _normalized_form_tree(before_root) != _normalized_form_tree(
+        after_root,
+        removed_names=frozenset(name.casefold() for name in added),
+        drop_empty_root_child_items=not before_root_child_items,
+    ):
+        return "form-edit changed managed-form structure outside requested additions"
     return None
+
+
+def _allowed_added_element_kinds(
+    request: AddBoundInputFieldRequest,
+) -> dict[str, str]:
+    result = {
+        request.control_name.casefold(): "InputField",
+        f"{request.control_name}КонтекстноеМеню".casefold(): "ContextMenu",
+        f"{request.control_name}РасширеннаяПодсказка".casefold(): "ExtendedTooltip",
+    }
+    if request.group_name is not None:
+        result.update(
+            {
+                request.group_name.casefold(): "UsualGroup",
+                f"{request.group_name}РасширеннаяПодсказка".casefold(): "ExtendedTooltip",
+            }
+        )
+    return result
+
+
+def _duplicate_named_elements(root: ET.Element) -> tuple[str, ...]:
+    seen: dict[str, str] = {}
+    duplicates: set[str] = set()
+    for element in _semantic_form_elements(root):
+        name = _element_name(element)
+        if name is None:
+            continue
+        key = name.casefold()
+        if key in seen:
+            duplicates.add(seen[key])
+            duplicates.add(name)
+        else:
+            seen[key] = name
+    return tuple(sorted(duplicates, key=str.casefold))
+
+
+def _companion_structure_error(
+    root: ET.Element,
+    request: AddBoundInputFieldRequest,
+) -> str | None:
+    controls = [
+        element
+        for element in _semantic_form_elements(root)
+        if _local(element.tag) == "InputField"
+        and (_element_name(element) or "").casefold() == request.control_name.casefold()
+    ]
+    if len(controls) != 1:
+        return f"managed-form edit must produce exactly one InputField named {request.control_name}"
+    error = _direct_companion_error(
+        controls[0],
+        (
+            (f"{request.control_name}КонтекстноеМеню", "ContextMenu"),
+            (f"{request.control_name}РасширеннаяПодсказка", "ExtendedTooltip"),
+        ),
+    )
+    if error is not None:
+        return error
+    if request.group_name is None:
+        return None
+    groups = [
+        element
+        for element in _semantic_form_elements(root)
+        if _local(element.tag) == "UsualGroup"
+        and (_element_name(element) or "").casefold() == request.group_name.casefold()
+    ]
+    if len(groups) != 1:
+        return f"managed-form edit must produce exactly one UsualGroup named {request.group_name}"
+    return _direct_companion_error(
+        groups[0],
+        ((f"{request.group_name}РасширеннаяПодсказка", "ExtendedTooltip"),),
+    )
+
+
+def _direct_companion_error(
+    parent: ET.Element,
+    expected: tuple[tuple[str, str], ...],
+) -> str | None:
+    direct = [
+        (_element_name(child), _local(child.tag))
+        for child in list(parent)
+        if _element_name(child) is not None
+    ]
+    for name, kind in expected:
+        matches = [
+            item
+            for item in direct
+            if item[0] is not None and item[0].casefold() == name.casefold() and item[1] == kind
+        ]
+        if len(matches) != 1:
+            return f"form-edit companion {name} must be one direct {kind} child"
+    return None
+
+
+def _named_kinds(root: ET.Element) -> dict[str, str]:
+    result: dict[str, str] = {}
+    for element in _semantic_form_elements(root):
+        name = _element_name(element)
+        kind = _local(element.tag)
+        if name is None or kind in {"Form", "ChildItems"}:
+            continue
+        result[name] = kind
+    return result
+
+
+def _normalized_form_tree(
+    root: ET.Element,
+    *,
+    removed_names: frozenset[str] = frozenset(),
+    drop_empty_root_child_items: bool = False,
+) -> bytes:
+    normalized = deepcopy(root)
+
+    def prune(parent: ET.Element) -> None:
+        for child in list(parent):
+            name = _element_name(child)
+            if name is not None and name.casefold() in removed_names:
+                parent.remove(child)
+                continue
+            prune(child)
+
+    prune(normalized)
+    if drop_empty_root_child_items:
+        for child in list(normalized):
+            if (
+                _local(child.tag) == "ChildItems"
+                and not child.attrib
+                and len(child) == 0
+                and (child.text is None or not child.text.strip())
+            ):
+                normalized.remove(child)
+    for element in normalized.iter():
+        if element.text is not None and not element.text.strip():
+            element.text = None
+        if element.tail is not None and not element.tail.strip():
+            element.tail = None
+    return bytes(ET.tostring(normalized, encoding="utf-8"))
 
 
 def _named_bytes(root: ET.Element) -> dict[str, bytes]:
     result: dict[str, bytes] = {}
-    for element in root.iter():
+    for element in _semantic_form_elements(root):
         name = _element_name(element)
         if name is None or _local(element.tag) in {"Form", "ChildItems"}:
             continue
@@ -862,6 +1118,27 @@ def _named_bytes(root: ET.Element) -> dict[str, bytes]:
         isolated.tail = None
         result[name] = ET.tostring(isolated, encoding="utf-8")
     return result
+
+
+def _semantic_form_elements(root: ET.Element) -> tuple[ET.Element, ...]:
+    result: list[ET.Element] = []
+    pending = list(reversed(list(root)))
+    while pending:
+        element = pending.pop()
+        if _local(element.tag) == "BaseForm":
+            continue
+        result.append(element)
+        pending.extend(reversed(list(element)))
+    return tuple(result)
+
+
+def _base_form_bytes(root: ET.Element) -> bytes | None:
+    matches = [element for element in list(root) if _local(element.tag) == "BaseForm"]
+    if not matches:
+        return None
+    isolated = deepcopy(matches[0])
+    isolated.tail = None
+    return bytes(ET.tostring(isolated, encoding="utf-8"))
 
 
 def _element_name(element: ET.Element) -> str | None:
@@ -1040,7 +1317,7 @@ def _edit_failure(
     diagnostics: tuple[Diagnostic, ...] = (),
 ) -> FormEditResult:
     return FormEditResult(
-        FormOperationName.ADD_BOUND_INPUT_FIELD,
+        request.edit_operation,
         status,
         _duration(started),
         request,

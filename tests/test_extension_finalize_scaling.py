@@ -7,9 +7,11 @@ from typing import Any, cast
 import pytest
 
 from agent.change_policy import ChangeMode, MutationTarget
+from agent.report import FinalReport
 from agent.runtime import RuntimeRunResult
 from agent.runtime_store import TaskRunStore
 from agent.state import TaskState
+from integrations import local_runtime_extension_mode as extension_runtime
 from integrations.llm import RuntimeModel
 from integrations.local_runtime_config import LocalRuntimeConfig, LocalTaskPaths
 from integrations.local_runtime_extension_mode import LocalRuntimeSession
@@ -91,6 +93,49 @@ def test_scoped_diff_with_scope_summary_scans_each_scope_once(
         "base_configuration": {"changed_files": 1, "paths": ["Base.bsl"]},
         "extension": {"changed_files": 1, "paths": ["extension/Extension.bsl"]},
     }
+
+
+def test_extension_finalize_uses_authoritative_namespaced_changed_resources(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    workspace = _workspace(tmp_path)
+    baseline = workspace.create_task_baseline()
+    workspace.bind_target(MutationTarget.EXTENSION)
+    workspace.write_bytes(WorkspacePath("Extension.bsl"), b"after\n")
+
+    monkeypatch.setattr(
+        extension_runtime,
+        "build_final_report",
+        lambda *_args, **_kwargs: FinalReport(
+            {
+                "changed_resources": ["Extension.bsl", "extension/Extension.bsl"],
+                "attempts": [{"changed_resources": ["Extension.bsl"]}],
+            }
+        ),
+    )
+
+    session = object.__new__(LocalRuntimeSession)
+    session.workspace = cast(ResumableFilesystemWorkspace, workspace)
+    session.store = cast(TaskRunStore, _ManifestStore(baseline))
+    session.paths = cast(LocalTaskPaths, SimpleNamespace(task_dir=tmp_path))
+    session.config = cast(
+        LocalRuntimeConfig,
+        SimpleNamespace(change_mode=ChangeMode.EXTENSION_FIRST),
+    )
+    session.model = cast(RuntimeModel, _Model())
+    session.environment = cast(
+        Any,
+        SimpleNamespace(validate_immutable_sources=lambda: None),
+    )
+
+    state = TaskState.create(task_id="extension-finalize-paths", goal="test", created_at=NOW)
+    finalized = session.finalize(RuntimeRunResult(state, "complete"))
+    payload = finalized.report.to_dict()
+
+    assert payload["changed_resources"] == ["extension/Extension.bsl"]
+    attempts = cast(list[dict[str, object]], payload["attempts"])
+    assert attempts[0]["changed_resources"] == ["Extension.bsl"]
 
 
 def test_extension_finalize_reuses_one_structural_scoped_diff(

@@ -12,6 +12,7 @@ import pytest
 from agent.change_policy import ChangeMode
 from integrations import local_runtime_base
 from integrations._initial_baseline import InitialBaselineCancelled, capture_initial_baseline
+from integrations.cow_workspace import CopyOnWriteFilesystemWorkspace
 from integrations.local_runtime_base import LocalRuntimeError
 from integrations.local_runtime_config import LocalRuntimeConfig
 from integrations.resumable_workspace import ResumableFilesystemWorkspace
@@ -119,6 +120,39 @@ def test_controlled_initial_baseline_preserves_scoped_full_workspace_semantics(
             "base_configuration/CommonModules/Module001/Ext/Module.bsl",
             "extension/CommonModules/Module000/Ext/Module.bsl",
         }
+        assert workspace.create_task_baseline() == baseline
+    finally:
+        workspace.cleanup()
+
+
+def test_controlled_initial_baseline_uses_lazy_cow_for_scoped_workspace(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    base = tmp_path / "base"
+    extension = tmp_path / "extension"
+    _write_configuration_tree(base, count=2)
+    _write_configuration_tree(extension, count=1)
+    workspace = ScopedRuntimeWorkspace(
+        base,
+        extension,
+        base_state_root=tmp_path / "base-state",
+        extension_state_root=tmp_path / "extension-state",
+    )
+    assert isinstance(workspace._base, CopyOnWriteFilesystemWorkspace)
+    assert isinstance(workspace._extension, CopyOnWriteFilesystemWorkspace)
+
+    def unexpected_read(*_args: object, **_kwargs: object) -> bytes:
+        raise AssertionError("lazy scoped baseline must not read source file contents")
+
+    monkeypatch.setattr(workspace._base, "read_bytes", unexpected_read)
+    monkeypatch.setattr(workspace._extension, "read_bytes", unexpected_read)
+    try:
+        baseline = capture_initial_baseline(
+            workspace,
+            OperationControls(timeout_seconds=30.0),
+        )
+        assert len(baseline.files) == 3
         assert workspace.create_task_baseline() == baseline
     finally:
         workspace.cleanup()

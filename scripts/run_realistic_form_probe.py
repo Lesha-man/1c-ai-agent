@@ -10,7 +10,11 @@ from typing import Any, cast
 
 from scripts import run_realistic_form_canary as form_canary
 from scripts import run_realistic_luna_canary as localized
-from tests.realistic.luna_form_task import build_form_plan, form_request_from_task
+from tests.realistic.luna_form_task import (
+    FORM_CANARY_TASK_ID,
+    build_form_plan,
+    form_request_from_task,
+)
 
 _PROBE_API_KEY_ENV = "ONEC_REALISTIC_FORM_PROBE_API_KEY"
 _PROBE_TASK_ID = "realistic-luna-form-probe"
@@ -38,20 +42,16 @@ def _bounded_error_text(value: object, *, limit: int = 512) -> str:
 
 
 def _production_form_executor(orchestrator: Any) -> Any:
-    """Resolve the exact composed FormExecutor through transparent runtime wrappers."""
+    """Compatibility seam delegating to the shared extension-aware resolver."""
 
-    current = orchestrator
-    seen: set[int] = set()
-    while current is not None:
-        identity = id(current)
-        if identity in seen:
-            break
-        seen.add(identity)
-        executor = getattr(current, "_form_executor", None)
-        if executor is not None and callable(getattr(executor, "execute", None)):
-            return executor
-        current = getattr(current, "_inner", None)
-    raise RuntimeError("managed-form probe cannot resolve production FormExecutor")
+    return form_canary._production_form_executor(orchestrator)
+
+
+def _disable_paid_review_for_unpaid_probe(executor: Any) -> None:
+    review = getattr(executor, "_before_load_review", None)
+    if not callable(review):
+        raise TypeError("managed-form probe production final-review seam is unavailable")
+    executor._before_load_review = None
 
 
 def _forbid_model_calls(session: Any) -> None:
@@ -117,22 +117,27 @@ def _instrument_platform_tools(tools: Any, counters: dict[str, int]) -> None:
 async def _run(args: argparse.Namespace) -> int:
     sys.dont_write_bytecode = True
 
-    from agent.change_policy import ChangeMode
+    from agent.change_policy import ChangeMode, MutationTarget
     from agent.verifier import AcceptanceVerifier
+    from integrations.change_mode import PolicyAwareInitialAuthor
     from integrations.local_runtime import create_new_local_session
     from integrations.local_runtime_config import load_local_runtime_config
     from integrations.onec_cli import ConfigurationCheckProfile
+    from integrations.scoped_workspace import ScopedRuntimeWorkspace
     from tests.golden.live_runner import _require_product_platform
     from tests.realistic import runner as legacy
     from tests.realistic import shared_source_runner as shared
     from tests.realistic.private_tasks import compare_snapshot, prepare_source
-    from tests.realistic.verification import configuration_target, verify_task_infobase
+    from tests.realistic.verification import (
+        configuration_target,
+        verify_task_extension_infobase,
+    )
     from tools.onec import OneCTools
 
     commit = localized._attest_product_commit(args.product_commit)
     profile, cf_sha256 = localized._trusted_source_identity()
     source = prepare_source(args.source_checkout)
-    task, _content_paths, pristine = form_canary._load_prepared_inputs(
+    task, _content_paths, pristine, prepared_extension = form_canary._load_prepared_inputs(
         args.prepared_input,
         commit=commit,
         profile=profile,
@@ -153,6 +158,7 @@ async def _run(args: argparse.Namespace) -> int:
 
     base = load_local_runtime_config(args.config)
     _require_product_platform(base, "8.3.27")
+    extension_template = prepared_extension.root
     config = replace(
         base,
         workspace_root=source.root,
@@ -167,8 +173,10 @@ async def _run(args: argparse.Namespace) -> int:
         configuration_check_profile=ConfigurationCheckProfile.SERVER,
         max_attempts=1,
         max_cycles=1,
-        change_mode=ChangeMode.DIRECT,
+        change_mode=ChangeMode.EXTENSION_FIRST,
         allow_direct_fallback=False,
+        extension_source_root=extension_template,
+        extension_name=form_canary._FORM_EXTENSION_NAME,
     )
 
     previous_key = os.environ.get(_PROBE_API_KEY_ENV)
@@ -187,14 +195,17 @@ async def _run(args: argparse.Namespace) -> int:
     stage = "seed-shared-source"
     try:
         seed = shared._seed_shared_source(source.root, task)
+        stage = "attest-prepared-extension"
+        form_canary._attest_prepared_extension_template(
+            source.root,
+            prepared_extension,
+            request,
+        )
         stage = "create-session"
         session = create_new_local_session(
             config,
-            task_id=_PROBE_TASK_ID,
-            goal=(
-                "Deterministic managed-form/Enterprise diagnostic only; model invocation is "
-                "forbidden. " + legacy._required_string(task, "request")
-            ),
+            task_id=FORM_CANARY_TASK_ID,
+            goal=legacy._required_string(task, "request"),
             now=legacy.utc_now(),
         )
         _forbid_model_calls(session)
@@ -207,15 +218,37 @@ async def _run(args: argparse.Namespace) -> int:
             target,
             deadline,
             _PROBE_TASK_ID,
+            bootstrap_task_extension=True,
         )
         tools = cast(Any, session.recovery)._tools
         _instrument_platform_tools(tools, counters)
-        stage = "resolve-form-executor"
-        executor = _production_form_executor(session.runner._orchestrator)
 
         stage = "build-form-plan"
         now = legacy.utc_now()
         state, plan = build_form_plan(task, now=now)
+
+        stage = "persist-form-plan"
+        session.store.save_state(state)
+        session.store.save_plan(plan)
+
+        stage = "prepare-change-target"
+        policy_author = getattr(session.runner, "_authoring", None)
+        if not isinstance(policy_author, PolicyAwareInitialAuthor):
+            raise TypeError("managed-form probe has no production change-target policy")
+        runtime_workspace = session.workspace
+        if not isinstance(runtime_workspace, ScopedRuntimeWorkspace):
+            raise TypeError("managed-form probe has no scoped runtime workspace")
+        policy = await policy_author.prepare_target(state, plan)
+        if (
+            policy.decision.value != "succeeded"
+            or runtime_workspace.mutation_target is not MutationTarget.EXTENSION
+        ):
+            raise RuntimeError("managed-form probe could not bind the production extension target")
+
+        stage = "resolve-form-executor"
+        executor = form_canary._production_form_executor(session.runner._orchestrator)
+        _disable_paid_review_for_unpaid_probe(executor)
+
         controls = deadline.operation_controls(
             config.runtime_controls.operation,
             "semantic managed-form execution",
@@ -280,7 +313,7 @@ async def _run(args: argparse.Namespace) -> int:
         )
         verifier_root = output / "independent-verifier"
         verifier_root.mkdir()
-        independent_passed, independent_reason = await verify_task_infobase(
+        independent_passed, independent_reason = await verify_task_extension_infobase(
             verification_config,
             session,
             verifier_root,

@@ -58,7 +58,7 @@ def test_workflow_is_pinned_to_the_audited_channel() -> None:
     assert "pull_request:" not in workflow
     assert "issue_comment:" not in workflow
     assert "contents: read" in workflow
-    assert "group: onec-integration-${{ github.repository }}" in workflow
+    assert "group: onec-runner-${{ github.repository }}" in workflow
     assert "cancel-in-progress: false" in workflow
     assert "if: github.actor == 'Lesha-man' && github.triggering_actor == 'Lesha-man'" in workflow
     assert "runs-on: [self-hosted, Windows, X64, onec, integration]" in workflow

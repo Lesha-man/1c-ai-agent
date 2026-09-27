@@ -47,7 +47,11 @@ from .private_tasks import (
     prepare_source,
     snapshot_tree,
 )
-from .verification import configuration_target, verify_task_infobase
+from .verification import (
+    configuration_target,
+    verify_task_extension_infobase,
+    verify_task_infobase,
+)
 
 _LUNA_CANARY_ROOT_ENV = "LUNA_CANARY_ROOT"
 _LUNA_ENTERPRISE_BOOTSTRAP_CACHE = "enterprise-bootstrap-cache"
@@ -186,6 +190,38 @@ def _atomic_write(path: Path, content: bytes) -> None:
             temporary.unlink(missing_ok=True)
         except OSError:
             pass
+
+
+def _workspace_oracle(
+    change_mode: ChangeMode,
+    pristine: Mapping[str, str],
+    seeded: Mapping[str, str],
+) -> Mapping[str, str]:
+    return pristine if change_mode is ChangeMode.DIRECT else seeded
+
+
+def _reported_changed_resources(payload: Mapping[str, object]) -> tuple[str, ...]:
+    raw = payload.get("changed_resources")
+    if not isinstance(raw, list) or any(not isinstance(item, str) for item in raw):
+        return ()
+    return tuple(dict.fromkeys(cast(list[str], raw)))
+
+
+def _extension_change_in_target_scope(resource: str, target_path: str) -> bool:
+    if not resource.startswith("extension/"):
+        return False
+    local = resource.removeprefix("extension/")
+    normalized = SourcePath(target_path).value
+    parts = normalized.split("/")
+    if len(parts) < 2:
+        return False
+    object_name = parts[1].removesuffix(".xml")
+    object_root = f"{parts[0]}/{object_name}"
+    return (
+        local == "Configuration.xml"
+        or local == f"{object_root}.xml"
+        or local.startswith(f"{object_root}/")
+    )
 
 
 def _seed_shared_source(source_root: Path, task: Mapping[str, Any]) -> _SeedMutation:
@@ -495,6 +531,9 @@ async def _run_task(
     output_root: Path,
     ledger: PaidBudgetLedger,
     protected: tuple[ProtectedRepositorySnapshot, ...],
+    *,
+    change_mode: ChangeMode = ChangeMode.DIRECT,
+    bootstrap_task_extension: bool = False,
 ) -> tuple[legacy.RealisticTaskRecord, bool]:
     task_id = legacy._required_string(task, "task_id")
     family = legacy._required_string(task, "family")
@@ -527,7 +566,7 @@ async def _run_task(
             workspace_root=source_root,
             task_root=runtime_root,
             max_attempts=max_attempts,
-            change_mode=ChangeMode.DIRECT,
+            change_mode=change_mode,
             model_timeout_seconds=min(base_config.model_timeout_seconds, initial_remaining),
             operation_timeout_seconds=min(base_config.operation_timeout_seconds, initial_remaining),
         )
@@ -549,6 +588,7 @@ async def _run_task(
             target,
             deadline,
             task_id,
+            bootstrap_task_extension=bootstrap_task_extension,
         )
         return await _execute_task_session(
             task,
@@ -577,6 +617,45 @@ async def _run_task(
         raise
 
 
+async def _bootstrap_task_extension(
+    session: LocalRuntimeSession,
+    deadline: legacy._TaskDeadline,
+    base_controls: Any,
+    task_id: str,
+) -> None:
+    extension = getattr(session.recovery, "_extension", None)
+    if extension is None:
+        raise RealisticTaskPackError(
+            "prepared task extension bootstrap requires the task-owned extension adapter"
+        )
+
+    operations = (
+        ("task-extension-load", "prepared task extension load", extension.reload_source),
+        (
+            "task-extension-CheckConfig",
+            "prepared task extension CheckConfig",
+            extension.check_configuration,
+        ),
+        (
+            "task-extension-UpdateDBCfg",
+            "prepared task extension UpdateDBCfg",
+            extension.update_database,
+        ),
+    )
+    for phase, label, operation in operations:
+        started = _phase_started(task_id, phase)
+        controls = deadline.operation_controls(base_controls, label)
+        result = await operation(controls)
+        _phase_completed(task_id, phase, started)
+        if result.status is not OperationStatus.SUCCEEDED:
+            if deadline.exhausted():
+                raise RealisticTaskPackError(f"{legacy._TASK_BUDGET_REASON} during {label}")
+            raise RealisticTaskPackError(
+                f"{label} failed ({legacy._operation_failure_details(result)})"
+            )
+        deadline.require_remaining(label)
+
+
 async def _prepare_task_environment(
     session: LocalRuntimeSession,
     config: LocalRuntimeConfig,
@@ -585,6 +664,8 @@ async def _prepare_task_environment(
     target: ConfigurationTarget,
     deadline: legacy._TaskDeadline,
     task_id: str,
+    *,
+    bootstrap_task_extension: bool = False,
 ) -> None:
     base_controls = config.runtime_controls.operation
 
@@ -638,6 +719,9 @@ async def _prepare_task_environment(
             f"seeded benchmark TEST failed UpdateDBCfg ({legacy._operation_failure_details(updated)})"
         )
     deadline.require_remaining("seed UpdateDBCfg")
+
+    if bootstrap_task_extension:
+        await _bootstrap_task_extension(session, deadline, base_controls, task_id)
 
     try:
         reused_enterprise = _reuse_luna_enterprise_bootstrap(session.environment.settings.run_root)
@@ -714,7 +798,8 @@ async def _execute_task_session(
         current, workspace_snapshot_error = legacy._snapshot_workspace(
             workspace_root, content_paths
         )
-    exact = legacy._compare_snapshots(pristine, current)
+    workspace_oracle = _workspace_oracle(config.change_mode, pristine, seeded)
+    exact = legacy._compare_snapshots(workspace_oracle, current)
 
     if deadline.exhausted():
         independent_passed = False
@@ -727,7 +812,12 @@ async def _execute_task_session(
         try:
             started = _phase_started(task_id, "independent-verification")
             async with asyncio.timeout(remaining):
-                independent_passed, independent_reason = await verify_task_infobase(
+                verifier = (
+                    verify_task_infobase
+                    if config.change_mode is ChangeMode.DIRECT
+                    else verify_task_extension_infobase
+                )
+                independent_passed, independent_reason = await verifier(
                     verification_config,
                     session,
                     verifier_root,
@@ -766,9 +856,15 @@ async def _execute_task_session(
         and close_error is None
     )
 
-    changed_resources = legacy._changed_paths(seeded, current)
-    allowed = frozenset(legacy._required_strings(task, "allowed_paths"))
-    unrelated = sum(path not in allowed for path in changed_resources)
+    if config.change_mode is ChangeMode.DIRECT:
+        changed_resources = legacy._changed_paths(seeded, current)
+        allowed = frozenset(legacy._required_strings(task, "allowed_paths"))
+        unrelated = sum(path not in allowed for path in changed_resources)
+    else:
+        changed_resources = _reported_changed_resources(final_payload)
+        unrelated = sum(
+            not _extension_change_in_target_scope(path, target_path) for path in changed_resources
+        )
     attempts = len(result.state.attempts)
 
     cleanup_ok = _cleanup_shared_session(session, seed)

@@ -159,6 +159,7 @@ class Planner:
         known_documentation_locators: set[str] = set()
         semantic_corrections = 0
         semantic_validation_feedback: str | None = None
+        semantic_validation_form_context: dict[str, str] | None = None
         finalize_reason: str | None = None
         manifest = self._tools.capabilities()
         metadata_manifest = (
@@ -382,6 +383,7 @@ class Planner:
                     request = _with_semantic_validation_feedback(
                         request,
                         semantic_validation_feedback,
+                        form_context=semantic_validation_form_context,
                     )
             except ModelContractError as exc:
                 return self._blocked_result(
@@ -1008,6 +1010,7 @@ class Planner:
                     follow_up_evidence=follow_up_evidence,
                     follow_up_content=follow_up_content,
                     metadata_manifest=metadata_manifest,
+                    correction_form_context=semantic_validation_form_context,
                 )
             except PlannerUnsupportedError as exc:
                 return self._non_plan_result(
@@ -1051,6 +1054,14 @@ class Planner:
                 ):
                     semantic_corrections += 1
                     semantic_validation_feedback = str(exc)
+                    semantic_validation_form_context = _preserve_form_semantic_correction_context(
+                        semantic_validation_form_context,
+                        _form_semantic_correction_context(
+                            payload,
+                            discovery,
+                            self._budget,
+                        ),
+                    )
                     continue
                 if graceful and turn >= self._budget.max_model_turns:
                     return self._resource_limit_result(
@@ -1268,12 +1279,30 @@ class Planner:
         )
 
 
-def _with_semantic_validation_feedback(request: ModelRequest, reason: str) -> ModelRequest:
+def _with_semantic_validation_feedback(
+    request: ModelRequest,
+    reason: str,
+    *,
+    form_context: dict[str, str] | None = None,
+) -> ModelRequest:
+    feedback_data: dict[str, object] = {"validation_error": bound_reason(reason)}
+    if form_context is not None:
+        feedback_data["validated_form_context"] = form_context
     payload = json.dumps(
-        {"validation_error": bound_reason(reason)},
+        feedback_data,
         ensure_ascii=False,
         sort_keys=True,
         separators=(",", ":"),
+    )
+    form_instruction = (
+        ""
+        if form_context is None
+        else (
+            " For this form correction, validated_form_context is repository-derived from the "
+            "single cited managed-form resource. Copy object_target exactly into the "
+            "open-object-create-form target and control_target exactly into the "
+            "assert-field-usable target; do not derive aliases or translate either value."
+        )
     )
     instruction = (
         "\n\nRepository semantic validator feedback for the previous final output. "
@@ -1285,13 +1314,34 @@ def _with_semantic_validation_feedback(request: ModelRequest, reason: str) -> Mo
         "load_changes, check_configuration, and update_database, with no extras or omissions; "
         "implementation uses dump_objects then load_changes, Designer verification uses "
         "check_configuration, and database verification uses update_database. For form "
-        "corrections, keep change_class=form and expected_mutation=configuration-change; "
+        "corrections, keep change_class=form and expected_mutation=configuration-change and "
+        "preserve exactly one evidence-backed mutating configuration-target. Emit exactly two "
+        "implementation steps for that same resource: first dump_objects only with mutates=true, "
+        "then load_changes only with mutates=true and depends_on containing the dump step id. "
         "required_capabilities must contain exactly dump_objects, load_changes, "
-        "check_configuration, and run_test; use Designer and Enterprise verification and never "
-        "use update_database or write_text. Source and static verification must remain "
-        "non-mutating and use only no capability or check_configuration; never use load_changes, "
-        "update_database, or run_test for source/static verification. "
-        f"validator_feedback={payload}"
+        "check_configuration, and run_test. Emit exactly two required acceptance criteria: one "
+        "Designer criterion and one Enterprise criterion. Emit exactly two verification steps: "
+        "Designer uses check_configuration and cites only the Designer criterion; Enterprise "
+        "uses run_test and cites only the Enterprise criterion. The Enterprise verification must "
+        "use one structured scenario with explicit preconditions. For a managed-form input "
+        "resource, derive the parent <type>.<object> and exact <control> from its validated "
+        "reference, open that parent with open-object-create-form, stay in that object-form "
+        "context, and assert-field-usable on exactly that control. The Enterprise verification "
+        "object itself must include acceptance with exactly name, preconditions, steps, and "
+        "screenshot_on_failure. Use this shape: "
+        '{"name":"Verify managed-form field",'
+        '"preconditions":["Disposable TEST is available."],'
+        '"steps":[{"step_id":"open",'
+        '"kind":"open-object-create-form","target":"<type>.<object>"},'
+        '{"step_id":"field","kind":"assert-field-usable",'
+        '"target":"<control>"}],"screenshot_on_failure":true}. '
+        "Replace the placeholders with exact validated values. Never use the full form "
+        "resource reference as the object or field target. If set-field-value is used, target the "
+        "same exact control and use only an independently grounded expected value. Do not add "
+        "source, static, or database acceptance criteria. Never use update_database, write_text, "
+        "provider-native, or MCP-native tools or names. Re-check every implementation step "
+        "mutates flag against planner-capability-contract mutation_effect. "
+        f"{form_instruction} validator_feedback={payload}"
     )
     segments = tuple(
         replace(segment, content=segment.content + instruction)
@@ -1376,23 +1426,30 @@ def _direct_metadata_repair_has_initial_resource_evidence(
     )
 
 
-def _form_repair_has_initial_resource_evidence(
+def _preserve_form_semantic_correction_context(
+    current: dict[str, str] | None,
+    candidate: dict[str, str] | None,
+) -> dict[str, str] | None:
+    return current if candidate is None else candidate
+
+
+def _form_semantic_correction_context(
     payload: str,
     discovery: DiscoveryBundle,
     budget: PlannerBudget,
-) -> bool:
+) -> dict[str, str] | None:
     try:
         decoded = json.loads(payload)
     except json.JSONDecodeError:
-        return False
+        return None
     if not isinstance(decoded, dict):
-        return False
+        return None
     plan = decoded.get("plan")
     if not isinstance(plan, dict) or plan.get("change_class") != PlanChangeClass.FORM.value:
-        return False
+        return None
     resources = plan.get("resources")
     if not isinstance(resources, list):
-        return False
+        return None
     mutating = [
         resource
         for resource in resources
@@ -1401,25 +1458,79 @@ def _form_repair_has_initial_resource_evidence(
         and resource.get("kind") == PlannedResourceKind.CONFIGURATION_TARGET.value
     ]
     if len(mutating) != 1:
-        return False
+        return None
     reference = mutating[0].get("reference")
     if not isinstance(reference, str):
-        return False
+        return None
     parts = reference.split(".")
-    if len(parts) != 8 or parts[2] != "Form" or parts[4] != "InputField" or parts[6] != "Attribute":
-        return False
+    if (
+        len(parts) == 8
+        and parts[2] == "Form"
+        and parts[4] == "InputField"
+        and parts[6] == "Attribute"
+    ):
+        object_type, object_name, form_name, control_name = (
+            parts[0],
+            parts[1],
+            parts[3],
+            parts[5],
+        )
+    elif (
+        len(parts) == 10
+        and parts[2] == "Form"
+        and parts[4] == "Group"
+        and parts[6] == "InputField"
+        and parts[8] == "Attribute"
+    ):
+        object_type, object_name, form_name, control_name = (
+            parts[0],
+            parts[1],
+            parts[3],
+            parts[7],
+        )
+    else:
+        return None
+    if not all((object_type, object_name, form_name, control_name)):
+        return None
+    if object_type not in {"Catalog", "Document"}:
+        return None
+    parent_form = f"{object_type}.{object_name}.Form.{form_name}"
+    directory = "Catalogs" if object_type == "Catalog" else "Documents"
+    parent_form_path = f"{directory}/{object_name}/Forms/{form_name}/Ext/Form.xml"
     evidence_ids = mutating[0].get("evidence_ids")
     if not isinstance(evidence_ids, list):
-        return False
-    visible_evidence = {
-        snippet.snippet_id
-        for snippet in discovery.snippets[: budget.max_initial_evidence_segments]
-        if snippet.source_path is not None or snippet.target is not None
+        return None
+    cited = {item for item in evidence_ids if isinstance(item, str)}
+    if not cited:
+        return None
+    authorized = False
+    for snippet in discovery.snippets[: budget.max_initial_evidence_segments]:
+        if snippet.snippet_id not in cited:
+            continue
+        has_locator = snippet.target is not None or snippet.source_path is not None
+        target_matches = snippet.target is None or snippet.target.reference == parent_form
+        source_matches = (
+            snippet.source_path is None or snippet.source_path.value == parent_form_path
+        )
+        if has_locator and target_matches and source_matches:
+            authorized = True
+            break
+    if not authorized:
+        return None
+    return {
+        "semantic_reference": reference,
+        "form_target": parent_form,
+        "object_target": f"{object_type}.{object_name}",
+        "control_target": control_name,
     }
-    return any(
-        isinstance(evidence_id, str) and evidence_id in visible_evidence
-        for evidence_id in evidence_ids
-    )
+
+
+def _form_repair_has_initial_resource_evidence(
+    payload: str,
+    discovery: DiscoveryBundle,
+    budget: PlannerBudget,
+) -> bool:
+    return _form_semantic_correction_context(payload, discovery, budget) is not None
 
 
 def _append_documentation_evidence(

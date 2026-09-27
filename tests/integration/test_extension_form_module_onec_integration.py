@@ -14,9 +14,11 @@ from agent.change_policy import ChangeMode, MutationTarget
 from agent.planner import Plan
 from agent.state import TaskState
 from integrations.cc_1c_skills.bootstrap import materialize as materialize_cc_1c_skills
+from integrations.cc_1c_skills.extension_forms import PinnedExtensionFormMaterializer
 from integrations.cc_1c_skills.forms import PinnedFormEditor
 from integrations.change_mode import ChangeTargetStore, PolicyAwareInitialAuthor
 from integrations.enterprise._cc1c_process import WindowsOwnedTreeRunner
+from integrations.extension_form_target import assess_extension_form_target
 from integrations.extension_module_policy import ExtensionModuleClass
 from integrations.extension_scoped_workspace import ExtensionScopedRuntimeWorkspace
 from integrations.onec_cli.process import AsyncOwnedProcessRunner
@@ -33,6 +35,16 @@ from tests.integration.test_form_onec_integration import (
     _add_baseline_form,
     _form_only_scenario,
 )
+from tests.realistic.extension_form_task import (
+    GROUP_REQUEST as STRUCTURAL_GROUP_REQUEST,
+)
+from tests.realistic.extension_form_task import (
+    ROOT_REQUEST as STRUCTURAL_ROOT_REQUEST,
+)
+from tests.realistic.extension_form_task import (
+    extension_form_task,
+    validate_extension_form_task,
+)
 from tests.realistic.extension_module_task import (
     FORM_EXTENSION_BEFORE,
     FORM_EXTENSION_SOURCE,
@@ -40,6 +52,12 @@ from tests.realistic.extension_module_task import (
     form_module_extension_task,
 )
 from tests.test_form_executor import REQUEST
+from tools.acceptance import (
+    AcceptanceMutationMode,
+    AcceptanceScenario,
+    AcceptanceStep,
+    AcceptanceStepKind,
+)
 from tools.model import DEFAULT_MODEL_CONTROLS, ModelControls
 from tools.onec import (
     FailureKind,
@@ -48,6 +66,7 @@ from tools.onec import (
     OperationScope,
     OperationStatus,
     TestObservation,
+    TestScenarioId,
 )
 from tools.workspace import WorkspacePath, WorkspaceSnapshot
 
@@ -56,6 +75,7 @@ BASE_FIXTURE = ROOT / "fixtures" / "onec" / "TestConfiguration"
 EXTENSION_FIXTURE = ROOT / "fixtures" / "onec" / "TestExtension"
 EXTENSION_NAME = "OneCAITestExtension"
 _FORM_EVENT_HANDLER = "OneCAI_ПриОткрытии"
+_GROUP_REQUEST = STRUCTURAL_GROUP_REQUEST
 _NOW = "2026-09-08T00:00:00Z"
 
 
@@ -179,6 +199,8 @@ async def _browser_case(
     extension_source: Path,
     tmp_path: Path,
     name: str,
+    *,
+    scenario: AcceptanceScenario | None = None,
 ) -> tuple[OperationResult[TestObservation], dict[str, Any]]:
     runner = WindowsOwnedTreeRunner()
     run_root = tmp_path / f"{name}-run"
@@ -238,9 +260,9 @@ async def _browser_case(
             controls,
         )
         await _prepare_runtime(runner, run_root, diagnostics)
-        scenario = _form_only_scenario()
+        active_scenario = _form_only_scenario() if scenario is None else scenario
         result = await _run_scenario(
-            scenario,
+            active_scenario,
             _settings(
                 run_root=run_root,
                 infobase=infobase,
@@ -254,6 +276,160 @@ async def _browser_case(
         return result, _structured_payload(result)
     finally:
         shutil.rmtree(run_root, ignore_errors=False)
+
+
+def _structural_form_scenario() -> AcceptanceScenario:
+    return AcceptanceScenario(
+        TestScenarioId("enterprise-extension-form-structural"),
+        "Task-extension form structural controls are visible, bound, and usable",
+        (
+            AcceptanceStep("ready", AcceptanceStepKind.WEB_CLIENT_READY),
+            AcceptanceStep(
+                "open",
+                AcceptanceStepKind.OPEN_OBJECT_CREATE_FORM,
+                REQUEST.target.reference,
+            ),
+            AcceptanceStep(
+                "root-field",
+                AcceptanceStepKind.ASSERT_FIELD_USABLE,
+                REQUEST.control_name,
+            ),
+            AcceptanceStep(
+                "root-set",
+                AcceptanceStepKind.SET_FIELD_VALUE,
+                REQUEST.control_name,
+                "93",
+            ),
+            AcceptanceStep(
+                "root-value",
+                AcceptanceStepKind.ASSERT_FIELD_VALUE_EQUALS,
+                REQUEST.control_name,
+                "93",
+            ),
+            AcceptanceStep(
+                "group-field",
+                AcceptanceStepKind.ASSERT_FIELD_USABLE,
+                _GROUP_REQUEST.control_name,
+            ),
+            AcceptanceStep(
+                "group-set",
+                AcceptanceStepKind.SET_FIELD_VALUE,
+                _GROUP_REQUEST.control_name,
+                "Grouped 93",
+            ),
+            AcceptanceStep(
+                "group-value",
+                AcceptanceStepKind.ASSERT_FIELD_VALUE_EQUALS,
+                _GROUP_REQUEST.control_name,
+                "Grouped 93",
+            ),
+        ),
+        preconditions=("task-owned extension is loaded into disposable TEST",),
+        timeout_seconds=120.0,
+        mutation_mode=AcceptanceMutationMode.MAY_COMMIT,
+    )
+
+
+@pytest.mark.integration
+@pytest.mark.onec
+@pytest.mark.asyncio
+async def test_extension_form_structural_edits_fail_then_repair_in_real_onec(
+    tmp_path: Path,
+) -> None:
+    task = extension_form_task()
+    validate_extension_form_task(task)
+    assert STRUCTURAL_ROOT_REQUEST == REQUEST
+    executable = _require_windows_onec()
+    base_source = tmp_path / "structural-base-source"
+    extension_source = tmp_path / "structural-extension-source"
+    control_extension_source = tmp_path / "structural-control-extension-source"
+    skills_root = tmp_path / "structural-cc-1c-skills"
+    shutil.copytree(BASE_FIXTURE, base_source)
+    shutil.copytree(EXTENSION_FIXTURE, extension_source)
+
+    materialized_skills = materialize_cc_1c_skills(skills_root)
+    powershell = _add_baseline_form(materialized_skills, base_source, tmp_path)
+    base_before = _tree_digest(base_source)
+    controls = OperationControls(timeout_seconds=180.0)
+
+    assessment = assess_extension_form_target(
+        base_source,
+        extension_source,
+        REQUEST.target,
+        REQUEST.form_name,
+    )
+    assert assessment.supported and assessment.binding is not None
+    materializer = PinnedExtensionFormMaterializer(
+        base_source,
+        extension_source,
+        materialized_skills,
+        AsyncOwnedProcessRunner(),
+        powershell_executable=powershell,
+    )
+    materialized = await materializer.ensure_adopted(assessment.binding, controls=controls)
+    assert materialized.status is OperationStatus.SUCCEEDED
+    assert materialized.receipt is not None and materialized.receipt.created
+    assert _tree_digest(base_source) == base_before
+
+    shutil.copytree(extension_source, control_extension_source)
+    scenario = _structural_form_scenario()
+    control_result, control_payload = await _browser_case(
+        executable,
+        base_source,
+        control_extension_source,
+        tmp_path,
+        "structural-control",
+        scenario=scenario,
+    )
+    assert control_result.status is not OperationStatus.SUCCEEDED
+    assert control_payload["outcome"] == "assertion-failed"
+    failed_step = next(step for step in control_payload["steps"] if step["passed"] is False)
+    assert failed_step["step_id"] == "root-field"
+
+    editor = PinnedFormEditor(
+        extension_source,
+        materialized_skills,
+        AsyncOwnedProcessRunner(),
+        powershell_executable=powershell,
+        logical_base_root=base_source,
+    )
+    root_edit = await editor.add_bound_input_field(REQUEST, controls)
+    assert root_edit.status is OperationStatus.SUCCEEDED
+    assert root_edit.receipt is not None and root_edit.receipt.group_name is None
+
+    group_edit = await editor.add_bound_input_group(_GROUP_REQUEST, controls)
+    assert group_edit.status is OperationStatus.SUCCEEDED
+    assert group_edit.receipt is not None
+    assert group_edit.receipt.group_name == _GROUP_REQUEST.group_name
+
+    root_attestation = await editor.attest_bound_input_field(REQUEST, controls)
+    group_attestation = await editor.attest_bound_input_field(_GROUP_REQUEST, controls)
+    assert root_attestation.status is OperationStatus.SUCCEEDED
+    assert group_attestation.status is OperationStatus.SUCCEEDED
+    assert group_attestation.attestation is not None
+    assert group_attestation.attestation.group_name == _GROUP_REQUEST.group_name
+    assert _tree_digest(base_source) == base_before
+
+    effective_result, effective_payload = await _browser_case(
+        executable,
+        base_source,
+        extension_source,
+        tmp_path,
+        "structural-effective",
+        scenario=scenario,
+    )
+    assert effective_result.status is OperationStatus.SUCCEEDED
+    assert effective_result.value is not None and effective_result.value.passed
+    assert effective_payload["outcome"] == "passed"
+    root_value = next(
+        step for step in effective_payload["steps"] if step["step_id"] == "root-value"
+    )
+    group_value = next(
+        step for step in effective_payload["steps"] if step["step_id"] == "group-value"
+    )
+    assert root_value["observed_value"] == "93"
+    assert group_value["observed_value"] == "Grouped 93"
+    assert _tree_digest(base_source) == base_before
 
 
 @pytest.mark.integration

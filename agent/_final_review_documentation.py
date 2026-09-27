@@ -35,6 +35,7 @@ from .final_review import (
     FinalReviewError,
     FinalReviewEvidence,
     FinalReviewEvidenceKind,
+    final_review_output_schema,
 )
 
 MAX_REVIEW_FOLLOW_UP_CALLS = 2
@@ -96,6 +97,45 @@ FINAL_REVIEW_DOCUMENTATION_OUTPUT_SCHEMA = JsonSchema(
     ),
     max_properties=5,
 )
+
+
+def final_review_documentation_output_schema(
+    candidate: FinalReviewCandidate,
+    *,
+    allow_blocked: bool = True,
+) -> JsonSchema:
+    base = final_review_output_schema(candidate, allow_blocked=allow_blocked)
+    return JsonSchema(
+        JsonType.OBJECT,
+        properties=tuple(
+            JsonProperty(
+                item.name,
+                (
+                    JsonSchema(
+                        JsonType.STRING,
+                        enum_values=(
+                            *(value for value in item.schema.enum_values if isinstance(value, str)),
+                            DOCUMENTATION_DECISION,
+                        ),
+                        max_length=16,
+                    )
+                    if item.name == "decision"
+                    else item.schema
+                ),
+                required=item.required,
+            )
+            for item in base.properties
+        )
+        + (
+            JsonProperty(
+                "documentation_request",
+                _DOCUMENTATION_REQUEST_SCHEMA,
+                required=False,
+            ),
+        ),
+        max_properties=5,
+    )
+
 
 DocumentationSupplier = Callable[[], PlannerDocumentationPort | None]
 OperationControlsSupplier = Callable[[ModelControls], OperationControls]
@@ -382,6 +422,7 @@ __all__ = [
     "append_documentation_evidence",
     "context_chars",
     "documentation_signature",
+    "final_review_documentation_output_schema",
     "parse_documentation_request",
     "restore_documentation_evidence",
     "review_segments",

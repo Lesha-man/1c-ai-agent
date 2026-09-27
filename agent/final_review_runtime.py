@@ -7,6 +7,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from typing import Protocol, runtime_checkable
 
+from integrations.form_extension_policy import is_semantically_empty_form_module
 from tools.metadata import metadata_root_source_path
 from tools.model import ModelControls, ModelGateway
 from tools.onec import DEFAULT_CONTROLS, CapabilityName, OperationControls
@@ -22,7 +23,7 @@ from tools.workspace import (
 
 from ._executor_ops import BeforeLoadReviewResult
 from ._planner_identity import canonical_plan_digest
-from ._planner_types import Plan
+from ._planner_types import Plan, PlanChangeClass, PlannerValidationError
 from .final_review import (
     MAX_FINAL_REVIEW_CONTEXT_CHARS,
     MAX_FINAL_REVIEW_EVIDENCE,
@@ -37,6 +38,7 @@ from .final_review import (
     build_final_review_request,
     parse_final_review_output,
 )
+from .form_intent import parse_form_resource
 from .plan_codec import plan_to_dict
 from .state import (
     MAX_EVIDENCE_SUMMARY_CHARS,
@@ -75,7 +77,13 @@ _EXPENSIVE_CAPABILITIES = frozenset(
         "run_test",
     }
 )
-_RELEVANT_EVIDENCE_MARKERS = ("discovery", "documentation", "metadata", "skill")
+_RELEVANT_EVIDENCE_MARKERS = (
+    "discovery",
+    "documentation",
+    "metadata",
+    "skill",
+    "formtools.",
+)
 _SCOPED_WORKSPACE_PREFIX = "scoped-v1."
 
 
@@ -1137,15 +1145,21 @@ def _prepare_final_review_candidate(
     )
 
 
+def _is_review_supporting_evidence(item: EvidenceRef, plan: Plan) -> bool:
+    lowered = item.source.casefold()
+    if any(marker in lowered for marker in _RELEVANT_EVIDENCE_MARKERS):
+        return True
+    return (
+        plan.change_class is PlanChangeClass.FORM
+        and "extension-form-materializer:" in item.evidence_id
+    )
+
+
 def _select_review_supporting_evidence(
     state: TaskState,
     plan: Plan,
 ) -> tuple[tuple[EvidenceRef, ...], bool]:
-    relevant = tuple(
-        item
-        for item in state.evidence
-        if any(marker in item.source.casefold() for marker in _RELEVANT_EVIDENCE_MARKERS)
-    )
+    relevant = tuple(item for item in state.evidence if _is_review_supporting_evidence(item, plan))
     cited_ids = set(plan.provenance_ids)
     for resource in plan.resources:
         cited_ids.update(resource.evidence_ids)
@@ -1154,16 +1168,23 @@ def _select_review_supporting_evidence(
         if revision.plan_id == plan.plan_id and revision.revision == plan.revision:
             cited_ids.update(revision.evidence_ids)
 
-    cited = tuple(item for item in relevant if item.evidence_id in cited_ids)
-    if len(cited) > _MAX_REVIEW_RELEVANT_EVIDENCE:
-        return cited[-_MAX_REVIEW_RELEVANT_EVIDENCE:], True
+    required_ids = set(cited_ids)
+    if plan.change_class is PlanChangeClass.FORM:
+        required_ids.update(
+            item.evidence_id
+            for item in relevant
+            if "extension-form-materializer:" in item.evidence_id
+        )
+    required = tuple(item for item in relevant if item.evidence_id in required_ids)
+    if len(required) > _MAX_REVIEW_RELEVANT_EVIDENCE:
+        return required[-_MAX_REVIEW_RELEVANT_EVIDENCE:], True
 
-    cited_evidence_ids = {item.evidence_id for item in cited}
-    supplemental = tuple(item for item in relevant if item.evidence_id not in cited_evidence_ids)
-    remaining = _MAX_REVIEW_RELEVANT_EVIDENCE - len(cited)
+    required_evidence_ids = {item.evidence_id for item in required}
+    supplemental = tuple(item for item in relevant if item.evidence_id not in required_evidence_ids)
+    remaining = _MAX_REVIEW_RELEVANT_EVIDENCE - len(required)
     if remaining <= 0:
-        return cited, False
-    return (*cited, *supplemental[-remaining:]), False
+        return required, False
+    return (*required, *supplemental[-remaining:]), False
 
 
 def _read_resource_excerpt(
@@ -1182,6 +1203,88 @@ def _read_resource_excerpt(
         return _text_excerpt(workspace.read_bytes(WorkspacePath(path)))
     except (ValueError, WorkspaceError):
         return None
+
+
+def _review_form_module_is_empty(
+    workspace: Workspace,
+    resource: str,
+    mutation_target: str,
+) -> bool:
+    path = resource
+    if mutation_target == "extension" and resource.startswith("extension/"):
+        path = resource.removeprefix("extension/")
+    else:
+        return False
+    try:
+        raw = workspace.read_bytes(WorkspacePath(path))
+    except (ValueError, WorkspaceError):
+        return False
+    return is_semantically_empty_form_module(raw)
+
+
+def _compact_form_review_scope(
+    plan: Plan,
+    mutation_target: str,
+) -> tuple[frozenset[str], str, str] | None:
+    if plan.change_class is not PlanChangeClass.FORM or mutation_target != "extension":
+        return None
+    mutating = tuple(item for item in plan.resources if item.mutating)
+    if len(mutating) != 1:
+        return None
+    try:
+        intent = parse_form_resource(mutating[0])
+    except PlannerValidationError:
+        return None
+    request = intent.request
+    directory = "Catalogs" if request.target.object_type == "Catalog" else "Documents"
+    object_root = f"extension/{directory}/{request.target.name}"
+    form_root = f"{object_root}/Forms/{request.form_name}"
+    form_path = f"{form_root}/Ext/Form.xml"
+    module_path = f"{form_root}/Ext/Form/Module.bsl"
+    return (
+        frozenset(
+            {
+                "extension/Configuration.xml",
+                f"{object_root}.xml",
+                f"{form_root}.xml",
+                form_path,
+                module_path,
+            }
+        ),
+        form_path,
+        module_path,
+    )
+
+
+def _compact_form_adoption_payload(
+    changed_resources: tuple[str, ...],
+    form_path: str,
+    module_path: str,
+    materializer_evidence: tuple[EvidenceRef, ...],
+) -> dict[str, object]:
+    scaffold = sorted(path for path in changed_resources if path != form_path)
+    return {
+        "logical_form_path": form_path,
+        "changed_scaffold_paths": scaffold,
+        "all_changed_paths_within_attested_scope": True,
+        "base_configuration_unchanged": all(
+            path.startswith("extension/") for path in changed_resources
+        ),
+        "form_module": {
+            "path": module_path,
+            "changed": module_path in changed_resources,
+            "semantically_empty_if_changed": True,
+        },
+        "materializer": [
+            {
+                "evidence_id": item.evidence_id,
+                "source": item.source,
+                "artifact_ref": item.artifact_ref,
+                "summary_sha256": hashlib.sha256(item.summary.encode()).hexdigest(),
+            }
+            for item in materializer_evidence
+        ],
+    }
 
 
 def build_final_review_candidate(
@@ -1204,6 +1307,29 @@ def build_final_review_candidate(
     changed_all = tuple(item.path.value for item in task_diff.stats)
     if not changed_all:
         raise FinalReviewError("verified candidate has no cumulative task diff")
+
+    compact_form_scope = _compact_form_review_scope(plan, mutation_target)
+    compact_form_diff = False
+    compact_form_path: str | None = None
+    compact_form_module_path: str | None = None
+    form_materializer_evidence = tuple(
+        item for item in state.evidence if "extension-form-materializer:" in item.evidence_id
+    )
+    if compact_form_scope is not None and not task_diff.truncated and form_materializer_evidence:
+        allowed_form_paths, compact_form_path, compact_form_module_path = compact_form_scope
+        module_is_safe = (
+            compact_form_module_path not in changed_all
+            or _review_form_module_is_empty(
+                workspace,
+                compact_form_module_path,
+                mutation_target,
+            )
+        )
+        compact_form_diff = (
+            compact_form_path in changed_all
+            and set(changed_all).issubset(allowed_form_paths)
+            and module_is_safe
+        )
 
     truncation: list[str] = []
     changed = changed_all[:MAX_FINAL_REVIEW_RESOURCES]
@@ -1269,37 +1395,63 @@ def build_final_review_candidate(
                     "current_size": current_file.size,
                 }
             )
-            excerpt = _read_resource_excerpt(workspace, resource, mutation_target)
-            if excerpt is not None:
-                snapshot["current_excerpt"] = excerpt
+            if not compact_form_diff or resource == compact_form_path:
+                excerpt = _read_resource_excerpt(workspace, resource, mutation_target)
+                if excerpt is not None:
+                    snapshot["current_excerpt"] = excerpt
         snapshots.append(snapshot)
 
     durable_diffs = [item for item in state.evidence if item.source == "workspace.diff"]
     diff_items = durable_diffs[-6:]
     if len(diff_items) < len(durable_diffs):
         truncation.append("diff-history-bound")
-    evidence.append(
-        _evidence(
-            "final-review-diff",
-            FinalReviewEvidenceKind.DIFF,
+    diff_payload: dict[str, object] = {
+        "base_snapshot": task_diff.base_snapshot.value,
+        "current_snapshot": current_snapshot.snapshot_id.value,
+        "patch_sha256": hashlib.sha256(task_diff.patch.encode()).hexdigest(),
+        "workspace_diff_truncated": task_diff.truncated,
+        "stats": [
             {
-                "base_snapshot": task_diff.base_snapshot.value,
-                "current_snapshot": current_snapshot.snapshot_id.value,
-                "patch_sha256": hashlib.sha256(task_diff.patch.encode()).hexdigest(),
-                "patch": task_diff.patch,
-                "workspace_diff_truncated": task_diff.truncated,
-                "stats": [
+                "path": item.path.value,
+                "kind": item.kind.value,
+                "added_lines": item.added_lines,
+                "removed_lines": item.removed_lines,
+                "before_size": item.before_size,
+                "after_size": item.after_size,
+            }
+            for item in task_diff.stats
+        ],
+        "current_resources": snapshots,
+    }
+    if compact_form_diff:
+        diff_payload.update(
+            {
+                "compact_form_review": True,
+                "patch_embedded": False,
+                "patch_chars": len(task_diff.patch),
+                "representation_scope": {
+                    "logical_form_path": compact_form_path,
+                    "adoption_scaffold_paths": sorted(
+                        set(allowed_form_paths) - {compact_form_path}
+                    ),
+                    "scope_attested": True,
+                    "materializer_evidence_count": len(form_materializer_evidence),
+                    "empty_form_module_attested": True,
+                },
+                "durable_diff_evidence": [
                     {
-                        "path": item.path.value,
-                        "kind": item.kind.value,
-                        "added_lines": item.added_lines,
-                        "removed_lines": item.removed_lines,
-                        "before_size": item.before_size,
-                        "after_size": item.after_size,
+                        "evidence_id": item.evidence_id,
+                        "artifact_ref": item.artifact_ref,
+                        "summary_sha256": hashlib.sha256(item.summary.encode()).hexdigest(),
                     }
-                    for item in task_diff.stats
+                    for item in diff_items
                 ],
-                "current_resources": snapshots,
+            }
+        )
+    else:
+        diff_payload.update(
+            {
+                "patch": task_diff.patch,
                 "durable_diff_evidence": [
                     {
                         "evidence_id": item.evidence_id,
@@ -1308,13 +1460,36 @@ def build_final_review_candidate(
                     }
                     for item in diff_items
                 ],
-            },
+            }
+        )
+    evidence.append(
+        _evidence(
+            "final-review-diff",
+            FinalReviewEvidenceKind.DIFF,
+            diff_payload,
             f"workspace.diff(task-baseline={task_diff.base_snapshot.value})",
             MAX_FINAL_REVIEW_EVIDENCE_CHARS,
             truncation,
             "diff-context-bound",
         )
     )
+    if compact_form_diff and compact_form_path is not None and compact_form_module_path is not None:
+        evidence.append(
+            _evidence(
+                "final-review-form-adoption",
+                FinalReviewEvidenceKind.METADATA,
+                _compact_form_adoption_payload(
+                    changed_all,
+                    compact_form_path,
+                    compact_form_module_path,
+                    form_materializer_evidence,
+                ),
+                "repository-owned extension-form adoption scope + pinned materializer provenance",
+                5_000,
+                truncation,
+                "form-adoption-context-bound",
+            )
+        )
     evidence.append(
         _evidence(
             "final-review-verification",
@@ -1846,7 +2021,7 @@ def _supporting_kind(source: str) -> FinalReviewEvidenceKind:
         return FinalReviewEvidenceKind.DOCUMENTATION
     if "standard" in lowered or "v8std" in lowered:
         return FinalReviewEvidenceKind.STANDARDS
-    if "metadata" in lowered:
+    if "metadata" in lowered or "formtools." in lowered or lowered == "onectools.dump_objects":
         return FinalReviewEvidenceKind.METADATA
     return FinalReviewEvidenceKind.DISCOVERY
 

@@ -20,7 +20,7 @@ _FORM = (
 )
 _EXTENSION_FORM = (
     "tests/integration/test_extension_form_module_onec_integration.py::"
-    "test_realistic_form_module_extension_task_executes_without_mutating_base_source"
+    "test_extension_form_structural_edits_fail_then_repair_in_real_onec"
 )
 _EXTENSION_STATE = (
     "tests/integration/test_infobase_extension_state_onec_integration.py::"
@@ -55,6 +55,13 @@ def test_realistic_workflow_only_change_skips_real_onec_profile() -> None:
     assert selection.profile == "policy-only"
     assert selection.node_ids == ()
     assert selection.measure_workflow_profile is False
+
+
+def test_realistic_luna_canary_policy_change_uses_same_policy_only_profile() -> None:
+    selection = _select(".github/workflows/realistic-luna-canary.yml")
+
+    assert selection.profile == "policy-only"
+    assert selection.node_ids == ()
 
 
 def test_realistic_preflight_policy_change_uses_same_policy_only_profile() -> None:
@@ -254,6 +261,33 @@ def test_malformed_repository_paths_are_rejected() -> None:
     ):
         with pytest.raises(ValueError, match="normalized repository path"):
             _select(path)
+
+
+def test_onec_workflow_cancels_only_stale_same_pr_runs_and_serializes_real_onec_jobs() -> None:
+    root = Path(__file__).resolve().parents[1]
+    smoke = (root / ".github" / "workflows" / "onec-smoke.yml").read_text(encoding="utf-8")
+    luna = (root / ".github" / "workflows" / "realistic-luna-canary.yml").read_text(
+        encoding="utf-8"
+    )
+
+    assert (
+        "group: onec-smoke-${{ github.repository }}-"
+        "${{ github.event.pull_request.number || github.ref }}"
+    ) in smoke
+    assert "cancel-in-progress: ${{ github.event_name == 'pull_request' }}" in smoke
+    assert "group: onec-runner-${{ github.repository }}" in smoke
+    assert "cancel-in-progress: false" in smoke
+    assert "group: onec-runner-${{ github.repository }}" in luna
+    assert "cancel-in-progress: false" in luna
+    assert "github.event.pull_request.number == 230" not in smoke
+    assert smoke.count("github.event.pull_request.head.repo.full_name == github.repository") >= 2
+    exact_head = "${{ github.event.pull_request.head.sha || github.sha }}"
+    assert f"ref: {exact_head}" in smoke
+    assert f"EXPECTED_SHA: {exact_head}" in smoke
+    assert "persist-credentials: false" in smoke
+    assert "git rev-parse HEAD" in smoke
+    assert "1C smoke checkout does not match the expected exact commit." in smoke
+    assert "product_sha: ${{ github.event.pull_request.head.sha }}" in smoke
 
 
 def test_changed_file_reader_accepts_powershell_utf8_bom(tmp_path: Path) -> None:

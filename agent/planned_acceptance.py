@@ -66,6 +66,10 @@ _STEP_SCHEMA = JsonSchema(
 )
 _ACCEPTANCE_SCHEMA = JsonSchema(
     JsonType.OBJECT,
+    description=(
+        "Required when verification kind is enterprise; omit for designer/database. "
+        "Include explicit disposable TEST preconditions and ordered semantic steps."
+    ),
     properties=(
         JsonProperty(
             "name",

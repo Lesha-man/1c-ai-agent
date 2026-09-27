@@ -1,0 +1,616 @@
+name: Realistic Luna Canary
+
+on:
+  workflow_call:
+    inputs:
+      product_sha:
+        description: Exact same-repository PR head to diagnose
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  canary:
+    concurrency:
+      group: onec-runner-${{ github.repository }}
+      cancel-in-progress: false
+    runs-on: [self-hosted, Windows, X64, onec, integration]
+    timeout-minutes: 45
+    env:
+      ONEC_BIN: 'C:\Program Files\1cv8\8.3.27.1644\bin'
+      PRIVATE_CF_PROFILE: owner-real-cf
+      PRIVATE_CF_PATH: 'C:\1c-ai-sources\1Cv8.cf'
+      PRODUCT_SHA: ${{ inputs.product_sha }}
+      PYTHONDONTWRITEBYTECODE: '1'
+    steps:
+      - name: Checkout exact branch head
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.product_sha }}
+          persist-credentials: false
+
+      - name: Attest exact diagnostic head
+        shell: powershell
+        run: |
+          $ErrorActionPreference = "Stop"
+          $headPath = Join-Path $env:GITHUB_WORKSPACE ".git\HEAD"
+          if (-not (Test-Path -LiteralPath $headPath -PathType Leaf)) {
+              throw "Luna canary checkout HEAD is unavailable."
+          }
+          $head = (Get-Content -LiteralPath $headPath -Raw).Trim().ToLowerInvariant()
+          if ($head -notmatch '^[0-9a-f]{40}$') {
+              throw "Luna canary checkout is not detached at an exact commit."
+          }
+          if ($head -ne $env:PRODUCT_SHA.ToLowerInvariant()) {
+              throw "Luna canary checkout is not the requested exact PR head."
+          }
+
+      - name: Install candidate dependencies
+        shell: powershell
+        run: |
+          $ErrorActionPreference = "Stop"
+          python -m pip install -e ".[dev]" -r .\integrations\onec_mcp\requirements.txt
+          if ($LASTEXITCODE -ne 0) {
+              throw "Luna canary dependency install failed."
+          }
+
+      - name: Run focused static and unit checks before model use
+        shell: powershell
+        run: |
+          $ErrorActionPreference = "Stop"
+          $files = @(
+              ".\agent\authoring.py",
+              ".\agent\form_executor.py",
+              ".\agent\form_intent.py",
+              ".\agent\retry.py",
+              ".\agent\discovery\engine.py",
+              ".\agent\discovery\resolution_paths.py",
+              ".\integrations\cc_1c_skills\forms.py",
+              ".\integrations\cc_1c_skills\support_policy.py",
+              ".\integrations\cow_workspace.py",
+              ".\integrations\cow_initial_baseline.py",
+              ".\integrations\cow_runtime_tools.py",
+              ".\integrations\enterprise\adapter.py",
+              ".\integrations\enterprise\form_scenarios.py",
+              ".\integrations\enterprise\local_backend.py",
+              ".\integrations\local_runtime_base.py",
+              ".\integrations\llm\openai\adapter.py",
+              ".\integrations\onec_mcp\indexed_transport.py",
+              ".\integrations\onec_mcp\transport.py",
+              ".\scripts\run_realistic_form_canary.py",
+              ".\scripts\run_realistic_form_probe.py",
+              ".\scripts\run_realistic_luna_canary.py",
+              ".\scripts\run_realistic_post_edit_probe.py",
+              ".\scripts\run_realistic_native_dump_probe.py",
+              ".\tests\integration\test_enterprise_diagnostics.py",
+              ".\tests\integration\test_enterprise_runtime_preparation.py",
+              ".\tests\integration\test_onec_mcp_process_cleanup.py",
+              ".\tests\test_cow_runtime_tools.py",
+              ".\tests\test_cow_workspace.py",
+              ".\tests\test_discovery_exact_metadata_anchor.py",
+              ".\tests\test_form_executor.py",
+              ".\tests\test_form_second_codex_regressions.py",
+              ".\tests\test_metadata_support_policy.py",
+              ".\tests\test_onec_mcp_fast_initial_index.py",
+              ".\tests\test_openai_schema_projection.py",
+              ".\tests\test_verification_only_attempt_budget.py",
+              ".\tests\realistic\instrumentation.py",
+              ".\tests\realistic\luna_form_task.py",
+              ".\tests\realistic\shared_source_runner.py",
+              ".\tests\realistic\test_localized_task_contract.py",
+              ".\tests\realistic\test_luna_canary.py",
+              ".\tests\realistic\test_luna_canary_path.py",
+              ".\tests\realistic\test_luna_form_canary.py",
+              ".\tests\realistic\test_native_dump_probe.py",
+              ".\tests\realistic\test_private_tasks.py",
+              ".\tests\realistic\test_stage_diagnostics.py",
+              ".\tools\forms.py"
+          )
+          python -m ruff check @files
+          if ($LASTEXITCODE -ne 0) { throw "Luna canary ruff check failed." }
+          python -m ruff format --check @files
+          if ($LASTEXITCODE -ne 0) { throw "Luna canary formatting check failed." }
+          python -m mypy @files
+          if ($LASTEXITCODE -ne 0) { throw "Luna canary mypy check failed." }
+          python -m pytest `
+              .\tests\integration\test_enterprise_diagnostics.py `
+              .\tests\integration\test_enterprise_runtime_preparation.py `
+              .\tests\integration\test_onec_mcp_process_cleanup.py `
+              .\tests\test_cow_runtime_tools.py `
+              .\tests\test_cow_workspace.py `
+              .\tests\test_discovery_exact_metadata_anchor.py `
+              .\tests\test_form_executor.py `
+              .\tests\test_form_second_codex_regressions.py `
+              .\tests\test_metadata_support_policy.py `
+              .\tests\test_onec_mcp_fast_initial_index.py `
+              .\tests\test_openai_schema_projection.py `
+              .\tests\test_verification_only_attempt_budget.py `
+              .\tests\realistic\test_localized_task_contract.py `
+              .\tests\realistic\test_luna_canary.py `
+              .\tests\realistic\test_luna_canary_path.py `
+              .\tests\realistic\test_luna_form_canary.py `
+              .\tests\realistic\test_native_dump_probe.py `
+              .\tests\realistic\test_private_tasks.py `
+              .\tests\realistic\test_stage_diagnostics.py -q
+          if ($LASTEXITCODE -ne 0) { throw "Luna canary pre-model test gate failed." }
+
+      - name: Probe OpenAI proxy without provider credential
+        shell: powershell
+        env:
+          OPENAI_PROXY_URL: ${{ secrets.OPENAI_PROXY_URL }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $probe = @'
+          import ipaddress
+          import os
+          import socket
+          import ssl
+          from urllib.parse import urlsplit
+
+          from openai import DefaultHttpxClient
+
+          proxy_url = os.environ.get("OPENAI_PROXY_URL", "").strip()
+          if not proxy_url:
+              raise SystemExit("Luna proxy preflight: proxy_missing=true")
+
+          parsed = urlsplit(proxy_url)
+          hostname = parsed.hostname or ""
+          try:
+              address = ipaddress.ip_address(hostname)
+              if address.is_loopback:
+                  host_kind = "loopback"
+              elif address.is_private:
+                  host_kind = "private"
+              else:
+                  host_kind = "public"
+          except ValueError:
+              host_kind = "hostname"
+              try:
+                  infos = socket.getaddrinfo(hostname, parsed.port or 80, type=socket.SOCK_STREAM)
+                  classes = set()
+                  for info in infos:
+                      resolved = ipaddress.ip_address(info[4][0])
+                      if resolved.is_loopback:
+                          classes.add("loopback")
+                      elif resolved.is_private:
+                          classes.add("private")
+                      else:
+                          classes.add("public")
+                  if len(classes) == 1:
+                      host_kind = f"hostname-{next(iter(classes))}"
+                  elif classes:
+                      host_kind = "hostname-mixed"
+              except (OSError, ValueError):
+                  host_kind = "hostname-unresolved"
+
+          credentials_present = parsed.username is not None or parsed.password is not None
+          port_present = parsed.port is not None
+          ambient_proxy_present = any(
+              bool(os.environ.get(name, "").strip())
+              for name in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY")
+          )
+          print(
+              "Luna proxy preflight route: "
+              f"scheme={parsed.scheme.casefold() or 'none'} "
+              f"host_kind={host_kind} "
+              f"credentials_present={str(credentials_present).lower()} "
+              f"port_present={str(port_present).lower()} "
+              f"ambient_proxy_present={str(ambient_proxy_present).lower()}",
+              flush=True,
+          )
+
+          options = {
+              "proxy": proxy_url,
+              "trust_env": False,
+              "follow_redirects": False,
+              "timeout": 15.0,
+          }
+          cert_file = os.environ.get("SSL_CERT_FILE", "").strip() or None
+          cert_dir = os.environ.get("SSL_CERT_DIR", "").strip() or None
+          if cert_file is not None or cert_dir is not None:
+              options["verify"] = ssl.create_default_context(
+                  cafile=cert_file,
+                  capath=cert_dir,
+              )
+
+          def safe_chain(exc):
+              names = []
+              seen = set()
+              current = exc
+              for _ in range(6):
+                  if current is None or id(current) in seen:
+                      break
+                  seen.add(id(current))
+                  names.append(type(current).__name__)
+                  current = current.__cause__ or current.__context__
+              return ">".join(names) or "unknown"
+
+          client = None
+          try:
+              client = DefaultHttpxClient(**options)
+              with client.stream(
+                  "GET",
+                  "https://api.openai.com/v1/models",
+                  headers={"User-Agent": "1c-ai-agent-luna-proxy-preflight/1"},
+              ) as response:
+                  status = int(response.status_code)
+                  request_id_present = any(
+                      bool(response.headers.get(name))
+                      for name in ("x-request-id", "request-id", "openai-request-id")
+                  )
+                  print(
+                      "Luna proxy preflight: "
+                      f"status={status} "
+                      f"request_id_present={str(request_id_present).lower()}",
+                      flush=True,
+                  )
+                  if status != 401:
+                      raise SystemExit(
+                          f"Luna proxy preflight unexpected HTTP status: {status}"
+                      )
+          except SystemExit:
+              raise
+          except BaseException as exc:
+              print(
+                  "Luna proxy preflight: "
+                  f"transport_error={safe_chain(exc)}",
+                  flush=True,
+              )
+              raise SystemExit("Luna proxy preflight transport failed") from None
+          finally:
+              if client is not None:
+                  client.close()
+          '@
+          $probe | python -
+          if ($LASTEXITCODE -ne 0) {
+              throw "Luna OpenAI proxy preflight failed before provider credential use."
+          }
+
+      - name: Prepare cached owner CF and candidate runtime
+        id: prepare
+        shell: powershell
+        run: |
+          $ErrorActionPreference = "Stop"
+          $root = Join-Path $env:RUNNER_TEMP (
+              "realistic-luna-canary-{0}-{1}" -f $env:GITHUB_RUN_ID, $env:GITHUB_RUN_ATTEMPT
+          )
+          if (Test-Path -LiteralPath $root) {
+              throw "Refusing to reuse Luna canary run state."
+          }
+          New-Item -ItemType Directory -Path $root | Out-Null
+          $runtime = Join-Path $root "runtime"
+          $prep = Join-Path $root "prep"
+          $workspace = Join-Path $runtime "workspace"
+          $tasks = Join-Path $runtime "tasks"
+          $deps = Join-Path $runtime "deps"
+          foreach ($path in @($runtime, $prep, $workspace, $tasks, $deps)) {
+              New-Item -ItemType Directory -Path $path | Out-Null
+          }
+
+          $mcp = Join-Path $deps "1C_mcp"
+          $skills = Join-Path $deps "cc-1c-skills"
+          $env:CANARY_MCP_ROOT = $mcp
+          $env:CANARY_SKILLS_ROOT = $skills
+          $bootstrap = @'
+          import os
+          from pathlib import Path
+          from integrations.cc_1c_skills.bootstrap import materialize as materialize_skills
+          from integrations.onec_mcp.bootstrap import materialize as materialize_mcp
+          materialize_mcp(Path(os.environ["CANARY_MCP_ROOT"]))
+          materialize_skills(Path(os.environ["CANARY_SKILLS_ROOT"]))
+          '@
+          $bootstrap | python -
+          if ($LASTEXITCODE -ne 0) {
+              throw "Luna canary dependency materialization failed."
+          }
+          $env:CANARY_MCP_ROOT = $null
+          $env:CANARY_SKILLS_ROOT = $null
+
+          $config = [ordered]@{
+              schema_version = 3
+              workspace_root = $workspace
+              task_root = $tasks
+              mcp_root = $mcp
+              skills_root = $skills
+              provider = "openai"
+              model = "gpt-5.6-luna"
+              api_key_env = "OPENAI_API_KEY"
+              reasoning_effort = "low"
+              source_origin = "owner-real-cf"
+              source_revision = "owner-real-cf-canary"
+              max_attempts = 1
+              model_timeout_seconds = 90
+              operation_timeout_seconds = 180
+              max_cycles = 1
+              change_mode = "extension-first"
+              allow_direct_fallback = $false
+          }
+          $configPath = Join-Path $runtime "runtime.luna-canary.json"
+          $json = ($config | ConvertTo-Json -Depth 8) + [Environment]::NewLine
+          $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+          [IO.File]::WriteAllText($configPath, $json, $utf8NoBom)
+
+          $runnerTemp = $env:RUNNER_TEMP
+          try {
+              $env:RUNNER_TEMP = $prep
+              & .\scripts\ci\smoke-private-cf-source.ps1 `
+                  -DiagnosticsDir $prep `
+                  -PreservePreparedRun
+          }
+          finally {
+              $env:RUNNER_TEMP = $runnerTemp
+          }
+          $manifest = Join-Path $prep "private-cf-prepared-local.json"
+          if (-not (Test-Path -LiteralPath $manifest -PathType Leaf)) {
+              throw "Luna canary source preparation did not produce a manifest."
+          }
+          "LUNA_CANARY_ROOT=$root" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "LUNA_CANARY_MANIFEST=$manifest" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "LUNA_CANARY_CONFIG=$configPath" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - name: Measure production COW baseline before model use
+        shell: powershell
+        run: |
+          $ErrorActionPreference = "Stop"
+          $prepared = Get-Content -LiteralPath $env:LUNA_CANARY_MANIFEST -Raw | ConvertFrom-Json
+          if ([string]$prepared.profile -ne "owner-real-cf") {
+              throw "Luna COW baseline probe prepared source profile is invalid."
+          }
+          $env:LUNA_FULL_SOURCE = [string]$prepared.source_root
+          $env:LUNA_FULL_STATE = Join-Path $env:LUNA_CANARY_ROOT "cow-baseline-probe-state"
+          try {
+              $probe = @'
+          import os
+          from pathlib import Path
+          from time import perf_counter
+
+          from integrations.cow_initial_baseline import capture_cow_initial_baseline
+          from integrations.cow_workspace import CopyOnWriteFilesystemWorkspace
+          from tools.onec import OperationControls
+          from tools.workspace import WorkspacePath
+
+          class CountingCowWorkspace(CopyOnWriteFilesystemWorkspace):
+              def __init__(self, source, *, state_root):
+                  self.source_reads = 0
+                  super().__init__(source, state_root=state_root)
+
+              def read_bytes(self, path: WorkspacePath) -> bytes:
+                  self.source_reads += 1
+                  return super().read_bytes(path)
+
+          source = Path(os.environ["LUNA_FULL_SOURCE"])
+          state_root = Path(os.environ["LUNA_FULL_STATE"])
+          workspace = CountingCowWorkspace(source, state_root=state_root)
+          started = perf_counter()
+          try:
+              snapshot = capture_cow_initial_baseline(
+                  workspace,
+                  OperationControls(timeout_seconds=120.0),
+              )
+              elapsed = max(0.0, perf_counter() - started)
+              if workspace.source_reads != 0:
+                  raise RuntimeError(
+                      f"COW baseline read {workspace.source_reads} source file(s) eagerly"
+                  )
+              if workspace.quick_snapshot_matches(snapshot) is not True:
+                  raise RuntimeError("COW baseline generation guard did not match immediately")
+              print(
+                  "Luna production COW baseline probe: "
+                  f"files={len(snapshot.files)} source_reads={workspace.source_reads} "
+                  f"elapsed_seconds={elapsed:.3f} limit_seconds=120",
+                  flush=True,
+              )
+          finally:
+              workspace.cleanup()
+          '@
+              $probe | python -
+              if ($LASTEXITCODE -ne 0) {
+                  throw "Luna production COW owner-CF baseline probe failed."
+              }
+          }
+          finally {
+              $env:LUNA_FULL_SOURCE = $null
+              $env:LUNA_FULL_STATE = $null
+          }
+
+      - name: Run native dump probe before model use
+        shell: powershell
+        run: |
+          $ErrorActionPreference = "Stop"
+          $prepared = Get-Content -LiteralPath $env:LUNA_CANARY_MANIFEST -Raw | ConvertFrom-Json
+          if ([string]$prepared.profile -ne "owner-real-cf") {
+              throw "Luna native dump probe prepared source profile is invalid."
+          }
+          & python .\scripts\run_realistic_native_dump_probe.py `
+              --config $env:LUNA_CANARY_CONFIG `
+              --source-checkout ([string]$prepared.source_root) `
+              --baseline-infobase ([string]$prepared.infobase_path) `
+              --output (Join-Path $env:LUNA_CANARY_ROOT "native-dump-probe-output") `
+              --product-commit $env:PRODUCT_SHA
+          if ($LASTEXITCODE -ne 0) {
+              throw "Luna native dump probe failed before model use."
+          }
+
+      - name: Prepare managed-form Luna task before paid broker
+        shell: powershell
+        run: |
+          $ErrorActionPreference = "Stop"
+          $prepared = Get-Content -LiteralPath $env:LUNA_CANARY_MANIFEST -Raw | ConvertFrom-Json
+          if ([string]$prepared.profile -ne "owner-real-cf") {
+              throw "Luna pre-model managed-form preparation source profile is invalid."
+          }
+          $cfHash = ([string]$prepared.cf_sha256).ToLowerInvariant()
+          if ($cfHash -notmatch '^[0-9a-f]{64}$') {
+              throw "Luna pre-model managed-form preparation CF hash is invalid."
+          }
+          $taskPreparation = Join-Path $env:LUNA_CANARY_ROOT "luna-task-prepared.json"
+          try {
+              $env:ONEC_REALISTIC_SOURCE_PROFILE = [string]$prepared.profile
+              $env:ONEC_REALISTIC_CF_SHA256 = $cfHash
+              & python .\scripts\run_realistic_form_canary.py `
+                  --config $env:LUNA_CANARY_CONFIG `
+                  --source-checkout ([string]$prepared.source_root) `
+                  --baseline-infobase ([string]$prepared.infobase_path) `
+                  --output (Join-Path $env:LUNA_CANARY_ROOT "candidate-output") `
+                  --product-commit $env:PRODUCT_SHA `
+                  --prepare-output $taskPreparation
+              if ($LASTEXITCODE -ne 0) {
+                  throw "Luna pre-model managed-form task preparation failed."
+              }
+          }
+          finally {
+              $env:ONEC_REALISTIC_SOURCE_PROFILE = $null
+              $env:ONEC_REALISTIC_CF_SHA256 = $null
+          }
+          if (-not (Test-Path -LiteralPath $taskPreparation -PathType Leaf)) {
+              throw "Luna pre-model managed-form preparation did not produce state."
+          }
+          $taskPreparationSha = (
+              Get-FileHash -LiteralPath $taskPreparation -Algorithm SHA256
+          ).Hash.ToLowerInvariant()
+          if ($taskPreparationSha -notmatch '^[0-9a-f]{64}$') {
+              throw "Luna pre-model managed-form preparation SHA-256 is invalid."
+          }
+          "LUNA_CANARY_TASK_PREPARED=$taskPreparation" | `
+              Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "LUNA_CANARY_TASK_PREPARED_SHA256=$taskPreparationSha" | `
+              Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - name: Checkout trusted broker policy
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: .trusted-policy
+          persist-credentials: false
+
+      - name: Run one real managed-form task with Luna
+        shell: powershell
+        env:
+          PAID_PROXY_OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          OPENAI_PROXY_URL: ${{ secrets.OPENAI_PROXY_URL }}
+          PAID_PROXY_OPENAI_MODEL: gpt-5.6-luna
+          PAID_PROXY_OPENAI_REASONING_EFFORT: low
+        run: |
+          $ErrorActionPreference = "Stop"
+          $prepared = Get-Content -LiteralPath $env:LUNA_CANARY_MANIFEST -Raw | ConvertFrom-Json
+          if ([string]$prepared.profile -ne "owner-real-cf") {
+              throw "Luna canary prepared source profile is invalid."
+          }
+          $cfHash = ([string]$prepared.cf_sha256).ToLowerInvariant()
+          if ($cfHash -notmatch '^[0-9a-f]{64}$') {
+              throw "Luna canary prepared CF hash is invalid."
+          }
+          if (-not (Test-Path -LiteralPath $env:LUNA_CANARY_TASK_PREPARED -PathType Leaf)) {
+              throw "Luna canary pre-model task state is unavailable."
+          }
+
+          $readyFile = Join-Path $env:LUNA_CANARY_ROOT "paid-broker.json"
+          if (Test-Path -LiteralPath $readyFile) {
+              throw "Refusing to reuse Luna paid broker state."
+          }
+          $brokerToken = [Guid]::NewGuid().ToString("N")
+          $broker = $null
+          try {
+              $env:PAID_PROXY_TOKEN = $brokerToken
+              $env:PAID_PROXY_READY_FILE = $readyFile
+              $env:PAID_PROXY_MAX_MODEL_TURNS = "6"
+              $env:PAID_PROXY_MAX_INPUT_TOKENS = "1500000"
+              $env:PAID_PROXY_MAX_OUTPUT_TOKENS = "96000"
+              $env:PAID_PROXY_INPUT_PER_CALL = "250000"
+              $env:PAID_PROXY_OUTPUT_PER_CALL = "16000"
+              $env:PAID_PROXY_MAX_LIFETIME_SECONDS = "1380"
+              $brokerScript = Join-Path $env:GITHUB_WORKSPACE (
+                  ".trusted-policy\scripts\ci\paid_model_budget_proxy.py"
+              )
+              if (-not (Test-Path -LiteralPath $brokerScript -PathType Leaf)) {
+                  throw "Trusted Luna paid broker script is unavailable."
+              }
+              $broker = Start-Process -FilePath "python" -ArgumentList @($brokerScript) -PassThru
+
+              $env:PAID_PROXY_OPENAI_API_KEY = $null
+              $env:OPENAI_PROXY_URL = $null
+
+              $deadline = [DateTime]::UtcNow.AddSeconds(20)
+              while (-not (Test-Path -LiteralPath $readyFile -PathType Leaf)) {
+                  $broker.Refresh()
+                  if ($broker.HasExited) {
+                      throw "Trusted Luna paid broker exited during startup."
+                  }
+                  if ([DateTime]::UtcNow -ge $deadline) {
+                      throw "Timed out starting trusted Luna paid broker."
+                  }
+                  Start-Sleep -Milliseconds 200
+              }
+              $ready = Get-Content -LiteralPath $readyFile -Raw | ConvertFrom-Json
+              $brokerUrl = [string]$ready.base_url
+              if ($brokerUrl -notmatch '^http://127\.0\.0\.1:[0-9]+$') {
+                  throw "Trusted Luna paid broker returned an invalid loopback endpoint."
+              }
+
+              $env:OPENAI_API_KEY = $brokerToken
+              $env:NO_PROXY = "127.0.0.1,localhost"
+              $env:no_proxy = "127.0.0.1,localhost"
+              $env:ONEC_PAID_MODEL_BROKER_URL = $brokerUrl
+              $env:ONEC_REALISTIC_SOURCE_PROFILE = [string]$prepared.profile
+              $env:ONEC_REALISTIC_CF_SHA256 = $cfHash
+
+              & python .\scripts\run_realistic_form_canary.py `
+                  --config $env:LUNA_CANARY_CONFIG `
+                  --source-checkout ([string]$prepared.source_root) `
+                  --baseline-infobase ([string]$prepared.infobase_path) `
+                  --output (Join-Path $env:LUNA_CANARY_ROOT "candidate-output") `
+                  --product-commit $env:PRODUCT_SHA `
+                  --prepared-input $env:LUNA_CANARY_TASK_PREPARED
+              if ($LASTEXITCODE -ne 0) {
+                  throw "Luna managed-form canary failed."
+              }
+          }
+          finally {
+              $env:ONEC_REALISTIC_SOURCE_PROFILE = $null
+              $env:ONEC_REALISTIC_CF_SHA256 = $null
+              $env:OPENAI_API_KEY = $null
+              $env:ONEC_PAID_MODEL_BROKER_URL = $null
+              $env:NO_PROXY = $null
+              $env:no_proxy = $null
+              $env:PAID_PROXY_TOKEN = $null
+              $env:PAID_PROXY_READY_FILE = $null
+              $env:PAID_PROXY_MAX_MODEL_TURNS = $null
+              $env:PAID_PROXY_MAX_INPUT_TOKENS = $null
+              $env:PAID_PROXY_MAX_OUTPUT_TOKENS = $null
+              $env:PAID_PROXY_INPUT_PER_CALL = $null
+              $env:PAID_PROXY_OUTPUT_PER_CALL = $null
+              $env:PAID_PROXY_MAX_LIFETIME_SECONDS = $null
+              $env:PAID_PROXY_OPENAI_MODEL = $null
+              $env:PAID_PROXY_OPENAI_REASONING_EFFORT = $null
+              if ($null -ne $broker) {
+                  $broker.Refresh()
+                  if (-not $broker.HasExited) {
+                      Stop-Process -Id $broker.Id -Force
+                      [void]$broker.WaitForExit(5000)
+                  }
+                  $broker.Dispose()
+              }
+          }
+
+      - name: Cleanup Luna canary state
+        if: always()
+        shell: powershell
+        run: |
+          $ErrorActionPreference = "Stop"
+          if ([string]::IsNullOrWhiteSpace($env:LUNA_CANARY_ROOT)) {
+              return
+          }
+          $root = [IO.Path]::GetFullPath($env:LUNA_CANARY_ROOT)
+          $temp = [IO.Path]::GetFullPath($env:RUNNER_TEMP).TrimEnd('\') + '\'
+          if (-not $root.StartsWith($temp, [StringComparison]::OrdinalIgnoreCase)) {
+              throw "Refusing to clean Luna canary state outside RUNNER_TEMP."
+          }
+          if (-not (Test-Path -LiteralPath $root)) {
+              return
+          }
+          & cmd.exe /d /c "rmdir /s /q `"$root`""
+          if ($LASTEXITCODE -ne 0 -or (Test-Path -LiteralPath $root)) {
+              throw "Fast Luna canary cleanup failed."
+          }

@@ -5,6 +5,10 @@ import sys
 from time import perf_counter
 from typing import Any
 
+_LUNA_PLANNER_ENTRYPOINTS = frozenset(
+    {"run_realistic_luna_canary.py", "run_realistic_form_canary.py"}
+)
+
 _SEMANTIC_REASON_CLASSES = (
     (("schema version", "plan_id", "plan revision", "task identity"), "plan-identity"),
     (("canonical portable form", "configuration target reference"), "resource-reference"),
@@ -40,6 +44,19 @@ _SEMANTIC_REASON_CLASSES = (
     (
         ("implementation tautology", "executable repository verification kind"),
         "criterion-quality",
+    ),
+    (
+        (
+            "managed-form acceptance",
+            "managed-form field",
+            "model-planned acceptance",
+            "model-planned enterprise verification requires structured acceptance",
+            "structured acceptance",
+            "acceptance object target",
+            "acceptance target",
+            "acceptance expected value",
+        ),
+        "form-acceptance",
     ),
 )
 
@@ -82,6 +99,62 @@ _METADATA_REASON_DETAILS = (
     ("unsupported metadata plan operation", "metadata-operation"),
 )
 
+_FORM_ACCEPTANCE_REASON_DETAILS = (
+    (
+        "planned enterprise verification requires structured acceptance",
+        "acceptance-structured",
+    ),
+    (
+        "model-planned enterprise verification requires structured acceptance",
+        "acceptance-structured",
+    ),
+    (
+        "model-planned acceptance requires explicit disposable test preconditions",
+        "acceptance-preconditions",
+    ),
+    (
+        "model-planned acceptance requires at least one independent semantic assertion",
+        "acceptance-assertion-missing",
+    ),
+    (
+        "model-planned field input currently requires validated managed-form intent",
+        "form-intent-missing",
+    ),
+    (
+        "managed-form acceptance must open the validated target object form",
+        "form-acceptance-open",
+    ),
+    (
+        "managed-form acceptance object target must match the validated form intent",
+        "form-acceptance-object",
+    ),
+    (
+        "managed-form field interaction requires the current validated target form context",
+        "form-acceptance-context",
+    ),
+    (
+        "managed-form field input target must match the validated changed control identity",
+        "form-acceptance-input",
+    ),
+    (
+        "managed-form acceptance must assert the validated changed control identity",
+        "form-acceptance-assert",
+    ),
+    (
+        "acceptance object target",
+        "acceptance-object-grounding",
+    ),
+    (
+        "acceptance target",
+        "acceptance-target-grounding",
+    ),
+    (
+        "acceptance expected value",
+        "acceptance-expected-grounding",
+    ),
+)
+
+
 _VERIFICATION_REASON_DETAILS = (
     ("lacks matching verification", "criterion-verification-missing"),
     ("kind does not match", "criterion-verification-kind"),
@@ -111,6 +184,9 @@ _GENERAL_REASON_DETAILS = (
     ("resource mutating must be a boolean", "resource-shape"),
     ("step kind must be a planstepkind", "step-kind"),
     ("step mutates must be a boolean", "step-shape"),
+    ("mutates flag contradicts", "step-effects"),
+    ("does not accept resource kind", "resource-capability"),
+    ("native provider/mcp tool", "native-tool-reference"),
     ("discovery_step_id", "step-binding"),
     ("executable plan requires an implementation step", "missing-implementation"),
     ("expected_mutation must be an expectedmutationclass", "mutation-class"),
@@ -216,6 +292,9 @@ def _planner_reason_detail_class(reason: object) -> str:
     for marker, label in _METADATA_REASON_DETAILS:
         if marker in detail:
             return label
+    for marker, label in _FORM_ACCEPTANCE_REASON_DETAILS:
+        if marker in detail:
+            return label
     for marker, label in _VERIFICATION_REASON_DETAILS:
         if marker in detail:
             return label
@@ -235,7 +314,7 @@ def _safe_diagnostic_enum_value(value: object) -> str:
 
 
 def _install_luna_planner_observer() -> None:
-    if os.path.basename(sys.argv[0]).casefold() != "run_realistic_luna_canary.py":
+    if os.path.basename(sys.argv[0]).casefold() not in _LUNA_PLANNER_ENTRYPOINTS:
         return
 
     from agent.planner import Planner

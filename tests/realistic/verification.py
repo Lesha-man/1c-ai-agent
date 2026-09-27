@@ -7,6 +7,7 @@ from xml.etree import ElementTree
 from integrations.local_runtime import LocalRuntimeSession
 from integrations.local_runtime_config import LocalRuntimeConfig
 from integrations.onec_cli import resolve_onec_executable
+from integrations.onec_extension import OneCExtensionAdapter, OneCExtensionSettings
 from integrations.onec_mcp import OneCMcpSettings, OneCMcpTools
 from tools.onec import (
     CapabilityName,
@@ -20,11 +21,81 @@ from tools.onec import (
 from .private_tasks import RealisticTaskPackError, snapshot_tree
 
 TEST_ORACLE_MISMATCH_REASON = "independent TEST object differs from private oracle"
+TEST_EXTENSION_ORACLE_MISMATCH_REASON = (
+    "independent TEST extension object differs from private oracle"
+)
 _CHILD_METADATA_KINDS = {
     "Forms": "Form",
     "Commands": "Command",
     "Templates": "Template",
 }
+
+
+async def verify_task_extension_infobase(
+    config: LocalRuntimeConfig,
+    session: LocalRuntimeSession,
+    verifier_root: Path,
+    pristine: Mapping[str, str],
+    target_path: str,
+    target: ConfigurationTarget,
+) -> tuple[bool, str | None]:
+    executable, reason = resolve_onec_executable(config.onec_executable)
+    if executable is None:
+        return False, reason or "1C unavailable"
+    if not session.environment.infobase_path.exists():
+        return False, "task TEST infobase is unavailable"
+
+    dump_root = verifier_root / "extension-dump"
+    dump_root.mkdir()
+    adapter = OneCExtensionAdapter(
+        OneCExtensionSettings(
+            infobase_path=session.environment.infobase_path,
+            source_root=dump_root,
+            extension_name=config.mutation_extension_name,
+            evidence_root=verifier_root / "extension-cli",
+            executable=executable,
+            disposable_test_infobase=True,
+        )
+    )
+    controls = config.runtime_controls.operation
+    scope = OperationScope.partial((ResourceRef.from_target(target),))
+    print(
+        "Realistic independent extension verifier: phase=dump-object state=started",
+        flush=True,
+    )
+    dumped = await adapter.dump_objects((target,), scope, controls)
+    print(
+        "Realistic independent extension verifier: phase=dump-object state=completed "
+        f"status={dumped.status.value}",
+        flush=True,
+    )
+    if dumped.status is not OperationStatus.SUCCEEDED:
+        return False, "independent TEST extension object dump failed"
+
+    expected_scope = verification_projection(pristine, target_path)
+    actual_scope = _snapshot_verification_projection(
+        dump_root,
+        expected_scope,
+        target_path,
+    )
+    hashed_paths = tuple(
+        path for path, value in expected_scope.items() if value.startswith("sha256:")
+    )
+    hashed_present = sum(
+        path in actual_scope and actual_scope[path].startswith("sha256:") for path in hashed_paths
+    )
+    shape_matched = set(expected_scope) == set(actual_scope)
+    matched = expected_scope == actual_scope
+    print(
+        "Realistic independent extension verifier: phase=oracle-compare state=completed "
+        f"expected_files={len(expected_scope)} actual_files={len(actual_scope)} "
+        f"hashed_expected={len(hashed_paths)} hashed_present={hashed_present} "
+        f"shape_matched={str(shape_matched).lower()} matched={str(matched).lower()}",
+        flush=True,
+    )
+    if not matched:
+        return False, TEST_EXTENSION_ORACLE_MISMATCH_REASON
+    return True, None
 
 
 async def verify_task_infobase(
@@ -315,11 +386,13 @@ def _local_name(tag: str) -> str:
 
 
 __all__ = [
+    "TEST_EXTENSION_ORACLE_MISMATCH_REASON",
     "TEST_ORACLE_MISMATCH_REASON",
     "configuration_target",
     "object_projection",
     "object_projection_matches",
     "verification_projection",
     "verification_projection_matches",
+    "verify_task_extension_infobase",
     "verify_task_infobase",
 ]

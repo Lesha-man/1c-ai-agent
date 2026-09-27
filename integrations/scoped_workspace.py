@@ -4,6 +4,7 @@ import hashlib
 import os
 import shutil
 import stat
+from collections.abc import Callable
 from pathlib import Path
 
 from agent.change_policy import MutationTarget
@@ -18,7 +19,7 @@ from tools.workspace import (
     WorkspaceSnapshot,
 )
 
-from .resumable_workspace import ResumableFilesystemWorkspace
+from .cow_workspace import CopyOnWriteFilesystemWorkspace
 
 _BASE_PREFIX = "base_configuration"
 _EXTENSION_PREFIX = "extension"
@@ -39,9 +40,9 @@ class ScopedRuntimeWorkspace:
         base_state_root: Path,
         extension_state_root: Path,
     ) -> None:
-        self._base = ResumableFilesystemWorkspace(base_root, state_root=base_state_root)
+        self._base = CopyOnWriteFilesystemWorkspace(base_root, state_root=base_state_root)
         try:
-            self._extension = ResumableFilesystemWorkspace(
+            self._extension = CopyOnWriteFilesystemWorkspace(
                 extension_root,
                 state_root=extension_state_root,
             )
@@ -95,14 +96,14 @@ class ScopedRuntimeWorkspace:
             )
 
         self = cls.__new__(cls)
-        self._base = ResumableFilesystemWorkspace.reopen(
+        self._base = CopyOnWriteFilesystemWorkspace.reopen(
             base_root,
             state_root=base_state_root,
             workspace_id=base_id,
             snapshots=base_snapshots,
             task_baseline=base_baseline,
         )
-        self._extension = ResumableFilesystemWorkspace.reopen(
+        self._extension = CopyOnWriteFilesystemWorkspace.reopen(
             extension_root,
             state_root=extension_state_root,
             workspace_id=extension_id,
@@ -139,6 +140,15 @@ class ScopedRuntimeWorkspace:
     @property
     def policy_fingerprint(self) -> str | None:
         return self._policy_fingerprint
+
+    def public_diff_path(self, path: WorkspacePath) -> WorkspacePath:
+        """Return the public diff identity for one logical path in the selected scope."""
+
+        if not isinstance(path, WorkspacePath):
+            raise TypeError("public diff path requires a WorkspacePath")
+        if self._target is MutationTarget.EXTENSION:
+            return WorkspacePath(f"{_EXTENSION_PREFIX}/{path.value}")
+        return path
 
     def bind_target(self, target: MutationTarget) -> None:
         if not isinstance(target, MutationTarget):
@@ -205,6 +215,20 @@ class ScopedRuntimeWorkspace:
 
     def read_bytes(self, path: WorkspacePath) -> bytes:
         return self._selected().read_bytes(path)
+
+    def prepare_mutation(
+        self,
+        path: WorkspacePath,
+        check: Callable[[], None] | None = None,
+    ) -> None:
+        self._selected().prepare_mutation(path, check)
+
+    def prepare_mutation_root(
+        self,
+        root: WorkspacePath,
+        check: Callable[[], None] | None = None,
+    ) -> None:
+        self._selected().prepare_mutation_root(root, check)
 
     def write_bytes(self, path: WorkspacePath, content: bytes) -> None:
         self._selected().write_bytes(path, content)
@@ -280,6 +304,29 @@ class ScopedRuntimeWorkspace:
         _, scopes = self.diff_with_scope_summary(snapshot, max_patch_chars=1)
         return scopes
 
+    def scope_snapshot_matches(
+        self,
+        snapshot: WorkspaceSnapshot,
+        target: MutationTarget,
+    ) -> bool | None:
+        base_snapshot, extension_snapshot, _ = _split_snapshot(
+            snapshot,
+            self._base.workspace_id,
+            self._extension.workspace_id,
+        )
+        if target is MutationTarget.EXTENSION:
+            return self._extension.quick_snapshot_matches(extension_snapshot)
+        return self._base.quick_snapshot_matches(base_snapshot)
+
+    def prepare_full_rollback(self, snapshot: WorkspaceSnapshot) -> None:
+        base_snapshot, extension_snapshot, _ = _split_snapshot(
+            snapshot,
+            self._base.workspace_id,
+            self._extension.workspace_id,
+        )
+        self._base.prepare_full_rollback(base_snapshot)
+        self._extension.prepare_full_rollback(extension_snapshot)
+
     def rollback_attempt(self, snapshot: WorkspaceSnapshot) -> None:
         base_snapshot, extension_snapshot, _ = _split_snapshot(
             snapshot,
@@ -325,7 +372,7 @@ class ScopedRuntimeWorkspace:
                 primary.add_note(f"other scope cleanup also failed: {type(extra).__name__}")
             raise primary
 
-    def _selected(self) -> ResumableFilesystemWorkspace:
+    def _selected(self) -> CopyOnWriteFilesystemWorkspace:
         if self._target is MutationTarget.EXTENSION:
             return self._extension
         return self._base

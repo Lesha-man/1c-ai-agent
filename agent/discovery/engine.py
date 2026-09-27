@@ -362,24 +362,48 @@ def _supports_exact_metadata_attribute_anchor(request: DiscoveryRequest) -> bool
 
 def _semantic_form_source_path(term: str) -> SourcePath | None:
     parts = term.split(".")
-    if len(parts) != 8:
+    if len(parts) == 8:
+        (
+            object_type,
+            object_name,
+            form_marker,
+            form_name,
+            control_marker,
+            control_name,
+            attribute_marker,
+            attribute_name,
+        ) = parts
+        markers_valid = (
+            form_marker == "Form"
+            and control_marker == "InputField"
+            and attribute_marker == "Attribute"
+        )
+    elif len(parts) == 10:
+        (
+            object_type,
+            object_name,
+            form_marker,
+            form_name,
+            group_marker,
+            group_name,
+            control_marker,
+            control_name,
+            attribute_marker,
+            attribute_name,
+        ) = parts
+        markers_valid = (
+            form_marker == "Form"
+            and group_marker == "Group"
+            and control_marker == "InputField"
+            and attribute_marker == "Attribute"
+            and bool(group_name)
+        )
+    else:
         return None
-    (
-        object_type,
-        object_name,
-        form_marker,
-        form_name,
-        control_marker,
-        control_name,
-        attribute_marker,
-        attribute_name,
-    ) = parts
     directory = _FORM_OBJECT_DIRECTORIES.get(object_type)
     if (
         directory is None
-        or form_marker != "Form"
-        or control_marker != "InputField"
-        or attribute_marker != "Attribute"
+        or not markers_valid
         or not object_name
         or not form_name
         or not control_name
