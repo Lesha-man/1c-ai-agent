@@ -465,8 +465,13 @@ def test_final_review_turn_observer_emits_only_safe_shape() -> None:
     ).read_text(encoding="utf-8")
 
     assert "Realistic final review turn:" in source
-    assert "arguments_json" not in source[source.index("class _FinalReviewModelObserver"):source.index("def _instrument_final_review")]
-    assert "structured_output_json" in source
+    observer_source = source[
+        source.index("class _FinalReviewModelObserver") : source.index(
+            "def _instrument_final_review"
+        )
+    ]
+    assert "arguments_json" not in observer_source
+    assert "structured_output_json" in observer_source
     assert 'decoded.get("decision")' in source
 
 
